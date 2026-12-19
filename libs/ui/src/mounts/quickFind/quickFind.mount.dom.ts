@@ -17,6 +17,7 @@ pcmIsSelected as _isSelected,
 pcmCommitSlot as _commitSlot,
 pcmCommitSlotList as _commitSlotList,
 pcmClearSlot as _clearSlot,
+pcmCreateVirtualList as _createVirtualList,
 type PcmTransformFn,
 type PcmTransformRegistry,
 type PcmDomSlot,
@@ -27,6 +28,7 @@ type PcmDomScheduler,
 type PcmDomComponentFactory,
 type PcmDomExternFactory,
 type PcmDomRuntime,
+type PcmDomVirtualList,
 } from "@dotwork/pc-dom";
 export type {
 PcmTransformFn,
@@ -39,6 +41,7 @@ PcmDomScheduler,
 PcmDomComponentFactory,
 PcmDomExternFactory,
 PcmDomRuntime,
+PcmDomVirtualList,
 };
 
 interface _PcmChildInstance {
@@ -63,6 +66,7 @@ void _isSelected;
 void _commitSlot;
 void _commitSlotList;
 void _clearSlot;
+void _createVirtualList;
 
 function _bind_QfPreviewEmpty_2(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>): void;

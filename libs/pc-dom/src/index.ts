@@ -17,14 +17,56 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 export type RenderMode = "canvas" | "preview" | "export";
 
+export type TargetAdapterFamily = "surface" | "ui";
+
+export type TargetMountStatus = "missing" | "initializing" | "mounted" | "failed" | "disposed";
+
+export interface TargetTokenBinding {
+  readonly param: string;
+  readonly tokenId: string;
+  readonly fallback?: unknown;
+  readonly scope?: string;
+  readonly themeRevision?: number;
+}
+
+export interface SurfaceCue {
+  readonly name: string;
+  readonly seq: number;
+  readonly payload?: unknown;
+}
+
+export interface TargetMountDiagnostic {
+  readonly kind: "missing-adapter" | "mount-error" | "update-error" | "duplicate-slot-outlet" | "destroy-error";
+  readonly target: string;
+  readonly component: string;
+  readonly message: string;
+  readonly error?: unknown;
+}
+
+export interface TargetRegistry {
+  register(
+    key: string,
+    adapter: TargetAdapterFn,
+    opts?: { readonly family?: TargetAdapterFamily },
+  ): () => void;
+  resolve(target: string, component: string): { readonly adapter: TargetAdapterFn; readonly family?: TargetAdapterFamily } | null;
+  has(key: string): boolean;
+  keys(): readonly string[];
+  clear(): void;
+}
+
 export interface PcDomCreateOptions {
   renderMode?: RenderMode;
+  registry?: TargetRegistry;
+  themeRevision?: number;
+  onTargetDiagnostic?: (diag: TargetMountDiagnostic) => void;
 }
 
 export interface PcDomHandle<P = Record<string, any>> {
   readonly root: Element;
   readonly nodes: Record<string, Element>;
   readonly slots: Record<string, SlotHandle>;
+  readonly slotGaps?: Readonly<Record<string, number>>;
   readonly primaryControl?: Element;
   readonly hasExitAnimation?: boolean;
   onSignal?(signal: string, handler: (payload?: unknown) => void): () => void;
@@ -53,8 +95,16 @@ export interface MountedTargetSpec {
   component: string;
   sourceFile: string;
   params: Record<string, unknown>;
+  /** Canonical `.pc` token bindings preserved alongside resolved values (never flattened to CSS strings). */
+  tokenBindings?: readonly TargetTokenBinding[];
+  /** Monotonic theme revision supplied by the host for theme-only invalidation. */
+  themeRevision?: number;
   /** Calm `'canvas'` on the Studio edit stage; live interactive in `'preview'` / `'export'`. */
   renderMode?: RenderMode;
+  /** Optional host-scoped target adapter registry (preferred over legacy global fallback). */
+  registry?: TargetRegistry;
+  /** Optional mount-scoped diagnostic sink for missing adapters, duplicate outlets, and recoverable faults. */
+  onDiagnostic?: (diag: TargetMountDiagnostic) => void;
   /** Emit a typed `.pc` signal from a widget/engine back to the parent / `.rail` mount. */
   emit?: (signal: string, payload?: unknown) => void;
   /** Project a Paperclip-authored named slot (`insert pin { ... }`) into an outlet element owned by this widget. */
@@ -62,55 +112,234 @@ export interface MountedTargetSpec {
 }
 
 export interface MountedTargetHandle {
-  update(params: Record<string, unknown>, renderMode?: RenderMode): void;
+  readonly family?: TargetAdapterFamily;
+  readonly status?: TargetMountStatus;
+  update(params: Record<string, unknown>, renderMode?: RenderMode, themeRevision?: number): void;
   destroy(): void;
+  /** Ordered non-coalescing cue delivery for visual surfaces (e.g. WGSL/Brushwork/Lottie). */
+  dispatchCue?(cue: SurfaceCue): void;
   /** Optional state snapshot preserved across live HMR or Studio state swaps. */
   snapshot?(): unknown;
   /** Optional state restore invoked after a hot-swap. */
   restore?(state: unknown): void;
 }
 
+/** Surface Driver execution family: WGSL skins, Brushwork, Portable GPU, Lottie, custom visual engines. */
+export interface SurfaceDriverHandle extends MountedTargetHandle {
+  readonly family: "surface";
+  setPaused?(paused: boolean, reason?: "user" | "background" | "hidden"): void;
+  setViewport?(widthPx: number, heightPx: number, dpr: number): void;
+  dispatchCue?(cue: SurfaceCue): void;
+  onDeviceLost?(): void;
+  recover?(): void;
+}
+
+/** UI Adapter execution family: React/Prism, Svelte, Vue, native controls with framework subtree ownership. */
+export interface UiAdapterHandle extends MountedTargetHandle {
+  readonly family: "ui";
+  setThemeRevision?(rev: number): void;
+  focus?(): void;
+}
+
 export type TargetAdapterFn = (el: Element, spec: MountedTargetSpec) => MountedTargetHandle | void;
 
-const targetAdapters = new Map<string, TargetAdapterFn>();
+const targetAdapters = new Map<string, { adapter: TargetAdapterFn; family?: TargetAdapterFamily }>();
 
-export function registerTargetAdapter(target: string, adapter: TargetAdapterFn): void {
-  targetAdapters.set(target, adapter);
+export function registerTargetAdapter(
+  target: string,
+  adapter: TargetAdapterFn,
+  opts?: { readonly family?: TargetAdapterFamily },
+): () => void {
+  const entry = { adapter, family: opts?.family };
+  targetAdapters.set(target, entry);
+  return () => {
+    if (targetAdapters.get(target) === entry) {
+      targetAdapters.delete(target);
+    }
+  };
+}
+
+/**
+ * Create a host-scoped target adapter registry with explicit registration lifetimes and strict
+ * qualified lookup (`${target}:${component}` then `${target}` — no bare component-only fallback).
+ */
+export function createTargetRegistry(): TargetRegistry {
+  const entries = new Map<string, { adapter: TargetAdapterFn; family?: TargetAdapterFamily }>();
+  return {
+    register(key, adapter, opts) {
+      const entry = { adapter, family: opts?.family };
+      entries.set(key, entry);
+      return () => {
+        if (entries.get(key) === entry) {
+          entries.delete(key);
+        }
+      };
+    },
+    resolve(target, component) {
+      return entries.get(`${target}:${component}`) ?? entries.get(target) ?? null;
+    },
+    has(key) {
+      return entries.has(key);
+    },
+    keys() {
+      return Array.from(entries.keys());
+    },
+    clear() {
+      entries.clear();
+    },
+  };
 }
 
 const NOOP_MOUNT_SLOT = (_name: string, _outlet: Element): (() => void) => () => {};
+
+/** Live child instance projected into a named outlet owned by a `MountedTarget` UI adapter or surface driver. */
+export interface LiveSlotChild {
+  readonly root: Node;
+  update(props?: Record<string, unknown>): void;
+  destroy(): void;
+}
+
+export type LiveSlotFactory = (initialProps?: Record<string, unknown>) => LiveSlotChild;
+
+export interface LiveSlotProjector {
+  readonly mountSlot: (name: string, outlet: Element) => () => void;
+  update(nextProps?: Record<string, unknown>): void;
+  destroy(): void;
+}
+
+function isLiveSlotChild(v: unknown): v is LiveSlotChild {
+  return (
+    v !== null &&
+    typeof v === "object" &&
+    "root" in v &&
+    typeof (v as LiveSlotChild).update === "function" &&
+    typeof (v as LiveSlotChild).destroy === "function"
+  );
+}
+
+/**
+ * Create a live-child-owning slot projector (`mountSlot` + `update` + `destroy`) for a `MountedTarget`.
+ *
+ * Ownership guarantees:
+ * - Parent owns child instances and propagates live prop updates without detaching/recreating DOM nodes.
+ * - Adapter owns outlet elements and attaches via `mountSlot(name, outlet)` (strictly 1 active outlet per
+ *   named slot in v1; duplicate active attachments fail loudly via `onDiagnostic` / Error instead of clobbering).
+ * - Release functions are generation-fenced and idempotent; stale release callbacks are safe no-ops.
+ */
+export function createLiveSlotProjector(
+  factories: Record<string, LiveSlotFactory | (() => Node)>,
+  initialProps?: Record<string, unknown>,
+  onDiagnostic?: (diag: TargetMountDiagnostic) => void,
+  meta?: { readonly target: string; readonly component: string },
+): LiveSlotProjector {
+  let latestProps: Record<string, unknown> | undefined = initialProps ? { ...initialProps } : undefined;
+  let disposed = false;
+  let nextGen = 1;
+  const active = new Map<
+    string,
+    {
+      gen: number;
+      outlet: Element;
+      inserted: Node[];
+      child: LiveSlotChild | null;
+    }
+  >();
+
+  const detachEntry = (name: string, entry: { inserted: Node[]; child: LiveSlotChild | null }) => {
+    active.delete(name);
+    if (entry.child) {
+      try {
+        entry.child.destroy();
+      } catch (err) {
+        onDiagnostic?.({
+          kind: "destroy-error",
+          target: meta?.target ?? "",
+          component: meta?.component ?? "",
+          message: `Slot "${name}" child destroy threw`,
+          error: err,
+        });
+      }
+    }
+    for (let i = 0; i < entry.inserted.length; i++) {
+      const n = entry.inserted[i];
+      if (n.parentNode) n.parentNode.removeChild(n);
+    }
+    entry.inserted.length = 0;
+  };
+
+  return {
+    mountSlot(name: string, outlet: Element): () => void {
+      if (disposed) return () => {};
+      const factory = factories[name];
+      if (!factory) return () => {};
+      if (active.has(name)) {
+        const msg = `Duplicate active outlet attachment for slot "${name}" (only 1 active outlet per named slot is permitted)`;
+        if (onDiagnostic) {
+          onDiagnostic({
+            kind: "duplicate-slot-outlet",
+            target: meta?.target ?? "",
+            component: meta?.component ?? "",
+            message: msg,
+          });
+          return () => {};
+        }
+        throw new Error(msg);
+      }
+
+      const produced = (factory as (p?: Record<string, unknown>) => LiveSlotChild | Node)(latestProps);
+      const child = isLiveSlotChild(produced) ? produced : null;
+      const node: Node = child ? child.root : (produced as Node);
+      const inserted: Node[] = [];
+      if (node.nodeType === 11 /* DocumentFragment */) {
+        let ch = node.firstChild;
+        while (ch) {
+          inserted.push(ch);
+          ch = ch.nextSibling;
+        }
+        outlet.appendChild(node);
+      } else {
+        inserted.push(node);
+        outlet.appendChild(node);
+      }
+
+      const gen = nextGen++;
+      const entry = { gen, outlet, inserted, child };
+      active.set(name, entry);
+
+      return () => {
+        const cur = active.get(name);
+        if (!cur || cur.gen !== gen) return;
+        detachEntry(name, cur);
+      };
+    },
+    update(nextProps?: Record<string, unknown>) {
+      if (disposed || !nextProps) return;
+      latestProps = latestProps ? { ...latestProps, ...nextProps } : { ...nextProps };
+      for (const entry of active.values()) {
+        if (entry.child) {
+          entry.child.update(nextProps);
+        }
+      }
+    },
+    destroy() {
+      if (disposed) return;
+      disposed = true;
+      for (const [name, entry] of Array.from(active.entries())) {
+        detachEntry(name, entry);
+      }
+      active.clear();
+    },
+  };
+}
 
 /**
  * Create a clean `mountSlot(name, outlet)` projector from compiled `.pc` slot factories.
  * Tracks every inserted node so the returned disposer removes only what it projected.
  */
 export function createSlotProjector(
-  factories: Record<string, () => Node>,
+  factories: Record<string, LiveSlotFactory | (() => Node)>,
 ): (name: string, outlet: Element) => () => void {
-  return (name: string, outlet: Element) => {
-    const factory = factories[name];
-    if (!factory) return () => {};
-    const node = factory();
-    const inserted: Node[] = [];
-    if (node.nodeType === 11 /* DocumentFragment */) {
-      let ch = node.firstChild;
-      while (ch) {
-        inserted.push(ch);
-        ch = ch.nextSibling;
-      }
-      outlet.appendChild(node);
-    } else {
-      inserted.push(node);
-      outlet.appendChild(node);
-    }
-    return () => {
-      for (let i = 0; i < inserted.length; i++) {
-        const n = inserted[i];
-        if (n.parentNode) n.parentNode.removeChild(n);
-      }
-      inserted.length = 0;
-    };
-  };
+  return createLiveSlotProjector(factories).mountSlot;
 }
 
 /**
@@ -191,17 +420,99 @@ export function setControlDisabled(el: Element | undefined | null, disabled: boo
 }
 
 export function mountTarget(el: Element, spec: MountedTargetSpec): MountedTargetHandle | null {
-  const fn =
-    targetAdapters.get(`${spec.target}:${spec.component}`) ??
-    targetAdapters.get(spec.component) ??
-    targetAdapters.get(spec.target);
-  if (!fn) return null;
+  const resolved = spec.registry
+    ? spec.registry.resolve(spec.target, spec.component)
+    : (targetAdapters.get(`${spec.target}:${spec.component}`) ??
+      targetAdapters.get(spec.component) ??
+      targetAdapters.get(spec.target) ??
+      null);
+  if (!resolved) {
+    spec.onDiagnostic?.({
+      kind: "missing-adapter",
+      target: spec.target,
+      component: spec.component,
+      message: `No target adapter registered for "${spec.target}:${spec.component}"`,
+    });
+    return null;
+  }
+
+  let status: TargetMountStatus = "initializing";
+  let destroyed = false;
   const normalized: MountedTargetSpec = {
     ...spec,
     renderMode: spec.renderMode ?? "preview",
     mountSlot: spec.mountSlot ?? NOOP_MOUNT_SLOT,
   };
-  return fn(el, normalized) ?? null;
+
+  let inner: MountedTargetHandle | null = null;
+  try {
+    inner = resolved.adapter(el, normalized) ?? null;
+    status = "mounted";
+  } catch (err) {
+    status = "failed";
+    spec.onDiagnostic?.({
+      kind: "mount-error",
+      target: spec.target,
+      component: spec.component,
+      message: `Target adapter "${spec.target}:${spec.component}" failed during mount`,
+      error: err,
+    });
+    return null;
+  }
+  if (!inner) return null;
+
+  const family = inner.family ?? resolved.family;
+  return {
+    get family() {
+      return family;
+    },
+    get status() {
+      return status;
+    },
+    update(params: Record<string, unknown>, renderMode?: RenderMode, themeRevision?: number) {
+      if (destroyed || status === "failed") return;
+      try {
+        inner!.update(params, renderMode, themeRevision);
+      } catch (err) {
+        status = "failed";
+        spec.onDiagnostic?.({
+          kind: "update-error",
+          target: spec.target,
+          component: spec.component,
+          message: `Target adapter "${spec.target}:${spec.component}" failed during update`,
+          error: err,
+        });
+      }
+    },
+    dispatchCue: inner.dispatchCue
+      ? (cue: SurfaceCue) => {
+          if (destroyed || status === "failed") return;
+          inner!.dispatchCue!(cue);
+        }
+      : undefined,
+    snapshot: inner.snapshot ? () => (destroyed ? undefined : inner!.snapshot!()) : undefined,
+    restore: inner.restore
+      ? (state: unknown) => {
+          if (!destroyed) inner!.restore!(state);
+        }
+      : undefined,
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      status = "disposed";
+      try {
+        inner!.destroy();
+      } catch (err) {
+        spec.onDiagnostic?.({
+          kind: "destroy-error",
+          target: spec.target,
+          component: spec.component,
+          message: `Target adapter "${spec.target}:${spec.component}" failed during destroy`,
+          error: err,
+        });
+      }
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -268,21 +579,40 @@ export function next(node: Node | null, count = 1): Node | null {
 // 2. Sink Sanitizer & Fault Boundary
 // ---------------------------------------------------------------------------
 
-const SAFE_DATA_IMG_RE = /^data:image\/(png|jpe?g|webp|gif|avif);base64,[a-z0-9+/=\s]+$/i;
-const SAFE_SCHEME_RE = /^(https?:|mailto:|tel:|\/(?![/\\])|#|\.\.?\/)/i;
+export type UrlDestination = "any" | "navigation" | "image" | "bundledAsset";
 
-export function safeUrl(raw: unknown): string {
+const SAFE_DATA_IMG_RE = /^data:image\/(png|jpe?g|webp|gif|avif);base64,[a-z0-9+/=\s]+$/i;
+const SAFE_HTTP_RE = /^https?:/i;
+const SAFE_NAV_SCHEME_RE = /^(https?:|mailto:|tel:|\/(?![/\\])|#|\.\.?\/)/i;
+const SAFE_REL_PATH_RE = /^(\/(?![/\\])|\.\.?\/)/;
+
+export function safeUrl(raw: unknown, destination: UrlDestination = "any"): string {
   if (raw == null) return "about:blank";
   // Strip ASCII control characters & leading/trailing whitespace to block obfuscated schemes
   const cleaned = String(raw).replace(/[\u0000-\u001F\u007F]+/g, "").trim();
   if (!cleaned || /^(?:\/\/|\/\\|\\)/.test(cleaned)) return "about:blank";
-  if (SAFE_SCHEME_RE.test(cleaned) || SAFE_DATA_IMG_RE.test(cleaned)) {
-    return cleaned;
-  }
-  // Allow plain relative paths that contain no scheme colon before the first slash
+
+  const isDataImg = SAFE_DATA_IMG_RE.test(cleaned);
+  const isHttp = SAFE_HTTP_RE.test(cleaned);
   const colonIdx = cleaned.indexOf(":");
   const slashIdx = cleaned.indexOf("/");
-  if (colonIdx === -1 || (slashIdx !== -1 && slashIdx < colonIdx)) {
+  const isPlainRelative = colonIdx === -1 || (slashIdx !== -1 && slashIdx < colonIdx);
+
+  if (destination === "navigation") {
+    if (SAFE_NAV_SCHEME_RE.test(cleaned) || isPlainRelative) return cleaned;
+    return "about:blank";
+  }
+  if (destination === "image") {
+    if (isHttp || isDataImg || SAFE_REL_PATH_RE.test(cleaned) || isPlainRelative) return cleaned;
+    return "about:blank";
+  }
+  if (destination === "bundledAsset") {
+    if (isDataImg || SAFE_REL_PATH_RE.test(cleaned) || isPlainRelative) return cleaned;
+    return "about:blank";
+  }
+
+  // Default "any" (backwards-compatible superset of navigation + image, still blocking //, /\, \, javascript:, data:text/html, svg)
+  if (SAFE_NAV_SCHEME_RE.test(cleaned) || isDataImg || isPlainRelative) {
     return cleaned;
   }
   return "about:blank";
@@ -1029,11 +1359,26 @@ export function reconcileKeyed<T>(
 export interface VirtualWindowSource<T> {
   total: () => number;
   slice: (start: number, count: number) => readonly T[];
+  /** Optional revision token for revision-consistent reads across `total`/`slice`/`indexOfKey`. */
+  revision?: () => number;
+  /** Optional O(1) key-to-index lookup in the same revision as `total()`/`slice()`. */
+  indexOfKey?: (key: string) => number;
 }
 
 export interface VirtualListOptions<T> {
   scrollContainer: HTMLElement;
+  /** Default uniform row height in logical px (used when `itemHeightFor` is omitted). */
   itemHeight: number;
+  /** Optional inter-row gap in logical px (preserves `.pc` flex gap geometry in virtualized lists). */
+  gap?: number;
+  /** Optional per-item logical height resolver (enables exact mixed-height prefix-sum geometry). */
+  itemHeightFor?: (item: T, index: number) => number;
+  /** Optional stable logical row key (enables keyed visible rows + pinned-editor node identity). */
+  key?: (item: T) => string;
+  /** Optional predicate to pin stateful/editing rows across offscreen scrolling (bounded set). */
+  isPinned?: (item: T, key: string) => boolean;
+  /** Auto-correct per-tag height estimates from rendered DOM `getBoundingClientRect().height` (default true). */
+  measureHeights?: boolean;
   overscan?: number;
   tag?: (item: T) => string;
   create: (item: T, tag: string) => PcDomHandle;
@@ -1044,16 +1389,41 @@ export interface VirtualListOptions<T> {
 }
 
 export interface VirtualListHandle<T> {
-  reconcile(items?: readonly T[]): void;
+  reconcile(items?: readonly T[], forceUpdate?: boolean): void;
+  /** Reveal an item by stable key (using prefix-sum offset) and re-render the visible window. */
+  scrollToKey(key: string): boolean;
   readonly poolSize: number;
+  /** Number of currently mounted visible + pinned row handles (bounded independent of total list size). */
+  readonly liveCount: number;
   destroy(): void;
 }
 
 interface VirtualSlot<T> {
   handle: PcDomHandle;
+  key: string | undefined;
   tag: string;
   item: T;
   visible: boolean;
+  pinned: boolean;
+  autofocused: boolean;
+}
+
+function getActiveElementInRoot(el: Element): Element | null {
+  try {
+    const root = el.getRootNode?.();
+    if (root && "activeElement" in root) {
+      return (root as Document | ShadowRoot).activeElement;
+    }
+  } catch {
+    // ignore
+  }
+  return typeof document !== "undefined" ? document.activeElement : null;
+}
+
+function slotHasActiveFocus(rootEl: Element): boolean {
+  const act = getActiveElementInRoot(rootEl);
+  if (!act) return false;
+  return act === rootEl || Boolean(rootEl.contains?.(act));
 }
 
 export function reconcileVirtual<T>(
@@ -1061,12 +1431,26 @@ export function reconcileVirtual<T>(
   opts: VirtualListOptions<T>,
 ): VirtualListHandle<T> {
   const overscan = opts.overscan ?? 4;
+  const gap = opts.gap ?? 0;
+  const keyedMode = typeof opts.key === "function";
+  const measureHeights = opts.measureHeights !== false;
   let items: readonly T[] = [];
+  let destroyed = false;
+  let measurePending = false;
+  const measuredByTag = new Map<string, number>();
   const active: Array<VirtualSlot<T> | undefined> = [];
+  const keyedSlots = new Map<string, VirtualSlot<T>>();
   const freeByTag = new Map<string, Array<VirtualSlot<T>>>();
   const allSlots: Array<VirtualSlot<T>> = [];
   const rootToSlot = new WeakMap<Element, VirtualSlot<T>>();
   const cleanups: Array<() => void> = [];
+
+  // Cached mixed-height prefix-sum table (rebuilt only when total or items reference changes)
+  let prefixSourceItems: readonly T[] | null = null;
+  let prefixTotal = 0;
+  let prefixOffsets: Float64Array | null = null;
+  let prefixHeights: Float64Array | null = null;
+  let totalHeightCache = 0;
 
   const viewport = document.createElement("div");
   viewport.style.position = "relative";
@@ -1077,11 +1461,110 @@ export function reconcileVirtual<T>(
 
   attachDelegates(viewport, opts.delegates, (el) => {
     const s = rootToSlot.get(el);
-    return s && s.visible ? s : undefined;
+    return s && (s.visible || s.pinned) ? s : undefined;
   }, cleanups);
+
+  function ensureGeometry(total: number) {
+    const hasDynamicHeights = Boolean(opts.itemHeightFor) || measuredByTag.size > 0;
+    if (!hasDynamicHeights) {
+      prefixOffsets = null;
+      prefixHeights = null;
+      const stride = opts.itemHeight + gap;
+      totalHeightCache = total > 0 ? total * stride - gap : 0;
+      return;
+    }
+    if (!opts.window && prefixSourceItems === items && prefixTotal === total && prefixOffsets && prefixHeights) {
+      return;
+    }
+    prefixSourceItems = opts.window ? null : items;
+    prefixTotal = total;
+    const offsets = new Float64Array(total + 1);
+    const heights = new Float64Array(total);
+    let y = 0;
+    const allSlice = opts.window ? opts.window.slice(0, total) : items;
+    for (let i = 0; i < total; i++) {
+      const it = allSlice[i];
+      let h = opts.itemHeight;
+      if (it !== undefined) {
+        const t = opts.tag ? opts.tag(it) : "";
+        const measured = measuredByTag.get(t);
+        h = measured !== undefined ? measured : (opts.itemHeightFor ? opts.itemHeightFor(it, i) : opts.itemHeight);
+      }
+      offsets[i] = y;
+      heights[i] = h;
+      y += h + (i + 1 < total ? gap : 0);
+    }
+    offsets[total] = y;
+    prefixOffsets = offsets;
+    prefixHeights = heights;
+    totalHeightCache = y;
+  }
+
+  function maybeMeasureRow(rootEl: HTMLElement, item: T, idx: number, tag: string) {
+    if (!measureHeights || destroyed || !rootEl.isConnected || typeof rootEl.getBoundingClientRect !== "function") {
+      return;
+    }
+    const rectH = rootEl.getBoundingClientRect().height;
+    if (!(rectH > 0) || !Number.isFinite(rectH)) return;
+    const rounded = Math.round(rectH * 2) / 2;
+    const assumed = measuredByTag.get(tag) ?? (opts.itemHeightFor ? opts.itemHeightFor(item, idx) : opts.itemHeight);
+    if (Math.abs(rounded - assumed) >= 1) {
+      measuredByTag.set(tag, rounded);
+      prefixSourceItems = null;
+      if (!measurePending) {
+        measurePending = true;
+        queueMicrotask(() => {
+          measurePending = false;
+          if (!destroyed) renderWindow(false);
+        });
+      }
+    }
+  }
+
+  function offsetOfIndex(idx: number): number {
+    if (prefixOffsets && idx >= 0 && idx < prefixOffsets.length) {
+      return prefixOffsets[idx];
+    }
+    return idx * (opts.itemHeight + gap);
+  }
+
+  function findFirstIndexAtOrAfter(y: number, total: number): number {
+    if (total === 0) return 0;
+    if (!prefixOffsets || !prefixHeights) {
+      const stride = Math.max(1, opts.itemHeight + gap);
+      return Math.max(0, Math.min(total - 1, Math.floor(y / stride)));
+    }
+    let lo = 0;
+    let hi = total - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (prefixOffsets[mid] + prefixHeights[mid] <= y) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  function findLastIndexBefore(yEnd: number, total: number): number {
+    if (total === 0) return 0;
+    if (!prefixOffsets) {
+      const stride = Math.max(1, opts.itemHeight + gap);
+      return Math.min(total, Math.ceil(yEnd / stride));
+    }
+    let lo = 0;
+    let hi = total;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (prefixOffsets[mid] < yEnd) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
 
   function releaseSlot(s: VirtualSlot<T>) {
     s.visible = false;
+    s.pinned = false;
+    s.key = undefined;
+    s.autofocused = false;
     (s.handle.root as HTMLElement).style.display = "none";
     let bucket = freeByTag.get(s.tag);
     if (!bucket) {
@@ -1091,11 +1574,14 @@ export function reconcileVirtual<T>(
     bucket.push(s);
   }
 
-  function acquireSlot(item: T, tag: string): VirtualSlot<T> {
+  function acquireSlot(item: T, tag: string, key: string | undefined): VirtualSlot<T> {
     const bucket = freeByTag.get(tag);
     if (bucket && bucket.length > 0) {
       const s = bucket.pop()!;
       s.visible = true;
+      s.pinned = false;
+      s.key = key;
+      s.autofocused = false;
       (s.handle.root as HTMLElement).style.display = "";
       return s;
     }
@@ -1106,24 +1592,30 @@ export function reconcileVirtual<T>(
     rootEl.style.right = "0";
     rootEl.style.top = "0";
     viewport.appendChild(rootEl);
-    const s: VirtualSlot<T> = { handle, tag, item, visible: true };
+    const s: VirtualSlot<T> = { handle, key, tag, item, visible: true, pinned: false, autofocused: false };
     attachRowSignals(s, opts.signals);
     allSlots.push(s);
     rootToSlot.set(handle.root, s);
     return s;
   }
 
-  function renderWindow() {
+  function renderWindow(forceUpdate = false) {
+    if (destroyed) return;
     const total = opts.window ? opts.window.total() : items.length;
     if (total === 0) {
-      for (let i = 0; i < active.length; i++) {
-        const cur = active[i];
-        if (cur) {
-          releaseSlot(cur);
-          active[i] = undefined;
+      if (keyedMode) {
+        for (const s of keyedSlots.values()) releaseSlot(s);
+        keyedSlots.clear();
+      } else {
+        for (let i = 0; i < active.length; i++) {
+          const cur = active[i];
+          if (cur) {
+            releaseSlot(cur);
+            active[i] = undefined;
+          }
         }
+        active.length = 0;
       }
-      active.length = 0;
       viewport.style.height = "0px";
       if (viewport.parentNode) viewport.remove();
       slot.clear();
@@ -1133,51 +1625,143 @@ export function reconcileVirtual<T>(
       slot.clearRaw();
       slot.insertBeforeEnd(viewport);
     }
-    const h = opts.itemHeight;
-    const totalHeight = total * h;
+    ensureGeometry(total);
+    const totalHeight = totalHeightCache;
     viewport.style.height = `${totalHeight}px`;
-    const viewH = opts.scrollContainer.clientHeight || h * 10;
+    const viewH = opts.scrollContainer.clientHeight || (opts.itemHeight + gap) * 10;
     const maxScroll = Math.max(0, totalHeight - viewH);
     let scrollTop = opts.scrollContainer.scrollTop || 0;
     if (scrollTop > maxScroll) {
       scrollTop = maxScroll;
       opts.scrollContainer.scrollTop = maxScroll;
     }
-    const startIdx = Math.max(0, Math.floor(scrollTop / h) - overscan);
-    const endIdx = Math.min(total, Math.ceil((scrollTop + viewH) / h) + overscan);
+    const firstVis = findFirstIndexAtOrAfter(scrollTop, total);
+    const lastVis = findLastIndexBefore(scrollTop + viewH, total);
+    const startIdx = Math.max(0, firstVis - overscan);
+    const endIdx = Math.min(total, lastVis + overscan);
     const needed = Math.max(0, endIdx - startIdx);
     const slice = opts.window ? opts.window.slice(startIdx, needed) : null;
 
-    // Release any excess active slots beyond `needed`
-    for (let i = needed; i < active.length; i++) {
-      const cur = active[i];
-      if (cur) {
-        releaseSlot(cur);
-        active[i] = undefined;
+    if (!keyedMode) {
+      for (let i = needed; i < active.length; i++) {
+        const cur = active[i];
+        if (cur) {
+          releaseSlot(cur);
+          active[i] = undefined;
+        }
       }
-    }
-    active.length = needed;
+      active.length = needed;
 
+      for (let i = 0; i < needed; i++) {
+        const idx = startIdx + i;
+        const item = slice ? slice[i] : items[idx];
+        if (item === undefined) continue;
+        const tag = opts.tag ? opts.tag(item) : "";
+        let s = active[i];
+        let prevItem: T | undefined;
+        if (!s || s.tag !== tag) {
+          if (s) releaseSlot(s);
+          s = acquireSlot(item, tag, undefined);
+          active[i] = s;
+        } else {
+          prevItem = s.item;
+        }
+        const rootEl = s.handle.root as HTMLElement;
+        rootEl.style.transform = `translate3d(0, ${offsetOfIndex(idx)}px, 0)`;
+        if (forceUpdate || prevItem !== item) {
+          s.item = item;
+          opts.update(s.handle, item, prevItem);
+        }
+        maybeMeasureRow(rootEl, item, idx, tag);
+      }
+      return;
+    }
+
+    const getKey = opts.key!;
+    const wantedVisible = new Map<string, { idx: number; item: T; tag: string }>();
     for (let i = 0; i < needed; i++) {
       const idx = startIdx + i;
       const item = slice ? slice[i] : items[idx];
       if (item === undefined) continue;
+      const k = getKey(item);
       const tag = opts.tag ? opts.tag(item) : "";
-      let s = active[i];
+      wantedVisible.set(k, { idx, item, tag });
+    }
+
+    const pinnedKeep = new Map<string, { idx: number; item: T; tag: string }>();
+    const resolveKeyIndex = (k: string): number => {
+      if (opts.window?.indexOfKey) return opts.window.indexOfKey(k);
+      if (!opts.window) {
+        for (let i = 0; i < items.length; i++) {
+          if (getKey(items[i]) === k) return i;
+        }
+      }
+      return -1;
+    };
+
+    for (const [k, existing] of keyedSlots.entries()) {
+      if (wantedVisible.has(k)) continue;
+      const hasFocus = slotHasActiveFocus(existing.handle.root);
+      const explicitPin = opts.isPinned ? opts.isPinned(existing.item, k) : false;
+      if (!hasFocus && !explicitPin) continue;
+      const idx = resolveKeyIndex(k);
+      if (idx < 0 || idx >= total) {
+        continue;
+      }
+      const freshItem = opts.window ? opts.window.slice(idx, 1)[0] : items[idx];
+      if (freshItem === undefined) continue;
+      const freshTag = opts.tag ? opts.tag(freshItem) : "";
+      if (freshTag !== existing.tag) {
+        if (opts.isPinned?.(freshItem, k)) {
+          pinnedKeep.set(k, { idx, item: freshItem, tag: freshTag });
+        }
+        continue;
+      }
+      if (hasFocus || opts.isPinned?.(freshItem, k)) {
+        pinnedKeep.set(k, { idx, item: freshItem, tag: freshTag });
+      }
+    }
+
+    for (const [k, existing] of Array.from(keyedSlots.entries())) {
+      const target = wantedVisible.get(k) ?? pinnedKeep.get(k);
+      if (!target || target.tag !== existing.tag) {
+        keyedSlots.delete(k);
+        releaseSlot(existing);
+      }
+    }
+
+    const applyRow = (k: string, idx: number, item: T, tag: string, isVis: boolean) => {
+      let s = keyedSlots.get(k);
       let prevItem: T | undefined;
-      if (!s || s.tag !== tag) {
-        if (s) releaseSlot(s);
-        s = acquireSlot(item, tag);
-        active[i] = s;
+      let isFresh = false;
+      if (!s) {
+        s = acquireSlot(item, tag, k);
+        keyedSlots.set(k, s);
+        isFresh = true;
       } else {
         prevItem = s.item;
+        s.visible = isVis;
+        s.pinned = !isVis;
       }
       const rootEl = s.handle.root as HTMLElement;
-      rootEl.style.transform = `translate3d(0, ${idx * h}px, 0)`;
-      if (prevItem !== item) {
+      rootEl.style.transform = `translate3d(0, ${offsetOfIndex(idx)}px, 0)`;
+      if (isFresh || forceUpdate || prevItem !== item) {
         s.item = item;
         opts.update(s.handle, item, prevItem);
       }
+      if (isVis) {
+        maybeMeasureRow(rootEl, item, idx, tag);
+      }
+      if (isFresh && !s.autofocused && isVis) {
+        s.autofocused = focusAutofocus(rootEl);
+      }
+    };
+
+    for (const [k, info] of wantedVisible.entries()) {
+      applyRow(k, info.idx, info.item, info.tag, true);
+    }
+    for (const [k, info] of pinnedKeep.entries()) {
+      applyRow(k, info.idx, info.item, info.tag, false);
     }
   }
 
@@ -1191,19 +1775,57 @@ export function reconcileVirtual<T>(
   }
 
   return {
-    reconcile(nextItems?: readonly T[]) {
+    reconcile(nextItems?: readonly T[], forceUpdate = false) {
       if (nextItems !== undefined) items = nextItems;
+      renderWindow(forceUpdate);
+    },
+    scrollToKey(key: string): boolean {
+      const total = opts.window ? opts.window.total() : items.length;
+      if (total === 0) return false;
+      ensureGeometry(total);
+      let idx = -1;
+      if (opts.window?.indexOfKey) {
+        idx = opts.window.indexOfKey(key);
+      } else if (opts.key && !opts.window) {
+        for (let i = 0; i < items.length; i++) {
+          if (opts.key(items[i]) === key) {
+            idx = i;
+            break;
+          }
+        }
+      }
+      if (idx < 0 || idx >= total) return false;
+      const y = offsetOfIndex(idx);
+      const viewH = opts.scrollContainer.clientHeight || (opts.itemHeight + gap) * 10;
+      const rowH = prefixHeights ? prefixHeights[idx] : opts.itemHeight;
+      const curTop = opts.scrollContainer.scrollTop || 0;
+      if (y < curTop) {
+        opts.scrollContainer.scrollTop = y;
+      } else if (y + rowH > curTop + viewH) {
+        opts.scrollContainer.scrollTop = Math.max(0, y + rowH - viewH);
+      }
       renderWindow();
+      return true;
     },
     get poolSize() {
       return allSlots.length;
     },
+    get liveCount() {
+      if (keyedMode) return keyedSlots.size;
+      let n = 0;
+      for (let i = 0; i < active.length; i++) {
+        if (active[i]?.visible) n++;
+      }
+      return n;
+    },
     destroy() {
+      destroyed = true;
       for (let i = 0; i < cleanups.length; i++) cleanups[i]();
       cleanups.length = 0;
       for (let i = 0; i < allSlots.length; i++) allSlots[i].handle.destroy();
       allSlots.length = 0;
       active.length = 0;
+      keyedSlots.clear();
       freeByTag.clear();
       viewport.remove();
     },
@@ -1424,23 +2046,32 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
   let composing = false;
   let focused = false;
   let dirty = false;
+  let settled = false;
   let committedValue = String(field.value ?? "");
+  let lastEmittedValue: string | null = null;
 
   const onFocus = () => {
     focused = true;
+    settled = false;
+    lastEmittedValue = null;
   };
   const onCompStart = () => {
     composing = true;
+    settled = false;
   };
   const onCompEnd = (ev: Event) => {
     composing = false;
     dirty = true;
+    settled = false;
+    lastEmittedValue = field.value;
     opts.onInput?.(field.value, ev);
     opts.flushSync?.();
   };
   const onInputEv = (ev: Event) => {
     if (composing) return;
     dirty = true;
+    settled = false;
+    lastEmittedValue = field.value;
     opts.onInput?.(field.value, ev);
     opts.flushSync?.();
   };
@@ -1451,21 +2082,27 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
   };
   const onKeyDown = (ev: Event) => {
     const kev = ev as KeyboardEvent;
-    if (composing || kev.isComposing) return;
+    // Guard active IME composition AND WebKit/Safari post-compositionend IME Enter (keyCode === 229).
+    if (composing || kev.isComposing || kev.keyCode === 229) {
+      return;
+    }
     if (kev.key === "Enter" && field.tagName !== "TEXTAREA") {
       if ((kev.metaKey || kev.ctrlKey) && opts.onAltEnter) {
         kev.preventDefault();
         kev.stopPropagation();
+        settled = true;
         opts.onAltEnter(field.value, ev);
         opts.flushSync?.();
       } else if (opts.onEnter) {
         kev.preventDefault();
         kev.stopPropagation();
+        settled = true;
         opts.onEnter(field.value, ev);
         opts.flushSync?.();
       } else if (opts.onCommit) {
         kev.preventDefault();
         dirty = false;
+        settled = true;
         committedValue = field.value;
         opts.onCommit(field.value, ev);
         opts.flushSync?.();
@@ -1493,6 +2130,7 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
         kev.preventDefault();
         kev.stopPropagation();
         dirty = false;
+        settled = true;
         field.value = committedValue;
         opts.onCancel(ev);
         opts.flushSync?.();
@@ -1501,13 +2139,19 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
   };
   const onBlur = (ev: Event) => {
     focused = false;
+    if (settled) {
+      dirty = false;
+      return;
+    }
     if (opts.onCommit && dirty) {
       dirty = false;
+      settled = true;
       committedValue = field.value;
       opts.onCommit(field.value, ev);
       opts.flushSync?.();
     } else if (opts.onBlur && !composing) {
       dirty = false;
+      settled = true;
       opts.onBlur(ev);
       opts.flushSync?.();
     }
@@ -1531,6 +2175,9 @@ export function bindInput(el: Element, opts: BindInputOptions): BoundInputHandle
         committedValue = s;
       }
       if (composing) return;
+      if (focused && lastEmittedValue !== null && s === lastEmittedValue && field.value !== s) {
+        return;
+      }
       if (field.value !== s) {
         field.value = s;
       }
@@ -1555,6 +2202,9 @@ export function focusAutofocus(root: Element): boolean {
     if (cur instanceof Element) {
       if (cur.hasAttribute("autofocus") && typeof (cur as HTMLElement).focus === "function") {
         (cur as HTMLElement).focus({ preventScroll: true });
+        if (typeof (cur as HTMLInputElement).select === "function") {
+          (cur as HTMLInputElement).select();
+        }
         return true;
       }
       for (let c = cur.lastChild; c; c = c.previousSibling) {
@@ -2054,6 +2704,7 @@ export interface PcmDomSlot {
 export interface PcmDomHandle {
   readonly root: unknown;
   readonly slots?: Readonly<Record<string, PcmDomSlot>>;
+  readonly slotGaps?: Readonly<Record<string, number>>;
   update(patch: Readonly<Record<string, unknown>>): void;
   destroy(): void;
   onSignal?(signal: string, handler: (payload?: unknown) => void): () => void;
@@ -2077,7 +2728,11 @@ export interface PcmDomScheduler {
   flushSync(): void;
 }
 
-export type PcmDomComponentFactory = () => PcmDomHandle;
+export interface PcmDomComponentFactory {
+  (): PcmDomHandle;
+  readonly intrinsicHeight?: number;
+  readonly slotGaps?: Readonly<Record<string, number>>;
+}
 export type PcmDomExternFactory = (data: unknown) => PcmDomExternHandle;
 
 export interface PcmDomRuntime {
@@ -2284,4 +2939,247 @@ export function pcmCommitSlotList(
 export function pcmClearSlot(handle: PcmDomHandle, slot: string): void {
   const sh = handle.slots?.[slot];
   if (sh) sh.clear();
+}
+
+export interface PcmDomVirtualChild {
+  readonly variant: string;
+  readonly handle: PcmDomHandle;
+  sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
+  dispose(): void;
+}
+
+export interface PcmDomVirtualListOptions {
+  readonly keyField: string;
+  readonly tagOf: (row: Readonly<Record<string, unknown>>) => string;
+  readonly compOf: (tag: string) => string;
+  readonly isPinned?: (row: Readonly<Record<string, unknown>>, tag: string) => boolean;
+  readonly createRow: (row: Readonly<Record<string, unknown>>, tag: string) => PcmDomVirtualChild;
+  readonly rt: PcmDomRuntime;
+}
+
+export interface PcmDomVirtualList {
+  sync(
+    views: Readonly<Record<string, unknown>>,
+    col: ReadonlyArray<Readonly<Record<string, unknown>>>,
+    patch: Record<string, unknown>,
+  ): void;
+  destroy(): void;
+}
+
+function resolveVirtualScrollContainer(parent: HTMLElement): HTMLElement {
+  let cur: HTMLElement | null = parent;
+  const gcs = typeof getComputedStyle === "function" ? getComputedStyle : null;
+  while (cur) {
+    const inlineOy = cur.style?.overflowY;
+    if (inlineOy === "auto" || inlineOy === "scroll") return cur;
+    if (gcs) {
+      try {
+        const oy = gcs(cur).overflowY;
+        if (oy === "auto" || oy === "scroll") return cur;
+      } catch {
+        // ignore synthetic/detached nodes
+      }
+    }
+    cur = cur.parentElement;
+  }
+  return parent;
+}
+
+/**
+ * `.pcm`-target virtualized keyed list backed by `reconcileVirtual`, deriving per-arm heights
+ * from compiled `.pc` `intrinsicHeight` + container `slotGaps` (zero hardcoded pixels in `.pcm`)
+ * with automatic DOM measurement correction and recursive `_PcmChildInstance` disposal.
+ */
+export function pcmCreateVirtualList(
+  handle: PcmDomHandle,
+  slot: string,
+  opts: PcmDomVirtualListOptions,
+): PcmDomVirtualList {
+  const sh = handle.slots?.[slot] as (SlotHandle & PcmDomSlot) | undefined;
+  const hasRealDom = Boolean(
+    sh
+    && typeof sh.insertBeforeEnd === "function"
+    && sh.parent
+    && typeof document !== "undefined"
+    && typeof (sh.parent as HTMLElement).addEventListener === "function",
+  );
+
+  if (!hasRealDom) {
+    const list = new Map<string, PcmDomVirtualChild>();
+    let mounted = false;
+    return {
+      sync(views, col, patch) {
+        const seen = new Set<string>();
+        const roots: unknown[] = [];
+        const newRoots: unknown[] = [];
+        let scrollRoot: unknown = null;
+        for (let i = 0; i < col.length; i += 1) {
+          const row = col[i];
+          const key = pcmCheckedKey(row, opts.keyField, slot, seen);
+          const tag = opts.tagOf(row);
+          let entry = list.get(key);
+          if (entry && entry.variant !== tag) {
+            entry.dispose();
+            list.delete(key);
+            entry = undefined;
+          }
+          if (!entry) {
+            entry = opts.createRow(row, tag);
+            try {
+              entry.sync(views, row);
+            } catch (err) {
+              entry.dispose();
+              throw err;
+            }
+            list.set(key, entry);
+            newRoots.push(entry.handle.root);
+            if (!scrollRoot && pcmIsSelected(entry.handle.root)) scrollRoot = entry.handle.root;
+          } else {
+            const wasSel = pcmIsSelected(entry.handle.root);
+            entry.sync(views, row);
+            if (!wasSel && !scrollRoot && pcmIsSelected(entry.handle.root)) scrollRoot = entry.handle.root;
+          }
+          roots.push(entry.handle.root);
+        }
+        for (const [oldKey, oldEntry] of Array.from(list.entries())) {
+          if (!seen.has(oldKey)) {
+            oldEntry.dispose();
+            list.delete(oldKey);
+          }
+        }
+        mounted = pcmCommitSlotList(handle, slot, roots, patch, mounted);
+        for (let i = 0; i < newRoots.length; i += 1) {
+          if (pcmFocusAutofocus(newRoots[i])) break;
+        }
+        if (scrollRoot) pcmScrollNearest(scrollRoot);
+      },
+      destroy() {
+        for (const entry of list.values()) entry.dispose();
+        list.clear();
+        mounted = false;
+        pcmClearSlot(handle, slot);
+      },
+    };
+  }
+
+  const slotHandle = sh!;
+  const scrollContainer = resolveVirtualScrollContainer(slotHandle.parent as HTMLElement);
+  const gap = handle.slotGaps?.[slot] ?? 0;
+
+  let defaultHeight = 28;
+  const comps = opts.rt.components;
+  if (comps) {
+    for (const factory of Object.values(comps)) {
+      if (typeof factory?.intrinsicHeight === "number" && factory.intrinsicHeight > 0) {
+        defaultHeight = factory.intrinsicHeight;
+        break;
+      }
+    }
+  }
+
+  const heightForTag = (tag: string): number => {
+    const compName = opts.compOf(tag);
+    const h = opts.rt.components?.[compName]?.intrinsicHeight;
+    return typeof h === "number" && h > 0 ? h : defaultHeight;
+  };
+
+  let curViews: Readonly<Record<string, unknown>> = {};
+  let prevCol: ReadonlyArray<Readonly<Record<string, unknown>>> | null = null;
+  let prevSelectedKey: string | null = null;
+  let pendingRevealKey: string | null = null;
+  let destroyed = false;
+  const handleToChild = new WeakMap<object, PcmDomVirtualChild>();
+
+  const vl = reconcileVirtual<Readonly<Record<string, unknown>>>(slotHandle, {
+    scrollContainer,
+    itemHeight: defaultHeight,
+    gap,
+    itemHeightFor: (row) => heightForTag(opts.tagOf(row)),
+    key: (row) => String(row[opts.keyField]),
+    tag: opts.tagOf,
+    isPinned: opts.isPinned ? (row) => opts.isPinned!(row, opts.tagOf(row)) : undefined,
+    create(row, tag) {
+      const child = opts.createRow(row, tag);
+      const wrapped: PcDomHandle = {
+        root: child.handle.root as Element,
+        nodes: {},
+        slots: {},
+        setVar() {},
+        update() {},
+        destroy() {
+          child.dispose();
+        },
+      };
+      handleToChild.set(wrapped, child);
+      return wrapped;
+    },
+    update(wrapped, row) {
+      const child = handleToChild.get(wrapped);
+      if (child) child.sync(curViews, row);
+    },
+  });
+
+  // If the initial active row was requested before the panel was connected/laid out, reveal once attached!
+  let revealRo: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== "undefined") {
+    revealRo = new ResizeObserver(() => {
+      if (destroyed || !pendingRevealKey) return;
+      if (scrollContainer.isConnected && scrollContainer.clientHeight > 0) {
+        const k = pendingRevealKey;
+        pendingRevealKey = null;
+        vl.scrollToKey(k);
+      }
+    });
+    revealRo.observe(scrollContainer);
+  }
+
+  return {
+    sync(views, col, _patch) {
+      if (destroyed) return;
+      const viewsChanged = views !== curViews;
+      curViews = views;
+      let selectedKey: string | null = null;
+      if (col !== prevCol) {
+        const seen = new Set<string>();
+        for (let i = 0; i < col.length; i += 1) {
+          const row = col[i];
+          const k = pcmCheckedKey(row, opts.keyField, slot, seen);
+          if (!selectedKey && (row["active"] === true || row["selected"] === true)) {
+            selectedKey = k;
+          }
+        }
+        prevCol = col;
+      }
+      vl.reconcile(col, viewsChanged);
+      if (selectedKey && selectedKey !== prevSelectedKey) {
+        prevSelectedKey = selectedKey;
+        if (scrollContainer.isConnected && scrollContainer.clientHeight > 0) {
+          pendingRevealKey = null;
+          vl.scrollToKey(selectedKey);
+        } else {
+          pendingRevealKey = selectedKey;
+          queueMicrotask(() => {
+            if (!destroyed && pendingRevealKey && scrollContainer.isConnected && scrollContainer.clientHeight > 0) {
+              const k = pendingRevealKey;
+              pendingRevealKey = null;
+              vl.scrollToKey(k);
+            }
+          });
+        }
+      } else if (!selectedKey && col.length === 0) {
+        prevSelectedKey = null;
+        pendingRevealKey = null;
+      }
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      if (revealRo) {
+        revealRo.disconnect();
+        revealRo = null;
+      }
+      vl.destroy();
+      pcmClearSlot(handle, slot);
+    },
+  };
 }

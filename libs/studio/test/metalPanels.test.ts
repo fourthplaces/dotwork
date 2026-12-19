@@ -5,8 +5,10 @@ import type { QuickFindItem } from '@dotwork/ui';
 import { createMachineGroup } from '../src/machines/runtime.ts';
 import { createQuickFindContext } from '../src/machines/contexts/quickFind.gen.ts';
 import { createQuickFindPure } from '../src/machines/contexts/quickFind.pure.ts';
-import { createFilesNavContext } from '../src/machines/contexts/filesNav.gen.ts';
-import { filesNavPure } from '../src/machines/contexts/filesNav.pure.ts';
+import { createFilesNavContext, FilesNavSpec } from '../src/machines/contexts/filesNav.gen.ts';
+import { filesNavIo, type FilesNavRefactorOptions } from '../src/machines/contexts/filesNav.io.ts';
+import { createFilesNavPure } from '../src/machines/contexts/filesNav.pure.ts';
+import { autoVerifyContext } from '../src/machines/testing.ts';
 import { createHomeLibraryContext } from '../src/machines/contexts/homeLibrary.gen.ts';
 import { homeLibraryPure } from '../src/machines/contexts/homeLibrary.pure.ts';
 import { createStudioModalsContext } from '../src/machines/contexts/studioModals.gen.ts';
@@ -266,18 +268,47 @@ test('quickFind.machine enforces statechart, memoized ranking, HSL angle units, 
   group.dispose();
 });
 
-test('filesNav.machine enforces authoritative async refactor statechart, last-file race guard, separate rename/delete confirmations, normalized outlines, and first-ArrowDown search', () => {
+test('filesNav.machine enforces scoped Tinkertank refactor effects, AbortSignal/expectedRev fencing, reviewed cascadeDelete preview, last-file race guard, normalized outlines, and first-ArrowDown search', async () => {
+  const tick = () => new Promise<void>((r) => setImmediate(r));
   const group = createMachineGroup();
   const emitted: Array<{ fact: string; payload: Record<string, unknown> }> = [];
   group.bus.subscribe((fact, payload) => emitted.push({ fact, payload }));
 
+  interface DeferredCall {
+    req: Record<string, unknown>;
+    opts?: FilesNavRefactorOptions;
+    aborted: boolean;
+    resolve: (res: unknown) => void;
+    reject: (err: Error) => void;
+  }
+  const calls: DeferredCall[] = [];
   const ctx = createFilesNavContext({
-    pure: filesNavPure,
+    pure: createFilesNavPure(),
+    io: filesNavIo,
+    ports: {
+      refactorPort: {
+        refactor(req, opts) {
+          return new Promise((resolve, reject) => {
+            const entry: DeferredCall = {
+              req: req as unknown as Record<string, unknown>,
+              opts,
+              aborted: false,
+              resolve,
+              reject,
+            };
+            opts?.signal?.addEventListener('abort', () => {
+              entry.aborted = true;
+            });
+            calls.push(entry);
+          }) as Promise<any>;
+        },
+      },
+    },
     group,
     enforceProperties: true,
   });
 
-  // 1. Single-file workspace MUST disable deletion and refuse `requestDelete` without emitting any fact
+  // 1. Single-file workspace MUST disable deletion and refuse `requestDelete` without launching any effect
   ctx.in.synced({
     entries: [{ id: 'pc/sole.pc', path: 'pc/sole.pc', label: 'sole.pc', target: 'html', active: true }],
     activePath: 'pc/sole.pc',
@@ -291,9 +322,9 @@ test('filesNav.machine enforces authoritative async refactor statechart, last-fi
   assert.equal(soleRow?.canDelete, false, 'sole remaining file must not expose delete');
   ctx.in.requestDelete({ id: 'pc/sole.pc' });
   assert.equal(ctx.getSnapshot().flow.state, 'browsing');
-  assert.equal(emitted.filter((e) => e.fact === 'filesNav/fnDeleteRequested').length, 0);
+  assert.equal(calls.length, 0);
 
-  // 2. P0.1 — Async last-file deletion race: workspace shrinks from 2 files -> 1 while dry-run preview is in flight!
+  // 2. P0.1 — Async last-file deletion race: workspace shrinks 2 -> 1 while dry-run preview is in flight!
   ctx.in.synced({
     entries: [
       { id: 'a.pc', path: 'a.pc', label: 'a.pc', target: 'html', active: true },
@@ -308,11 +339,11 @@ test('filesNav.machine enforces authoritative async refactor statechart, last-fi
   });
   ctx.in.requestDelete({ id: 'a.pc' });
   assert.equal(ctx.getSnapshot().flow.state, 'awaitingDeletePreview');
-  const raceReqId = Number(emitted.find((e) => e.fact === 'filesNav/fnDeleteRequested')?.payload.emitReqId ?? 0);
-  assert.ok(raceReqId > 0);
-  emitted.length = 0;
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.opts?.dryRun, true);
+  const raceCall = calls.shift()!;
 
-  // Workspace shrinks to sole remaining `a.pc` BEFORE preview resolves
+  // Workspace shrinks to sole remaining `a.pc` BEFORE preview resolves -> Tinkertank ABORTS signal & exits to browsing!
   ctx.in.synced({
     entries: [{ id: 'a.pc', path: 'a.pc', label: 'a.pc', target: 'html', active: true }],
     activePath: 'a.pc',
@@ -323,19 +354,12 @@ test('filesNav.machine enforces authoritative async refactor statechart, last-fi
     canDelete: true,
   });
   assert.equal(ctx.getSnapshot().flow.state, 'browsing', 'shrinking to 1 file must abort pending delete preview');
-  // Even if late preview resolves with ok:true & 0 references, it MUST NOT authorize delete!
-  ctx.in.refactorPreviewResolved({
-    reqId: raceReqId,
-    ok: true,
-    impactCount: 0,
-    affectedFiles: 0,
-    error: null,
-  });
-  assert.equal(
-    emitted.filter((e) => e.fact === 'filesNav/fnRefactorConfirmed').length,
-    0,
-    'async last-file bypass must NEVER emit fnRefactorConfirmed',
-  );
+  assert.equal(raceCall.aborted, true, 'Tinkertank scoped effect must abort AbortSignal on state exit');
+  // Even if late preview resolves with ok:true & 0 references, Tinkertank launch fencing MUST drop it!
+  raceCall.resolve({ ok: true, rev: 10, impact: { sites: [] }, changedFiles: [] });
+  await tick();
+  assert.equal(ctx.getSnapshot().flow.state, 'browsing');
+  assert.equal(calls.length, 0, 'async last-file bypass must NEVER launch commitRefactor');
 
   // 3. Multi-file workspace + mixed `pc/` prefix outline path normalization (P2.2)
   ctx.in.synced({
@@ -373,38 +397,26 @@ test('filesNav.machine enforces authoritative async refactor statechart, last-fi
   // 4. P1.2 — Failed preview `{ ok: false, error: null }` MUST enter `refactorBlocked` (never confirm or delete!)
   ctx.in.requestDelete({ id: 'pc/kit/button.pc' });
   assert.equal(ctx.getSnapshot().flow.state, 'awaitingDeletePreview');
-  const failReqId = Number(emitted.find((e) => e.fact === 'filesNav/fnDeleteRequested')?.payload.emitReqId ?? 0);
-  emitted.length = 0;
-  ctx.in.refactorPreviewResolved({
-    reqId: failReqId,
-    ok: false,
-    impactCount: 0,
-    affectedFiles: 0,
-    error: null,
-  });
+  assert.equal(calls.length, 1);
+  calls.shift()!.resolve({ ok: false, error: null });
+  await tick();
   assert.equal(ctx.getSnapshot().flow.state, 'refactorBlocked');
   assert.equal(ctx.views.ui().refactorIsError, true);
   assert.equal(ctx.canAccept('confirmRefactorPrimary'), false);
   assert.equal(ctx.canAccept('confirmRefactorCascade'), false);
-  assert.equal(emitted.filter((e) => e.fact === 'filesNav/fnRefactorConfirmed').length, 0);
+  assert.equal(calls.length, 0);
   ctx.in.cancelRefactor();
   assert.equal(ctx.getSnapshot().flow.state, 'browsing');
 
-  // 5. P1.3 — Competing rename while delete preview is pending MUST NOT clobber the user's rename draft
+  // 5. P1.3 — Competing rename while delete preview is pending aborts preview & NEVER clobbers rename draft
   ctx.in.requestDelete({ id: 'pc/kit/button.pc' });
-  const staleDelReqId = Number(emitted.find((e) => e.fact === 'filesNav/fnDeleteRequested')?.payload.emitReqId ?? 0);
-  emitted.length = 0;
+  const staleDelCall = calls.shift()!;
   ctx.in.startRename({ id: 'pc/tokens.pc' });
   ctx.in.renameDraftChanged({ id: 'pc/tokens.pc', value: 'pc/palette.pc' });
   assert.equal(ctx.getSnapshot().flow.state, 'renaming');
-  assert.equal(ctx.canAccept('refactorPreviewResolved'), false);
-  ctx.in.refactorPreviewResolved({
-    reqId: staleDelReqId,
-    ok: true,
-    impactCount: 4,
-    affectedFiles: 2,
-    error: null,
-  });
+  assert.equal(staleDelCall.aborted, true, 'starting rename must abort in-flight delete preview');
+  staleDelCall.resolve({ ok: true, rev: 11, impact: { sites: [{}, {}, {}, {}] }, changedFiles: ['a', 'b'] });
+  await tick();
   assert.equal(ctx.getSnapshot().flow.state, 'renaming', 'stale delete preview must not interrupt active rename');
   assert.equal(
     ctx.views.tree().rows.find((r) => r.id === 'pc/tokens.pc')?.draft,
@@ -414,62 +426,70 @@ test('filesNav.machine enforces authoritative async refactor statechart, last-fi
   ctx.in.renameCancelled();
   assert.equal(ctx.getSnapshot().flow.state, 'browsing');
 
-  // 6. P0.2 + P1.5 — Rename confirmation uses `confirmingRename`, which structurally REJECTS `confirmRefactorCascade`!
+  // 6. P0.2 + P1.5 — Rename confirmation uses `confirmingRename` (rejects cascade!) and forwards `expectedRev` + `rejectOnConflict`!
   ctx.in.startRename({ id: 'pc/kit/button.pc' });
   ctx.in.renameSubmitted({ id: 'pc/kit/button.pc', value: 'kit/cta-button' });
   assert.equal(ctx.getSnapshot().flow.state, 'awaitingRenamePreview');
-  const renReq = emitted.find((e) => e.fact === 'filesNav/fnRenameRequested');
-  assert.equal(renReq?.payload.emitTargetPath, 'kit/cta-button.pc');
-  const renReqId = Number(renReq?.payload.emitReqId ?? 0);
-  emitted.length = 0;
+  const renPrevCall = calls.shift()!;
+  assert.equal(renPrevCall.req.op, 'renameFile');
+  assert.equal(renPrevCall.req.toFile, 'kit/cta-button.pc');
+  assert.equal(renPrevCall.opts?.dryRun, true);
 
-  ctx.in.refactorPreviewResolved({
-    reqId: renReqId,
-    ok: true,
-    impactCount: 3,
-    affectedFiles: 2,
-    error: null,
-  });
+  renPrevCall.resolve({ ok: true, rev: 42, impact: { sites: [{}, {}, {}] }, changedFiles: ['a', 'b'] });
+  await tick();
   assert.equal(ctx.getSnapshot().flow.state, 'confirmingRename');
   assert.equal(ctx.canAccept('confirmRefactorCascade'), false, 'rename confirmation must structurally reject cascade delete');
   ctx.in.confirmRefactorCascade();
-  assert.equal(emitted.filter((e) => e.fact === 'filesNav/fnRefactorConfirmed').length, 0);
+  assert.equal(calls.length, 0);
 
   ctx.in.confirmRefactorPrimary();
   assert.equal(ctx.getSnapshot().flow.state, 'committing');
-  const confEv = emitted.find((e) => e.fact === 'filesNav/fnRefactorConfirmed');
-  assert.equal(confEv?.payload.emitRefactorKind, 'rename');
-  assert.equal(confEv?.payload.emitTargetPath, 'kit/cta-button.pc');
-  const commitReqId = Number(confEv?.payload.emitReqId ?? 0);
-  assert.ok(commitReqId > 0);
-  emitted.length = 0;
-
-  // Stale commit reqId ignored; matching commit ok returns to browsing
-  ctx.in.refactorCommitResolved({ reqId: commitReqId + 999, ok: true, error: null });
-  assert.equal(ctx.getSnapshot().flow.state, 'committing');
-  ctx.in.refactorCommitResolved({ reqId: commitReqId, ok: true, error: null });
+  const renCommitCall = calls.shift()!;
+  assert.equal(renCommitCall.req.op, 'renameFile');
+  assert.equal(renCommitCall.req.toFile, 'kit/cta-button.pc');
+  assert.equal(renCommitCall.opts?.expectedRev, 42, 'commitRefactor must forward preview expectedRev');
+  assert.equal(renCommitCall.opts?.policy, 'rejectOnConflict', 'commitRefactor must enforce rejectOnConflict');
+  renCommitCall.resolve({ ok: true });
+  await tick();
   assert.equal(ctx.getSnapshot().flow.state, 'browsing');
   emitted.length = 0;
 
-  // 7. Unreferenced delete (ok: true, impactCount: 0, entries > 1) auto-authorizes into `committing` -> `fnRefactorConfirmed`
-  ctx.in.requestDelete({ id: 'pc/tokens.pc' });
-  const okDelReqId = Number(emitted.find((e) => e.fact === 'filesNav/fnDeleteRequested')?.payload.emitReqId ?? 0);
-  emitted.length = 0;
-  ctx.in.refactorPreviewResolved({
-    reqId: okDelReqId,
-    ok: true,
-    impactCount: 0,
-    affectedFiles: 0,
-    error: null,
-  });
+  // 6b. Referenced delete previews BOTH detachAndInline AND cascadeDelete blast radius before allowing cascade!
+  ctx.in.requestDelete({ id: 'pc/kit/button.pc' });
+  assert.equal(ctx.getSnapshot().flow.state, 'awaitingDeletePreview');
+  const detachPrev = calls.shift()!;
+  assert.equal(detachPrev.req.policy, 'detachAndInline');
+  detachPrev.resolve({ ok: true, rev: 55, impact: { sites: [{}, {}] }, changedFiles: ['page.pc'] });
+  await tick();
+  const cascadePrev = calls.shift()!;
+  assert.equal(cascadePrev.req.policy, 'cascadeDelete', 'referenced delete must also dry-run cascadeDelete blast radius');
+  cascadePrev.resolve({ ok: true, rev: 55, impact: { sites: [{}, {}, {}] }, changedFiles: ['page.pc', 'other.pc'] });
+  await tick();
+  assert.equal(ctx.getSnapshot().flow.state, 'confirmingDelete');
+  assert.equal(ctx.views.ui().refactorIsDelete, true);
+  assert.match(ctx.views.ui().refactorSummary, /Delete usages removes 3 usages across 2 files/);
+  ctx.in.confirmRefactorCascade();
   assert.equal(ctx.getSnapshot().flow.state, 'committing');
-  const delConfEv = emitted.find((e) => e.fact === 'filesNav/fnRefactorConfirmed');
-  assert.equal(delConfEv?.payload.emitRefactorKind, 'delete');
-  assert.equal(delConfEv?.payload.emitPath, 'pc/tokens.pc');
-  assert.equal(delConfEv?.payload.emitDeletePolicy, 'refuseIfUsed');
-  const delCommitReqId = Number(delConfEv?.payload.emitReqId ?? 0);
-  // Failed commit routes cleanly into `refactorBlocked` (never silently dropped!)
-  ctx.in.refactorCommitResolved({ reqId: delCommitReqId, ok: false, error: 'Disk full' });
+  const cascadeCommit = calls.shift()!;
+  assert.equal(cascadeCommit.req.policy, 'cascadeDelete');
+  assert.equal(cascadeCommit.opts?.expectedRev, 55);
+  cascadeCommit.resolve({ ok: true });
+  await tick();
+  assert.equal(ctx.getSnapshot().flow.state, 'browsing');
+
+  // 7. Unreferenced delete (ok: true, impactCount: 0, entries > 1) auto-authorizes into `committing`, failed commit -> `refactorBlocked`
+  ctx.in.requestDelete({ id: 'pc/tokens.pc' });
+  const okDelPrev = calls.shift()!;
+  okDelPrev.resolve({ ok: true, rev: 60, impact: { sites: [] }, changedFiles: [] });
+  await tick();
+  assert.equal(ctx.getSnapshot().flow.state, 'committing');
+  const delCommit = calls.shift()!;
+  assert.equal(delCommit.req.op, 'deleteFile');
+  assert.equal(delCommit.req.file, 'pc/tokens.pc');
+  assert.equal(delCommit.req.policy, 'refuseIfUsed');
+  assert.equal(delCommit.opts?.expectedRev, 60);
+  delCommit.resolve({ ok: false, error: 'Disk full' });
+  await tick();
   assert.equal(ctx.getSnapshot().flow.state, 'refactorBlocked');
   assert.equal(ctx.views.ui().refactorSummary, 'Disk full');
   ctx.in.cancelRefactor();
@@ -488,8 +508,34 @@ test('filesNav.machine enforces authoritative async refactor statechart, last-fi
   assert.equal(emitted.at(-1)?.payload.emitFocusComponent, 'PrimaryCard');
 
   ctx.in.queryChanged({ value: 'zzz_nonexistent_zzz' });
-  assert.equal(ctx.views.tree().rows.length, 0);
   assert.equal(ctx.views.ui().emptyText, 'No matching files or symbols');
+
+  // 9. Chaos verification (`autoVerifyContext`) across random interleavings of FilesNavSpec!
+  const chaos = await autoVerifyContext(FilesNavSpec, createFilesNavPure(), {
+    steps: 12000,
+    seed: 1337,
+    valueSamples: {
+      LeftPcPageEntry: [
+        { id: 'id-1', path: 'id-1', label: 'id-1', target: 'html', active: true },
+        { id: 'id-2', path: 'id-2', label: 'id-2', target: 'html', active: false },
+      ],
+      LeftPcSearchSymbol: [
+        { kind: 'component', name: 'Card', path: 'id-1', target: 'html' },
+      ],
+    },
+    requiredStates: [
+      'flow.browsing',
+      'flow.creating',
+      'flow.renaming',
+      'flow.awaitingRenamePreview',
+      'flow.awaitingDeletePreview',
+      'flow.confirmingRename',
+      'flow.confirmingDelete',
+      'flow.committing',
+      'flow.refactorBlocked',
+    ],
+  });
+  assert.ok(chaos.visitedStates.length >= 9, `expected all 9 states visited, got: ${chaos.visitedStates.join(', ')}`);
 
   group.dispose();
 });

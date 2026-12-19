@@ -490,6 +490,146 @@ impl TargetSchemaRegistry {
         }
         Ok(())
     }
+
+    /// Deployment-level capability gate extending [`Self::check_mount_compatibility`].
+    ///
+    /// Resolves a mount against actual host runtime features (e.g. `js-script-host`, `webgpu`,
+    /// `gles3`, `metal`), registered adapters, and interactive-fallback policy:
+    /// - Static `poster` fallbacks may ONLY substitute declared decorative surfaces (`requires_interaction == false`).
+    /// - In `strict_export` mode, missing required features or unregistered adapters fail closed.
+    /// - In dev/editing mode (`strict_export == false`), missing optional registration returns `Warning`.
+    pub fn check_deployment_compatibility(
+        &self,
+        parent_target: &str,
+        child_target: &str,
+        caps: &DeploymentCapabilities,
+        req: &MountDeploymentRequirements,
+    ) -> DeploymentCompatibilityOutcome {
+        if let Err(msg) = self.check_mount_compatibility(parent_target, child_target) {
+            return DeploymentCompatibilityOutcome::Incompatible(msg);
+        }
+
+        let child = self.schemas.get(child_target);
+
+        // 1. Check required runtime features (e.g. `js-script-host` for scripted portable-gpu scenes on Android)
+        let missing_features: Vec<&str> = req
+            .required_features
+            .iter()
+            .filter(|f| !caps.available_features.contains(f.as_str()))
+            .map(String::as_str)
+            .collect();
+
+        if !missing_features.is_empty() {
+            let missing_list = missing_features.join(", ");
+            // Check whether an eligible non-destructive static fallback exists (`static-svg` / `calm` poster)
+            let allows_poster_fallback = child
+                .map(|c| {
+                    c.fallback_chain
+                        .iter()
+                        .any(|fb| matches!(fb, RendererFallbackTier::StaticSvg | RendererFallbackTier::Calm))
+                })
+                .unwrap_or(false)
+                && req.has_poster_asset;
+
+            if allows_poster_fallback {
+                if req.requires_interaction {
+                    return DeploymentCompatibilityOutcome::Incompatible(format!(
+                        "Target `{child_target}` is missing required runtime feature(s) [{missing_list}] on `{}` and cannot degrade to a static `poster` fallback because the mount exposes required interactive signals/actions.",
+                        caps.host_label()
+                    ));
+                }
+                return DeploymentCompatibilityOutcome::DegradedFallback {
+                    fallback: "poster".to_string(),
+                    warning: format!(
+                        "Target `{child_target}` is missing runtime feature(s) [{missing_list}] on `{}`; degrading decorative surface to `poster` fallback.",
+                        caps.host_label()
+                    ),
+                };
+            }
+
+            let msg = format!(
+                "Target `{child_target}` requires runtime feature(s) [{missing_list}] which are unavailable on `{}`.",
+                caps.host_label()
+            );
+            return if caps.strict_export {
+                DeploymentCompatibilityOutcome::Incompatible(msg)
+            } else {
+                DeploymentCompatibilityOutcome::Warning(msg)
+            };
+        }
+
+        // 2. Check actual host registration when provided
+        if let Some(ref registered) = caps.registered_targets {
+            let qualified = req
+                .component_name
+                .as_deref()
+                .map(|c| format!("{child_target}:{c}"));
+            let is_registered = registered.contains(child_target)
+                || qualified.as_deref().is_some_and(|q| registered.contains(q));
+            if !is_registered {
+                let msg = format!(
+                    "Target `{child_target}` has no registered host adapter/driver on `{}`.",
+                    caps.host_label()
+                );
+                return if caps.strict_export {
+                    DeploymentCompatibilityOutcome::Incompatible(msg)
+                } else {
+                    DeploymentCompatibilityOutcome::Warning(msg)
+                };
+            }
+        }
+
+        DeploymentCompatibilityOutcome::Compatible
+    }
+}
+
+/// Host deployment capabilities injected by the build driver / runtime (keeps `paperclip` OS-agnostic).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeploymentCapabilities {
+    pub ui_backend: String,
+    pub os: String,
+    pub renderer: String,
+    pub available_features: std::collections::BTreeSet<String>,
+    pub registered_targets: Option<std::collections::BTreeSet<String>>,
+    pub strict_export: bool,
+}
+
+impl DeploymentCapabilities {
+    pub fn host_label(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.ui_backend.is_empty() {
+            parts.push(self.ui_backend.as_str());
+        }
+        if !self.os.is_empty() {
+            parts.push(self.os.as_str());
+        }
+        if !self.renderer.is_empty() {
+            parts.push(self.renderer.as_str());
+        }
+        if parts.is_empty() {
+            "unknown-host".to_string()
+        } else {
+            parts.join("/")
+        }
+    }
+}
+
+/// Per-mount requirements checked against [`DeploymentCapabilities`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MountDeploymentRequirements {
+    pub component_name: Option<String>,
+    pub required_features: std::collections::BTreeSet<String>,
+    pub requires_interaction: bool,
+    pub has_poster_asset: bool,
+}
+
+/// Outcome of deployment-level mount compatibility resolution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeploymentCompatibilityOutcome {
+    Compatible,
+    DegradedFallback { fallback: String, warning: String },
+    Warning(String),
+    Incompatible(String),
 }
 
 impl ElementSchema {
@@ -3540,5 +3680,74 @@ public component Card {
             hardcoded.iter().any(|d| d.message.contains("theme.space03")),
             "expected IBM Carbon space03 preference: {hardcoded:?}"
         );
+    }
+
+    #[test]
+    fn deployment_capability_gate_enforces_script_host_poster_policy_and_registration() {
+        let mut reg = TargetSchemaRegistry::new();
+        reg.register(TargetSchema {
+            id: "compose".into(),
+            description: "Jetpack Compose".into(),
+            runtime: TargetRuntimeKind::NativeUi,
+            supports_child_mounts: true,
+            ..Default::default()
+        });
+        reg.register(TargetSchema {
+            id: "custom/particles".into(),
+            description: "Scripted portable GPU scene".into(),
+            runtime: TargetRuntimeKind::PortableGpu,
+            fallback_chain: vec![RendererFallbackTier::StaticSvg],
+            ..Default::default()
+        });
+
+        let mut android_caps = DeploymentCapabilities {
+            ui_backend: "compose".into(),
+            os: "android".into(),
+            renderer: "gles3".into(),
+            available_features: ["gles3".into()].into_iter().collect(),
+            registered_targets: Some(["custom/particles".into()].into_iter().collect()),
+            strict_export: true,
+        };
+
+        // 1. Decorative scripted portable-GPU scene on Android (missing js-script-host) degrades cleanly to poster
+        let decorative_req = MountDeploymentRequirements {
+            component_name: Some("AmbientBg".into()),
+            required_features: ["gles3".into(), "js-script-host".into()].into_iter().collect(),
+            requires_interaction: false,
+            has_poster_asset: true,
+        };
+        assert!(matches!(
+            reg.check_deployment_compatibility("compose", "custom/particles", &android_caps, &decorative_req),
+            DeploymentCompatibilityOutcome::DegradedFallback { ref fallback, .. } if fallback == "poster"
+        ));
+
+        // 2. Interactive scripted mount CANNOT silently degrade to a static poster!
+        let interactive_req = MountDeploymentRequirements {
+            requires_interaction: true,
+            ..decorative_req.clone()
+        };
+        assert!(matches!(
+            reg.check_deployment_compatibility("compose", "custom/particles", &android_caps, &interactive_req),
+            DeploymentCompatibilityOutcome::Incompatible(ref msg) if msg.contains("cannot degrade to a static `poster`")
+        ));
+
+        // 3. When host supplies `js-script-host` (or frame provider) AND registers the target, it is Compatible
+        android_caps.available_features.insert("js-script-host".into());
+        assert_eq!(
+            reg.check_deployment_compatibility("compose", "custom/particles", &android_caps, &interactive_req),
+            DeploymentCompatibilityOutcome::Compatible
+        );
+
+        // 4. Unregistered adapter warns in dev and fails closed at strict_export
+        android_caps.registered_targets = Some(std::collections::BTreeSet::new());
+        assert!(matches!(
+            reg.check_deployment_compatibility("compose", "custom/particles", &android_caps, &interactive_req),
+            DeploymentCompatibilityOutcome::Incompatible(ref msg) if msg.contains("no registered host adapter")
+        ));
+        android_caps.strict_export = false;
+        assert!(matches!(
+            reg.check_deployment_compatibility("compose", "custom/particles", &android_caps, &interactive_req),
+            DeploymentCompatibilityOutcome::Warning(ref msg) if msg.contains("no registered host adapter")
+        ));
     }
 }

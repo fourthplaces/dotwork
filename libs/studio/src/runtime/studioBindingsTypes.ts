@@ -79,8 +79,12 @@ export interface StudioMountEnv {
   ) => void;
   onPcRefactor?: (
     op: Record<string, unknown>,
-    options?: { dryRun?: boolean },
-  ) => Promise<PcRefactorResult | null>;
+    options?: {
+      dryRun?: boolean;
+      expectedRev?: number;
+      policy?: 'lastWriteWins' | 'rejectOnConflict' | 'mergeIfDisjoint';
+    },
+  ) => Promise<(PcRefactorResult & { readonly rev?: number }) | null>;
   onOverridePcSlot?: (instanceId: string, slotName: string) => void;
   onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
   onCreatePcPage?: (relPath: string) => void;

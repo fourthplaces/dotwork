@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import {
   adaptBackingComponent,
   bindInput,
+  createLiveSlotProjector,
   createScheduler,
   createSlot,
   createSlotProjector,
+  createTargetRegistry,
   createWasmContextBridge,
   mountTarget,
+  pcmCreateVirtualList,
   pcmSafeUrl,
   pushTopLayer,
   reconcileKeyed,
@@ -17,6 +20,10 @@ import {
   scrollIntoViewNearest,
   setControlDisabled,
   type PcDomHandle,
+  type SurfaceCue,
+  type SurfaceDriverHandle,
+  type TargetMountDiagnostic,
+  type UiAdapterHandle,
 } from "../src/index.ts";
 
 // Minimal zero-dependency DOM shim for Node unit testing (real Chromium browser conformance runs separately)
@@ -1415,4 +1422,401 @@ test("scrollIntoViewNearest defers scrolling detached elements until connected i
   el.isConnected = true;
   await Promise.resolve();
   assert.equal(scrollCalls, 1, "must scroll once connected after mount attaches root");
+});
+
+test("Phase 1B: host-scoped TargetRegistry, SurfaceDriver ordered cues, UIAdapter live child slots, and URL taint corpus", () => {
+  const diags: TargetMountDiagnostic[] = [];
+  const registry = createTargetRegistry();
+
+  // 1. Missing adapter reports structured diagnostic and returns null (no bare component fallback)
+  const missingHost = new FakeElement("div");
+  const missing = mountTarget(missingHost as any, {
+    target: "dotwork/skin",
+    component: "Currents",
+    sourceFile: "currents.pc",
+    params: {},
+    registry,
+    onDiagnostic: (d) => diags.push(d),
+  });
+  assert.equal(missing, null);
+  assert.equal(diags.length, 1);
+  assert.equal(diags[0].kind, "missing-adapter");
+
+  // 2. Surface Driver: preserves canonical tokenBindings, receives themeRevision-only updates, delivers identical cues without coalescing
+  const deliveredCues: SurfaceCue[] = [];
+  const surfaceUpdates: Array<{ params: Record<string, unknown>; themeRev?: number }> = [];
+  let surfaceDestroyed = 0;
+  let capturedTokens: unknown = null;
+  const unregSurface = registry.register(
+    "dotwork/skin",
+    (_el, spec): SurfaceDriverHandle => {
+      capturedTokens = spec.tokenBindings;
+      return {
+        family: "surface",
+        update(params, _rm, themeRevision) {
+          surfaceUpdates.push({ params, themeRev: themeRevision });
+        },
+        dispatchCue(cue) {
+          deliveredCues.push(cue);
+        },
+        destroy() {
+          surfaceDestroyed += 1;
+        },
+      };
+    },
+    { family: "surface" },
+  );
+
+  const skinEl = new FakeElement("div");
+  const skinHandle = mountTarget(skinEl as any, {
+    target: "dotwork/skin",
+    component: "Currents",
+    sourceFile: "currents.pc",
+    params: { wake: 0.5 },
+    tokenBindings: [{ param: "accent", tokenId: "theme.accent", fallback: "#00f0ff" }],
+    themeRevision: 1,
+    registry,
+    onDiagnostic: (d) => diags.push(d),
+  })!;
+  assert.equal(skinHandle.family, "surface");
+  assert.equal(skinHandle.status, "mounted");
+  assert.deepEqual(capturedTokens, [{ param: "accent", tokenId: "theme.accent", fallback: "#00f0ff" }]);
+
+  // Two identical cues must be delivered as two separate ordered events (never coalesced)
+  skinHandle.dispatchCue?.({ name: "pulse", seq: 1 });
+  skinHandle.dispatchCue?.({ name: "pulse", seq: 2 });
+  assert.equal(deliveredCues.length, 2);
+  assert.equal(deliveredCues[0].seq, 1);
+  assert.equal(deliveredCues[1].seq, 2);
+
+  // Theme-only revision update propagates cleanly
+  skinHandle.update({}, "preview", 2);
+  assert.equal(surfaceUpdates.length, 1);
+  assert.equal(surfaceUpdates[0].themeRev, 2);
+
+  // Idempotent destroy drops late updates/cues
+  skinHandle.destroy();
+  skinHandle.destroy();
+  assert.equal(surfaceDestroyed, 1);
+  assert.equal(skinHandle.status, "disposed");
+  skinHandle.update({ wake: 1.0 }, "preview", 3);
+  skinHandle.dispatchCue?.({ name: "pulse", seq: 3 });
+  assert.equal(surfaceUpdates.length, 1);
+  assert.equal(deliveredCues.length, 2);
+
+  // 3. UI Adapter + Live Child Slot Ownership (nested surface inside UI adapter slot!)
+  let nestedSurfaceDestroyed = 0;
+  let liveSpanRef: FakeElement | null = null;
+  let liveTextVal = "";
+  const projector = createLiveSlotProjector(
+    {
+      body: (initial) => {
+        const span = new FakeElement("span");
+        liveSpanRef = span;
+        liveTextVal = String(initial?.caption ?? "init");
+        const nestedEl = new FakeElement("div");
+        span.appendChild(nestedEl);
+        const nestedSkin = mountTarget(nestedEl as any, {
+          target: "dotwork/skin",
+          component: "Mini",
+          sourceFile: "mini.pc",
+          params: {},
+          registry,
+        });
+        return {
+          root: span as any,
+          update(next) {
+            if (next?.caption !== undefined) liveTextVal = String(next.caption);
+          },
+          destroy() {
+            nestedSkin?.destroy();
+            nestedSurfaceDestroyed += 1;
+          },
+        };
+      },
+    },
+    { caption: "Hello" },
+    (d) => diags.push(d),
+    { target: "host", component: "PrismDialog" },
+  );
+
+  let dialogOutlet: FakeElement | null = null;
+  let releaseSlot: (() => void) | null = null;
+  const unregUi = registry.register(
+    "host:PrismDialog",
+    (el, spec): UiAdapterHandle => {
+      dialogOutlet = new FakeElement("section");
+      (el as any).appendChild(dialogOutlet);
+      releaseSlot = spec.mountSlot!("body", dialogOutlet as any);
+      return {
+        family: "ui",
+        update() {},
+        destroy() {
+          releaseSlot?.();
+        },
+      };
+    },
+    { family: "ui" },
+  );
+
+  const dialogEl = new FakeElement("div");
+  const dialogHandle = mountTarget(dialogEl as any, {
+    target: "host",
+    component: "PrismDialog",
+    sourceFile: "dialog.pc",
+    params: {},
+    mountSlot: projector.mountSlot,
+    registry,
+    onDiagnostic: (d) => diags.push(d),
+  })!;
+  assert.equal(dialogHandle.family, "ui");
+  assert.equal(liveTextVal, "Hello");
+  const nodeBeforeUpdate = liveSpanRef;
+
+  // Live prop update mutates child in-place without replacing connected DOM node!
+  projector.update({ caption: "Updated" });
+  assert.equal(liveTextVal, "Updated");
+  assert.equal(liveSpanRef, nodeBeforeUpdate, "live slot update must preserve exact DOM node identity");
+
+  // Duplicate active outlet attachment fails loudly via diagnostic without clobbering
+  const dupOutlet = new FakeElement("section");
+  const diagsBeforeDup = diags.length;
+  projector.mountSlot("body", dupOutlet as any);
+  assert.equal(diags.length, diagsBeforeDup + 1);
+  assert.equal(diags[diags.length - 1].kind, "duplicate-slot-outlet");
+  assert.equal(dupOutlet.childNodes.length, 0);
+
+  // Destroying UI adapter + projector tears down nested surface cleanly & idempotently
+  dialogHandle.destroy();
+  projector.destroy();
+  assert.equal(nestedSurfaceDestroyed, 1);
+  assert.equal(dialogOutlet!.childNodes.length, 0);
+
+  unregUi();
+  unregSurface();
+
+  // 4. Unified destination-typed URL taint corpus
+  assert.equal(safeUrl("//evil.example/a", "navigation"), "about:blank");
+  assert.equal(safeUrl("/\\evil.example/a", "navigation"), "about:blank");
+  assert.equal(safeUrl("\\evil.example/a", "image"), "about:blank");
+  assert.equal(safeUrl("data:image/png;base64,AA==", "navigation"), "about:blank");
+  assert.equal(safeUrl("data:image/png;base64,AA==", "image"), "data:image/png;base64,AA==");
+  assert.equal(safeUrl("data:image/svg+xml;base64,PHN2Zz4=", "image"), "about:blank");
+  assert.equal(safeUrl("mailto:hi@dotwork.dev", "navigation"), "mailto:hi@dotwork.dev");
+  assert.equal(safeUrl("mailto:hi@dotwork.dev", "image"), "about:blank");
+  assert.equal(safeUrl("https://evil.example/x.png", "bundledAsset"), "about:blank");
+  assert.equal(safeUrl("./assets/icon.png", "bundledAsset"), "./assets/icon.png");
+});
+
+test("Phase 1C: keyed mixed-height reconcileVirtual (10k/20k rows, zero drift, pinned offscreen editor) and WebKit IME bindInput guards", async () => {
+  // 1. Mixed-height FilesNav geometry: 28px file/folder/renaming, 24px outline, 30px symbol + 2px gap
+  interface MixedRow {
+    id: string;
+    kind: "file" | "renaming" | "outline" | "symbol";
+    label: string;
+  }
+  const heightOf = (r: MixedRow) =>
+    r.kind === "outline" ? 24 : r.kind === "symbol" ? 30 : 28;
+  const rows: MixedRow[] = Array.from({ length: 20_000 }, (_, i) => ({
+    id: `row_${i}`,
+    kind: i === 4200 ? "renaming" : i % 10 === 0 ? "outline" : "file",
+    label: `Item ${i}`,
+  }));
+
+  // Exact analytical expected offset for row 4200 (420 outline rows of 24px + 3780 file rows of 28px + 4200 * 2px gap)
+  const expectedOffset4200 = 420 * 24 + 3780 * 28 + 4200 * 2;
+
+  const container = new FakeElement("div");
+  const start = new FakeComment("s:list");
+  const end = new FakeComment("/s:list");
+  container.appendChild(start);
+  container.appendChild(end);
+  const slot = createSlot(start as any, end as any);
+  const scroller = new FakeElement("div") as any;
+  scroller.clientHeight = 300;
+  scroller.scrollTop = 0;
+
+  const mountedNodes = new Map<string, FakeElement>();
+  const vh = reconcileVirtual<MixedRow>(slot, {
+    scrollContainer: scroller,
+    itemHeight: 28,
+    gap: 2,
+    itemHeightFor: heightOf,
+    key: (r) => r.id,
+    tag: (r) => r.kind,
+    isPinned: (r) => r.kind === "renaming",
+    overscan: 2,
+    create(item) {
+      const root = new FakeElement("div");
+      mountedNodes.set(item.id, root);
+      return {
+        root: root as any,
+        nodes: {},
+        slots: {},
+        setVar() {},
+        update(next: any) {
+          if (next?.label !== undefined) root.textContent = String(next.label);
+        },
+        destroy() {
+          root.remove();
+        },
+      };
+    },
+    update(handle, item) {
+      mountedNodes.set(item.id, handle.root as any);
+      handle.update({ label: item.label });
+    },
+  });
+
+  vh.reconcile(rows);
+  assert.ok(vh.liveCount < 30, `expected bounded liveCount < 30 at 20k rows, got ${vh.liveCount}`);
+
+  // Reveal row 4200 via scrollToKey -> verify exact zero-drift mixed-height transform!
+  assert.equal(vh.scrollToKey("row_4200"), true);
+  const editorNode = mountedNodes.get("row_4200")!;
+  assert.ok(editorNode, "row_4200 must be mounted");
+  assert.equal(
+    editorNode.style.transform,
+    `translate3d(0, ${expectedOffset4200}px, 0)`,
+    "mixed-height prefix sum must have ZERO drift at row 4200",
+  );
+
+  // Scroll 500 rows away while row_4200 is pinned (renaming): exact SAME DOM node stays mounted & unrecycled!
+  scroller.scrollTop = expectedOffset4200 + 500 * 30;
+  scroller.dispatchEvent({ type: "scroll" });
+  assert.equal(mountedNodes.get("row_4200"), editorNode, "pinned editor DOM node identity must survive 500-row scroll");
+  assert.notEqual(editorNode.style.display, "none", "pinned editor must remain live, never recycled");
+  assert.ok(vh.liveCount < 30, `liveCount must remain bounded with pinned editor, got ${vh.liveCount}`);
+
+  // Remotely deleting row_4200 releases the pinned node cleanly!
+  const without4200 = rows.filter((r) => r.id !== "row_4200");
+  vh.reconcile(without4200);
+  assert.equal(editorNode.style.display, "none", "remotely deleted pinned row must be released");
+  vh.destroy();
+
+  // 2. bindInput WebKit IME compositionend -> Enter (keyCode 229 / same-tick) & single-delivery Enter -> teardown blur
+  const inp = new FakeElement("input") as any;
+  inp.value = "a.pc";
+  let enterCount = 0;
+  let blurCount = 0;
+  const bound = bindInput(inp, {
+    onInput() {},
+    onEnter() {
+      enterCount += 1;
+    },
+    onBlur() {
+      blurCount += 1;
+    },
+  });
+  inp.dispatchEvent({ type: "focus" });
+  inp.dispatchEvent({ type: "compositionstart" });
+  inp.value = "日本";
+  inp.dispatchEvent({ type: "compositionend" });
+  // Immediate WebKit Enter after compositionend (keyCode 229) must NOT submit!
+  inp.dispatchEvent({ type: "keydown", key: "Enter", keyCode: 229, isComposing: false, preventDefault() {}, stopPropagation() {} });
+  assert.equal(enterCount, 0, "WebKit IME-confirming Enter (keyCode 229) must never submit");
+
+  await Promise.resolve();
+  // Typing ahead + stale syncValue echo must preserve user's typed-ahead value!
+  inp.value = "日本a";
+  inp.dispatchEvent({ type: "input" });
+  inp.value = "日本ab";
+  bound.syncValue("日本a");
+  assert.equal(inp.value, "日本ab", "stale echo of lastEmittedValue must not clobber focused input");
+
+  // Explicit Enter submits ONCE; subsequent teardown blur must NOT also cancel!
+  inp.dispatchEvent({ type: "keydown", key: "Enter", keyCode: 13, isComposing: false, preventDefault() {}, stopPropagation() {} });
+  inp.dispatchEvent({ type: "blur" });
+  assert.equal(enterCount, 1);
+  assert.equal(blurCount, 0, "teardown blur after Enter must not double-deliver cancel");
+  bound.destroy();
+});
+
+test("pcmCreateVirtualList derives .pc intrinsicHeight/slotGaps, self-measures height overrides, and disposes children recursively", async () => {
+  const scroller = new FakeElement("div") as any;
+  scroller.clientHeight = 140;
+  scroller.style.overflowY = "auto";
+  const start = new FakeComment("s:rows");
+  const end = new FakeComment("/s:rows");
+  scroller.appendChild(start);
+  scroller.appendChild(end);
+  const slot = createSlot(start as any, end as any);
+
+  let disposedCount = 0;
+  const makeFactory = (h: number, renderedH?: number) => {
+    const fn: any = () => {
+      const root = new FakeElement("div") as any;
+      root.isConnected = true;
+      if (renderedH !== undefined) {
+        root.getBoundingClientRect = () => ({ height: renderedH });
+      }
+      return {
+        root,
+        nodes: {},
+        slots: {},
+        setVar() {},
+        update() {},
+        destroy() {
+          root.remove();
+        },
+      };
+    };
+    fn.intrinsicHeight = h;
+    return fn;
+  };
+
+  // Row A uses exact .pc intrinsicHeight = 28; Row B has rendered height 40 (auto-corrected from fallback 24!)
+  const RowA = makeFactory(28);
+  const RowB = makeFactory(24, 40);
+  const rt: any = {
+    getViews: () => ({}),
+    send() {},
+    canAccept: () => true,
+    subscribe: () => () => {},
+    components: { RowA, RowB },
+  };
+
+  const parentHandle: any = {
+    root: scroller,
+    slots: { rows: slot },
+    slotGaps: { rows: 2 },
+    update() {},
+    destroy() {},
+  };
+
+  const vl = pcmCreateVirtualList(parentHandle, "rows", {
+    keyField: "id",
+    tagOf: (row) => String(row.kind),
+    compOf: (tag) => (tag === "a" ? "RowA" : "RowB"),
+    createRow: (_row, tag) => {
+      const h = (tag === "a" ? RowA : RowB)();
+      return {
+        variant: tag,
+        handle: h,
+        sync() {},
+        dispose() {
+          disposedCount += 1;
+          h.destroy();
+        },
+      };
+    },
+    rt,
+  });
+
+  const rows = [
+    { id: "r0", kind: "a" },
+    { id: "r1", kind: "b" },
+    { id: "r2", kind: "a" },
+  ];
+  vl.sync({}, rows, {});
+  // Initial estimate: 28 + 2 + 24 + 2 + 28 = 84px
+  const viewport = scroller.childNodes.find((n: any) => n.tagName === "DIV");
+  assert.equal(viewport.style.height, "84px");
+
+  // Flush measurement microtask -> RowB measured at 40px -> total becomes 28 + 2 + 40 + 2 + 28 = 100px!
+  await Promise.resolve();
+  assert.equal(viewport.style.height, "100px", "measured DOM height must self-correct prefix-sum total");
+
+  vl.destroy();
+  assert.equal(disposedCount, 3, "destroy must recursively dispose all child instances");
 });

@@ -5,8 +5,8 @@ import android.opengl.GLSurfaceView
 import android.view.MotionEvent
 import android.widget.ImageView
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -112,13 +112,20 @@ fun DotworkView(
         DotworkBundleKind.PORTABLE_GPU -> {
             val spec = bundle.portableGpuSpec
             if (spec != null) {
-                DotworkPortableGpuView(
-                    spec = spec,
-                    playing = playing,
-                    frameProvider = portableGpuFrameProvider,
-                    onError = onError,
-                    modifier = modifier,
-                )
+                if (spec.requiresFrameProvider && portableGpuFrameProvider == null) {
+                    LaunchedEffect(bundle) {
+                        onError?.invoke("portable_gpu_requires_frame_provider")
+                    }
+                    DotworkPosterFallbackView(posterBytes = bundle.posterBytes, modifier = modifier)
+                } else {
+                    DotworkPortableGpuView(
+                        spec = spec,
+                        playing = playing,
+                        frameProvider = portableGpuFrameProvider,
+                        onError = onError,
+                        modifier = modifier,
+                    )
+                }
             }
         }
     }
@@ -161,49 +168,50 @@ private fun DotworkSkinView(
     modifier: Modifier,
 ) {
     val density = LocalDensity.current.density
-    val renderer = remember(bundle, density) { DotworkSkinGlesRenderer(bundle, displayDensity = density) }
+    key(bundle, density) {
+        val renderer = remember(bundle, density) { DotworkSkinGlesRenderer(bundle, displayDensity = density) }
 
-    DisposableEffect(renderer) {
-        onDispose { renderer.release() }
-    }
-
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            GLSurfaceView(ctx).apply {
-                setEGLContextClientVersion(3)
-                preserveEGLContextOnPause = true
-                setRenderer(renderer)
-                renderMode = if (playing) {
+        AndroidView(
+            modifier = modifier,
+            factory = { ctx ->
+                GLSurfaceView(ctx).apply {
+                    setEGLContextClientVersion(3)
+                    preserveEGLContextOnPause = true
+                    setRenderer(renderer)
+                    renderMode = if (playing) {
+                        GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    } else {
+                        GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                    }
+                }
+            },
+            update = { view ->
+                renderer.applyConfig(
+                    params = params,
+                    roles = roles,
+                    drivers = drivers,
+                    sceneId = sceneId,
+                    cue = cue,
+                    playing = playing,
+                    calm = calm,
+                )
+                val targetMode = if (playing) {
                     GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 } else {
                     GLSurfaceView.RENDERMODE_WHEN_DIRTY
                 }
-            }
-        },
-        update = { view ->
-            renderer.applyConfig(
-                params = params,
-                roles = roles,
-                drivers = drivers,
-                sceneId = sceneId,
-                cue = cue,
-                playing = playing,
-                calm = calm,
-            )
-            val targetMode = if (playing) {
-                GLSurfaceView.RENDERMODE_CONTINUOUSLY
-            } else {
-                GLSurfaceView.RENDERMODE_WHEN_DIRTY
-            }
-            if (view.renderMode != targetMode) {
-                view.renderMode = targetMode
-            }
-            if (!playing) {
-                view.requestRender()
-            }
-        },
-    )
+                if (view.renderMode != targetMode) {
+                    view.renderMode = targetMode
+                }
+                if (!playing) {
+                    view.requestRender()
+                }
+            },
+            onRelease = { view ->
+                view.queueEvent { renderer.release() }
+            },
+        )
+    }
 }
 
 @Composable
@@ -219,8 +227,6 @@ private fun DotworkBrushworkView(
     onError: ((String) -> Unit)?,
     modifier: Modifier,
 ) {
-    val renderer = remember(bundle) { DotworkBrushworkGlesRenderer(bundle) }
-
     val resolvedSceneId = sceneId ?: (params["scene"] as? String) ?: (params["sceneId"] as? String)
     val resolvedStoryboard =
         storyboard
@@ -228,65 +234,68 @@ private fun DotworkBrushworkView(
             ?: (params["storyboard"] as? Number)?.toFloat()
     val resolvedCalm = calm || (params["calm"] as? Boolean == true)
 
-    DisposableEffect(renderer) {
-        onDispose { renderer.release() }
-    }
+    key(bundle) {
+        val renderer = remember(bundle) { DotworkBrushworkGlesRenderer(bundle) }
 
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            renderer.onError = onError
-            GLSurfaceView(ctx).apply {
-                setEGLContextClientVersion(3)
-                preserveEGLContextOnPause = true
-                setRenderer(renderer)
-                renderMode = if (playing) {
+        AndroidView(
+            modifier = modifier,
+            factory = { ctx ->
+                renderer.onError = onError
+                GLSurfaceView(ctx).apply {
+                    setEGLContextClientVersion(3)
+                    preserveEGLContextOnPause = true
+                    setRenderer(renderer)
+                    renderMode = if (playing) {
+                        GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    } else {
+                        GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                    }
+                    setOnTouchListener { v, event ->
+                        val w = v.width.coerceAtLeast(1).toDouble()
+                        val h = v.height.coerceAtLeast(1).toDouble()
+                        val nx = (event.x / w).coerceIn(0.0, 1.0)
+                        val ny = (event.y / h).coerceIn(0.0, 1.0)
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                                renderer.setPointer(nx, ny, active = true, down = true)
+                                if (!renderer.playing) requestRender()
+                                true
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                renderer.setPointer(nx, ny, active = false, down = false)
+                                if (!renderer.playing) requestRender()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                }
+            },
+            update = { view ->
+                renderer.onError = onError
+                renderer.sceneId = resolvedSceneId
+                renderer.storyboard = resolvedStoryboard
+                renderer.roles = roles
+                renderer.params = params
+                renderer.playing = playing
+                renderer.calm = resolvedCalm
+                val targetMode = if (playing) {
                     GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 } else {
                     GLSurfaceView.RENDERMODE_WHEN_DIRTY
                 }
-                setOnTouchListener { v, event ->
-                    val w = v.width.coerceAtLeast(1).toDouble()
-                    val h = v.height.coerceAtLeast(1).toDouble()
-                    val nx = (event.x / w).coerceIn(0.0, 1.0)
-                    val ny = (event.y / h).coerceIn(0.0, 1.0)
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                            renderer.setPointer(nx, ny, active = true, down = true)
-                            if (!renderer.playing) requestRender()
-                            true
-                        }
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                            renderer.setPointer(nx, ny, active = false, down = false)
-                            if (!renderer.playing) requestRender()
-                            true
-                        }
-                        else -> false
-                    }
+                if (view.renderMode != targetMode) {
+                    view.renderMode = targetMode
                 }
-            }
-        },
-        update = { view ->
-            renderer.onError = onError
-            renderer.sceneId = resolvedSceneId
-            renderer.storyboard = resolvedStoryboard
-            renderer.roles = roles
-            renderer.params = params
-            renderer.playing = playing
-            renderer.calm = resolvedCalm
-            val targetMode = if (playing) {
-                GLSurfaceView.RENDERMODE_CONTINUOUSLY
-            } else {
-                GLSurfaceView.RENDERMODE_WHEN_DIRTY
-            }
-            if (view.renderMode != targetMode) {
-                view.renderMode = targetMode
-            }
-            if (!playing) {
-                view.requestRender()
-            }
-        },
-    )
+                if (!playing) {
+                    view.requestRender()
+                }
+            },
+            onRelease = { view ->
+                view.queueEvent { renderer.release() }
+            },
+        )
+    }
 }
 
 @Composable
@@ -297,43 +306,44 @@ private fun DotworkPortableGpuView(
     onError: ((String) -> Unit)?,
     modifier: Modifier,
 ) {
-    val renderer = remember(spec, frameProvider) {
-        DotworkPortableGpuGlesRenderer(spec, frameProvider = frameProvider)
-    }
+    key(spec, frameProvider) {
+        val renderer = remember(spec, frameProvider) {
+            DotworkPortableGpuGlesRenderer(spec, frameProvider = frameProvider)
+        }
 
-    DisposableEffect(renderer) {
-        onDispose { renderer.release() }
-    }
-
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            renderer.onError = onError
-            GLSurfaceView(ctx).apply {
-                setEGLContextClientVersion(3)
-                preserveEGLContextOnPause = true
-                setRenderer(renderer)
-                renderMode = if (playing) {
+        AndroidView(
+            modifier = modifier,
+            factory = { ctx ->
+                renderer.onError = onError
+                GLSurfaceView(ctx).apply {
+                    setEGLContextClientVersion(3)
+                    preserveEGLContextOnPause = true
+                    setRenderer(renderer)
+                    renderMode = if (playing) {
+                        GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    } else {
+                        GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                    }
+                }
+            },
+            update = { view ->
+                renderer.onError = onError
+                renderer.playing = playing
+                val targetMode = if (playing) {
                     GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 } else {
                     GLSurfaceView.RENDERMODE_WHEN_DIRTY
                 }
-            }
-        },
-        update = { view ->
-            renderer.onError = onError
-            renderer.playing = playing
-            val targetMode = if (playing) {
-                GLSurfaceView.RENDERMODE_CONTINUOUSLY
-            } else {
-                GLSurfaceView.RENDERMODE_WHEN_DIRTY
-            }
-            if (view.renderMode != targetMode) {
-                view.renderMode = targetMode
-            }
-            if (!playing) {
-                view.requestRender()
-            }
-        },
-    )
+                if (view.renderMode != targetMode) {
+                    view.renderMode = targetMode
+                }
+                if (!playing) {
+                    view.requestRender()
+                }
+            },
+            onRelease = { view ->
+                view.queueEvent { renderer.release() }
+            },
+        )
+    }
 }

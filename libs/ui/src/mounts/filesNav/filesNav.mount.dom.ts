@@ -17,6 +17,7 @@ pcmIsSelected as _isSelected,
 pcmCommitSlot as _commitSlot,
 pcmCommitSlotList as _commitSlotList,
 pcmClearSlot as _clearSlot,
+pcmCreateVirtualList as _createVirtualList,
 type PcmTransformFn,
 type PcmTransformRegistry,
 type PcmDomSlot,
@@ -27,6 +28,7 @@ type PcmDomScheduler,
 type PcmDomComponentFactory,
 type PcmDomExternFactory,
 type PcmDomRuntime,
+type PcmDomVirtualList,
 } from "@dotwork/pc-dom";
 export type {
 PcmTransformFn,
@@ -39,6 +41,7 @@ PcmDomScheduler,
 PcmDomComponentFactory,
 PcmDomExternFactory,
 PcmDomRuntime,
+PcmDomVirtualList,
 };
 
 interface _PcmChildInstance {
@@ -63,6 +66,7 @@ void _isSelected;
 void _commitSlot;
 void _commitSlotList;
 void _clearSlot;
+void _createVirtualList;
 
 function _bind_FnCreateBar_2(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>): void;
@@ -441,15 +445,55 @@ _when_1 = null;
 }
 _clearSlot(handle, "noticeSlot");
 });
-  const _list_0 = new Map<string, _PcmChildInstance>();
-let _list_0_mounted = false;
-cleanups.push(() => {
-for (const entry of _list_0.values()) {
-entry.dispose();
+  const _vlist_0: PcmDomVirtualList = _createVirtualList(handle, "rows", {
+keyField: "id",
+    tagOf: (_row) => _discriminant(_row["kind"]),
+compOf: (_tag) => {
+switch (_tag) {
+        case "folder": return "FnFolderRow";
+        case "file": return "FnFileRow";
+        case "renaming": return "FnRenamingFileRow";
+        case "outline": return "FnOutlineRow";
+        case "symbol": return "FnSymbolRow";
+        default: return "";
+      }
+    },
+    isPinned: (_row, _tag) => _tag === "renaming",
+    createRow: (_row, _tag) => {
+      switch (_tag) {
+        case "folder": {
+const _ch = _createDomComp(rt, "FnFolderRow");
+const _bound = _bind_FnFolderRow_4(_ch, rt, true);
+return { variant: _tag, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
 }
-_list_0.clear();
-_list_0_mounted = false;
-_clearSlot(handle, "rows");
+        case "file": {
+const _ch = _createDomComp(rt, "FnFileRow");
+const _bound = _bind_FnFileRow_5(_ch, rt, true);
+return { variant: _tag, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+}
+        case "renaming": {
+const _ch = _createDomComp(rt, "FnRenamingFileRow");
+const _bound = _bind_FnRenamingFileRow_6(_ch, rt, true);
+return { variant: _tag, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+}
+        case "outline": {
+const _ch = _createDomComp(rt, "FnOutlineRow");
+const _bound = _bind_FnOutlineRow_7(_ch, rt, true);
+return { variant: _tag, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+}
+        case "symbol": {
+const _ch = _createDomComp(rt, "FnSymbolRow");
+const _bound = _bind_FnSymbolRow_8(_ch, rt, true);
+return { variant: _tag, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
+}
+        default:
+throw new Error(`pcm: unknown match variant "${_tag}" for slot rows`);
+}
+},
+    rt,
+});
+cleanups.push(() => {
+_vlist_0.destroy();
 });
   const teardown = (): void => {
 if (tornDown) return;
@@ -550,118 +594,7 @@ _commitSlot(handle, "noticeSlot", null, patch, false);
 }
     {
 const _col = _asCollection(_getPath(views, ["tree", "rows"]), "rows");
-const _seen = new Set<string>();
-const _roots: unknown[] = [];
-const _newRoots: unknown[] = [];
-let _scrollRoot: unknown = null;
-for (let _i = 0; _i < _col.length; _i += 1) {
-const _row = _col[_i];
-const _key = _checkedKey(_row, "id", "rows", _seen);
-        const _disc = _discriminant(_row["kind"]);
-let _entry = _list_0.get(_key);
-if (_entry && _entry.variant !== _disc) {
-_entry.dispose();
-_list_0.delete(_key);
-_entry = undefined;
-}
-if (!_entry) {
-switch (_disc) {
-            case "folder": {
-const _ch = _createDomComp(rt, "FnFolderRow");
-const _bound = _bind_FnFolderRow_4(_ch, rt, true);
-try {
-_bound.sync(views, _row);
-} catch (_err) {
-_bound.dispose();
-throw _err;
-}
-_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
-_list_0.set(_key, _entry);
-_newRoots.push(_ch.root);
-if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
-break;
-}
-            case "file": {
-const _ch = _createDomComp(rt, "FnFileRow");
-const _bound = _bind_FnFileRow_5(_ch, rt, true);
-try {
-_bound.sync(views, _row);
-} catch (_err) {
-_bound.dispose();
-throw _err;
-}
-_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
-_list_0.set(_key, _entry);
-_newRoots.push(_ch.root);
-if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
-break;
-}
-            case "renaming": {
-const _ch = _createDomComp(rt, "FnRenamingFileRow");
-const _bound = _bind_FnRenamingFileRow_6(_ch, rt, true);
-try {
-_bound.sync(views, _row);
-} catch (_err) {
-_bound.dispose();
-throw _err;
-}
-_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
-_list_0.set(_key, _entry);
-_newRoots.push(_ch.root);
-if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
-break;
-}
-            case "outline": {
-const _ch = _createDomComp(rt, "FnOutlineRow");
-const _bound = _bind_FnOutlineRow_7(_ch, rt, true);
-try {
-_bound.sync(views, _row);
-} catch (_err) {
-_bound.dispose();
-throw _err;
-}
-_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
-_list_0.set(_key, _entry);
-_newRoots.push(_ch.root);
-if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
-break;
-}
-            case "symbol": {
-const _ch = _createDomComp(rt, "FnSymbolRow");
-const _bound = _bind_FnSymbolRow_8(_ch, rt, true);
-try {
-_bound.sync(views, _row);
-} catch (_err) {
-_bound.dispose();
-throw _err;
-}
-_entry = { variant: _disc, handle: _ch, sync: _bound.sync, dispose: _bound.dispose };
-_list_0.set(_key, _entry);
-_newRoots.push(_ch.root);
-if (!_scrollRoot && _isSelected(_ch.root)) _scrollRoot = _ch.root;
-break;
-}
-            default:
-throw new Error(`pcm: unknown match variant "${_disc}" for slot rows`);
-}
-} else {
-const _wasSel = _isSelected(_entry.handle.root);
-_entry.sync(views, _row);
-if (!_wasSel && !_scrollRoot && _isSelected(_entry.handle.root)) _scrollRoot = _entry.handle.root;
-}
-_roots.push(_entry.handle.root);
-      }
-for (const [_oldKey, _oldEntry] of Array.from(_list_0.entries())) {
-if (!_seen.has(_oldKey)) {
-_oldEntry.dispose();
-_list_0.delete(_oldKey);
-}
-}
-_list_0_mounted = _commitSlotList(handle, "rows", _roots, patch, _list_0_mounted);
-for (let _ni = 0; _ni < _newRoots.length; _ni += 1) {
-if (_focusAutofocus(_newRoots[_ni])) break;
-}
-if (_scrollRoot) _scrollNearest(_scrollRoot);
+_vlist_0.sync(views, _col, patch);
 }
     handle.update(patch);
 };

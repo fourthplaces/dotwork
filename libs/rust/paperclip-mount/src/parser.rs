@@ -890,12 +890,73 @@ impl Parser {
         let (from, _) = self.parse_dotted_path()?;
 
         let mut key = String::from("id");
+        let mut saw_key = false;
+        let mut is_virtual = false;
+        let mut pin_variants: Vec<String> = Vec::new();
+        let mut seen_pins = BTreeSet::new();
         if self.peek().kind == TokKind::LParen {
             self.bump();
-            self.expect_kw("key")?;
-            self.expect_tok(TokKind::Colon, "':'")?;
-            let (k, _) = self.expect_ident("key field")?;
-            key = k;
+            while self.peek().kind != TokKind::RParen && self.peek().kind != TokKind::Eof {
+                if self.is_kw("key") {
+                    let opt_span = self.bump().span;
+                    if saw_key {
+                        return Err(ParseError {
+                            message: "duplicate `key:` option in `each` declaration".into(),
+                            span: opt_span,
+                        });
+                    }
+                    saw_key = true;
+                    self.expect_tok(TokKind::Colon, "':'")?;
+                    let (k, _) = self.expect_ident("key field")?;
+                    key = k;
+                } else if self.is_kw("virtual") {
+                    let opt_span = self.bump().span;
+                    if is_virtual {
+                        return Err(ParseError {
+                            message: "duplicate `virtual` option in `each` declaration".into(),
+                            span: opt_span,
+                        });
+                    }
+                    is_virtual = true;
+                } else if self.is_kw("pin") {
+                    self.bump();
+                    self.expect_tok(TokKind::Colon, "':'")?;
+                    let (v, vspan) = self.expect_ident("pinned variant name")?;
+                    if !seen_pins.insert(v.clone()) {
+                        return Err(ParseError {
+                            message: format!("duplicate pinned variant '{v}' in `each {slot}`"),
+                            span: vspan,
+                        });
+                    }
+                    pin_variants.push(v);
+                    while self.peek().kind == TokKind::Pipe {
+                        self.bump();
+                        let (next_v, nvspan) = self.expect_ident("pinned variant name")?;
+                        if !seen_pins.insert(next_v.clone()) {
+                            return Err(ParseError {
+                                message: format!(
+                                    "duplicate pinned variant '{next_v}' in `each {slot}`"
+                                ),
+                                span: nvspan,
+                            });
+                        }
+                        pin_variants.push(next_v);
+                    }
+                } else {
+                    return Err(ParseError {
+                        message: format!(
+                            "unexpected option in `each {slot}`: {:?} (expected `key:`, `virtual`, or `pin:`)",
+                            self.peek().kind
+                        ),
+                        span: self.peek().span,
+                    });
+                }
+                if self.peek().kind == TokKind::Comma {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
             self.expect_tok(TokKind::RParen, "')'")?;
         }
 
@@ -969,6 +1030,8 @@ impl Parser {
             slot,
             from,
             key,
+            is_virtual,
+            pin_variants,
             body,
             span,
         })

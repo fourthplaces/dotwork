@@ -32,7 +32,7 @@ mount FilesNavPanel to filesNav.flow {
     on cancelled      -> cancelRefactor
   }
 
-  each rows <- tree.rows (key: id) match kind {
+  each rows <- tree.rows (key: id, virtual, pin: renaming) match kind {
     folder => FnFolderRow {
       name     <- row.name
       depth    <- row.depth

@@ -428,6 +428,8 @@ pub struct ResolvedEach {
     pub slot: String,
     pub from: String,
     pub key: String,
+    pub is_virtual: bool,
+    pub pin_variants: Vec<String>,
     pub body: ResolvedEachBody,
 }
 
@@ -3305,6 +3307,8 @@ fn resolve_items(
                 slot,
                 from,
                 key,
+                is_virtual,
+                pin_variants,
                 body,
                 span,
             } => {
@@ -3657,10 +3661,47 @@ fn resolve_items(
                         }
                     }
                 };
+                if !pin_variants.is_empty() && !*is_virtual {
+                    diags.push(ResolveDiagnostic {
+                        code: "PCM-INVALID-PIN",
+                        message: format!(
+                            "`each {slot}` declares `pin:` without `virtual`; add `virtual` to enable pinned virtual rows"
+                        ),
+                        span: *span,
+                    });
+                }
+                if !pin_variants.is_empty() {
+                    match &rbody {
+                        ResolvedEachBody::Match { arms, .. } => {
+                            for pv in pin_variants {
+                                if !arms.iter().any(|a| &a.variant == pv) {
+                                    diags.push(ResolveDiagnostic {
+                                        code: "PCM-UNKNOWN-PIN-VARIANT",
+                                        message: format!(
+                                            "`each {slot}` pins unknown variant '{pv}' (not present in `match` arms)"
+                                        ),
+                                        span: *span,
+                                    });
+                                }
+                            }
+                        }
+                        ResolvedEachBody::Inline { .. } => {
+                            diags.push(ResolveDiagnostic {
+                                code: "PCM-INVALID-PIN",
+                                message: format!(
+                                    "`each {slot}` `pin:` variant names require a `match` body"
+                                ),
+                                span: *span,
+                            });
+                        }
+                    }
+                }
                 each_blocks.push(ResolvedEach {
                     slot: slot.clone(),
                     from: col_src.runtime_path,
                     key: key.clone(),
+                    is_virtual: *is_virtual,
+                    pin_variants: pin_variants.clone(),
                     body: rbody,
                 });
             }

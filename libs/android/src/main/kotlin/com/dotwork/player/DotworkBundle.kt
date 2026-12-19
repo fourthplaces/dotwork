@@ -47,7 +47,11 @@ data class DotworkPortableGpuSpec(
     val seed: Int,
     val passes: List<DotworkPortableGpuPass>,
     val scriptSource: String,
-)
+) {
+    /** True when this portable-GPU scene executes a script to populate instances/uniforms and therefore requires a host frame provider on platforms without an embedded JS script host. */
+    val requiresFrameProvider: Boolean
+        get() = scriptSource.isNotBlank()
+}
 
 /**
  * Pure-data `.dotwork` bundle reader for Android (supports both JSON and ZIP containers).

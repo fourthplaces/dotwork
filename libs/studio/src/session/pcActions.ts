@@ -311,15 +311,22 @@ export function createPcActions(deps: PcActionsDeps) {
 
   const handlePcRefactor = async (
     op: Record<string, unknown>,
-    options: { dryRun?: boolean } = {},
-  ): Promise<PcRefactorResult | null> => {
+    options: {
+      dryRun?: boolean;
+      expectedRev?: number;
+      policy?: 'lastWriteWins' | 'rejectOnConflict' | 'mergeIfDisjoint';
+    } = {},
+  ): Promise<(PcRefactorResult & { readonly rev?: number }) | null> => {
     const { sessionClient } = deps;
     if (!sessionClient) return null;
     try {
       const snap = (await sessionClient.refactorPc(op, {
         dryRun: options.dryRun,
+        expectedRev: options.expectedRev,
+        policy: options.policy,
       })) as StudioSessionSnapshot & { refactorResult?: PcRefactorResult };
-      const res = snap.refactorResult ?? { ok: true, dryRun: options.dryRun };
+      const baseRes = snap.refactorResult ?? { ok: true, dryRun: options.dryRun };
+      const res = { ...baseRes, rev: snap.rev };
       if (!options.dryRun) {
         deps.syncSnapshot(snap);
         deps.studio.contexts.session.in.pcPagesRefreshRequested();

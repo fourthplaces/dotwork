@@ -158,17 +158,28 @@ function _applyTransforms(value: unknown, names: readonly string[], transforms: 
   return cur;\n\
 }\n\n\
 const _SAFE_DATA_IMG_RE = /^data:image\\/(png|jpe?g|webp|gif|avif);base64,[a-z0-9+/=\\s]+$/i;\n\
-const _SAFE_SCHEME_RE = /^(https?:|mailto:|tel:|\\/(?![/\\\\])|#|\\.\\.?\\/)/i;\n\n\
-function _safeUrl(raw: unknown): string {\n\
+const _SAFE_HTTP_RE = /^https?:/i;\n\
+const _SAFE_NAV_SCHEME_RE = /^(https?:|mailto:|tel:|\\/(?![/\\\\])|#|\\.\\.?\\/)/i;\n\
+const _SAFE_REL_PATH_RE = /^(\\/(?![/\\\\])|\\.\\.?\\/)/;\n\n\
+function _safeUrl(raw: unknown, destination: \"any\" | \"navigation\" | \"image\" | \"bundledAsset\" = \"any\"): string {\n\
   if (typeof raw !== \"string\") return \"about:blank\";\n\
   const cleaned = raw.replace(/[\\u0000-\\u001F\\u007F]+/g, \"\").trim();\n\
   if (!cleaned || /^(?:\\/\\/|\\/\\\\|\\\\)/.test(cleaned)) return \"about:blank\";\n\
-  if (_SAFE_SCHEME_RE.test(cleaned) || _SAFE_DATA_IMG_RE.test(cleaned)) {\n\
-    return cleaned;\n\
-  }\n\
+  const isDataImg = _SAFE_DATA_IMG_RE.test(cleaned);\n\
+  const isHttp = _SAFE_HTTP_RE.test(cleaned);\n\
   const colonIdx = cleaned.indexOf(\":\");\n\
   const slashIdx = cleaned.indexOf(\"/\");\n\
-  if (colonIdx === -1 || (slashIdx !== -1 && slashIdx < colonIdx)) {\n\
+  const isPlainRel = colonIdx === -1 || (slashIdx !== -1 && slashIdx < colonIdx);\n\
+  if (destination === \"navigation\") {\n\
+    return (_SAFE_NAV_SCHEME_RE.test(cleaned) || isPlainRel) ? cleaned : \"about:blank\";\n\
+  }\n\
+  if (destination === \"image\") {\n\
+    return (isHttp || isDataImg || _SAFE_REL_PATH_RE.test(cleaned) || isPlainRel) ? cleaned : \"about:blank\";\n\
+  }\n\
+  if (destination === \"bundledAsset\") {\n\
+    return (isDataImg || _SAFE_REL_PATH_RE.test(cleaned) || isPlainRel) ? cleaned : \"about:blank\";\n\
+  }\n\
+  if (_SAFE_NAV_SCHEME_RE.test(cleaned) || isDataImg || isPlainRel) {\n\
     return cleaned;\n\
   }\n\
   return \"about:blank\";\n\
@@ -1467,6 +1478,7 @@ pub fn emit_dom_mounts_with_runtime(
   pcmCommitSlot as _commitSlot,\n\
   pcmCommitSlotList as _commitSlotList,\n\
   pcmClearSlot as _clearSlot,\n\
+  pcmCreateVirtualList as _createVirtualList,\n\
   type PcmTransformFn,\n\
   type PcmTransformRegistry,\n\
   type PcmDomSlot,\n\
@@ -1477,6 +1489,7 @@ pub fn emit_dom_mounts_with_runtime(
   type PcmDomComponentFactory,\n\
   type PcmDomExternFactory,\n\
   type PcmDomRuntime,\n\
+  type PcmDomVirtualList,\n\
 }} from {spec_lit};\n\
 export type {{\n\
   PcmTransformFn,\n\
@@ -1489,6 +1502,7 @@ export type {{\n\
   PcmDomComponentFactory,\n\
   PcmDomExternFactory,\n\
   PcmDomRuntime,\n\
+  PcmDomVirtualList,\n\
 }};\n\n"
         ));
         if mounts_have_dom_children(mounts) {
@@ -1516,7 +1530,8 @@ void _scrollNearest;\n\
 void _isSelected;\n\
 void _commitSlot;\n\
 void _commitSlotList;\n\
-void _clearSlot;\n\n",
+void _clearSlot;\n\
+void _createVirtualList;\n\n",
         );
     } else {
         emit_shared_helpers(&mut out);
@@ -1533,6 +1548,7 @@ void _clearSlot;\n\n",
 export interface PcmDomHandle {\n\
   readonly root: unknown;\n\
   readonly slots?: Readonly<Record<string, PcmDomSlot>>;\n\
+  readonly slotGaps?: Readonly<Record<string, number>>;\n\
   update(patch: Readonly<Record<string, unknown>>): void;\n\
   destroy(): void;\n\
   onSignal?(signal: string, handler: (payload?: unknown) => void): () => void;\n\
@@ -1552,8 +1568,16 @@ export interface PcmDomScheduler {\n\
   schedule(task: PcmDomFlushTask): void;\n\
   flushSync(): void;\n\
 }\n\n\
-export type PcmDomComponentFactory = () => PcmDomHandle;\n\
+export interface PcmDomComponentFactory {\n\
+  (): PcmDomHandle;\n\
+  readonly intrinsicHeight?: number;\n\
+  readonly slotGaps?: Readonly<Record<string, number>>;\n\
+}\n\
 export type PcmDomExternFactory = (data: unknown) => PcmDomExternHandle;\n\n\
+export interface PcmDomVirtualList {\n\
+  sync(views: Readonly<Record<string, unknown>>, col: ReadonlyArray<Readonly<Record<string, unknown>>>, patch: Record<string, unknown>): void;\n\
+  destroy(): void;\n\
+}\n\n\
 export interface PcmDomRuntime {\n\
   getViews(): Readonly<Record<string, unknown>>;\n\
   send(fact: string, payload?: Readonly<Record<string, unknown>>): void;\n\
@@ -1688,6 +1712,74 @@ function _clearSlot(handle: PcmDomHandle, slot: string): void {\n\
   const sh = handle.slots?.[slot];\n\
   if (sh) sh.clear();\n\
 }\n\n\
+function _createVirtualList(\n\
+  handle: PcmDomHandle,\n\
+  slot: string,\n\
+  opts: {\n\
+    readonly keyField: string;\n\
+    readonly tagOf: (row: Readonly<Record<string, unknown>>) => string;\n\
+    readonly compOf: (tag: string) => string;\n\
+    readonly isPinned?: (row: Readonly<Record<string, unknown>>, tag: string) => boolean;\n\
+    readonly createRow: (row: Readonly<Record<string, unknown>>, tag: string) => { readonly variant: string; readonly handle: PcmDomHandle; sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void; dispose(): void };\n\
+    readonly rt: PcmDomRuntime;\n\
+  },\n\
+): PcmDomVirtualList {\n\
+  const list = new Map<string, { readonly variant: string; readonly handle: PcmDomHandle; sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void; dispose(): void }>();\n\
+  let mounted = false;\n\
+  return {\n\
+    sync(views, col, patch) {\n\
+      const seen = new Set<string>();\n\
+      const roots: unknown[] = [];\n\
+      const newRoots: unknown[] = [];\n\
+      let scrollRoot: unknown = null;\n\
+      for (let i = 0; i < col.length; i += 1) {\n\
+        const row = col[i];\n\
+        const key = _checkedKey(row, opts.keyField, slot, seen);\n\
+        const tag = opts.tagOf(row);\n\
+        let entry = list.get(key);\n\
+        if (entry && entry.variant !== tag) {\n\
+          entry.dispose();\n\
+          list.delete(key);\n\
+          entry = undefined;\n\
+        }\n\
+        if (!entry) {\n\
+          entry = opts.createRow(row, tag);\n\
+          try {\n\
+            entry.sync(views, row);\n\
+          } catch (_err) {\n\
+            entry.dispose();\n\
+            throw _err;\n\
+          }\n\
+          list.set(key, entry);\n\
+          newRoots.push(entry.handle.root);\n\
+          if (!scrollRoot && _isSelected(entry.handle.root)) scrollRoot = entry.handle.root;\n\
+        } else {\n\
+          const wasSel = _isSelected(entry.handle.root);\n\
+          entry.sync(views, row);\n\
+          if (!wasSel && !scrollRoot && _isSelected(entry.handle.root)) scrollRoot = entry.handle.root;\n\
+        }\n\
+        roots.push(entry.handle.root);\n\
+      }\n\
+      for (const [oldKey, oldEntry] of Array.from(list.entries())) {\n\
+        if (!seen.has(oldKey)) {\n\
+          oldEntry.dispose();\n\
+          list.delete(oldKey);\n\
+        }\n\
+      }\n\
+      mounted = _commitSlotList(handle, slot, roots, patch, mounted);\n\
+      for (let i = 0; i < newRoots.length; i += 1) {\n\
+        if (_focusAutofocus(newRoots[i])) break;\n\
+      }\n\
+      if (scrollRoot) _scrollNearest(scrollRoot);\n\
+    },\n\
+    destroy() {\n\
+      for (const entry of list.values()) entry.dispose();\n\
+      list.clear();\n\
+      mounted = false;\n\
+      _clearSlot(handle, slot);\n\
+    },\n\
+  };\n\
+}\n\n\
 void _getPath;\n\
 void _applyTransforms;\n\
 void _safeUrl;\n\
@@ -1702,7 +1794,8 @@ void _scrollNearest;\n\
 void _isSelected;\n\
 void _commitSlot;\n\
 void _commitSlotList;\n\
-void _clearSlot;\n\n",
+void _clearSlot;\n\
+void _createVirtualList;\n\n",
         );
     }
 
@@ -1911,8 +2004,85 @@ fn emit_dom_binder_fn(
     }
 
     for (ei, each) in each_blocks.iter().enumerate() {
-        out.push_str(&format!(
-            "  const _list_{ei} = new Map<string, _PcmChildInstance>();\n\
+        if each.is_virtual {
+            let arm_fns = &each_child_binders[ei];
+            out.push_str(&format!(
+                "  const _vlist_{ei}: PcmDomVirtualList = _createVirtualList(handle, {}, {{\n\
+    keyField: {},\n",
+                js_str(&each.slot),
+                js_str(&each.key),
+            ));
+            match &each.body {
+                ResolvedEachBody::Inline { .. } => {
+                    let (_, ref comp_name, ref child_fn) = arm_fns[0];
+                    out.push_str(&format!(
+                        "    tagOf: () => {},\n\
+    compOf: () => {},\n\
+    createRow: (_row, _tag) => {{\n\
+      const _ch = _createDomComp(rt, {});\n\
+      const _bound = {child_fn}(_ch, rt, true);\n\
+      return {{ variant: _tag, handle: _ch, sync: _bound.sync, dispose: _bound.dispose }};\n\
+    }},\n",
+                        js_str(comp_name),
+                        js_str(comp_name),
+                        js_str(comp_name),
+                    ));
+                }
+                ResolvedEachBody::Match { discriminant, .. } => {
+                    out.push_str(&format!(
+                        "    tagOf: (_row) => _discriminant(_row[{}]),\n\
+    compOf: (_tag) => {{\n\
+      switch (_tag) {{\n",
+                        js_str(discriminant)
+                    ));
+                    for (variant, comp_name, _) in arm_fns {
+                        out.push_str(&format!(
+                            "        case {}: return {};\n",
+                            js_str(variant),
+                            js_str(comp_name),
+                        ));
+                    }
+                    out.push_str("        default: return \"\";\n      }\n    },\n");
+                    if !each.pin_variants.is_empty() {
+                        let pin_cond = each
+                            .pin_variants
+                            .iter()
+                            .map(|v| format!("_tag === {}", js_str(v)))
+                            .collect::<Vec<_>>()
+                            .join(" || ");
+                        out.push_str(&format!("    isPinned: (_row, _tag) => {pin_cond},\n"));
+                    }
+                    out.push_str("    createRow: (_row, _tag) => {\n      switch (_tag) {\n");
+                    for (variant, comp_name, child_fn) in arm_fns {
+                        out.push_str(&format!(
+                            "        case {}: {{\n\
+          const _ch = _createDomComp(rt, {});\n\
+          const _bound = {child_fn}(_ch, rt, true);\n\
+          return {{ variant: _tag, handle: _ch, sync: _bound.sync, dispose: _bound.dispose }};\n\
+        }}\n",
+                            js_str(variant),
+                            js_str(comp_name),
+                        ));
+                    }
+                    out.push_str(&format!(
+                        "        default:\n\
+          throw new Error(`pcm: unknown match variant \"${{_tag}}\" for slot {}`);\n\
+      }}\n\
+    }},\n",
+                        each.slot
+                    ));
+                }
+            }
+            out.push_str(&format!(
+                "    rt,\n\
+  }});\n\
+  cleanups.push(() => {{\n\
+    _vlist_{ei}.destroy();\n\
+  }});\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "  const _list_{ei} = new Map<string, _PcmChildInstance>();\n\
   let _list_{ei}_mounted = false;\n\
   cleanups.push(() => {{\n\
     for (const entry of _list_{ei}.values()) {{\n\
@@ -1922,8 +2092,9 @@ fn emit_dom_binder_fn(
     _list_{ei}_mounted = false;\n\
     _clearSlot(handle, {});\n\
   }});\n",
-            js_str(&each.slot)
-        ));
+                js_str(&each.slot)
+            ));
+        }
     }
 
     for (xi, ex) in extern_slots.iter().enumerate() {
@@ -2175,9 +2346,19 @@ fn emit_dom_binder_fn(
         ));
     }
 
-    // Reconcile `each` keyed child lists (minimal DOM moves + autofocus + scrollIntoViewNearest!)
+    // Reconcile `each` keyed child lists (virtualized or minimal DOM moves + autofocus + scrollIntoViewNearest!)
     for (ei, each) in each_blocks.iter().enumerate() {
         let col_expr = view_path_expr(&each.from, scope_var);
+        if each.is_virtual {
+            out.push_str(&format!(
+                "    {{\n\
+      const _col = _asCollection({col_expr}, {});\n\
+      _vlist_{ei}.sync(views, _col, patch);\n\
+    }}\n",
+                js_str(&each.slot),
+            ));
+            continue;
+        }
         let arm_fns = &each_child_binders[ei];
         out.push_str(&format!(
             "    {{\n\

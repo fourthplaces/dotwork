@@ -3320,3 +3320,127 @@ mount ChatScreen to chat.flow {
     assert_eq!(non_collide_out.mounts[0].component, "ChatScreen");
     assert!(non_collide_out.code.contains("\"ChatMessageRow\""));
 }
+
+#[test]
+fn virtual_each_with_pin_emits_zero_pixel_virtual_list_and_rejects_invalid_pin() {
+    let ui_manifest = json!({
+        "schema": "ui.manifest.v1",
+        "components": {
+            "TreePanel": {
+                "ports": {
+                    "rows": { "kind": "slot" }
+                }
+            },
+            "FileRow": {
+                "ports": {
+                    "name": { "kind": "prop" }
+                }
+            },
+            "RenameRow": {
+                "ports": {
+                    "draft": { "kind": "prop" }
+                }
+            }
+        }
+    });
+    let mach_manifest = json!({
+        "schema": "machine.manifest.v1",
+        "context": "nav",
+        "machines": { "flow": {} },
+        "types": {
+            "RowKind": { "kind": "enum", "variants": ["file", "renaming"] },
+            "Row": {
+                "kind": "struct",
+                "fields": {
+                    "id": "string",
+                    "kind": "RowKind",
+                    "name": "string",
+                    "draft": "string"
+                }
+            }
+        },
+        "views": {
+            "tree": {
+                "fields": {
+                    "rows": "Row[]"
+                }
+            }
+        },
+        "in_facts": []
+    });
+
+    let ui_src = ManifestSource::new("ui.manifest.json", serde_json::to_vec(&ui_manifest).unwrap());
+    let mach_src = ManifestSource::new("machine.manifest.json", serde_json::to_vec(&mach_manifest).unwrap());
+
+    let pcm_ok = r#"
+mount TreePanel to nav.flow {
+  each rows <- tree.rows (key: id, virtual, pin: renaming) match kind {
+    file => FileRow {
+      name <- row.name
+    }
+    renaming => RenameRow {
+      draft <- row.draft
+    }
+  }
+}
+"#;
+    let out = paperclip_mount::compile_pcm_verified_with_runtime(
+        pcm_ok,
+        "tree.pcm",
+        std::slice::from_ref(&ui_src),
+        std::slice::from_ref(&mach_src),
+        TargetKind::Dom,
+        Some("@dotwork/pc-dom"),
+    )
+    .expect("virtual + pin .pcm must compile cleanly");
+    assert!(
+        out.code.contains("pcmCreateVirtualList as _createVirtualList")
+            && out.code.contains("const _vlist_0: PcmDomVirtualList = _createVirtualList(handle, \"rows\"")
+            && out.code.contains("isPinned: (_row, _tag) => _tag === \"renaming\"")
+            && out.code.contains("case \"file\": return \"FileRow\";")
+            && out.code.contains("case \"renaming\": return \"RenameRow\";")
+            && !out.code.contains("itemHeight:"),
+        "virtual DOM codegen must derive heights via compOf with zero hardcoded pixels:\n{}",
+        out.code
+    );
+
+    // Negative 1: `pin:` without `virtual` -> `PCM-INVALID-PIN`
+    let pcm_no_virtual = r#"
+mount TreePanel to nav.flow {
+  each rows <- tree.rows (key: id, pin: renaming) match kind {
+    file => FileRow { name <- row.name }
+    renaming => RenameRow { draft <- row.draft }
+  }
+}
+"#;
+    let err1 = paperclip_mount::compile_pcm_verified_with_runtime(
+        pcm_no_virtual,
+        "bad1.pcm",
+        std::slice::from_ref(&ui_src),
+        std::slice::from_ref(&mach_src),
+        TargetKind::Dom,
+        Some("@dotwork/pc-dom"),
+    )
+    .expect_err("pin without virtual must fail");
+    assert!(err1.to_string().contains("PCM-INVALID-PIN"), "{err1}");
+
+    // Negative 2: `pin: ghost` (not in match arms) -> `PCM-UNKNOWN-PIN-VARIANT`
+    let pcm_bad_pin = r#"
+mount TreePanel to nav.flow {
+  each rows <- tree.rows (key: id, virtual, pin: ghost) match kind {
+    file => FileRow { name <- row.name }
+    renaming => RenameRow { draft <- row.draft }
+  }
+}
+"#;
+    let err2 = paperclip_mount::compile_pcm_verified_with_runtime(
+        pcm_bad_pin,
+        "bad2.pcm",
+        std::slice::from_ref(&ui_src),
+        std::slice::from_ref(&mach_src),
+        TargetKind::Dom,
+        Some("@dotwork/pc-dom"),
+    )
+    .expect_err("pin with unknown variant must fail");
+    assert!(err2.to_string().contains("PCM-UNKNOWN-PIN-VARIANT"), "{err2}");
+}

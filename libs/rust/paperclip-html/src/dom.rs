@@ -238,6 +238,14 @@ fn is_url_attr(attr: &str) -> bool {
     )
 }
 
+fn url_destination_for_attr(attr: &str) -> &'static str {
+    match attr.to_ascii_lowercase().as_str() {
+        "href" | "action" | "formaction" => "navigation",
+        "src" | "poster" | "xlink:href" => "image",
+        _ => "any",
+    }
+}
+
 fn is_bool_attr(attr: &str) -> bool {
     matches!(
         attr.to_ascii_lowercase().as_str(),
@@ -336,6 +344,12 @@ struct ChildCompBinding {
 }
 
 #[derive(Debug, Clone)]
+struct MountedSlotTemplate {
+    name: String,
+    tpl: CompiledTemplate,
+}
+
+#[derive(Debug, Clone)]
 struct MountedTargetBinding {
     path: Vec<usize>,
     target: String,
@@ -343,10 +357,12 @@ struct MountedTargetBinding {
     source_file: String,
     params_json: String,
     host_prop_bindings: Vec<(String, String)>,
+    /// Canonical `.pc` token bindings preserved across the mount boundary: `(param, tokenId, fallbackJson)`.
+    token_bindings: Vec<(String, String, String)>,
     /// `(emitted_signal, outer_component_signal)` mappings for black-box host widgets.
     signal_map: Vec<(String, String)>,
-    /// Named slot HTML fragments authored via `insert <slot> { ... }` inside this widget.
-    slot_htmls: Vec<(String, String)>,
+    /// Named slot templates authored via `insert <slot> { ... }` inside this widget (live or static).
+    slots: Vec<MountedSlotTemplate>,
 }
 
 #[derive(Debug, Clone)]
@@ -357,7 +373,7 @@ struct SignalTargetBinding {
     child_idx: Option<usize>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, Clone)]
 struct CompiledTemplate {
     html: String,
     is_svg: bool,
@@ -507,7 +523,7 @@ impl<'a> CompileCtx<'a> {
                 for (attr, prop) in attr_props {
                     let default_value = attrs.get(attr).map(|v| {
                         if is_url_attr(attr) {
-                            sanitize_static_url(v)
+                            sanitize_static_url(v, url_destination_for_attr(attr))
                         } else {
                             v.clone()
                         }
@@ -548,7 +564,7 @@ impl<'a> CompileCtx<'a> {
                         continue;
                     }
                     let safe_v = if is_url_attr(k) {
-                        sanitize_static_url(v)
+                        sanitize_static_url(v, url_destination_for_attr(k))
                     } else {
                         v.clone()
                     };
@@ -628,9 +644,18 @@ impl<'a> CompileCtx<'a> {
                 self.tpl.html.push_str("\"></div>");
 
                 let mut host_prop_bindings = Vec::new();
+                let mut token_bindings = Vec::new();
                 for (param_name, src) in bindings {
-                    if let BindingSource::HostProp { prop, .. } = src {
-                        host_prop_bindings.push((param_name.clone(), prop.clone()));
+                    match src {
+                        BindingSource::HostProp { prop, .. } => {
+                            host_prop_bindings.push((param_name.clone(), prop.clone()));
+                        }
+                        BindingSource::Token { id, fallback } => {
+                            let fb_json = serde_json::to_string(fallback)
+                                .unwrap_or_else(|_| "null".to_string());
+                            token_bindings.push((param_name.clone(), id.clone(), fb_json));
+                        }
+                        BindingSource::Literal { .. } => {}
                     }
                 }
                 let mut signal_map = Vec::new();
@@ -639,7 +664,12 @@ impl<'a> CompileCtx<'a> {
                         signal_map.push((fwd.event.clone(), fwd.target.clone()));
                     }
                 }
-                let slot_htmls = extract_mounted_slot_htmls(children);
+                let slots = compile_mounted_slots(
+                    children,
+                    self.local_components,
+                    self.imported_namespaces,
+                    self.signal_forwards,
+                );
                 let params_json =
                     serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string());
                 self.tpl.mounted_targets.push(MountedTargetBinding {
@@ -649,8 +679,9 @@ impl<'a> CompileCtx<'a> {
                     source_file: source_file.clone(),
                     params_json,
                     host_prop_bindings,
+                    token_bindings,
                     signal_map,
-                    slot_htmls,
+                    slots,
                 });
             }
         }
@@ -746,26 +777,31 @@ impl<'a> CompileCtx<'a> {
     }
 }
 
-/// Mirror `safeUrl()` allowlist policy in `@dotwork/pc-dom` for static template URLs.
-fn sanitize_static_url(raw: &str) -> String {
+/// Mirror `safeUrl(raw, destination)` allowlist policy in `@dotwork/pc-dom` for static template URLs.
+fn sanitize_static_url(raw: &str, destination: &str) -> String {
     let cleaned: String = raw
         .chars()
         .filter(|&c| !c.is_ascii_control())
         .collect::<String>()
         .trim()
         .to_string();
-    if cleaned.is_empty() {
+    if cleaned.is_empty()
+        || cleaned.starts_with("//")
+        || cleaned.starts_with("/\\")
+        || cleaned.starts_with('\\')
+    {
         return "about:blank".to_string();
     }
     let lower = cleaned.to_ascii_lowercase();
-    let safe_scheme = lower.starts_with("https:")
-        || lower.starts_with("http:")
+    let is_http = lower.starts_with("https:") || lower.starts_with("http:");
+    let is_rel_path = (cleaned.starts_with('/') && !cleaned.starts_with("//") && !cleaned.starts_with("/\\"))
+        || cleaned.starts_with("./")
+        || cleaned.starts_with("../");
+    let is_nav_scheme = is_http
         || lower.starts_with("mailto:")
         || lower.starts_with("tel:")
-        || lower.starts_with('/')
-        || lower.starts_with('#')
-        || lower.starts_with("./")
-        || lower.starts_with("../");
+        || is_rel_path
+        || cleaned.starts_with('#');
     let safe_data_img = (lower.starts_with("data:image/png;base64,")
         || lower.starts_with("data:image/jpeg;base64,")
         || lower.starts_with("data:image/jpg;base64,")
@@ -779,13 +815,31 @@ fn sanitize_static_url(raw: &str) -> String {
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | ' ' | '\t'))
             })
             .unwrap_or(false);
-    if safe_scheme || safe_data_img {
-        return cleaned;
-    }
     let colon = cleaned.find(':');
     let slash = cleaned.find('/');
-    if colon.is_none() || slash.is_some_and(|s| s < colon.unwrap()) {
-        return cleaned;
+    let is_plain_rel = colon.is_none() || slash.is_some_and(|s| s < colon.unwrap());
+
+    match destination {
+        "navigation" => {
+            if is_nav_scheme || is_plain_rel {
+                return cleaned;
+            }
+        }
+        "image" => {
+            if is_http || safe_data_img || is_rel_path || is_plain_rel {
+                return cleaned;
+            }
+        }
+        "bundledAsset" => {
+            if safe_data_img || is_rel_path || is_plain_rel {
+                return cleaned;
+            }
+        }
+        _ => {
+            if is_nav_scheme || safe_data_img || is_plain_rel {
+                return cleaned;
+            }
+        }
     }
     "about:blank".to_string()
 }
@@ -954,16 +1008,41 @@ fn emit_dom_module(output: &HtmlCssOutput, opts: &DomCodegenOptions) -> String {
         compiled.push((comp, t));
     }
 
+    // Index unconditional base class rules (`.className`) so `.pc`-authored `height`/`min-height`
+    // and slot-container `gap`/`row-gap` flow directly onto compiled DOM factories (zero hardcoded px in `.pcm`).
+    let mut base_class_rules: BTreeMap<&str, &Vec<(String, String)>> = BTreeMap::new();
+    for rule in &output.rules {
+        if rule.media.is_some()
+            || rule.container.is_some()
+            || rule.supports.is_some()
+            || rule.starting_style
+            || rule.position_try.is_some()
+        {
+            continue;
+        }
+        let sel = rule.selector.trim();
+        if let Some(cls) = sel.strip_prefix('.') {
+            if !cls.is_empty()
+                && !cls.contains(|c: char| c.is_whitespace() || matches!(c, '.' | ':' | ',' | '>' | '+' | '~' | '['))
+            {
+                base_class_rules.insert(cls, &rule.declarations);
+            }
+        }
+    }
+
     // Emit all component classes first so we know exact runtime symbols actually needed!
     let mut comp_body = String::with_capacity(4096);
     let mut used_next = false;
     for (comp, tpl) in &compiled {
         let has_exit_anim = component_has_exit_animation(comp, output);
+        let (intrinsic_height, slot_gaps) = extract_component_layout_meta(comp, &base_class_rules);
         emit_component_class(
             &mut comp_body,
             comp,
             tpl,
             has_exit_anim,
+            intrinsic_height,
+            &slot_gaps,
             opts.emit_types,
             &mut used_next,
             &mut runtime_syms,
@@ -1065,11 +1144,12 @@ fn emit_dom_module(output: &HtmlCssOutput, opts: &DomCodegenOptions) -> String {
     if opts.emit_types && !compiled.is_empty() {
         header.push_str(
             "export type RenderMode = \"canvas\" | \"preview\" | \"export\";\n\
-             export interface PcDomCreateOptions { renderMode?: RenderMode; }\n\
+             export interface PcDomCreateOptions { renderMode?: RenderMode; registry?: any; themeRevision?: number; onTargetDiagnostic?: (diag: any) => void; }\n\
              export interface PcDomHandle<P = Record<string, any>> {\n\
              \x20 readonly root: Element;\n\
              \x20 readonly nodes: Record<string, Element>;\n\
              \x20 readonly slots: Record<string, any>;\n\
+             \x20 readonly slotGaps?: Readonly<Record<string, number>>;\n\
              \x20 readonly primaryControl?: Element;\n\
              \x20 onSignal?(signal: string, handler: (payload?: unknown) => void): () => void;\n\
              \x20 setSignalDisabled?(signal: string, disabled: boolean): void;\n\
@@ -1104,11 +1184,122 @@ fn component_has_exit_animation(comp: &LoweredComponent, output: &HtmlCssOutput)
     })
 }
 
+fn parse_static_px(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed == "0" {
+        return Some(0.0);
+    }
+    if let Some(inner) = trimmed.strip_prefix("var(").and_then(|s| s.strip_suffix(')')) {
+        // Unwrap compile-time token fallback: `var(--dw-space01, 2px)` -> `2px`.
+        if let Some((_, fallback)) = inner.split_once(',') {
+            return parse_static_px(fallback);
+        }
+        return None;
+    }
+    if let Some(num) = trimmed.strip_suffix("px") {
+        let parsed = num.trim().parse::<f64>().ok()?;
+        if parsed.is_finite() && parsed >= 0.0 {
+            return Some(parsed);
+        }
+        return None;
+    }
+    // Shorthand `gap: <row> <col>` -> take the first token (row-gap), respecting parens.
+    let mut depth = 0usize;
+    for (idx, ch) in trimmed.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            c if c.is_whitespace() && depth == 0 => {
+                return parse_static_px(&trimmed[..idx]);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn lookup_px_prop(decls: &[(String, String)], prop: &str) -> Option<f64> {
+    decls
+        .iter()
+        .rev()
+        .find(|(k, _)| k == prop)
+        .and_then(|(_, v)| parse_static_px(v))
+}
+
+fn collect_slot_gaps_from_node(
+    node: &HtmlNode,
+    base_rules: &BTreeMap<&str, &Vec<(String, String)>>,
+    out: &mut BTreeMap<String, f64>,
+) {
+    if let HtmlNode::Element {
+        class_name,
+        children,
+        ..
+    } = node
+    {
+        let mut gap_opt: Option<f64> = None;
+        for cls in class_name.split_whitespace() {
+            if let Some(decls) = base_rules.get(cls) {
+                if let Some(g) =
+                    lookup_px_prop(decls, "row-gap").or_else(|| lookup_px_prop(decls, "gap"))
+                {
+                    gap_opt = Some(g);
+                }
+            }
+        }
+        if let Some(g) = gap_opt {
+            for child in children {
+                if let HtmlNode::SlotStart { name, .. } = child {
+                    out.entry(name.clone()).or_insert(g);
+                }
+            }
+        }
+        for child in children {
+            collect_slot_gaps_from_node(child, base_rules, out);
+        }
+    }
+}
+
+fn extract_component_layout_meta(
+    comp: &LoweredComponent,
+    base_rules: &BTreeMap<&str, &Vec<(String, String)>>,
+) -> (Option<f64>, BTreeMap<String, f64>) {
+    let mut intrinsic_height: Option<f64> = None;
+    for cls in comp.root_class.split_whitespace() {
+        if let Some(decls) = base_rules.get(cls) {
+            if let Some(h) =
+                lookup_px_prop(decls, "height").or_else(|| lookup_px_prop(decls, "min-height"))
+            {
+                if h > 0.0 {
+                    intrinsic_height = Some(h);
+                }
+            }
+        }
+    }
+    let mut slot_gaps = BTreeMap::new();
+    collect_slot_gaps_from_node(&comp.root, base_rules, &mut slot_gaps);
+    (intrinsic_height, slot_gaps)
+}
+
+fn format_js_num(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-6 {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_component_class(
     out: &mut String,
     comp: &LoweredComponent,
     tpl: &CompiledTemplate,
     has_exit_anim: bool,
+    intrinsic_height: Option<f64>,
+    slot_gaps: &BTreeMap<String, f64>,
     emit_types: bool,
     used_next: &mut bool,
     runtime_syms: &mut BTreeSet<&'static str>,
@@ -1192,17 +1383,50 @@ fn emit_component_class(
         js_str(&tpl.html),
         if tpl.is_svg { "true" } else { "false" }
     ));
+    if !slot_gaps.is_empty() {
+        let pairs: Vec<String> = slot_gaps
+            .iter()
+            .map(|(k, v)| format!("{}: {}", js_str(k), format_js_num(*v)))
+            .collect();
+        if emit_types {
+            out.push_str(&format!(
+                "const _sg_{cname}: Readonly<Record<string, number>> = Object.freeze({{ {} }});\n",
+                pairs.join(", ")
+            ));
+        } else {
+            out.push_str(&format!(
+                "const _sg_{cname} = Object.freeze({{ {} }});\n",
+                pairs.join(", ")
+            ));
+        }
+    }
 
-    // Shared `<template>` fragment singletons for named widget slots (`insert pin { ... }`)
+    // Shared `<template>` fragment singletons & live slot factories for named widget slots (`insert pin { ... }`)
     for (mi, mt) in tpl.mounted_targets.iter().enumerate() {
-        if !mt.slot_htmls.is_empty() {
+        if !mt.slots.is_empty() {
             runtime_syms.insert("tplFrag");
-            runtime_syms.insert("createSlotProjector");
-            for (si, (_sname, shtml)) in mt.slot_htmls.iter().enumerate() {
+            runtime_syms.insert("createLiveSlotProjector");
+            for (si, ms) in mt.slots.iter().enumerate() {
                 out.push_str(&format!(
                     "const _ms_{cname}_{mi}_{si} = tplFrag({});\n",
-                    js_str(shtml)
+                    js_str(&ms.tpl.html)
                 ));
+                if is_live_mounted_slot(&ms.tpl) {
+                    if !ms.tpl.mounted_targets.is_empty() {
+                        runtime_syms.insert("mountTarget");
+                    }
+                    if ms.tpl.dyn_attrs.iter().any(|da| is_url_attr(&da.attr)) {
+                        runtime_syms.insert("safeUrl");
+                    }
+                    emit_live_slot_factory(
+                        &format!("_msf_{cname}_{mi}_{si}"),
+                        &format!("_ms_{cname}_{mi}_{si}"),
+                        &ms.tpl,
+                        emit_types,
+                        used_next,
+                        out,
+                    );
+                }
             }
         }
     }
@@ -1213,10 +1437,16 @@ fn emit_component_class(
         out.push_str("  readonly root: any;\n");
         out.push_str("  readonly nodes: Record<string, Element>;\n");
         out.push_str("  readonly slots: Record<string, any>;\n");
+        if !slot_gaps.is_empty() {
+            out.push_str(&format!(
+                "  readonly slotGaps: Readonly<Record<string, number>> = _sg_{cname};\n"
+            ));
+        }
         out.push_str("  readonly hasExitAnimation: boolean;\n");
         if has_mounted {
             out.push_str("  _inInit: boolean;\n");
             out.push_str("  _rm: RenderMode;\n");
+            out.push_str("  _tr: number | undefined;\n");
         }
         if has_any_signals {
             out.push_str("  _sig: Map<string, Set<(payload?: unknown) => void>> | null;\n");
@@ -1246,6 +1476,9 @@ fn emit_component_class(
         }
         for mi in 0..tpl.mounted_targets.len() {
             out.push_str(&format!("  _m{mi}: any;\n"));
+            if !tpl.mounted_targets[mi].slots.is_empty() {
+                out.push_str(&format!("  _msp{mi}: any;\n"));
+            }
         }
         for (vi, v) in comp.variants.iter().enumerate() {
             match &v.kind {
@@ -1272,6 +1505,9 @@ fn emit_component_class(
         out.push_str("  constructor(initial?: Record<string, any>, existingRoot?: Element, opts?: PcDomCreateOptions) {\n");
     } else {
         out.push_str(&format!("class _H_{cname} {{\n"));
+        if !slot_gaps.is_empty() {
+            out.push_str(&format!("  slotGaps = _sg_{cname};\n"));
+        }
         out.push_str("  constructor(initial, existingRoot, opts) {\n");
     }
 
@@ -1431,9 +1667,10 @@ fn emit_component_class(
     }
 
     // Mount unified cross-target widgets & engines (`HtmlNode::MountedTarget`) — merge initial HostProp bindings
-    // directly into initial `params` + pass `renderMode` & `mountSlot` so GPU/host widgets get exact 1 mount!
+    // directly into initial `params`, preserve canonical token IDs, and pass host-scoped registry + live `mountSlot`!
     if has_mounted {
         out.push_str("    this._rm = opts?.renderMode ?? \"preview\";\n");
+        out.push_str("    this._tr = opts?.themeRevision;\n");
     }
     for (mi, mt) in tpl.mounted_targets.iter().enumerate() {
         let mv = &var_map[&mt.path];
@@ -1462,21 +1699,54 @@ fn emit_component_class(
                 .replace(if emit_types { "" } else { " as any" }, "")
             }
         };
-        let slot_prop = if mt.slot_htmls.is_empty() {
+        let token_prop = if mt.token_bindings.is_empty() {
             String::new()
         } else {
-            let entries = mt
-                .slot_htmls
+            let items = mt
+                .token_bindings
                 .iter()
-                .enumerate()
-                .map(|(si, (sname, _))| format!("{}: _ms_{cname}_{mi}_{si}", js_str(sname)))
+                .map(|(param, tid, fb)| {
+                    format!(
+                        "{{ param: {}, tokenId: {}, fallback: {fb} }}",
+                        js_str(param),
+                        js_str(tid)
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!(", mountSlot: createSlotProjector({{ {entries} }})")
+            format!(", tokenBindings: [{items}]")
+        };
+        let host_ctx_props = ", themeRevision: this._tr, registry: opts?.registry, onDiagnostic: opts?.onTargetDiagnostic";
+        let slot_prop = if mt.slots.is_empty() {
+            String::new()
+        } else {
+            let p_init = if emit_types { "p?: Record<string, unknown>" } else { "p" };
+            let entries = mt
+                .slots
+                .iter()
+                .enumerate()
+                .map(|(si, ms)| {
+                    if is_live_mounted_slot(&ms.tpl) {
+                        format!(
+                            "{}: ({p_init}) => _msf_{cname}_{mi}_{si}(p, opts)",
+                            js_str(&ms.name)
+                        )
+                    } else {
+                        format!("{}: _ms_{cname}_{mi}_{si}", js_str(&ms.name))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!(
+                "    this._msp{mi} = createLiveSlotProjector({{ {entries} }}, initial, opts?.onTargetDiagnostic, {{ target: {}, component: {} }});\n",
+                js_str(&mt.target),
+                js_str(&mt.component_name)
+            ));
+            format!(", mountSlot: this._msp{mi}.mountSlot")
         };
         if mt.host_prop_bindings.is_empty() {
             out.push_str(&format!(
-                "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: {}, renderMode: this._rm{emit_prop}{slot_prop} }});\n",
+                "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: {}, renderMode: this._rm{token_prop}{host_ctx_props}{emit_prop}{slot_prop} }});\n",
                 js_str(&mt.target),
                 js_str(&mt.component_name),
                 js_str(safe_source),
@@ -1498,7 +1768,7 @@ fn emit_component_class(
             }
             out.push_str("}\n");
             out.push_str(&format!(
-                "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: _mp{mi}, renderMode: this._rm{emit_prop}{slot_prop} }});\n",
+                "    this._m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: _mp{mi}, renderMode: this._rm{token_prop}{host_ctx_props}{emit_prop}{slot_prop} }});\n",
                 js_str(&mt.target),
                 js_str(&mt.component_name),
                 js_str(safe_source)
@@ -1720,8 +1990,9 @@ fn emit_component_class(
             if &da.prop_name == port {
                 let a = js_str(&da.attr);
                 if is_url_attr(&da.attr) {
+                    let dest = js_str(url_destination_for_attr(&da.attr));
                     out.push_str(&format!(
-                        "    const _u{ai} = safeUrl(v); if (_u{ai} !== this._da{ai}) {{ this._da{ai} = _u{ai}; this._a{ai}.setAttribute({a}, _u{ai}); }}\n"
+                        "    const _u{ai} = safeUrl(v, {dest}); if (_u{ai} !== this._da{ai}) {{ this._da{ai} = _u{ai}; this._a{ai}.setAttribute({a}, _u{ai}); }}\n"
                     ));
                 } else if is_bool_attr(&da.attr) {
                     out.push_str(&format!(
@@ -1906,8 +2177,9 @@ fn emit_component_class(
         let acc = js_prop_access("next", &da.prop_name);
         let a = js_str(&da.attr);
         if is_url_attr(&da.attr) {
+            let dest = js_str(url_destination_for_attr(&da.attr));
             out.push_str(&format!(
-                "    if ({acc} !== undefined) {{ const _u = safeUrl({acc}); if (_u !== this._da{ai}) {{ this._da{ai} = _u; this._a{ai}.setAttribute({a}, _u); }} }}\n"
+                "    if ({acc} !== undefined) {{ const _u = safeUrl({acc}, {dest}); if (_u !== this._da{ai}) {{ this._da{ai} = _u; this._a{ai}.setAttribute({a}, _u); }} }}\n"
             ));
         } else if is_bool_attr(&da.attr) {
             out.push_str(&format!(
@@ -1961,7 +2233,11 @@ fn emit_component_class(
         }
     }
 
-    // 7. Forward dynamic HostProp bindings to `MountedTarget` engines (skip during initial mount merge)
+    // 7. Forward dynamic HostProp bindings, theme revisions, and live slot updates to `MountedTarget` engines
+    if has_mounted {
+        out.push_str("    const _trChanged = next.$$themeRevision !== undefined && next.$$themeRevision !== this._tr;\n");
+        out.push_str("    if (_trChanged) this._tr = next.$$themeRevision;\n");
+    }
     for (mi, mt) in tpl.mounted_targets.iter().enumerate() {
         if !mt.host_prop_bindings.is_empty() {
             let ty_ann = if emit_types { ": any" } else { "" };
@@ -1975,7 +2251,16 @@ fn emit_component_class(
                     js_str(param_name)
                 ));
             }
-            out.push_str(&format!("if (_mh) this._m{mi}.update(_mp, this._rm); }}\n"));
+            out.push_str(&format!("if (_mh || _trChanged) this._m{mi}.update(_mp, this._rm, this._tr); }}\n"));
+        } else {
+            out.push_str(&format!(
+                "    if (this._m{mi} && !this._inInit && _trChanged) this._m{mi}.update({{}}, this._rm, this._tr);\n"
+            ));
+        }
+        if !mt.slots.is_empty() {
+            out.push_str(&format!(
+                "    if (this._msp{mi} && !this._inInit) this._msp{mi}.update(next);\n"
+            ));
         }
     }
 
@@ -2213,8 +2498,11 @@ fn emit_component_class(
         out.push_str("    if (this._sig) this._sig.clear();\n");
         out.push_str("    if (this._sigWired) this._sigWired.clear();\n");
     }
-    for mi in 0..tpl.mounted_targets.len() {
+    for (mi, mt) in tpl.mounted_targets.iter().enumerate() {
         out.push_str(&format!("    if (this._m{mi}) this._m{mi}.destroy();\n"));
+        if !mt.slots.is_empty() {
+            out.push_str(&format!("    if (this._msp{mi}) this._msp{mi}.destroy();\n"));
+        }
     }
     for ci in 0..tpl.child_comps.len() {
         out.push_str(&format!("    this._c{ci}.destroy();\n"));
@@ -2231,40 +2519,78 @@ fn emit_component_class(
 
     if emit_types {
         out.push_str(&format!(
-            "{export_kw}function create{cname}(initial?: Record<string, any>, existingRoot?: Element, opts?: PcDomCreateOptions): PcDomHandle {{\n  return new _H_{cname}(initial, existingRoot, opts);\n}}\n\n"
+            "{export_kw}function create{cname}(initial?: Record<string, any>, existingRoot?: Element, opts?: PcDomCreateOptions): PcDomHandle {{\n  return new _H_{cname}(initial, existingRoot, opts);\n}}\n"
         ));
     } else {
         out.push_str(&format!(
-            "{export_kw}function create{cname}(initial, existingRoot, opts) {{\n  return new _H_{cname}(initial, existingRoot, opts);\n}}\n\n"
+            "{export_kw}function create{cname}(initial, existingRoot, opts) {{\n  return new _H_{cname}(initial, existingRoot, opts);\n}}\n"
         ));
     }
+    if let Some(h) = intrinsic_height {
+        out.push_str(&format!(
+            "create{cname}.intrinsicHeight = {};\n",
+            format_js_num(h)
+        ));
+    }
+    if !slot_gaps.is_empty() {
+        out.push_str(&format!("create{cname}.slotGaps = _sg_{cname};\n"));
+    }
+    out.push('\n');
 }
 
-fn extract_mounted_slot_htmls(children: &[HtmlNode]) -> Vec<(String, String)> {
+fn is_live_mounted_slot(tpl: &CompiledTemplate) -> bool {
+    !tpl.dyn_texts.is_empty()
+        || !tpl.dyn_attrs.is_empty()
+        || !tpl.child_comps.is_empty()
+        || !tpl.mounted_targets.is_empty()
+}
+
+fn compile_mounted_slots(
+    children: &[HtmlNode],
+    local_components: &BTreeSet<String>,
+    imported_namespaces: &BTreeSet<String>,
+    signal_forwards: &BTreeMap<String, Vec<paperclip::SignalForward>>,
+) -> Vec<MountedSlotTemplate> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < children.len() {
         if let HtmlNode::SlotStart { name, .. } = &children[i] {
             let slot_name = name.clone();
             i += 1;
-            let mut html = String::new();
+            let mut slot_nodes: Vec<HtmlNode> = Vec::new();
             let mut depth = 1usize;
             while i < children.len() && depth > 0 {
                 match &children[i] {
-                    HtmlNode::SlotStart { .. } => depth += 1,
+                    HtmlNode::SlotStart { .. } => {
+                        depth += 1;
+                        slot_nodes.push(children[i].clone());
+                    }
                     HtmlNode::SlotEnd { .. } => {
                         depth -= 1;
                         if depth == 0 {
                             i += 1;
                             break;
                         }
+                        slot_nodes.push(children[i].clone());
                     }
-                    node => render_static_node_html(node, &mut html),
+                    node => slot_nodes.push(node.clone()),
                 }
                 i += 1;
             }
-            if !html.is_empty() {
-                out.push((slot_name, html));
+            if !slot_nodes.is_empty() {
+                let mut ctx = CompileCtx {
+                    local_components,
+                    imported_namespaces,
+                    signal_forwards,
+                    tpl: CompiledTemplate::default(),
+                };
+                ctx.emit_children(&slot_nodes, &[]);
+                if !ctx.tpl.html.is_empty() {
+                    out.push(MountedSlotTemplate {
+                        name: slot_name,
+                        tpl: ctx.tpl,
+                    });
+                }
             }
         } else {
             i += 1;
@@ -2273,77 +2599,218 @@ fn extract_mounted_slot_htmls(children: &[HtmlNode]) -> Vec<(String, String)> {
     out
 }
 
-fn render_static_node_html(node: &HtmlNode, out: &mut String) {
-    match node {
-        HtmlNode::Element {
-            tag,
-            class_name,
-            attrs,
-            children,
-            ..
-        } => {
-            out.push('<');
-            out.push_str(tag);
-            if !class_name.is_empty() {
-                out.push_str(" class=\"");
-                out.push_str(&escape_html_attr(class_name));
-                out.push('"');
-            }
-            for (k, v) in attrs {
-                if k == "class" {
-                    continue;
-                }
-                if is_bool_attr(k) {
-                    if v == "true" || v.is_empty() || v == k {
-                        out.push(' ');
-                        out.push_str(k);
-                    }
-                    continue;
-                }
-                let safe_v = if is_url_attr(k) {
-                    sanitize_static_url(v)
-                } else {
-                    v.clone()
-                };
-                out.push(' ');
-                out.push_str(k);
-                out.push_str("=\"");
-                out.push_str(&escape_html_attr(&safe_v));
-                out.push('"');
-            }
-            out.push('>');
-            if !is_void_html_tag(tag) {
-                for ch in children {
-                    render_static_node_html(ch, out);
-                }
-                out.push_str("</");
-                out.push_str(tag);
-                out.push('>');
-            }
-        }
-        HtmlNode::Text { value, .. } => {
-            out.push_str(&escape_html_text(value));
-        }
-        HtmlNode::MountedTarget {
-            target,
-            component_name,
-            class_name,
-            ..
-        } => {
-            out.push_str("<div");
-            if !class_name.is_empty() {
-                out.push_str(" class=\"");
-                out.push_str(&escape_html_attr(class_name));
-                out.push('"');
-            }
-            out.push_str(" data-pc-target=\"");
-            out.push_str(&escape_html_attr(target));
-            out.push_str("\" data-pc-component=\"");
-            out.push_str(&escape_html_attr(component_name));
-            out.push_str("\"></div>");
-        }
-        HtmlNode::SlotStart { .. } | HtmlNode::SlotEnd { .. } => {}
+fn emit_live_slot_factory(
+    fn_name: &str,
+    tpl_var: &str,
+    tpl: &CompiledTemplate,
+    emit_types: bool,
+    used_next: &mut bool,
+    out: &mut String,
+) {
+    let mut trie = WalkTrie::default();
+    for dt in &tpl.dyn_texts {
+        trie.insert(&dt.path);
     }
+    for da in &tpl.dyn_attrs {
+        trie.insert(&da.path);
+    }
+    for cc in &tpl.child_comps {
+        trie.insert(&cc.anchor_path);
+    }
+    for mt in &tpl.mounted_targets {
+        trie.insert(&mt.path);
+    }
+    if emit_types {
+        out.push_str(&format!(
+            "function {fn_name}(initial?: Record<string, any>, opts?: PcDomCreateOptions) {{\n"
+        ));
+    } else {
+        out.push_str(&format!("function {fn_name}(initial, opts) {{\n"));
+    }
+    out.push_str(&format!("  const _root = {tpl_var}();\n"));
+    let mut wctx = WalkEmitCtx {
+        cur_path: Vec::new(),
+        var_map: BTreeMap::new(),
+        counter: 0,
+        indent: "  ",
+        emit_types,
+        used_next,
+        out,
+    };
+    wctx.var_map.insert(Vec::new(), "_root".to_string());
+    emit_walk_trie(&trie, "_root", &mut wctx);
+    let var_map = wctx.var_map;
+
+    let any_ty = if emit_types { ": any" } else { "" };
+    for (ti, dt) in tpl.dyn_texts.iter().enumerate() {
+        out.push_str(&format!("  let _dt{ti} = {};\n", js_str(&dt.default_value)));
+    }
+    for (ai, da) in tpl.dyn_attrs.iter().enumerate() {
+        let init_da = match &da.default_value {
+            Some(v) => js_str(v),
+            None => "null".to_string(),
+        };
+        out.push_str(&format!("  let _da{ai}{any_ty} = {init_da};\n"));
+    }
+    for (ci, cc) in tpl.child_comps.iter().enumerate() {
+        let av = &var_map[&cc.anchor_path];
+        out.push_str(&format!("  const _c{ci} = {}({{", cc.callee));
+        let mut first_arg = true;
+        for (k, v) in &cc.static_args {
+            if !first_arg {
+                out.push_str(", ");
+            }
+            first_arg = false;
+            out.push_str(&format!("{}: {}", js_str(k), js_str(v)));
+        }
+        for (k, b) in &cc.bool_variants {
+            if !first_arg {
+                out.push_str(", ");
+            }
+            first_arg = false;
+            out.push_str(&format!("{}: {}", js_str(k), if *b { "true" } else { "false" }));
+        }
+        if !cc.scope_class.is_empty() {
+            if !first_arg {
+                out.push_str(", ");
+            }
+            out.push_str(&format!("$$scopeClassName: {}", js_str(&cc.scope_class)));
+        }
+        out.push_str("}, undefined, opts);\n");
+        out.push_str(&format!(
+            "  if ({av}.parentNode) {av}.parentNode.insertBefore(_c{ci}.root, {av});\n"
+        ));
+    }
+    let has_mt = !tpl.mounted_targets.is_empty();
+    if has_mt {
+        out.push_str("  const _rm = opts?.renderMode ?? \"preview\";\n");
+        out.push_str("  let _tr = opts?.themeRevision;\n");
+    }
+    for (mi, mt) in tpl.mounted_targets.iter().enumerate() {
+        let mv = &var_map[&mt.path];
+        let safe_source = std::path::Path::new(&mt.source_file)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&mt.source_file);
+        let token_prop = if mt.token_bindings.is_empty() {
+            String::new()
+        } else {
+            let items = mt
+                .token_bindings
+                .iter()
+                .map(|(param, tid, fb)| {
+                    format!(
+                        "{{ param: {}, tokenId: {}, fallback: {fb} }}",
+                        js_str(param),
+                        js_str(tid)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(", tokenBindings: [{items}]")
+        };
+        out.push_str(&format!(
+            "  const _mp{mi}{any_ty} = Object.assign({{}}, {});\n",
+            mt.params_json
+        ));
+        if !mt.host_prop_bindings.is_empty() {
+            out.push_str("  if (initial) { ");
+            for (param_name, host_prop) in &mt.host_prop_bindings {
+                let acc = js_prop_access("initial", host_prop);
+                out.push_str(&format!(
+                    "if ({acc} !== undefined) _mp{mi}[{}] = {acc}; ",
+                    js_str(param_name)
+                ));
+            }
+            out.push_str("}\n");
+        }
+        out.push_str(&format!(
+            "  const _m{mi} = mountTarget({mv}, {{ target: {}, component: {}, sourceFile: {}, params: _mp{mi}, renderMode: _rm{token_prop}, themeRevision: _tr, registry: opts?.registry, onDiagnostic: opts?.onTargetDiagnostic }});\n",
+            js_str(&mt.target),
+            js_str(&mt.component_name),
+            js_str(safe_source),
+        ));
+    }
+
+    let p_next = if emit_types { "next?: Record<string, any>" } else { "next" };
+    out.push_str(&format!("  const update = ({p_next}) => {{\n"));
+    out.push_str("    if (!next) return;\n");
+    for (ti, dt) in tpl.dyn_texts.iter().enumerate() {
+        let tv = &var_map[&dt.path];
+        let acc = js_prop_access("next", &dt.prop_name);
+        out.push_str(&format!(
+            "    if ({acc} !== undefined) {{ const _s = {acc} === null ? {} : String({acc}); if (_s !== _dt{ti}) {{ _dt{ti} = _s; {tv}.data = _s; }} }}\n",
+            js_str(&dt.default_value)
+        ));
+    }
+    for (ai, da) in tpl.dyn_attrs.iter().enumerate() {
+        let av = &var_map[&da.path];
+        let acc = js_prop_access("next", &da.prop_name);
+        let a = js_str(&da.attr);
+        if is_url_attr(&da.attr) {
+            let dest = js_str(url_destination_for_attr(&da.attr));
+            out.push_str(&format!(
+                "    if ({acc} !== undefined) {{ const _u = safeUrl({acc}, {dest}); if (_u !== _da{ai}) {{ _da{ai} = _u; {av}.setAttribute({a}, _u); }} }}\n"
+            ));
+        } else if is_bool_attr(&da.attr) {
+            out.push_str(&format!(
+                "    if ({acc} !== undefined) {{ const _b = Boolean({acc}); if (_b !== _da{ai}) {{ _da{ai} = _b; {av}[{a}] = _b; if (_b) {av}.setAttribute({a}, \"\"); else {av}.removeAttribute({a}); }} }}\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "    if ({acc} !== undefined) {{ const _s = {acc} === null ? null : String({acc}); if (_s !== _da{ai}) {{ _da{ai} = _s; if (_s === null) {av}.removeAttribute({a}); else {av}.setAttribute({a}, _s); }} }}\n"
+            ));
+        }
+    }
+    for (ci, cc) in tpl.child_comps.iter().enumerate() {
+        if !cc.prop_args.is_empty() {
+            out.push_str(&format!("    {{ const _cp{any_ty} = {{}}; let _ch = false; "));
+            for (child_prop, host_prop) in &cc.prop_args {
+                let acc = js_prop_access("next", host_prop);
+                out.push_str(&format!(
+                    "if ({acc} !== undefined) {{ _cp[{}] = {acc}; _ch = true; }} ",
+                    js_str(child_prop)
+                ));
+            }
+            out.push_str(&format!("if (_ch) _c{ci}.update(_cp); }}\n"));
+        }
+    }
+    if has_mt {
+        out.push_str("    const _trChanged = next.$$themeRevision !== undefined && next.$$themeRevision !== _tr;\n");
+        out.push_str("    if (_trChanged) _tr = next.$$themeRevision;\n");
+        for (mi, mt) in tpl.mounted_targets.iter().enumerate() {
+            if !mt.host_prop_bindings.is_empty() {
+                out.push_str(&format!("    if (_m{mi}) {{ const _mp{any_ty} = {{}}; let _mh = false; "));
+                for (param_name, host_prop) in &mt.host_prop_bindings {
+                    let acc = js_prop_access("next", host_prop);
+                    out.push_str(&format!(
+                        "if ({acc} !== undefined) {{ _mp[{}] = {acc}; _mh = true; }} ",
+                        js_str(param_name)
+                    ));
+                }
+                out.push_str(&format!("if (_mh || _trChanged) _m{mi}.update(_mp, _rm, _tr); }}\n"));
+            } else {
+                out.push_str(&format!(
+                    "    if (_m{mi} && _trChanged) _m{mi}.update({{}}, _rm, _tr);\n"
+                ));
+            }
+        }
+    }
+    out.push_str("  };\n");
+    out.push_str("  if (initial) update(initial);\n");
+    out.push_str("  return {\n");
+    out.push_str("    root: _root,\n");
+    out.push_str("    update,\n");
+    out.push_str("    destroy() {\n");
+    for mi in 0..tpl.mounted_targets.len() {
+        out.push_str(&format!("      if (_m{mi}) _m{mi}.destroy();\n"));
+    }
+    for ci in 0..tpl.child_comps.len() {
+        out.push_str(&format!("      _c{ci}.destroy();\n"));
+    }
+    out.push_str("    },\n");
+    out.push_str("  };\n");
+    out.push_str("}\n");
 }
 
 fn collect_trigger_props(triggers: &[Vec<TriggerAtom>], out: &mut BTreeSet<String>) {
@@ -2509,8 +2976,14 @@ public component BadgeIcon {
         assert!(js.contains("this._da0 = \"#fff\";"), "missing default _da0 cache:\n{js}");
         assert!(!js.contains("querySelector"), "zero querySelector:\n{js}");
         // Static URL sanitizer matches dynamic safeUrl allowlist!
-        assert_eq!(sanitize_static_url("java\tscript:alert(1)"), "about:blank");
-        assert_eq!(sanitize_static_url("https://dotwork.dev/docs"), "https://dotwork.dev/docs");
+        assert_eq!(sanitize_static_url("java\tscript:alert(1)", "navigation"), "about:blank");
+        assert_eq!(sanitize_static_url("https://dotwork.dev/docs", "navigation"), "https://dotwork.dev/docs");
+        assert_eq!(sanitize_static_url("//evil.example/x", "navigation"), "about:blank");
+        assert_eq!(sanitize_static_url("/\\evil.example/x", "image"), "about:blank");
+        assert_eq!(sanitize_static_url("data:image/png;base64,AA==", "navigation"), "about:blank");
+        assert_eq!(sanitize_static_url("data:image/png;base64,AA==", "image"), "data:image/png;base64,AA==");
+        assert_eq!(sanitize_static_url("mailto:a@b.com", "image"), "about:blank");
+        assert_eq!(sanitize_static_url("mailto:a@b.com", "navigation"), "mailto:a@b.com");
     }
 
     #[test]
@@ -2539,7 +3012,7 @@ public component ChatBubble {
         assert!(ts.contains("export function createMarkdownStream"), "missing standalone host widget factory:\n{ts}");
         assert!(ts.contains("onSignal(name: string, fn: (payload?: unknown) => void)"), "missing onSignal method:\n{ts}");
         assert!(ts.contains("\"linkClicked\": \"linkOpened\""), "missing forwarded host signal mapping:\n{ts}");
-        assert!(ts.contains("this._m0.update(_mp, this._rm)"), "missing dynamic prop + renderMode forwarding to host widget:\n{ts}");
+        assert!(ts.contains("this._m0.update(_mp, this._rm, this._tr)"), "missing dynamic prop + renderMode + themeRevision forwarding to host widget:\n{ts}");
 
         // Verify `pc-react` ALSO forwards typed signals on both standalone and embedded host widgets!
         let tsx = crate::css::emit_react_tsx(&out, "./test.pc.css");
@@ -2587,9 +3060,12 @@ public component MapCard {
 "##;
         let out = lower_single(src);
         let ts = emit_dom_ts(&out, &DomCodegenOptions::default());
-        assert!(ts.contains("createSlotProjector"), "missing createSlotProjector import:\n{ts}");
+        assert!(ts.contains("createLiveSlotProjector"), "missing createLiveSlotProjector import:\n{ts}");
         assert!(ts.contains("tplFrag"), "missing tplFrag import:\n{ts}");
-        assert!(ts.contains("mountSlot: createSlotProjector({ \"pin\": _ms_MapCard_0_0 })"), "missing widget slot projector:\n{ts}");
+        assert!(ts.contains("this._msp0 = createLiveSlotProjector({ \"pin\": _ms_MapCard_0_0 }"), "missing widget live slot projector:\n{ts}");
+        assert!(ts.contains("mountSlot: this._msp0.mountSlot"), "missing mountSlot forwarding:\n{ts}");
+        assert!(ts.contains("this._msp0.update(next)"), "missing live slot update forwarding:\n{ts}");
+        assert!(ts.contains("this._msp0.destroy()"), "missing live slot destroy:\n{ts}");
         assert!(ts.contains("renderMode: this._rm"), "missing renderMode forwarding:\n{ts}");
         assert!(ts.contains("snapshotTargets()"), "missing snapshotTargets:\n{ts}");
         assert!(ts.contains("restoreTargets(state: Record<string, unknown>)"), "missing restoreTargets:\n{ts}");
@@ -2634,6 +3110,43 @@ public component ConfirmDialog {
         assert!(ts.contains("this._sigWired.has(\"ch0\")"), "child component signal key missing:\n{ts}");
         assert!(ts.contains("this._c0.onSignal(\"closeClicked\""), "transitive child onSignal missing:\n{ts}");
         assert!(ts.contains("this._c0.setSignalDisabled?.(\"closeClicked\", disabled)"), "transitive child disable missing:\n{ts}");
+    }
+
+    #[test]
+    fn emits_live_slot_factory_with_dynamic_text_and_nested_mounted_target() {
+        let src = r##"
+public component SkinSurface {
+  prop speed: number = 1
+}
+
+public component FrameworkDialog {
+  prop open: bool = true
+}
+
+public component HostView {
+  prop caption: string = "Initial"
+  prop speed: number = 2
+
+  render div page {
+    FrameworkDialog dlg(open: true) {
+      insert body {
+        div slotBody {
+          span lbl {
+            text caption
+          }
+          SkinSurface bg(speed: speed)
+        }
+      }
+    }
+  }
+}
+"##;
+        let out = lower_single(src);
+        let ts = emit_dom_ts(&out, &DomCodegenOptions::default());
+        assert!(ts.contains("function _msf_HostView_0_0("), "missing live slot factory for dynamic + nested MountedTarget slot:\n{ts}");
+        assert!(ts.contains("const _m0 = mountTarget("), "nested MountedTarget inside projected slot must mount live (not static div placeholder):\n{ts}");
+        assert!(ts.contains("if (_m0) _m0.destroy();"), "nested MountedTarget inside projected slot must destroy cleanly:\n{ts}");
+        assert!(ts.contains("this._msp0 = createLiveSlotProjector({ \"body\": (p?: Record<string, unknown>) => _msf_HostView_0_0(p, opts) }"), "missing live slot factory wiring:\n{ts}");
     }
 
     #[test]
@@ -2704,6 +3217,59 @@ public component Shell {
             shell_block.matches("\"body\": createSlot(").count(),
             1,
             "parent open slot must register exactly once:\n{shell_block}"
+        );
+    }
+
+    #[test]
+    fn emits_intrinsic_height_and_slot_gaps_from_pc_styles() {
+        let src = r##"
+token rowGap = 2px
+
+public component CompactRow {
+  render div root {
+    style { height: 24px }
+    text "row"
+  }
+}
+
+public component TallRow {
+  render div root {
+    style { minHeight: 30px }
+    text "tall"
+  }
+}
+
+public component ListPanel {
+  render div root {
+    div scroller {
+      style {
+        display: flex
+        flexDirection: column
+        gap: rowGap
+        overflowY: auto
+      }
+      slot rows
+    }
+  }
+}
+"##;
+        let out = lower_single(src);
+        let ts = emit_dom_ts(&out, &DomCodegenOptions::default());
+        assert!(
+            ts.contains("createCompactRow.intrinsicHeight = 24;"),
+            "CompactRow must emit intrinsicHeight = 24:\n{ts}"
+        );
+        assert!(
+            ts.contains("createTallRow.intrinsicHeight = 30;"),
+            "TallRow must emit intrinsicHeight = 30:\n{ts}"
+        );
+        assert!(
+            ts.contains("const _sg_ListPanel: Readonly<Record<string, number>> = Object.freeze({ \"rows\": 2 });"),
+            "ListPanel must unwrap token fallback gap into slotGaps:\n{ts}"
+        );
+        assert!(
+            ts.contains("createListPanel.slotGaps = _sg_ListPanel;"),
+            "ListPanel factory must expose slotGaps:\n{ts}"
         );
     }
 }

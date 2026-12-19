@@ -8,7 +8,6 @@ import {
   createRevealIconButton,
   mountFilesNavPanel,
   mountLeftSidebarView,
-  type LeftFileDeletePolicy,
   type LeftLayerTreeActions,
   type LeftPcSearchSymbol,
   type LeftSidebarSection,
@@ -23,7 +22,8 @@ import {
   createFilesNavContext,
   type FilesNavContextHandle,
 } from '../machines/contexts/filesNav.gen.ts';
-import { filesNavPure } from '../machines/contexts/filesNav.pure.ts';
+import { filesNavIo } from '../machines/contexts/filesNav.io.ts';
+import { createFilesNavPure } from '../machines/contexts/filesNav.pure.ts';
 import {
   createLeftSidebarContext,
   type LeftSidebarContextHandle,
@@ -52,7 +52,6 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
 
   let filesNavCtx: FilesNavContextHandle | null = null;
   let unsubFilesBus: (() => void) | null = null;
-  let filesNavAlive = true;
 
   let currentWidth = 260;
   let currentBackHome: (() => void) | undefined;
@@ -82,7 +81,6 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
   };
 
   const teardownOpen = () => {
-    filesNavAlive = false;
     leftMount?.destroy();
     leftMount = null;
     unsubFilesBus?.();
@@ -249,11 +247,27 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
             studio.contexts.studioShell.in.panelResized({ side: 'left', width: nextWidth }),
         })),
         '@dotwork/ui/FilesNavSlot': createNestedMountExtern((slotEl) => {
-          const fc = createFilesNavContext({ pure: filesNavPure, group: studio.group });
+          const fc = createFilesNavContext({
+            pure: createFilesNavPure(),
+            io: filesNavIo,
+            ports: {
+              refactorPort: {
+                refactor: (req, opts) =>
+                  env.onPcRefactor
+                    ? env.onPcRefactor(req, opts)
+                    : Promise.resolve(null),
+              },
+            },
+            group: studio.group,
+          });
           filesNavCtx = fc;
-          filesNavAlive = true;
+          const myInstance = fc.instanceKey;
+          const myGeneration = fc.mountGeneration;
           syncFilesNav();
-          unsubFilesBus = studio.bus.subscribe((fact, payload) => {
+          unsubFilesBus = studio.bus.subscribe((fact, payload, meta) => {
+            if (meta && (meta.sourceInstance !== myInstance || meta.mountGeneration !== myGeneration)) {
+              return;
+            }
             if (fact === 'filesNav/fnFileSelected') {
               const path = String(payload.emitPath ?? '');
               if (path) env.onSelectPcPage?.(path);
@@ -272,101 +286,11 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
             } else if (fact === 'filesNav/fnFileCreated') {
               const path = String(payload.emitPath ?? '');
               if (path) env.onCreatePcPage?.(path);
-            } else if (fact === 'filesNav/fnRenameRequested' && env.onPcRefactor) {
-              const reqId = Number(payload.emitReqId ?? 0);
-              const fromFile = String(payload.emitPath ?? '');
-              const toFile = String(payload.emitTargetPath ?? '');
-              if (!reqId || !fromFile || !toFile) return;
-              void (async () => {
-                try {
-                  const preview = await env.onPcRefactor!(
-                    { op: 'renameFile', fromFile, toFile },
-                    { dryRun: true },
-                  );
-                  if (!filesNavAlive) return;
-                  fc.in.refactorPreviewResolved({
-                    reqId,
-                    ok: Boolean(preview?.ok),
-                    impactCount: preview?.impact?.sites?.length ?? 0,
-                    affectedFiles: preview?.changedFiles?.length ?? 0,
-                    error: preview?.error ?? (preview ? null : 'Rename preview returned no result.'),
-                  });
-                } catch (err) {
-                  if (!filesNavAlive) return;
-                  fc.in.refactorPreviewResolved({
-                    reqId,
-                    ok: false,
-                    impactCount: 0,
-                    affectedFiles: 0,
-                    error: err instanceof Error ? err.message : 'Rename preview failed.',
-                  });
-                }
-              })();
-            } else if (fact === 'filesNav/fnDeleteRequested' && env.onPcRefactor) {
-              const reqId = Number(payload.emitReqId ?? 0);
-              const file = String(payload.emitPath ?? '');
-              if (!reqId || !file) return;
-              void (async () => {
-                try {
-                  const preview = await env.onPcRefactor!(
-                    { op: 'deleteFile', file, policy: 'detachAndInline' },
-                    { dryRun: true },
-                  );
-                  if (!filesNavAlive) return;
-                  fc.in.refactorPreviewResolved({
-                    reqId,
-                    ok: Boolean(preview?.ok),
-                    impactCount: preview?.impact?.sites?.length ?? 0,
-                    affectedFiles: preview?.changedFiles?.length ?? 0,
-                    error: preview?.error ?? (preview ? null : 'Delete preview returned no result.'),
-                  });
-                } catch (err) {
-                  if (!filesNavAlive) return;
-                  fc.in.refactorPreviewResolved({
-                    reqId,
-                    ok: false,
-                    impactCount: 0,
-                    affectedFiles: 0,
-                    error: err instanceof Error ? err.message : 'Delete preview failed.',
-                  });
-                }
-              })();
-            } else if (fact === 'filesNav/fnRefactorConfirmed' && env.onPcRefactor) {
-              const reqId = Number(payload.emitReqId ?? 0);
-              const kind = payload.emitRefactorKind as 'rename' | 'delete';
-              const fromFile = String(payload.emitPath ?? '');
-              const toFile = String(payload.emitTargetPath ?? '');
-              const policy = (payload.emitDeletePolicy as LeftFileDeletePolicy) ?? 'detachAndInline';
-              if (!reqId) return;
-              void (async () => {
-                try {
-                  const res =
-                    kind === 'rename' && fromFile && toFile
-                      ? await env.onPcRefactor!({ op: 'renameFile', fromFile, toFile })
-                      : kind === 'delete' && fromFile
-                        ? await env.onPcRefactor!({ op: 'deleteFile', file: fromFile, policy })
-                        : null;
-                  if (!filesNavAlive) return;
-                  fc.in.refactorCommitResolved({
-                    reqId,
-                    ok: Boolean(res?.ok),
-                    error: res?.error ?? (res ? null : 'Refactor returned no result.'),
-                  });
-                } catch (err) {
-                  if (!filesNavAlive) return;
-                  fc.in.refactorCommitResolved({
-                    reqId,
-                    ok: false,
-                    error: err instanceof Error ? err.message : 'Refactor failed.',
-                  });
-                }
-              })();
             }
           });
           const mounted = mountFilesNavPanel(slotEl, fc, { scheduler });
           return {
             destroy() {
-              filesNavAlive = false;
               mounted.destroy();
               unsubFilesBus?.();
               unsubFilesBus = null;

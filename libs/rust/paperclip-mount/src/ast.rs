@@ -95,11 +95,16 @@ pub enum MountItem {
         span: Span,
     },
     /// Collection binding supporting BOTH nested editorial hierarchies (`each ... { ... }`)
-    /// AND variant-matched polymorphic rows (`each ... match kind { variant => Comp { ... } }`).
+    /// AND variant-matched polymorphic rows (`each ... match kind { variant => Comp { ... } }`),
+    /// with optional `.pc`-derived virtualization (`virtual`, `pin: <variant>`).
     EachBlock {
         slot: String,
         from: String,
         key: String,
+        #[serde(default)]
+        is_virtual: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pin_variants: Vec<String>,
         body: EachBody,
         span: Span,
     },
