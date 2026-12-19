@@ -547,7 +547,7 @@ packages:
     version: 0.1.0
 
   '@fourthplaces/surface-port@https://github.com/fourthplaces/shared/releases/download/ts-v0.5.1/fourthplaces-surface-port-0.1.0.tgz':
-    resolution: {integrity: sha512-FWMPm7xGhAp4cz5YgsT4auii+wvNSnMNiA3xhHFSfXfqJMIG58zIROh44XwTlvbyOhF+DyyGt6SN0ghFjQr9oQ==, tarball: https://github.com/fourthplaces/shared/releases/download/ts-v0.5.1/fourthplaces-surface-port-0.1.0.tgz}
+    resolution: {tarball: https://github.com/fourthplaces/shared/releases/download/ts-v0.5.1/fourthplaces-surface-port-0.1.0.tgz}
     version: 0.1.0
 
   '@fourthplaces/surface-stream@https://github.com/fourthplaces/shared/releases/download/ts-v0.4.0/fourthplaces-surface-stream-0.1.0.tgz':

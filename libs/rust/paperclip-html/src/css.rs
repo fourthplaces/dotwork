@@ -9179,6 +9179,106 @@ fn pascal_signal_ident(s: &str) -> String {
     }
 }
 
+/// Returns a direct JS expression (without JSX Fragment wrapping `<>...</>`) when a named slot's
+/// body is a single unstyled text node or a single forwarded slot. Preserves `typeof value === "string"`
+/// for external components like Prism `Item.label` / `Item.description` that detect plain strings
+/// for single-line ellipsis truncation.
+fn direct_slot_prop_expr(
+    slot_nodes: &[HtmlNode],
+    required_props: &BTreeSet<String>,
+    opts: &ReactCodegenOptions,
+) -> Option<String> {
+    match slot_nodes {
+        [HtmlNode::Text {
+            value,
+            prop_name,
+            class_name: None,
+            ..
+        }] => {
+            if let Some(pname) = prop_name {
+                if required_props.contains(pname) {
+                    Some(format!("props.{pname}"))
+                } else {
+                    let def_json =
+                        serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
+                    Some(format!("props.{pname} ?? {def_json}"))
+                }
+            } else {
+                Some(serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string()))
+            }
+        }
+        [HtmlNode::SlotStart { name, .. }, HtmlNode::SlotEnd { .. }] => {
+            Some(format!("props.{name}"))
+        }
+        _ => {
+            if let (Some(HtmlNode::SlotStart { name, .. }), Some(HtmlNode::SlotEnd { .. })) =
+                (slot_nodes.first(), slot_nodes.last())
+            {
+                let mut depth = 0usize;
+                let mut balanced_to_end = true;
+                for (idx, n) in slot_nodes.iter().enumerate() {
+                    match n {
+                        HtmlNode::SlotStart { .. } => depth += 1,
+                        HtmlNode::SlotEnd { .. } => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 && idx + 1 < slot_nodes.len() {
+                                balanced_to_end = false;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if balanced_to_end && depth == 0 {
+                    let inner = &slot_nodes[1..slot_nodes.len() - 1];
+                    if !opts.slot_fallbacks_at_runtime || inner.is_empty() {
+                        return Some(format!("props.{name}"));
+                    }
+                    if let Some(fallback_expr) =
+                        direct_slot_prop_expr(inner, required_props, opts)
+                    {
+                        return Some(format!("props.{name} ?? {fallback_expr}"));
+                    }
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Computes the combined De Morgan signal-disabled expression (`props.aDisabled && props.bDisabled`)
+/// across all signal forwards on a component call.
+fn combined_signal_disabled_expr(fwds: &[paperclip::SignalForward]) -> Option<String> {
+    let mut all_dis_props: Vec<String> = Vec::new();
+    for f in fwds {
+        let dis = format!("props.{}Disabled", f.target);
+        if !all_dis_props.contains(&dis) {
+            all_dis_props.push(dis);
+        }
+    }
+    if all_dis_props.is_empty() {
+        None
+    } else {
+        Some(all_dis_props.join(" && "))
+    }
+}
+
+/// Computes per-event `<event>Disabled` gate expressions for internal Paperclip child components.
+fn child_event_disabled_gates(fwds: &[paperclip::SignalForward]) -> BTreeMap<String, String> {
+    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for f in fwds {
+        let entry = grouped.entry(f.event.clone()).or_default();
+        let dis = format!("props.{}Disabled", f.target);
+        if !entry.contains(&dis) {
+            entry.push(dis);
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|(ev, dis)| (format!("{ev}Disabled"), dis.join(" && ")))
+        .collect()
+}
+
 /// Emit `on<Event>={...}` callbacks and auto-disabled props for signal forwards (`on press -> save`)
 /// declared on external `script(target: "react")` components (e.g. Prism UI) and internal Paperclip
 /// child components.
@@ -9206,6 +9306,11 @@ fn emit_component_signal_forward_props(
         }
     }
 
+    // Guard every forwarded target independently with `!props.<target>Disabled` so partially
+    // disabled multi-signal controls (e.g. `TextField` with `change` enabled and `commit` disabled)
+    // and external controls without `isDisabled` (e.g. `Banner.onAction`) never fire disabled signals.
+    let guard_callbacks_with_disabled = true;
+
     for (event, targets) in &grouped {
         let ev_pascal = pascal_signal_ident(event);
         let cb_prop = format!("on{ev_pascal}");
@@ -9218,7 +9323,14 @@ fn emit_component_signal_forward_props(
             if max_arity == 0 {
                 let calls: Vec<String> = targets
                     .iter()
-                    .map(|t| format!("props.on{}?.()", pascal_signal_ident(t)))
+                    .map(|t| {
+                        let call = format!("props.on{}?.()", pascal_signal_ident(t));
+                        if guard_callbacks_with_disabled {
+                            format!("if (!props.{t}Disabled) {call}")
+                        } else {
+                            call
+                        }
+                    })
                     .collect();
                 out.push_str(&format!(" {cb_prop}={{() => {{ {}; }}}}", calls.join("; ")));
             } else {
@@ -9228,10 +9340,18 @@ fn emit_component_signal_forward_props(
                     let t_pascal = pascal_signal_ident(t);
                     let tys = meta.signal_params.get(t).map(Vec::as_slice).unwrap_or(&[]);
                     if tys.is_empty() {
-                        stmts.push(format!("props.on{t_pascal}?.()"));
+                        let call = format!("props.on{t_pascal}?.()");
+                        if guard_callbacks_with_disabled {
+                            stmts.push(format!("if (!props.{t}Disabled) {call}"));
+                        } else {
+                            stmts.push(call);
+                        }
                     } else {
                         let mut args: Vec<String> = Vec::new();
                         let mut guards: Vec<String> = Vec::new();
+                        if guard_callbacks_with_disabled {
+                            guards.push(format!("!props.{t}Disabled"));
+                        }
                         for (idx, ty) in tys.iter().enumerate() {
                             let arg_name = format!("_a{idx}");
                             match ty.as_str() {
@@ -9411,29 +9531,76 @@ fn write_jsx_node(
                     for k in call.external_symbol_args.keys() {
                         all_arg_keys.insert(k.as_str());
                     }
+                    let ext_auto_dis = if ext.disabled_prop.is_some() {
+                        combined_signal_disabled_expr(&call.signal_forwards)
+                    } else {
+                        None
+                    };
                     for &k in &all_arg_keys {
+                        let merge_dis_gate = if ext.disabled_prop.as_deref() == Some(k) {
+                            ext_auto_dis.as_deref()
+                        } else {
+                            None
+                        };
                         if let Some((sym_pkg, sym_name)) = call.external_symbol_args.get(k) {
                             let local_sym = ext_imports.local_ident(sym_pkg, sym_name, false);
                             out.push_str(&format!(" {k}={{{local_sym}}}"));
                         } else if let Some(pname) = call.prop_args.get(k) {
-                            if let Some(expr) = call.static_expr_args.get(k) {
+                            let val_expr = if let Some(expr) = call.static_expr_args.get(k) {
                                 let def_ts = expr_to_ts_literal(expr);
-                                out.push_str(&format!(" {k}={{props.{pname} ?? {def_ts}}}"));
+                                format!("props.{pname} ?? {def_ts}")
                             } else {
-                                out.push_str(&format!(" {k}={{props.{pname}}}"));
+                                format!("props.{pname}")
+                            };
+                            if let Some(gate) = merge_dis_gate {
+                                if val_expr == gate {
+                                    out.push_str(&format!(" {k}={{Boolean({gate})}}"));
+                                } else {
+                                    out.push_str(&format!(
+                                        " {k}={{Boolean({val_expr}) || Boolean({gate})}}"
+                                    ));
+                                }
+                            } else {
+                                out.push_str(&format!(" {k}={{{val_expr}}}"));
                             }
                         } else if let Some(expr) = call.static_expr_args.get(k) {
                             let v = call.static_args.get(k).map(String::as_str).unwrap_or("");
-                            match expr {
-                                Expr::Map(_) | Expr::List(_) | Expr::Number(_) | Expr::Bool(_) => {
-                                    out.push_str(&format!(" {k}={{{}}}", expr_to_ts_literal(expr)));
+                            if let Some(gate) = merge_dis_gate {
+                                match expr {
+                                    Expr::Bool(true) => out.push_str(&format!(" {k}={{true}}")),
+                                    Expr::Bool(false) => {
+                                        out.push_str(&format!(" {k}={{Boolean({gate})}}"))
+                                    }
+                                    _ => out.push_str(&format!(
+                                        " {k}={{Boolean({}) || Boolean({gate})}}",
+                                        expr_to_ts_literal(expr)
+                                    )),
                                 }
-                                _ => {
-                                    out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
+                            } else {
+                                match expr {
+                                    Expr::Map(_) | Expr::List(_) | Expr::Number(_) | Expr::Bool(_) => {
+                                        out.push_str(&format!(" {k}={{{}}}", expr_to_ts_literal(expr)));
+                                    }
+                                    _ => {
+                                        out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
+                                    }
                                 }
                             }
                         } else if let Some(v) = call.static_args.get(k) {
-                            out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
+                            if let Some(gate) = merge_dis_gate {
+                                match v.as_str() {
+                                    "true" => out.push_str(&format!(" {k}={{true}}")),
+                                    "false" | "" => {
+                                        out.push_str(&format!(" {k}={{Boolean({gate})}}"))
+                                    }
+                                    _ => out.push_str(&format!(
+                                        " {k}={{Boolean({}) || Boolean({gate})}}",
+                                        serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string())
+                                    )),
+                                }
+                            } else {
+                                out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
+                            }
                         }
                     }
                     for (vname, is_on) in &call.bool_variants {
@@ -9479,6 +9646,10 @@ fn write_jsx_node(
                                 ext_imports,
                             );
                             out.push_str("</>)}}");
+                        } else if let Some(direct_expr) =
+                            direct_slot_prop_expr(slot_nodes, required_props, opts)
+                        {
+                            out.push_str(&format!(" {slot_name}={{{direct_expr}}}"));
                         } else {
                             out.push_str(&format!(" {slot_name}={{<>"));
                             write_jsx_children(
@@ -9570,26 +9741,65 @@ fn write_jsx_node(
                 for k in call.prop_args.keys() {
                     all_arg_keys.insert(k.as_str());
                 }
+                let child_dis_gates = child_event_disabled_gates(&call.signal_forwards);
                 for &k in &all_arg_keys {
+                    let merge_dis_gate = child_dis_gates.get(k).map(String::as_str);
                     if let Some(pname) = call.prop_args.get(k) {
-                        if let Some(expr) = call.static_expr_args.get(k) {
+                        let val_expr = if let Some(expr) = call.static_expr_args.get(k) {
                             let def_ts = expr_to_ts_literal(expr);
-                            out.push_str(&format!(" {k}={{props.{pname} ?? {def_ts}}}"));
+                            format!("props.{pname} ?? {def_ts}")
                         } else {
-                            out.push_str(&format!(" {k}={{props.{pname}}}"));
+                            format!("props.{pname}")
+                        };
+                        if let Some(gate) = merge_dis_gate {
+                            if val_expr == gate {
+                                out.push_str(&format!(" {k}={{Boolean({gate})}}"));
+                            } else {
+                                out.push_str(&format!(
+                                    " {k}={{Boolean({val_expr}) || Boolean({gate})}}"
+                                ));
+                            }
+                        } else {
+                            out.push_str(&format!(" {k}={{{val_expr}}}"));
                         }
                     } else if let Some(expr) = call.static_expr_args.get(k) {
                         let v = call.static_args.get(k).map(String::as_str).unwrap_or("");
-                        match expr {
-                            Expr::Map(_) | Expr::List(_) | Expr::Number(_) | Expr::Bool(_) => {
-                                out.push_str(&format!(" {k}={{{}}}", expr_to_ts_literal(expr)));
+                        if let Some(gate) = merge_dis_gate {
+                            match expr {
+                                Expr::Bool(true) => out.push_str(&format!(" {k}={{true}}")),
+                                Expr::Bool(false) => {
+                                    out.push_str(&format!(" {k}={{Boolean({gate})}}"))
+                                }
+                                _ => out.push_str(&format!(
+                                    " {k}={{Boolean({}) || Boolean({gate})}}",
+                                    expr_to_ts_literal(expr)
+                                )),
                             }
-                            _ => {
-                                out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
+                        } else {
+                            match expr {
+                                Expr::Map(_) | Expr::List(_) | Expr::Number(_) | Expr::Bool(_) => {
+                                    out.push_str(&format!(" {k}={{{}}}", expr_to_ts_literal(expr)));
+                                }
+                                _ => {
+                                    out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
+                                }
                             }
                         }
                     } else if let Some(v) = call.static_args.get(k) {
-                        out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
+                        if let Some(gate) = merge_dis_gate {
+                            match v.as_str() {
+                                "true" => out.push_str(&format!(" {k}={{true}}")),
+                                "false" | "" => {
+                                    out.push_str(&format!(" {k}={{Boolean({gate})}}"))
+                                }
+                                _ => out.push_str(&format!(
+                                    " {k}={{Boolean({}) || Boolean({gate})}}",
+                                    serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string())
+                                )),
+                            }
+                        } else {
+                            out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
+                        }
                     }
                 }
                 for (vname, is_on) in &call.bool_variants {
@@ -9634,18 +9844,24 @@ fn write_jsx_node(
                         }
                         continue;
                     }
-                    out.push_str(&format!(" {slot_name}={{<>"));
-                    write_jsx_children(
-                        out,
-                        slot_nodes,
-                        0,
-                        meta,
-                        required_props,
-                        comp_name,
-                        opts,
-                        ext_imports,
-                    );
-                    out.push_str("</>}");
+                    if let Some(direct_expr) =
+                        direct_slot_prop_expr(slot_nodes, required_props, opts)
+                    {
+                        out.push_str(&format!(" {slot_name}={{{direct_expr}}}"));
+                    } else {
+                        out.push_str(&format!(" {slot_name}={{<>"));
+                        write_jsx_children(
+                            out,
+                            slot_nodes,
+                            0,
+                            meta,
+                            required_props,
+                            comp_name,
+                            opts,
+                            ext_imports,
+                        );
+                        out.push_str("</>}");
+                    }
                 }
                 if let Some(inst_name) = exposed_inst_name {
                     let mut omit_list = vec!["\"as\"".to_string(), "\"className\"".to_string()];
@@ -9728,9 +9944,52 @@ fn write_jsx_node(
             for k in attr_props.keys() {
                 all_attr_keys.insert(k.as_str());
             }
+            let is_interactive_control =
+                matches!(tag.as_str(), "button" | "input" | "select" | "textarea");
+            let native_dis_gate: Option<String> = if is_interactive_control {
+                meta.signal_forwards.get(source_id).and_then(|fwds| {
+                    let mut dis_props: Vec<String> = Vec::new();
+                    for f in fwds {
+                        let dis = format!("props.{}Disabled", f.target);
+                        if !dis_props.contains(&dis) {
+                            dis_props.push(dis);
+                        }
+                    }
+                    if dis_props.is_empty() {
+                        None
+                    } else {
+                        Some(dis_props.join(" && "))
+                    }
+                })
+            } else {
+                None
+            };
             for &k in &all_attr_keys {
+                let merge_native_dis = if k == "disabled" {
+                    native_dis_gate.as_deref()
+                } else {
+                    None
+                };
                 if let Some(pname) = attr_props.get(k) {
-                    if let Some(v) = attrs.get(k) {
+                    if let Some(gate) = merge_native_dis {
+                        let val_expr = match attrs.get(k).map(String::as_str) {
+                            Some("true") => format!("props.{pname} ?? true"),
+                            Some("false") => format!("props.{pname} ?? false"),
+                            Some(v) => {
+                                let def_json =
+                                    serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string());
+                                format!("props.{pname} ?? {def_json}")
+                            }
+                            None => format!("props.{pname}"),
+                        };
+                        if val_expr == gate {
+                            out.push_str(&format!(" {k}={{Boolean({gate})}}"));
+                        } else {
+                            out.push_str(&format!(
+                                " {k}={{Boolean({val_expr}) || Boolean({gate})}}"
+                            ));
+                        }
+                    } else if let Some(v) = attrs.get(k) {
                         let def_json =
                             serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string());
                         if k.starts_with("aria-") && v == "false" {
@@ -9742,21 +10001,32 @@ fn write_jsx_node(
                         out.push_str(&format!(" {k}={{props.{pname}}}"));
                     }
                 } else if let Some(v) = attrs.get(k) {
-                    let jsx_k = if is_form_input && k == "value" {
-                        "defaultValue"
+                    if let Some(gate) = merge_native_dis {
+                        match v.as_str() {
+                            "true" => out.push_str(" disabled={true}"),
+                            "false" => out.push_str(&format!(" disabled={{Boolean({gate})}}")),
+                            _ => out.push_str(&format!(
+                                " disabled={{Boolean({}) || Boolean({gate})}}",
+                                serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string())
+                            )),
+                        }
                     } else {
-                        k
-                    };
-                    out.push_str(&format!(" {jsx_k}=\"{}\"", escape_html(v)));
+                        let jsx_k = if is_form_input && k == "value" {
+                            "defaultValue"
+                        } else {
+                            k
+                        };
+                        out.push_str(&format!(" {jsx_k}=\"{}\"", escape_html(v)));
+                    }
                 }
             }
             if let Some(fwds) = meta.signal_forwards.get(source_id) {
-                let mut click_sigs: Vec<String> = Vec::new();
-                let mut dblclick_sigs: Vec<String> = Vec::new();
-                let mut change_sigs: Vec<String> = Vec::new();
-                let mut submit_sigs: Vec<String> = Vec::new();
-                let mut commit_sigs: Vec<String> = Vec::new();
-                let mut cancel_sigs: Vec<String> = Vec::new();
+                let mut click_sigs: Vec<(String, String)> = Vec::new();
+                let mut dblclick_sigs: Vec<(String, String)> = Vec::new();
+                let mut change_sigs: Vec<(String, String)> = Vec::new();
+                let mut submit_sigs: Vec<(String, String)> = Vec::new();
+                let mut commit_sigs: Vec<(String, String)> = Vec::new();
+                let mut cancel_sigs: Vec<(String, String)> = Vec::new();
                 let mut dis_props: Vec<String> = Vec::new();
                 for f in fwds {
                     let mut chars = f.target.chars();
@@ -9768,53 +10038,75 @@ fn write_jsx_node(
                     if !dis_props.contains(&dis) {
                         dis_props.push(dis);
                     }
+                    let pair = (f.target.clone(), pascal);
                     match f.event.as_str() {
-                        "press" | "click" => click_sigs.push(pascal),
-                        "dblclick" | "doublePress" => dblclick_sigs.push(pascal),
-                        "input" | "change" => change_sigs.push(pascal),
-                        "submit" => submit_sigs.push(pascal),
-                        "commit" => commit_sigs.push(pascal),
-                        "cancel" => cancel_sigs.push(pascal),
+                        "press" | "click" => click_sigs.push(pair),
+                        "dblclick" | "doublePress" => dblclick_sigs.push(pair),
+                        "input" | "change" => change_sigs.push(pair),
+                        "submit" => submit_sigs.push(pair),
+                        "commit" => commit_sigs.push(pair),
+                        "cancel" => cancel_sigs.push(pair),
                         _ => {}
                     }
                 }
                 if !click_sigs.is_empty() {
-                    let calls: Vec<String> = click_sigs.iter().map(|p| format!("props.on{p}?.()")).collect();
+                    let calls: Vec<String> = click_sigs
+                        .iter()
+                        .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.()"))
+                        .collect();
                     out.push_str(&format!(" onClick={{() => {{ {}; }}}}", calls.join("; ")));
                 }
                 if !dblclick_sigs.is_empty() {
-                    let calls: Vec<String> = dblclick_sigs.iter().map(|p| format!("props.on{p}?.()")).collect();
+                    let calls: Vec<String> = dblclick_sigs
+                        .iter()
+                        .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.()"))
+                        .collect();
                     out.push_str(&format!(" onDoubleClick={{() => {{ {}; }}}}", calls.join("; ")));
                 }
                 if !change_sigs.is_empty() {
-                    let calls: Vec<String> = change_sigs.iter().map(|p| format!("props.on{p}?.(e.currentTarget.value)")).collect();
-                    out.push_str(&format!(" onChange={{(e: React.ChangeEvent<HTMLInputElement>) => {{ {}; }}}}", calls.join("; ")));
+                    let calls: Vec<String> = change_sigs
+                        .iter()
+                        .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.(e.currentTarget.value)"))
+                        .collect();
+                    out.push_str(&format!(" onChange={{(e) => {{ {}; }}}}", calls.join("; ")));
                 }
                 if !submit_sigs.is_empty() {
-                    let calls: Vec<String> = submit_sigs.iter().map(|p| format!("props.on{p}?.()")).collect();
-                    out.push_str(&format!(" onSubmit={{(e: React.FormEvent<HTMLFormElement>) => {{ e.preventDefault(); {}; }}}}", calls.join("; ")));
+                    let calls: Vec<String> = submit_sigs
+                        .iter()
+                        .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.()"))
+                        .collect();
+                    out.push_str(&format!(" onSubmit={{(e) => {{ e.preventDefault(); {}; }}}}", calls.join("; ")));
                 }
                 if !commit_sigs.is_empty() || !cancel_sigs.is_empty() {
                     let mut branches = Vec::new();
                     if !commit_sigs.is_empty() {
-                        let calls: Vec<String> = commit_sigs.iter().map(|p| format!("props.on{p}?.(e.currentTarget.value)")).collect();
+                        let calls: Vec<String> = commit_sigs
+                            .iter()
+                            .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.(e.currentTarget.value)"))
+                            .collect();
                         branches.push(format!("if (e.key === \"Enter\") {{ {}; }}", calls.join("; ")));
                     }
                     if !cancel_sigs.is_empty() {
-                        let calls: Vec<String> = cancel_sigs.iter().map(|p| format!("props.on{p}?.()")).collect();
+                        let calls: Vec<String> = cancel_sigs
+                            .iter()
+                            .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.()"))
+                            .collect();
                         branches.push(format!("if (e.key === \"Escape\") {{ {}; }}", calls.join("; ")));
                     }
                     out.push_str(&format!(" onKeyDown={{(e: React.KeyboardEvent<HTMLInputElement>) => {{ {} }}}}", branches.join(" ")));
                     if !commit_sigs.is_empty() {
-                        let calls: Vec<String> = commit_sigs.iter().map(|p| format!("props.on{p}?.(e.currentTarget.value)")).collect();
-                        out.push_str(&format!(" onBlur={{(e: React.FocusEvent<HTMLInputElement>) => {{ {}; }}}}", calls.join("; ")));
+                        let calls: Vec<String> = commit_sigs
+                            .iter()
+                            .map(|(t, p)| format!("if (!props.{t}Disabled) props.on{p}?.(e.currentTarget.value)"))
+                            .collect();
+                        out.push_str(&format!(" onBlur={{(e) => {{ {}; }}}}", calls.join("; ")));
                     }
                 }
                 if !dis_props.is_empty()
                     && !all_attr_keys.contains("disabled")
                     && matches!(tag.as_str(), "button" | "input" | "select" | "textarea")
                 {
-                    out.push_str(&format!(" disabled={{Boolean({})}}", dis_props.join(" || ")));
+                    out.push_str(&format!(" disabled={{Boolean({})}}", dis_props.join(" && ")));
                 }
             }
             if is_root {

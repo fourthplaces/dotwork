@@ -167,7 +167,12 @@ mount EditorialScreen to editorial.flow {
     // Zero `any` and single deduplicated OR-merged `approveDisabled`
     assert!(!react_out.code.contains(": any"), "{}", react_out.code);
     assert!(!dom_out.code.contains(": any"), "{}", dom_out.code);
-    assert_eq!(react_out.code.matches("approveDisabled:").count(), 1);
+    let fn_body = react_out
+        .code
+        .split("export function EditorialScreenMount")
+        .nth(1)
+        .expect("EditorialScreenMount function");
+    assert_eq!(fn_body.matches("approveDisabled:").count(), 1);
     assert!(
         react_out
             .code
@@ -1723,5 +1728,383 @@ console.log("MATCH + MOUNT + TINKERTANK ENUM + SCHEDULER + ZERO-MOVE RECONCILE O
         "deduplicated mount should be substantially smaller ({} vs {})",
         imported_out.code.len(),
         dom_out.code.len()
+    );
+}
+
+#[test]
+fn wave41_typed_react_contracts_output_provenance_and_real_airail_tamper_e2e() {
+    let airail_release =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../airail/target/release/rail");
+    let airail_debug =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../airail/target/debug/rail");
+    let airail_bin = if airail_release.exists() {
+        Some(airail_release)
+    } else if airail_debug.exists() {
+        Some(airail_debug)
+    } else {
+        None
+    };
+    let dir = std::env::temp_dir().join(format!("pcm_wave41_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let ui_manifest = json!({
+        "schema": "ui.manifest.v1",
+        "components": {
+            "ApprovalScreen": {
+                "ports": {
+                    "title": { "kind": "prop" },
+                    "docsHref": { "kind": "prop", "sink": "url_href" },
+                    "approve": { "kind": "signal", "params": {}, "required": true },
+                    "rows": { "kind": "slot" },
+                    "banner": { "kind": "slot" }
+                }
+            },
+            "ApprovalRow": {
+                "ports": {
+                    "label": { "kind": "prop" },
+                    "revoke": { "kind": "signal", "params": {}, "required": true }
+                }
+            },
+            "BusyBanner": {
+                "ports": {
+                    "message": { "kind": "prop" }
+                }
+            },
+            "AuditDrawer": {
+                "ports": {
+                    "summary": { "kind": "prop" },
+                    "close": { "kind": "signal", "params": {}, "required": true }
+                }
+            }
+        }
+    });
+
+    let mach_manifest = json!({
+        "schema": "machine.manifest.v1",
+        "context": "review",
+        "machines": { "flow": {} },
+        "types": {
+            "Row": { "kind": "struct", "fields": { "id": "string", "label": "string" } }
+        },
+        "views": {
+            "ui": {
+                "fields": {
+                    "title": "string",
+                    "docsUrl": "string",
+                    "busy": "bool",
+                    "busyMsg": "string",
+                    "summary": "string",
+                    "items": "Row[]"
+                }
+            }
+        },
+        "in_facts": [
+            { "name": "approveRequested", "fields": {}, "privileged": false },
+            { "name": "revokeRow", "fields": { "id": "string" }, "privileged": false },
+            { "name": "closeDrawer", "fields": {}, "privileged": false }
+        ]
+    });
+
+    let pcm_src = r#"
+mount ApprovalScreen to review.flow {
+  title <- ui.title
+  docsHref <- ui.docsUrl
+  on approve -> approveRequested
+  when ui.busy mount BusyBanner at banner {
+    message <- ui.busyMsg
+  }
+  each rows <- ui.items (key: id) => ApprovalRow {
+    label <- row.label
+    on revoke -> revokeRow(id: row.id)
+  }
+}
+
+mount AuditDrawer to review.flow {
+  summary <- ui.summary
+  on close -> closeDrawer
+}
+"#;
+
+    let ui_bytes = serde_json::to_vec_pretty(&ui_manifest).unwrap();
+    let mach_bytes = serde_json::to_vec_pretty(&mach_manifest).unwrap();
+    let ui_path = dir.join("ui.manifest.v1.json");
+    let mach_path = dir.join("machine.manifest.v1.json");
+    let pcm_path = dir.join("Review.pcm");
+    std::fs::write(&ui_path, &ui_bytes).unwrap();
+    std::fs::write(&mach_path, &mach_bytes).unwrap();
+    std::fs::write(&pcm_path, pcm_src).unwrap();
+
+    let ui_src = ManifestSource::new("ui.manifest.v1.json", ui_bytes);
+    let mach_src = ManifestSource::new("machine.manifest.v1.json", mach_bytes);
+    let mut compiled = compile_pcm_verified(
+        pcm_src,
+        "Review.pcm",
+        &[ui_src],
+        &[mach_src],
+        TargetKind::React,
+    )
+    .expect("compile multi-mount Review.pcm");
+    let mount_tsx_path = dir.join("Review.mount.tsx");
+    compiled.record_output_provenance("Review.mount.tsx");
+    std::fs::write(&mount_tsx_path, &compiled.code).unwrap();
+
+    // Verify typed React contracts & zero `any`.
+    assert!(
+        !compiled.code.contains(": any")
+            && !compiled.code.contains("<any>")
+            && !compiled.code.contains("as any"),
+        "emitted React mount must contain zero `any`:\n{}",
+        compiled.code
+    );
+    assert!(
+        compiled.code.contains("export interface PcmMachineHandle<")
+            && compiled.code.contains("export interface ApprovalScreenMountComponents {")
+            && compiled.code.contains("readonly ApprovalScreen: React.ComponentType<{")
+            && compiled.code.contains("readonly ApprovalRow: React.ComponentType<{")
+            && compiled.code.contains("readonly BusyBanner: React.ComponentType<{")
+            && compiled.code.contains("readonly docsHref: string")
+            && compiled.code.contains("readonly approveDisabled: boolean")
+            && compiled.code.contains("readonly rows: React.ReactNode")
+            && compiled.code.contains("export type ApprovalScreenMountMachine = PcmMachineHandle<")
+            && compiled.code.contains("export function ApprovalScreenMachineMount("),
+        "missing expected typed React mount contracts:\n{}",
+        compiled.code
+    );
+
+    // Verify `pcm_components` and `provenance.outputs` on both sibling evidences.
+    assert_eq!(compiled.evidences.len(), 2);
+    for ev in &compiled.evidences {
+        assert_eq!(
+            ev.pcm_components,
+            vec!["ApprovalScreen".to_string(), "AuditDrawer".to_string()]
+        );
+        assert_eq!(ev.provenance.outputs.len(), 1);
+        assert_eq!(ev.provenance.outputs[0].path, "Review.mount.tsx");
+        assert!(ev.provenance.outputs[0].sha256.starts_with("sha256:"));
+    }
+
+    let ev0_path = dir.join("ApprovalScreen.react.binding.evidence.v1.json");
+    let ev1_path = dir.join("AuditDrawer.react.binding.evidence.v1.json");
+    std::fs::write(
+        &ev0_path,
+        render_binding_evidence_json(&compiled.evidences[0]).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &ev1_path,
+        render_binding_evidence_json(&compiled.evidences[1]).unwrap(),
+    )
+    .unwrap();
+
+    let rail_path = dir.join("policy.rail");
+    std::fs::write(
+        &rail_path,
+        "rail review_app (version: v1, host: \"mothership/v1\", mode: closed) {}\n",
+    )
+    .unwrap();
+
+    if let Some(airail_bin) = airail_bin {
+        // 1. Full set with --expected-pcm + --require-output-provenance -> PASS!
+        let pass_out = Command::new(&airail_bin)
+            .args([
+                "check",
+                rail_path.to_str().unwrap(),
+                "--ui",
+                ui_path.to_str().unwrap(),
+                "--machine",
+                mach_path.to_str().unwrap(),
+                "--binding",
+                ev0_path.to_str().unwrap(),
+                "--binding",
+                ev1_path.to_str().unwrap(),
+                "--expected-pcm",
+                pcm_path.to_str().unwrap(),
+                "--require-binding-evidence",
+                "--require-output-provenance",
+            ])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            pass_out.status.success(),
+            "expected PASS with full sibling evidences + valid output provenance:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&pass_out.stdout),
+            String::from_utf8_lossy(&pass_out.stderr),
+        );
+
+        // 2. Drop 1 of 2 sibling evidence files -> FAIL RAIL-BINDING-INCOMPLETE!
+        let drop_out = Command::new(&airail_bin)
+            .args([
+                "check",
+                rail_path.to_str().unwrap(),
+                "--ui",
+                ui_path.to_str().unwrap(),
+                "--machine",
+                mach_path.to_str().unwrap(),
+                "--binding",
+                ev0_path.to_str().unwrap(),
+                "--expected-pcm",
+                pcm_path.to_str().unwrap(),
+                "--require-binding-evidence",
+                "--require-output-provenance",
+            ])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(!drop_out.status.success());
+        let drop_text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&drop_out.stdout),
+            String::from_utf8_lossy(&drop_out.stderr)
+        );
+        assert!(
+            drop_text.contains("RAIL-BINDING-INCOMPLETE"),
+            "dropping sibling evidence must fail RAIL-BINDING-INCOMPLETE:\n{drop_text}"
+        );
+
+        // 3. Tamper 1 byte in Review.mount.tsx on disk -> FAIL RAIL-PROVENANCE-STALE!
+        let mut tampered = std::fs::read_to_string(&mount_tsx_path).unwrap();
+        tampered.push_str("// tamper\n");
+        std::fs::write(&mount_tsx_path, tampered).unwrap();
+        let tamper_out = Command::new(&airail_bin)
+            .args([
+                "check",
+                rail_path.to_str().unwrap(),
+                "--ui",
+                ui_path.to_str().unwrap(),
+                "--machine",
+                mach_path.to_str().unwrap(),
+                "--binding",
+                ev0_path.to_str().unwrap(),
+                "--binding",
+                ev1_path.to_str().unwrap(),
+                "--expected-pcm",
+                pcm_path.to_str().unwrap(),
+                "--require-binding-evidence",
+                "--require-output-provenance",
+            ])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(!tamper_out.status.success());
+        let tamper_text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&tamper_out.stdout),
+            String::from_utf8_lossy(&tamper_out.stderr)
+        );
+        assert!(
+            tamper_text.contains("RAIL-PROVENANCE-STALE"),
+            "tampering Review.mount.tsx on disk must fail RAIL-PROVENANCE-STALE:\n{tamper_text}"
+        );
+    } else if std::env::var("DOTWORK_REQUIRE_AIRAIL").as_deref() == Ok("1") {
+        panic!("DOTWORK_REQUIRE_AIRAIL=1 set but airail binary was not found");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wave41_multi_context_secondary_fact_routing_and_nested_child_context() {
+    let ui_manifest = json!({
+        "schema": "ui.manifest.v1",
+        "components": {
+            "ChatShell": {
+                "ports": {
+                    "title": { "kind": "prop" },
+                    "submit": { "kind": "signal", "params": { "text": "string" }, "param_order": ["text"], "required": true },
+                    "toolsSlot": { "kind": "slot" }
+                }
+            },
+            "ToolsPane": {
+                "ports": {
+                    "activeTool": { "kind": "prop" },
+                    "reset": { "kind": "signal", "params": {}, "required": true }
+                }
+            }
+        }
+    });
+    let chat_mach = json!({
+        "schema": "machine.manifest.v1",
+        "context": "chat",
+        "machines": { "flow": {} },
+        "views": {
+            "ui": { "fields": { "title": "string", "showTools": "bool" } }
+        },
+        "in_facts": []
+    });
+    let composer_mach = json!({
+        "schema": "machine.manifest.v1",
+        "context": "composer",
+        "machines": { "flow": {} },
+        "views": {},
+        "in_facts": [
+            { "name": "sendDraft", "fields": { "text": "string" }, "privileged": false }
+        ]
+    });
+    let tools_mach = json!({
+        "schema": "machine.manifest.v1",
+        "context": "tools",
+        "machines": { "flow": {} },
+        "views": {
+            "ui": { "fields": { "activeTool": "string" } }
+        },
+        "in_facts": [
+            { "name": "resetTools", "fields": {}, "privileged": false }
+        ]
+    });
+    let pcm = r#"
+mount ChatShell to chat.flow, composer.flow {
+  title <- chat.ui.title
+  on submit -> sendDraft
+  when chat.ui.showTools mount ToolsPane to tools.flow at toolsSlot {
+    activeTool <- tools.ui.activeTool
+    on reset -> resetTools
+  }
+}
+"#;
+    let compiled = compile_pcm_verified(
+        pcm,
+        "ChatShell.pcm",
+        &[ManifestSource::new(
+            "ui.manifest.v1.json",
+            serde_json::to_vec(&ui_manifest).unwrap(),
+        )],
+        &[
+            ManifestSource::new("chat.json", serde_json::to_vec(&chat_mach).unwrap()),
+            ManifestSource::new("composer.json", serde_json::to_vec(&composer_mach).unwrap()),
+            ManifestSource::new("tools.json", serde_json::to_vec(&tools_mach).unwrap()),
+        ],
+        TargetKind::React,
+    )
+    .expect("multi-context + nested child context should compile");
+
+    // 1. Secondary-context unqualified fact routes to `composer.sendDraft`, NOT `chat`!
+    assert!(
+        compiled.code.contains("send(\"composer.sendDraft\"")
+            && compiled.code.contains("!canAccept(\"composer.sendDraft\")")
+            && compiled.code.contains("readonly composer: PcmMachineHandle<object, { readonly sendDraft: (payload: { readonly text: string }) => void }>;")
+            && compiled.code.contains("readonly chat: PcmMachineHandle<{ readonly ui: () => unknown }, object>;"),
+        "secondary-context fact must route to composer, not chat:\n{}",
+        compiled.code
+    );
+    // 2. Nested child mount's own context (`tools`) is collected, subscribed, AND runtime-qualified!
+    assert!(
+        compiled.code.contains("readonly tools: PcmMachineHandle<{ readonly ui: () => unknown }, { readonly resetTools: () => void }>;")
+            && compiled.code.contains("_usePcmSub(machines.tools);")
+            && compiled.code.contains("_getPath(views, [\"tools\", \"ui\", \"activeTool\"])")
+            && compiled.code.contains("send(\"tools.resetTools\")")
+            && compiled.code.contains("!canAccept(\"tools.resetTools\")"),
+        "nested child context `tools` must be collected, subscribed, AND qualified at runtime:\n{}",
+        compiled.code
+    );
+    // 3. Concrete manifest prop types (`string`, NOT `never`) + hybrid snapshot+subscribe useSyncExternalStore!
+    assert!(
+        compiled.code.contains("readonly title: string")
+            && compiled.code.contains("readonly activeTool: string")
+            && compiled.code.contains("readonly getSnapshot: () => unknown;")
+            && compiled.code.contains("React.useSyncExternalStore(sub, getToken, getToken);"),
+        "expected manifest-typed props and hybrid snapshot+subscribe useSyncExternalStore:\n{}",
+        compiled.code
     );
 }
