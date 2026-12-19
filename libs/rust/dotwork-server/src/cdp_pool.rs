@@ -643,8 +643,8 @@ impl ChromeCdpPool {
             .map_err(|_| "CDP pool concurrency semaphore closed".to_string())?;
 
         let started = Instant::now();
-        let deadline = started + req.timeout;
         let (browser, warm_hit) = self.ensure_browser(&chrome_bin, false).await?;
+        let deadline = Instant::now() + req.timeout;
 
         let outcome = match self.render_in_context(&browser, req, deadline).await {
             Ok(res) => Ok((res, warm_hit)),
