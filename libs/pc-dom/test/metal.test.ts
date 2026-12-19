@@ -8,6 +8,7 @@ import {
   createSlotProjector,
   createWasmContextBridge,
   mountTarget,
+  pcmSafeUrl,
   pushTopLayer,
   reconcileKeyed,
   reconcileVirtual,
@@ -226,6 +227,13 @@ test("safeUrl blocks javascript/vbscript/data:text/html and control-char smuggli
   assert.equal(safeUrl("vbscript:msgbox(1)"), "about:blank");
   assert.equal(safeUrl("data:text/html,<script>alert(1)</script>"), "about:blank");
   assert.equal(safeUrl("data:image/png;base64,iVBORw0KGgo="), "data:image/png;base64,iVBORw0KGgo=");
+  assert.equal(safeUrl("//evil.example/a"), "about:blank");
+  assert.equal(safeUrl("/\\evil.example/a"), "about:blank");
+  assert.equal(safeUrl("\\\\evil.example/a"), "about:blank");
+  assert.equal(pcmSafeUrl("//evil.example/a"), "about:blank");
+  assert.equal(pcmSafeUrl("/\\evil.example/a"), "about:blank");
+  assert.equal(pcmSafeUrl(123), "about:blank");
+  assert.equal(pcmSafeUrl("/relative/path"), "/relative/path");
 });
 
 test("createSlot captures and restores .pc default fallback without wrapper elements", () => {

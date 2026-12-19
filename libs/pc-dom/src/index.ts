@@ -269,13 +269,13 @@ export function next(node: Node | null, count = 1): Node | null {
 // ---------------------------------------------------------------------------
 
 const SAFE_DATA_IMG_RE = /^data:image\/(png|jpe?g|webp|gif|avif);base64,[a-z0-9+/=\s]+$/i;
-const SAFE_SCHEME_RE = /^(https?:|mailto:|tel:|\/|#|\.\.?\/)/i;
+const SAFE_SCHEME_RE = /^(https?:|mailto:|tel:|\/(?![/\\])|#|\.\.?\/)/i;
 
 export function safeUrl(raw: unknown): string {
   if (raw == null) return "about:blank";
   // Strip ASCII control characters & leading/trailing whitespace to block obfuscated schemes
   const cleaned = String(raw).replace(/[\u0000-\u001F\u007F]+/g, "").trim();
-  if (!cleaned) return "about:blank";
+  if (!cleaned || /^(?:\/\/|\/\\|\\)/.test(cleaned)) return "about:blank";
   if (SAFE_SCHEME_RE.test(cleaned) || SAFE_DATA_IMG_RE.test(cleaned)) {
     return cleaned;
   }
@@ -2134,22 +2134,9 @@ export function pcmApplyTransforms(
   return cur;
 }
 
-const PCM_SAFE_DATA_IMG_RE = /^data:image\/(png|jpe?g|webp|gif|avif);base64,[a-z0-9+/=\s]+$/i;
-const PCM_SAFE_SCHEME_RE = /^(https?:|mailto:|tel:|\/|#|\.\.?\/)/i;
-
 export function pcmSafeUrl(raw: unknown): string {
   if (typeof raw !== "string") return "about:blank";
-  const cleaned = raw.replace(/[\u0000-\u001F\u007F]+/g, "").trim();
-  if (!cleaned) return "about:blank";
-  if (PCM_SAFE_SCHEME_RE.test(cleaned) || PCM_SAFE_DATA_IMG_RE.test(cleaned)) {
-    return cleaned;
-  }
-  const colonIdx = cleaned.indexOf(":");
-  const slashIdx = cleaned.indexOf("/");
-  if (colonIdx === -1 || (slashIdx !== -1 && slashIdx < colonIdx)) {
-    return cleaned;
-  }
-  return "about:blank";
+  return safeUrl(raw);
 }
 
 export function pcmAsCollection(raw: unknown, slot: string): ReadonlyArray<Readonly<Record<string, unknown>>> {

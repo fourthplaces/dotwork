@@ -387,7 +387,7 @@ export function createQuickFindPure(kernel: QuickFindKernel) {
           const safeRaster =
             /^data:image\/(png|jpe?g|webp|gif|avif);base64,/i.test(url) ||
             /^https?:\/\//i.test(url) ||
-            url.startsWith('/');
+            (url.startsWith('/') && !/^\/[/\\]/.test(url));
           data.previewImageKey = safeRaster ? ev.key : '';
           data.previewImageUrl = safeRaster ? url : '';
         },
