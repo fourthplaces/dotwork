@@ -628,11 +628,45 @@ export function mountDotworkStudio(
   viewportEl.append(homeHostEl, ws.root, quickFindHostEl, modalsHostEl);
   rootEl.replaceChildren(viewportEl);
 
+  let prevSyncState: ReturnType<typeof machine.getState> | null = null;
+  let prevHistorySnap: ReturnType<typeof historyReel.getSnapshot> | null = null;
+  let prevShellScreen: string | null = null;
+  let forceNextSync = true;
+
   const syncAllBinders = () => {
     if (disposed) return;
     machine.group.batch(() => {
       const st = machine.getState();
+      const histSnap = historyReel.getSnapshot();
       const shell = machine.contexts.studioShell.views.ui();
+      const prev = prevSyncState;
+      const canvasOnly =
+        !forceNextSync &&
+        prev !== null &&
+        st.canvas !== prev.canvas &&
+        st.stage === prev.stage &&
+        st.selection === prev.selection &&
+        st.workspace === prev.workspace &&
+        st.session === prev.session &&
+        st.notes === prev.notes &&
+        st.designer === prev.designer &&
+        st.pipeline === prev.pipeline &&
+        histSnap === prevHistorySnap &&
+        shell.screen === prevShellScreen;
+
+      prevSyncState = st;
+      prevHistorySnap = histSnap;
+      prevShellScreen = shell.screen;
+      forceNextSync = false;
+
+      if (canvasOnly) {
+        // 120Hz camera-only fast path: pan/zoom/resize touches ONLY stage camera, bottom zoom pill, and minimap!
+        stageBinder?.syncCamera();
+        bottomDockBinder?.sync();
+        rightPanelBinder?.syncMinimap();
+        return;
+      }
+
       const showHome = shell.screen === 'home' && !env.getHideHome();
       homeHostEl.style.display = showHome ? '' : 'none';
       (ws.root as HTMLElement).style.display = showHome ? 'none' : '';
@@ -658,8 +692,10 @@ export function mountDotworkStudio(
       syncAllBinders();
     },
   };
-  const scheduleSync = () => {
-    if (disposed || syncScheduled) return;
+  const scheduleSync = (force = false) => {
+    if (disposed) return;
+    if (force) forceNextSync = true;
+    if (syncScheduled) return;
     syncScheduled = true;
     scheduler.schedule(rootSyncTask);
   };
@@ -702,7 +738,7 @@ export function mountDotworkStudio(
       restoreEngineSnapshot(created, savedSnap);
     }
     for (const cb of [...hostWaiters]) cb(created);
-    scheduleSync();
+    scheduleSync(true);
 
     const targetCaps = registeredPlugin?.capabilities;
     const initialPcPath = state.session.activePcPath ?? activeProject.pcPath ?? null;
@@ -904,7 +940,7 @@ export function mountDotworkStudio(
         setHost: (nextHost) => {
           hostRef.current = nextHost;
           for (const cb of [...hostWaiters]) cb(nextHost);
-          scheduleSync();
+          scheduleSync(true);
         },
         getSurfaceElement: () => surfaceRef.current,
         getBoardElements: () => boardEls,
@@ -1207,7 +1243,7 @@ export function mountDotworkStudio(
     scheduleSync();
   });
 
-  const unsubHistory = historyReel.subscribe(scheduleSync);
+  const unsubHistory = historyReel.subscribe(() => scheduleSync());
   const unsubTelemetry = machine.telemetry.subscribe(() => {
     if (!disposed) bottomDockBinder?.sync();
   });
@@ -1306,7 +1342,7 @@ export function mountDotworkStudio(
         }
       }
     }
-    scheduleSync();
+    scheduleSync(true);
   };
 
   return {

@@ -23,6 +23,13 @@ export function createCanvasMinimapWidget(initialProps: CanvasMinimapProps) {
 
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('class', 'dw-canvas-minimap-svg');
+  const framesGroup = document.createElementNS(SVG_NS, 'g');
+  framesGroup.setAttribute('class', 'dw-canvas-minimap-frames');
+  const vpRect = document.createElementNS(SVG_NS, 'rect');
+  vpRect.setAttribute('class', 'dw-canvas-minimap-viewport');
+  vpRect.setAttribute('rx', '3');
+  vpRect.setAttribute('ry', '3');
+  svg.append(framesGroup, vpRect);
   root.appendChild(svg);
 
   let currentLayout: {
@@ -34,6 +41,10 @@ export function createCanvasMinimapWidget(initialProps: CanvasMinimapProps) {
     mapW: number;
     mapH: number;
   } | null = null;
+  let lastFramesRef: readonly CanvasMinimapProps['frames'][number][] | null = null;
+  let lastMapW = 0;
+  let lastMapH = 0;
+  let lastVariant = '';
 
   const navigateFromEvent = (e: PointerEvent) => {
     if (!currentLayout) return;
@@ -100,61 +111,73 @@ export function createCanvasMinimapWidget(initialProps: CanvasMinimapProps) {
       return;
     }
 
-    let minX = Number.POSITIVE_INFINITY;
-    let minY = Number.POSITIVE_INFINITY;
-    let maxX = Number.NEGATIVE_INFINITY;
-    let maxY = Number.NEGATIVE_INFINITY;
-    for (const f of frames) {
-      if (f.box.width <= 0 || f.box.height <= 0) continue;
-      minX = Math.min(minX, f.box.x);
-      minY = Math.min(minY, f.box.y);
-      maxX = Math.max(maxX, f.box.x + f.box.width);
-      maxY = Math.max(maxY, f.box.y + f.box.height);
+    const framesChanged =
+      frames !== lastFramesRef || mapW !== lastMapW || mapH !== lastMapH || variant !== lastVariant;
+
+    if (framesChanged || !currentLayout) {
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      for (const f of frames) {
+        if (f.box.width <= 0 || f.box.height <= 0) continue;
+        minX = Math.min(minX, f.box.x);
+        minY = Math.min(minY, f.box.y);
+        maxX = Math.max(maxX, f.box.x + f.box.width);
+        maxY = Math.max(maxY, f.box.y + f.box.height);
+      }
+      if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) {
+        root.style.display = 'none';
+        currentLayout = null;
+        lastFramesRef = frames;
+        return;
+      }
+
+      root.style.display = '';
+      root.className = `dw-canvas-minimap dw-canvas-minimap--${variant}`;
+      root.setAttribute('data-minimap-variant', variant);
+      root.style.width = `${mapW}px`;
+      root.style.height = `${mapH}px`;
+
+      const contentW = Math.max(1, maxX - minX);
+      const contentH = Math.max(1, maxY - minY);
+      const innerW = mapW - pad * 2;
+      const innerH = mapH - pad * 2;
+      const scale = Math.min(innerW / contentW, innerH / contentH);
+      const offX = pad + (innerW - contentW * scale) / 2;
+      const offY = pad + (innerH - contentH * scale) / 2;
+      currentLayout = { minX, minY, scale, offX, offY, mapW, mapH };
+
+      svg.setAttribute('width', String(mapW));
+      svg.setAttribute('height', String(mapH));
+      svg.setAttribute('viewBox', `0 0 ${mapW} ${mapH}`);
+
+      const frag = document.createDocumentFragment();
+      for (const f of frames) {
+        if (f.box.width <= 0 || f.box.height <= 0) continue;
+        const r = document.createElementNS(SVG_NS, 'rect');
+        r.setAttribute(
+          'class',
+          f.selected
+            ? 'dw-canvas-minimap-frame dw-canvas-minimap-frame--selected'
+            : 'dw-canvas-minimap-frame',
+        );
+        r.setAttribute('x', String(offX + (f.box.x - minX) * scale));
+        r.setAttribute('y', String(offY + (f.box.y - minY) * scale));
+        r.setAttribute('width', String(Math.max(3, f.box.width * scale)));
+        r.setAttribute('height', String(Math.max(3, f.box.height * scale)));
+        r.setAttribute('rx', '2');
+        r.setAttribute('ry', '2');
+        frag.appendChild(r);
+      }
+      framesGroup.replaceChildren(frag);
+      lastFramesRef = frames;
+      lastMapW = mapW;
+      lastMapH = mapH;
+      lastVariant = variant;
     }
-    if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) {
-      root.style.display = 'none';
-      currentLayout = null;
-      return;
-    }
 
-    root.style.display = '';
-    root.className = `dw-canvas-minimap dw-canvas-minimap--${variant}`;
-    root.setAttribute('data-minimap-variant', variant);
-    root.style.width = `${mapW}px`;
-    root.style.height = `${mapH}px`;
-
-    const contentW = Math.max(1, maxX - minX);
-    const contentH = Math.max(1, maxY - minY);
-    const innerW = mapW - pad * 2;
-    const innerH = mapH - pad * 2;
-    const scale = Math.min(innerW / contentW, innerH / contentH);
-    const offX = pad + (innerW - contentW * scale) / 2;
-    const offY = pad + (innerH - contentH * scale) / 2;
-    currentLayout = { minX, minY, scale, offX, offY, mapW, mapH };
-
-    svg.setAttribute('width', String(mapW));
-    svg.setAttribute('height', String(mapH));
-    svg.setAttribute('viewBox', `0 0 ${mapW} ${mapH}`);
-
-    const frag = document.createDocumentFragment();
-    for (const f of frames) {
-      if (f.box.width <= 0 || f.box.height <= 0) continue;
-      const r = document.createElementNS(SVG_NS, 'rect');
-      r.setAttribute(
-        'class',
-        f.selected
-          ? 'dw-canvas-minimap-frame dw-canvas-minimap-frame--selected'
-          : 'dw-canvas-minimap-frame',
-      );
-      r.setAttribute('x', String(offX + (f.box.x - minX) * scale));
-      r.setAttribute('y', String(offY + (f.box.y - minY) * scale));
-      r.setAttribute('width', String(Math.max(3, f.box.width * scale)));
-      r.setAttribute('height', String(Math.max(3, f.box.height * scale)));
-      r.setAttribute('rx', '2');
-      r.setAttribute('ry', '2');
-      frag.appendChild(r);
-    }
-
+    const { minX, minY, scale, offX, offY } = currentLayout;
     const z = Math.max(0.05, transform.z || 1);
     const leftInset = props.leftInset ?? 0;
     const rightInset = props.rightInset ?? 0;
@@ -174,17 +197,10 @@ export function createCanvasMinimapWidget(initialProps: CanvasMinimapProps) {
     const vpX = rawVpX - (vpW - rawVpW) / 2;
     const vpY = rawVpY - (vpH - rawVpH) / 2;
 
-    const vp = document.createElementNS(SVG_NS, 'rect');
-    vp.setAttribute('class', 'dw-canvas-minimap-viewport');
-    vp.setAttribute('x', String(vpX));
-    vp.setAttribute('y', String(vpY));
-    vp.setAttribute('width', String(vpW));
-    vp.setAttribute('height', String(vpH));
-    vp.setAttribute('rx', '3');
-    vp.setAttribute('ry', '3');
-    frag.appendChild(vp);
-
-    svg.replaceChildren(frag);
+    vpRect.setAttribute('x', String(vpX));
+    vpRect.setAttribute('y', String(vpY));
+    vpRect.setAttribute('width', String(vpW));
+    vpRect.setAttribute('height', String(vpH));
   };
 
   render();

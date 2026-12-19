@@ -68,8 +68,23 @@ export function createPinOverlayWidget(initial: PinOverlayWidgetOptions) {
     }
   };
 
+  let hadPinsOrOverlay = false;
+
   const render = () => {
     const data = opts.data;
+    const isEmpty =
+      data.pins.length === 0 &&
+      !data.draftPin &&
+      !activeThreadMount;
+    if (isEmpty && !hadPinsOrOverlay) return;
+    if (isEmpty) {
+      hadPinsOrOverlay = false;
+      markersLayer.replaceChildren();
+      draftLayer.replaceChildren();
+      popoverLayer.replaceChildren();
+      return;
+    }
+    hadPinsOrOverlay = true;
 
     // 1. Render pin markers
     const mFrag = document.createDocumentFragment();

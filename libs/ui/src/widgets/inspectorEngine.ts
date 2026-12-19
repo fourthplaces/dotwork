@@ -114,11 +114,15 @@ function buildLabelRow(
 
   const right = el('div', { display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: '0' });
   if (valueText !== undefined) {
-    const valEl = el('span', {
-      fontFamily: 'var(--dw-fontMono, monospace)',
-      fontSize: 'var(--dw-textMicro, 11px)',
-      color: 'var(--dw-inkPrimary, #f4f4f6)',
-    });
+    const valEl = el(
+      'span',
+      {
+        fontFamily: 'var(--dw-fontMono, monospace)',
+        fontSize: 'var(--dw-textMicro, 11px)',
+        color: 'var(--dw-inkPrimary, #f4f4f6)',
+      },
+      { 'data-insp-val': '1' },
+    );
     valEl.textContent = valueText;
     right.appendChild(valEl);
   }
@@ -164,9 +168,22 @@ function buildLabelRow(
 function renderControl(
   targetId: string | null,
   ctl: InspectorControlSpec,
-  cbs: InspectorViewCallbacks,
+  getCbs: () => InspectorViewCallbacks,
   cleanups: Array<() => void>,
+  registerUpdater?: (fn: (nextCtl: InspectorControlSpec) => void) => void,
 ): HTMLElement {
+  const cbs: InspectorViewCallbacks = {
+    onChange: (t, id, v, ck) => getCbs().onChange(t, id, v, ck),
+    onReset: (t, id) => getCbs().onReset?.(t, id),
+    onToggleLock: (t, id, locked) => getCbs().onToggleLock?.(t, id, locked),
+    onControlDragStateChange: (id, dragging) => getCbs().onControlDragStateChange?.(id, dragging),
+    onActivateVariant: (id) => getCbs().onActivateVariant?.(id),
+    onJumpToSource: (p, c) => getCbs().onJumpToSource?.(p, c),
+    onSaveColorToken: (req) => getCbs().onSaveColorToken?.(req),
+    get colorTokenTargetLabel() {
+      return getCbs().colorTokenTargetLabel;
+    },
+  };
   const row = el(
     'div',
     { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '0' },
@@ -178,7 +195,7 @@ function renderControl(
       const unit = ctl.unit ?? '';
       const fmt = (v: number) => `${Number(v.toFixed(2))}${unit}`;
       const head = buildLabelRow(targetId, ctl, cbs, fmt(ctl.value));
-      const valSpan = head.querySelector('span:last-child');
+      const valSpan = head.querySelector('[data-insp-val="1"]');
       const range = el(
         'input',
         { width: '100%', margin: '0' },
@@ -192,12 +209,31 @@ function renderControl(
         },
       );
       range.value = String(ctl.value);
-      range.addEventListener('pointerdown', () => cbs.onControlDragStateChange?.(ctl.id, true));
-      range.addEventListener('pointerup', () => cbs.onControlDragStateChange?.(ctl.id, false));
+      let dragging = false;
+      range.addEventListener('pointerdown', () => {
+        dragging = true;
+        cbs.onControlDragStateChange?.(ctl.id, true);
+      });
+      const endDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        cbs.onControlDragStateChange?.(ctl.id, false);
+      };
+      range.addEventListener('pointerup', endDrag);
+      range.addEventListener('pointercancel', endDrag);
+      range.addEventListener('blur', endDrag);
       range.addEventListener('input', () => {
         const n = Number(range.value);
         if (valSpan) valSpan.textContent = fmt(n);
         cbs.onChange(targetId, ctl.id, n, `${targetId ?? 'scene'}:${ctl.id}`);
+      });
+      registerUpdater?.((nextCtl) => {
+        if (nextCtl.kind !== 'slider') return;
+        if (!dragging && document.activeElement !== range) {
+          const nextStr = String(nextCtl.value);
+          if (range.value !== nextStr) range.value = nextStr;
+        }
+        if (valSpan && !dragging) valSpan.textContent = fmt(nextCtl.value);
       });
       row.append(head, range);
       break;
@@ -229,9 +265,19 @@ function renderControl(
       if (ctl.min != null) inp.min = String(ctl.min);
       if (ctl.max != null) inp.max = String(ctl.max);
       inp.value = String(ctl.value);
-      inp.addEventListener('change', () => {
+      const commitNumber = () => {
         const n = Number(inp.value);
         if (Number.isFinite(n)) cbs.onChange(targetId, ctl.id, n);
+      };
+      inp.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') commitNumber();
+      });
+      inp.addEventListener('change', commitNumber);
+      registerUpdater?.((nextCtl) => {
+        if (nextCtl.kind !== 'number' || document.activeElement === inp) return;
+        const nextStr = String(nextCtl.value);
+        if (inp.value !== nextStr) inp.value = nextStr;
       });
       row.appendChild(inp);
       break;
@@ -319,7 +365,9 @@ function renderControl(
     }
 
     case 'angle': {
-      row.appendChild(buildLabelRow(targetId, ctl, cbs, `${Math.round(ctl.value)}°`));
+      const head = buildLabelRow(targetId, ctl, cbs, `${Math.round(ctl.value)}°`);
+      const valSpan = head.querySelector('[data-insp-val="1"]');
+      row.appendChild(head);
       const range = el(
         'input',
         { width: '100%', margin: '0' },
@@ -327,7 +375,15 @@ function renderControl(
       );
       range.value = String(ctl.value);
       range.addEventListener('input', () => {
-        cbs.onChange(targetId, ctl.id, Number(range.value), `${targetId ?? 'scene'}:${ctl.id}`);
+        const n = Number(range.value);
+        if (valSpan) valSpan.textContent = `${Math.round(n)}°`;
+        cbs.onChange(targetId, ctl.id, n, `${targetId ?? 'scene'}:${ctl.id}`);
+      });
+      registerUpdater?.((nextCtl) => {
+        if (nextCtl.kind !== 'angle' || document.activeElement === range) return;
+        const nextStr = String(nextCtl.value);
+        if (range.value !== nextStr) range.value = nextStr;
+        if (valSpan) valSpan.textContent = `${Math.round(nextCtl.value)}°`;
       });
       row.appendChild(range);
       break;
@@ -358,6 +414,7 @@ function renderControl(
         background: 'var(--dw-bgWell)',
         border: '1px solid var(--dw-border)',
       });
+      const segBtns: Array<{ value: string; btn: HTMLButtonElement }> = [];
       for (const opt of ctl.options) {
         const active = ctl.value === opt.value;
         const btn = el(
@@ -378,7 +435,17 @@ function renderControl(
         btn.textContent = opt.label;
         btn.addEventListener('click', () => cbs.onChange(targetId, ctl.id, opt.value));
         bar.appendChild(btn);
+        segBtns.push({ value: opt.value, btn });
       }
+      registerUpdater?.((nextCtl) => {
+        if (nextCtl.kind !== 'segmented') return;
+        for (const item of segBtns) {
+          const active = nextCtl.value === item.value;
+          item.btn.style.background = active ? 'var(--dw-bgWellActive, rgba(255,255,255,0.12))' : 'transparent';
+          item.btn.style.color = active ? 'var(--dw-inkPrimary)' : 'var(--dw-inkMuted)';
+          item.btn.style.fontWeight = active ? '600' : '500';
+        }
+      });
       row.appendChild(bar);
       break;
     }
@@ -407,11 +474,16 @@ function renderControl(
         sel.appendChild(o);
       }
       sel.addEventListener('change', () => cbs.onChange(targetId, ctl.id, sel.value));
+      registerUpdater?.((nextCtl) => {
+        if (nextCtl.kind !== 'select' || document.activeElement === sel) return;
+        if (sel.value !== nextCtl.value) sel.value = nextCtl.value;
+      });
       row.appendChild(sel);
       break;
     }
 
     case 'toggle': {
+      let curVal = Boolean(ctl.value);
       const line = el('div', {
         display: 'flex',
         alignItems: 'center',
@@ -427,24 +499,31 @@ function renderControl(
           height: '18px',
           borderRadius: '999px',
           border: 'none',
-          background: ctl.value ? 'var(--dw-accent, #85aed1)' : 'var(--dw-bgWell)',
+          background: curVal ? 'var(--dw-accent, #85aed1)' : 'var(--dw-bgWell)',
           position: 'relative',
           cursor: 'pointer',
           padding: '0',
         },
-        { type: 'button', role: 'switch', 'aria-checked': String(Boolean(ctl.value)), 'data-testid': `insp-toggle-${ctl.id}` },
+        { type: 'button', role: 'switch', 'aria-checked': String(curVal), 'data-testid': `insp-toggle-${ctl.id}` },
       );
       const knob = el('span', {
         position: 'absolute',
         top: '2px',
-        left: ctl.value ? '16px' : '2px',
+        left: curVal ? '16px' : '2px',
         width: '14px',
         height: '14px',
         borderRadius: '999px',
         background: '#fff',
       });
       btn.appendChild(knob);
-      btn.addEventListener('click', () => cbs.onChange(targetId, ctl.id, !ctl.value));
+      btn.addEventListener('click', () => cbs.onChange(targetId, ctl.id, !curVal));
+      registerUpdater?.((nextCtl) => {
+        if (nextCtl.kind !== 'toggle') return;
+        curVal = Boolean(nextCtl.value);
+        btn.style.background = curVal ? 'var(--dw-accent, #85aed1)' : 'var(--dw-bgWell)';
+        btn.setAttribute('aria-checked', String(curVal));
+        knob.style.left = curVal ? '16px' : '2px';
+      });
       line.append(lbl, btn);
       row.appendChild(line);
       break;
@@ -473,11 +552,17 @@ function renderControl(
         if (e.key === 'Enter') cbs.onChange(targetId, ctl.id, inp.value);
       });
       inp.addEventListener('change', () => cbs.onChange(targetId, ctl.id, inp.value));
+      registerUpdater?.((nextCtl) => {
+        if (nextCtl.kind !== 'text' || document.activeElement === inp) return;
+        if (inp.value !== nextCtl.value) inp.value = nextCtl.value;
+      });
       row.appendChild(inp);
       break;
     }
 
     case 'seed': {
+      let curSeed = ctl.value;
+      const isNumericSeed = typeof ctl.value === 'number';
       row.appendChild(buildLabelRow(targetId, ctl, cbs));
       const box = el('div', { display: 'flex', gap: '4px' });
       const inp = el(
@@ -494,12 +579,33 @@ function renderControl(
           fontFamily: 'var(--dw-fontMono, monospace)',
           fontSize: '12px',
         },
-        { type: 'number' },
+        {
+          type: isNumericSeed ? 'number' : 'text',
+          'aria-label': ctl.label,
+          'data-testid': `insp-seed-${ctl.id}`,
+        },
       );
       inp.value = String(ctl.value);
-      inp.addEventListener('change', () => {
-        const n = Number(inp.value);
-        if (Number.isFinite(n)) cbs.onChange(targetId, ctl.id, n);
+      const commitSeed = () => {
+        if (isNumericSeed) {
+          const n = Number(inp.value);
+          if (Number.isFinite(n)) cbs.onChange(targetId, ctl.id, n);
+        } else {
+          const s = inp.value.trim();
+          if (s) cbs.onChange(targetId, ctl.id, s);
+        }
+      };
+      inp.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') commitSeed();
+      });
+      inp.addEventListener('change', commitSeed);
+      registerUpdater?.((nextCtl) => {
+        if (nextCtl.kind !== 'seed') return;
+        curSeed = nextCtl.value;
+        if (document.activeElement === inp) return;
+        const nextStr = String(nextCtl.value);
+        if (inp.value !== nextStr) inp.value = nextStr;
       });
       const roll = el(
         'button',
@@ -517,7 +623,7 @@ function renderControl(
       );
       roll.textContent = '🎲';
       roll.addEventListener('click', () => {
-        const cur = Math.max(1, Math.trunc(Number(inp.value) || Number(ctl.value) || 1));
+        const cur = Math.max(1, Math.trunc(Number(inp.value) || Number(curSeed) || 1));
         const nextSeed = (Math.imul(cur, 1664525) + 1013904223) >>> 0;
         cbs.onChange(targetId, ctl.id, (nextSeed % 99991) + 1);
       });
@@ -674,21 +780,70 @@ function renderControl(
   return row;
 }
 
+const IN_PLACE_KINDS = new Set([
+  'slider',
+  'number',
+  'angle',
+  'segmented',
+  'select',
+  'toggle',
+  'text',
+  'seed',
+]);
+
+function controlStructureKey(ctl: InspectorControlSpec): string {
+  const locked = 'locked' in ctl ? Boolean(ctl.locked) : false;
+  const prov = 'provenance' in ctl && ctl.provenance ? `${ctl.provenance.kind}:${ctl.provenance.resettable ? 1 : 0}:${ctl.provenance.label ?? ''}` : '';
+  const opts =
+    'options' in ctl && Array.isArray(ctl.options)
+      ? ctl.options.map((o) => `${o.value}=${o.label}`).join(',')
+      : '';
+  const range =
+    ctl.kind === 'slider' || ctl.kind === 'number'
+      ? `${ctl.min ?? ''}:${ctl.max ?? ''}:${ctl.step ?? ''}:${'unit' in ctl ? (ctl.unit ?? '') : ''}`
+      : '';
+  if (IN_PLACE_KINDS.has(ctl.kind)) {
+    return `${ctl.id}|${ctl.kind}|${ctl.label}|${locked ? 1 : 0}|${prov}|${opts}|${range}`;
+  }
+  const valSig = 'value' in ctl ? JSON.stringify(ctl.value) : '';
+  return `${ctl.id}|${ctl.kind}|${ctl.label}|${locked ? 1 : 0}|${prov}|${opts}|${valSig}`;
+}
+
+function sectionsStructureSignature(
+  sections: readonly InspectorSection[],
+  collapsedById: ReadonlyMap<string, boolean>,
+): string {
+  if (sections.length === 0) return '';
+  const parts: string[] = [];
+  for (const sec of sections) {
+    const isCollapsed = collapsedById.get(sec.id) ?? Boolean(sec.defaultCollapsed);
+    parts.push(`S:${sec.id}|${sec.title}|${sec.targetId ?? ''}|${isCollapsed ? 1 : 0}`);
+    if (!isCollapsed) {
+      for (const ctl of sec.controls) {
+        parts.push(controlStructureKey(ctl));
+      }
+    }
+  }
+  return parts.join('\n');
+}
+
 export function createInspectorEngineExtern(getCallbacks: () => InspectorViewCallbacks) {
   return (initialData: unknown) => {
     const root = el('div', { display: 'flex', flexDirection: 'column', gap: '8px', minWidth: '0' });
     const collapsedById = new Map<string, boolean>();
     let cleanups: Array<() => void> = [];
     let currentSections: readonly InspectorSection[] = [];
+    let lastStructureSig = '__uninit__';
+    const updaters = new Map<string, (nextCtl: InspectorControlSpec) => void>();
 
     const clearCleanups = () => {
       for (const fn of cleanups) fn();
       cleanups = [];
+      updaters.clear();
     };
 
-    const render = () => {
+    const renderFull = () => {
       clearCleanups();
-      const cbs = getCallbacks();
       const frag = document.createDocumentFragment();
 
       if (currentSections.length === 0) {
@@ -705,6 +860,7 @@ export function createInspectorEngineExtern(getCallbacks: () => InspectorViewCal
         empty.textContent = 'Select a layer to inspect its properties.';
         frag.appendChild(empty);
         root.replaceChildren(frag);
+        lastStructureSig = '';
         return;
       }
 
@@ -747,7 +903,7 @@ export function createInspectorEngineExtern(getCallbacks: () => InspectorViewCal
         headBtn.append(titleSpan, chev);
         headBtn.addEventListener('click', () => {
           collapsedById.set(sec.id, !isCollapsed);
-          render();
+          renderFull();
         });
         secEl.appendChild(headBtn);
 
@@ -760,7 +916,10 @@ export function createInspectorEngineExtern(getCallbacks: () => InspectorViewCal
           });
           const targetId = sec.targetId ?? null;
           for (const ctl of sec.controls) {
-            body.appendChild(renderControl(targetId, ctl, cbs, cleanups));
+            const key = `${sec.id}\0${ctl.id}`;
+            body.appendChild(
+              renderControl(targetId, ctl, getCallbacks, cleanups, (fn) => updaters.set(key, fn)),
+            );
           }
           secEl.appendChild(body);
         }
@@ -768,6 +927,17 @@ export function createInspectorEngineExtern(getCallbacks: () => InspectorViewCal
       }
 
       root.replaceChildren(frag);
+      lastStructureSig = sectionsStructureSignature(currentSections, collapsedById);
+    };
+
+    const patchInPlace = () => {
+      for (const sec of currentSections) {
+        const isCollapsed = collapsedById.get(sec.id) ?? Boolean(sec.defaultCollapsed);
+        if (isCollapsed) continue;
+        for (const ctl of sec.controls) {
+          updaters.get(`${sec.id}\0${ctl.id}`)?.(ctl);
+        }
+      }
     };
 
     const extractSections = (raw: unknown): readonly InspectorSection[] => {
@@ -779,13 +949,20 @@ export function createInspectorEngineExtern(getCallbacks: () => InspectorViewCal
     };
 
     currentSections = extractSections(initialData);
-    render();
+    renderFull();
 
     return {
       root,
       update(nextData: unknown) {
-        currentSections = extractSections(nextData);
-        render();
+        const nextSections = extractSections(nextData);
+        if (nextSections === currentSections && lastStructureSig !== '__uninit__') return;
+        currentSections = nextSections;
+        const nextSig = sectionsStructureSignature(currentSections, collapsedById);
+        if (nextSig === lastStructureSig) {
+          patchInPlace();
+        } else {
+          renderFull();
+        }
       },
       destroy() {
         clearCleanups();

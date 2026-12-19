@@ -142,6 +142,7 @@ export function createStageViewportWidget(
     pointerEvents: 'none',
     overflow: 'visible',
   });
+  const frameHeadersHost = el('div', { position: 'absolute', inset: '0', pointerEvents: 'none' });
   const interactiveHost = el('div', { position: 'absolute', inset: '0', pointerEvents: 'none' });
   const inlineTextHost = el('div', { position: 'absolute', inset: '0', pointerEvents: 'none', zIndex: '28' });
 
@@ -150,7 +151,7 @@ export function createStageViewportWidget(
     mountPinThread: data.mountPinThread,
   });
 
-  toolsLayer.append(overlaysHost, svgOverlay, interactiveHost, inlineTextHost, pinWidget.root);
+  toolsLayer.append(overlaysHost, svgOverlay, frameHeadersHost, interactiveHost, inlineTextHost, pinWidget.root);
   shell.append(worldLayer, pixelGridEl, toolsLayer);
 
   // ─── Wheel / Trackpad Pinch Pipeline (rAF-coalesced) ───────────────────────
@@ -641,9 +642,12 @@ export function createStageViewportWidget(
 
   // ─── Canvas Board Layer Surface Mounting ───────────────────────────────────
   const boardCards = new Map<string, { card: HTMLDivElement; surface: HTMLDivElement }>();
+  let prevBoardRef: CanvasBoardLayerData | null | undefined = undefined;
 
   const renderBoard = () => {
     const board = data.board;
+    if (board === prevBoardRef) return;
+    prevBoardRef = board;
     if (!board || board.canvases.length === 0) {
       for (const [id, entry] of boardCards) {
         board?.onSurfaceElement(id, null);
@@ -700,8 +704,22 @@ export function createStageViewportWidget(
     };
   };
 
+  let svgHasContent = false;
   const renderSvgOverlays = () => {
     const t = data.tools;
+    const hasStrokes =
+      (t.doodleStrokes && t.doodleStrokes.length > 0) ||
+      (t.liveDoodleStrokes && t.liveDoodleStrokes.length > 0) ||
+      (activeDoodlePoints !== null && activeDoodlePoints.length >= 2) ||
+      liveToolStroke !== null;
+    if (!hasStrokes) {
+      if (svgHasContent) {
+        svgOverlay.replaceChildren();
+        svgHasContent = false;
+      }
+      return;
+    }
+    svgHasContent = true;
     const tr = t.transform;
     const frag = document.createDocumentFragment();
 
@@ -938,35 +956,8 @@ export function createStageViewportWidget(
       }
     }
 
-    // Frame headers
-    for (const fh of t.frameHeaders ?? []) {
-      const r = boxToScreen(fh.box);
-      const hdr = el(
-        'button',
-        {
-          position: 'absolute',
-          left: `${r.left}px`,
-          top: `${r.top - 22}px`,
-          border: 'none',
-          background: 'transparent',
-          color: fh.selected ? '#85aed1' : 'var(--dw-inkMuted, #94a3b8)',
-          fontSize: '11px',
-          fontWeight: fh.selected ? '600' : '500',
-          cursor: 'pointer',
-          padding: '0 2px',
-          pointerEvents: 'auto',
-          whiteSpace: 'nowrap',
-        },
-        { type: 'button' },
-      );
-      hdr.textContent = fh.badge ? `${fh.label} · ${fh.badge}` : fh.label;
-      hdr.addEventListener('pointerdown', (e) => e.stopPropagation());
-      hdr.addEventListener('click', (e) => {
-        e.stopPropagation();
-        t.onSelectFrame?.(fh.id, { additive: e.shiftKey });
-      });
-      interFrag.appendChild(hdr);
-    }
+    // Pooled, viewport-culled frame headers (O(visible) GPU translate3d updates, zero DOM churn on pan/zoom)
+    renderFrameHeaders();
 
     // Peer selections
     for (const ps of t.peerSelections ?? []) {
@@ -1160,6 +1151,124 @@ export function createStageViewportWidget(
     renderSnapGuides();
   };
 
+  // Persistent pooled frame headers with viewport culling & zoom-clamped labels
+  const frameHeaderPool = new Map<
+    string,
+    {
+      btn: HTMLButtonElement;
+      text: string;
+      selected: boolean;
+      visible: boolean;
+      x: number;
+      y: number;
+      maxW: number;
+    }
+  >();
+  let prevFrameHeadersRef: ToolsLayerData['frameHeaders'] = undefined;
+
+  const renderFrameHeaders = () => {
+    const t = data.tools;
+    const headers = t.frameHeaders ?? [];
+    const vpW = t.stageSize.width > 0 ? t.stageSize.width : 1600;
+    const vpH = t.stageSize.height > 0 ? t.stageSize.height : 1000;
+
+    if (headers !== prevFrameHeadersRef) {
+      prevFrameHeadersRef = headers;
+      const alive = new Set<string>();
+      for (const fh of headers) alive.add(fh.id);
+      for (const [id, item] of frameHeaderPool) {
+        if (!alive.has(id)) {
+          item.btn.remove();
+          frameHeaderPool.delete(id);
+        }
+      }
+    }
+
+    for (const fh of headers) {
+      const r = boxToScreen(fh.box);
+      const inView =
+        r.left + r.width >= -160 &&
+        r.left <= vpW + 160 &&
+        r.top + r.height >= -80 &&
+        r.top <= vpH + 80;
+      const show = inView && (fh.selected || r.width >= 28);
+      let item = frameHeaderPool.get(fh.id);
+      if (!show) {
+        if (item && item.visible) {
+          item.btn.style.display = 'none';
+          item.visible = false;
+        }
+        continue;
+      }
+      const nextText = fh.badge ? `${fh.label} · ${fh.badge}` : fh.label;
+      const nx = Math.round(r.left * 2) / 2;
+      const ny = Math.round((r.top - 22) * 2) / 2;
+      const maxW = Math.max(24, Math.floor(r.width));
+
+      if (!item) {
+        const id = fh.id;
+        const btn = el(
+          'button',
+          {
+            position: 'absolute',
+            left: '0',
+            top: '0',
+            transform: `translate3d(${nx}px, ${ny}px, 0)`,
+            maxWidth: `${maxW}px`,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            border: 'none',
+            background: 'transparent',
+            color: fh.selected ? '#85aed1' : 'var(--dw-inkMuted, #94a3b8)',
+            fontSize: '11px',
+            fontWeight: fh.selected ? '600' : '500',
+            cursor: 'pointer',
+            padding: '0 2px',
+            pointerEvents: 'auto',
+            whiteSpace: 'nowrap',
+            textAlign: 'left',
+          },
+          { type: 'button', title: nextText },
+        );
+        btn.textContent = nextText;
+        btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          data.tools.onSelectFrame?.(id, { additive: e.shiftKey });
+        });
+        frameHeadersHost.appendChild(btn);
+        item = { btn, text: nextText, selected: Boolean(fh.selected), visible: true, x: nx, y: ny, maxW };
+        frameHeaderPool.set(id, item);
+        continue;
+      }
+
+      if (!item.visible) {
+        item.btn.style.display = '';
+        item.visible = true;
+      }
+      if (item.x !== nx || item.y !== ny) {
+        item.btn.style.transform = `translate3d(${nx}px, ${ny}px, 0)`;
+        item.x = nx;
+        item.y = ny;
+      }
+      if (item.maxW !== maxW) {
+        item.btn.style.maxWidth = `${maxW}px`;
+        item.maxW = maxW;
+      }
+      if (item.text !== nextText) {
+        item.btn.textContent = nextText;
+        item.btn.title = nextText;
+        item.text = nextText;
+      }
+      const nextSel = Boolean(fh.selected);
+      if (item.selected !== nextSel) {
+        item.btn.style.color = nextSel ? '#85aed1' : 'var(--dw-inkMuted, #94a3b8)';
+        item.btn.style.fontWeight = nextSel ? '600' : '500';
+        item.selected = nextSel;
+      }
+    }
+  };
+
   const snapHost = el('div', { position: 'absolute', inset: '0', pointerEvents: 'none', zIndex: '22' });
   toolsLayer.appendChild(snapHost);
 
@@ -1299,6 +1408,8 @@ export function createStageViewportWidget(
         entry.card.remove();
       }
       boardCards.clear();
+      for (const item of frameHeaderPool.values()) item.btn.remove();
+      frameHeaderPool.clear();
       pinWidget.destroy();
       shell.remove();
     },

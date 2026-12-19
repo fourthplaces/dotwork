@@ -1037,29 +1037,54 @@ export function createPcPropertiesExtern(
       pickerOpen: false,
     };
 
-    const render = () => {
+    let lastBundleSig = '__uninit__';
+    let fallbackSeq = 0;
+    const computeBundleSig = (b: PcPropertiesSlotBundle): string => {
+      try {
+        if (slot === 'design') {
+          return JSON.stringify([b.styleMixin ?? null, b.pcDesign ?? null, b.pageOverview ?? null]);
+        }
+        return JSON.stringify(b.pcProperties ?? null);
+      } catch {
+        fallbackSeq += 1;
+        return `unserializable:${fallbackSeq}`;
+      }
+    };
+
+    const render = (force = false) => {
       const b = getBundle();
+      const sig = computeBundleSig(b);
+      if (!force && sig === lastBundleSig) return;
+      if (
+        !force &&
+        uiState.pickerOpen &&
+        root.contains(document.activeElement)
+      ) {
+        return;
+      }
+      lastBundleSig = sig;
       const cbs = getCallbacks();
       const frag = document.createDocumentFragment();
+      const rerender = () => render(true);
       if (slot === 'design') {
         if (b.styleMixin && cbs.mixinCallbacks) {
-          frag.appendChild(renderStyleMixinInspector(b.styleMixin, cbs.mixinCallbacks, uiState, render));
+          frag.appendChild(renderStyleMixinInspector(b.styleMixin, cbs.mixinCallbacks, uiState, rerender));
         } else if (b.pcDesign && cbs.pcCallbacks) {
-          frag.appendChild(renderPcPropertiesPanel(b.pcDesign, cbs.pcCallbacks, uiState, render));
+          frag.appendChild(renderPcPropertiesPanel(b.pcDesign, cbs.pcCallbacks, uiState, rerender));
         } else if (b.pageOverview) {
           frag.appendChild(renderPageOverview(b.pageOverview, cbs));
         }
       } else if (b.pcProperties && cbs.pcCallbacks) {
-        frag.appendChild(renderPcPropertiesPanel(b.pcProperties, cbs.pcCallbacks, uiState, render));
+        frag.appendChild(renderPcPropertiesPanel(b.pcProperties, cbs.pcCallbacks, uiState, rerender));
       }
       root.replaceChildren(frag);
     };
 
-    render();
+    render(true);
     return {
       root,
       update() {
-        render();
+        render(false);
       },
       destroy() {
         root.replaceChildren();

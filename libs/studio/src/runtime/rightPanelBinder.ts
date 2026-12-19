@@ -307,7 +307,10 @@ interface RightPanelSnapshot {
   onSendFeedback?: StudioMountEnv['onSendFeedback'];
 }
 
-export function createRightPanelBinder(hostEl: HTMLElement, env: StudioMountEnv): StudioBinder {
+export function createRightPanelBinder(
+  hostEl: HTMLElement,
+  env: StudioMountEnv,
+): StudioBinder & { syncMinimap(): void } {
   const { studio, scheduler } = env;
   let mode: 'hidden' | 'collapsed' | 'open' = 'hidden';
   let slotRev = 0;
@@ -382,71 +385,111 @@ export function createRightPanelBinder(hostEl: HTMLElement, env: StudioMountEnv)
     hostEl.replaceChildren();
   };
 
+  let minimapFramesCache: CanvasMinimapFrame[] = [];
+  let prevMinimapRects: unknown = undefined;
+  let prevMinimapIface: unknown = undefined;
+  let prevMinimapTree: unknown = undefined;
+  let prevMinimapSelId: unknown = undefined;
+  let prevMinimapSelIds: unknown = undefined;
+  let prevMinimapCanvasFrames: unknown = undefined;
+  let prevMinimapActiveFrameId: unknown = undefined;
+  let prevMinimapStageW = 0;
+  let prevMinimapStageH = 0;
+  let prevMinimapTargetId: unknown = undefined;
+
   const updateMinimap = () => {
     const st = studio.getState();
     const project = selectActiveProject(st);
     const rootTargetId = project?.targetId ?? st.session.pcTree?.target ?? null;
-    const rootPlugin = rootTargetId ? env.engineRegistry.get(rootTargetId) ?? null : null;
-    const isSurfaceEngine = isDomSurfaceProject(project);
     const stageRects = st.stage.rects;
     const canvasFrames = st.canvas.frames;
     const stageSize = st.canvas.size;
-    let frames: CanvasMinimapFrame[] = [];
-    if (rootPlugin?.selectionManipulator?.buildFrameHeaders) {
-      const headers = rootPlugin.selectionManipulator.buildFrameHeaders({
-        rects: stageRects,
-        pcInterface: st.stage.pcInterface,
-        pcTree: st.session.pcTree,
-        selectedEntityId: st.selection.entityId,
-      });
-      if (headers.length > 0) {
-        const selSet = st.selection.entityIds.length > 1 ? new Set(st.selection.entityIds) : null;
-        frames = headers.map((fh) => ({
-          id: fh.id,
-          label: fh.label,
-          box: fh.box,
-          selected: fh.selected || Boolean(selSet?.has(fh.id)),
+
+    const framesDirty =
+      stageRects !== prevMinimapRects ||
+      st.stage.pcInterface !== prevMinimapIface ||
+      st.session.pcTree !== prevMinimapTree ||
+      st.selection.entityId !== prevMinimapSelId ||
+      st.selection.entityIds !== prevMinimapSelIds ||
+      canvasFrames !== prevMinimapCanvasFrames ||
+      st.canvas.activeFrameId !== prevMinimapActiveFrameId ||
+      stageSize.width !== prevMinimapStageW ||
+      stageSize.height !== prevMinimapStageH ||
+      rootTargetId !== prevMinimapTargetId;
+
+    if (framesDirty) {
+      prevMinimapRects = stageRects;
+      prevMinimapIface = st.stage.pcInterface;
+      prevMinimapTree = st.session.pcTree;
+      prevMinimapSelId = st.selection.entityId;
+      prevMinimapSelIds = st.selection.entityIds;
+      prevMinimapCanvasFrames = canvasFrames;
+      prevMinimapActiveFrameId = st.canvas.activeFrameId;
+      prevMinimapStageW = stageSize.width;
+      prevMinimapStageH = stageSize.height;
+      prevMinimapTargetId = rootTargetId;
+
+      const rootPlugin = rootTargetId ? env.engineRegistry.get(rootTargetId) ?? null : null;
+      const isSurfaceEngine = isDomSurfaceProject(project);
+      let frames: CanvasMinimapFrame[] = [];
+      if (rootPlugin?.selectionManipulator?.buildFrameHeaders) {
+        const headers = rootPlugin.selectionManipulator.buildFrameHeaders({
+          rects: stageRects,
+          pcInterface: st.stage.pcInterface,
+          pcTree: st.session.pcTree,
+          selectedEntityId: st.selection.entityId,
+        });
+        if (headers.length > 0) {
+          const selSet = st.selection.entityIds.length > 1 ? new Set(st.selection.entityIds) : null;
+          frames = headers.map((fh) => ({
+            id: fh.id,
+            label: fh.label,
+            box: fh.box,
+            selected: fh.selected || Boolean(selSet?.has(fh.id)),
+          }));
+        }
+      }
+      if (frames.length === 0 && canvasFrames.length > 0) {
+        frames = canvasFrames.map((f) => ({
+          id: f.id,
+          label: f.title,
+          box: { x: f.x, y: f.y, width: f.width, height: f.height },
+          selected: f.id === st.canvas.activeFrameId,
         }));
-      }
-    }
-    if (frames.length === 0 && canvasFrames.length > 0) {
-      frames = canvasFrames.map((f) => ({
-        id: f.id,
-        label: f.title,
-        box: { x: f.x, y: f.y, width: f.width, height: f.height },
-        selected: f.id === st.canvas.activeFrameId,
-      }));
-    } else if (frames.length === 0 && isSurfaceEngine) {
-      let minX = Number.POSITIVE_INFINITY;
-      let minY = Number.POSITIVE_INFINITY;
-      let maxX = Number.NEGATIVE_INFINITY;
-      let maxY = Number.NEGATIVE_INFINITY;
-      for (const b of Object.values(stageRects)) {
-        if (!b || b.width <= 0 || b.height <= 0) continue;
-        minX = Math.min(minX, b.x);
-        minY = Math.min(minY, b.y);
-        maxX = Math.max(maxX, b.x + b.width);
-        maxY = Math.max(maxY, b.y + b.height);
-      }
-      if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+      } else if (frames.length === 0 && isSurfaceEngine) {
+        let minX = Number.POSITIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        for (const b of Object.values(stageRects)) {
+          if (!b || b.width <= 0 || b.height <= 0) continue;
+          minX = Math.min(minX, b.x);
+          minY = Math.min(minY, b.y);
+          maxX = Math.max(maxX, b.x + b.width);
+          maxY = Math.max(maxY, b.y + b.height);
+        }
+        if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+          frames = [
+            {
+              id: 'stage-content',
+              box: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
+              selected: false,
+            },
+          ];
+        }
+      } else if (frames.length === 0 && stageSize.width > 0 && stageSize.height > 0) {
         frames = [
           {
             id: 'stage-content',
-            box: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
+            box: { x: 0, y: 0, width: stageSize.width, height: stageSize.height },
             selected: false,
           },
         ];
       }
-    } else if (frames.length === 0 && stageSize.width > 0 && stageSize.height > 0) {
-      frames = [
-        {
-          id: 'stage-content',
-          box: { x: 0, y: 0, width: stageSize.width, height: stageSize.height },
-          selected: false,
-        },
-      ];
+      minimapFramesCache = frames;
     }
 
+    const frames = minimapFramesCache;
     const wide = stageSize.width > 720;
     const leftInset = st.workspace.leftPanelOpen && wide ? st.workspace.leftPanelWidth || 280 : 0;
     const rightInset = st.workspace.rightPanelOpen && wide ? st.workspace.rightPanelWidth || 280 : 0;
@@ -846,11 +889,29 @@ export function createRightPanelBinder(hostEl: HTMLElement, env: StudioMountEnv)
         ),
         '@dotwork/ui/BelowPanelSlot': () => {
           const el = document.createElement('div');
-          return { root: el, update() {}, destroy() { el.remove(); } };
+          el.style.display = minimapProps.frames.length > 0 ? '' : 'none';
+          minimapHost = el;
+          const m = mountCanvasMinimapStandalone(el, {
+            getProps: () => minimapProps,
+            subscribe: (fn) => {
+              minimapListeners.add(fn);
+              return () => minimapListeners.delete(fn);
+            },
+          });
+          minimapMount = m;
+          return {
+            root: el,
+            update() {},
+            destroy() {
+              m.destroy();
+              if (minimapMount === m) minimapMount = null;
+              if (minimapHost === el) minimapHost = null;
+              el.remove();
+            },
+          };
         },
       },
     });
-    attachMinimap(hostEl);
   };
 
   const buildSnapshot = (): RightPanelSnapshot | null => {
@@ -2435,19 +2496,39 @@ export function createRightPanelBinder(hostEl: HTMLElement, env: StudioMountEnv)
         }
       : null;
 
-    const pageArtboards = (pcInterface?.components ?? [])
-      .filter((c) => !c.file || !pcInterface?.entry || c.file === pcInterface.entry)
-      .map((c, idx) => {
-        const frameId = `frame:${idx}`;
-        const rect = stageRects[frameId] ?? null;
-        return {
-          id: frameId,
-          name: c.name,
-          width: rect ? Math.round(rect.width) : null,
-          height: rect ? Math.round(rect.height) : null,
-          rect,
-        };
-      });
+    const normPcPath = (p?: string | null) => (p ?? '').replace(/^\/+/, '').replace(/^pc\//, '');
+    const activeNormEntry = normPcPath(activeEntryFile);
+    const ifaceNormEntry = normPcPath(pcInterface?.entry);
+    const treeRootComps =
+      pcTree && (!activeNormEntry || normPcPath(pcTree.entry) === activeNormEntry)
+        ? pcTree.nodes.filter((n) => n.kind === 'component')
+        : [];
+    const ifaceMatchesActive =
+      !activeNormEntry || !ifaceNormEntry || ifaceNormEntry === activeNormEntry;
+    const rawPageComps = ifaceMatchesActive
+      ? (pcInterface?.components ?? [])
+          .filter((c) => {
+            if (!c.file) return true;
+            const cf = normPcPath(c.file);
+            return activeNormEntry ? cf === activeNormEntry : !ifaceNormEntry || cf === ifaceNormEntry;
+          })
+          .map((c) => c.name)
+      : treeRootComps.map((n) => bareComponentName(n.label) ?? n.label);
+    const pageCompNames =
+      rawPageComps.length > 0
+        ? rawPageComps
+        : treeRootComps.map((n) => bareComponentName(n.label) ?? n.label);
+    const pageArtboards = pageCompNames.map((name, idx) => {
+      const frameId = `frame:${idx}`;
+      const rect = stageRects[frameId] ?? null;
+      return {
+        id: frameId,
+        name,
+        width: rect ? Math.round(rect.width) : null,
+        height: rect ? Math.round(rect.height) : null,
+        rect,
+      };
+    });
     const pageColorTokens = extractColorTokenSwatches(pcInterface).slice(0, 18);
     const pageOverview: PageOverviewData | null =
       !isMultiSelect &&
@@ -2705,6 +2786,10 @@ export function createRightPanelBinder(hostEl: HTMLElement, env: StudioMountEnv)
 
   return {
     sync,
+    syncMinimap() {
+      if (mode === 'hidden') return;
+      updateMinimap();
+    },
     dispose() {
       teardownAll();
       mode = 'hidden';

@@ -320,7 +320,10 @@ function createStageChromeController(
 
 // ── 1. Stage Binder (Viewport + Pin Threads + Context Menu + Preview HUD / Pipeline / Loader) ──
 
-export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): StudioBinder {
+export function createStageBinder(
+  hostEl: HTMLElement,
+  env: StudioMountEnv,
+): StudioBinder & { syncCamera(): void } {
   const { studio, scheduler } = env;
 
   const viewportHost = document.createElement('div');
@@ -742,6 +745,14 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
     });
   };
 
+  let prevCanvasFlags: {
+    placingComment: boolean;
+    selectedCanvasToolId: string | undefined;
+    frames: unknown;
+    activeFrameId: string | null;
+    previewMode: boolean;
+  } | null = null;
+
   const sync = () => {
     const st = studio.getState();
     const project = selectActiveProject(st);
@@ -781,6 +792,13 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
     const stageHost = env.getStageHost();
 
     const canvasUi = studio.contexts.canvas.views.ui();
+    prevCanvasFlags = {
+      placingComment: Boolean(st.canvas.placingComment),
+      selectedCanvasToolId: canvasUi.selectedCanvasToolId,
+      frames: st.canvas.frames,
+      activeFrameId: st.canvas.activeFrameId,
+      previewMode,
+    };
     const { activeScopeTargetId, activePlugin, activeCanvasTools, resolvedCanvasToolId } =
       resolveActiveCanvasToolContext({
         scopeStack,
@@ -1999,8 +2017,41 @@ export function createStageBinder(hostEl: HTMLElement, env: StudioMountEnv): Stu
     }
   };
 
+  const syncCamera = () => {
+    if (!viewportMount || !prevCanvasFlags || !latestViewportData) {
+      sync();
+      return;
+    }
+    const st = studio.getState();
+    const canvasUi = studio.contexts.canvas.views.ui();
+    if (
+      st.workspace.previewMode !== prevCanvasFlags.previewMode ||
+      st.workspace.previewMode ||
+      Boolean(st.canvas.placingComment) !== prevCanvasFlags.placingComment ||
+      canvasUi.selectedCanvasToolId !== prevCanvasFlags.selectedCanvasToolId ||
+      st.canvas.frames !== prevCanvasFlags.frames ||
+      st.canvas.activeFrameId !== prevCanvasFlags.activeFrameId
+    ) {
+      sync();
+      return;
+    }
+    const transform = st.canvas.transform;
+    const stageSize = st.canvas.size;
+    latestViewportData = {
+      ...latestViewportData,
+      transform,
+      tools: {
+        ...latestViewportData.tools,
+        transform,
+        stageSize,
+      },
+    };
+    for (const fn of viewportListeners) fn();
+  };
+
   return {
     sync,
+    syncCamera,
     dispose() {
       teardownPreviewHud();
       teardownPipeline();
