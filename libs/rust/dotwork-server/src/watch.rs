@@ -219,6 +219,9 @@ pub(crate) struct SessionPcWatcher {
     dir_scans: HashMap<(String, PathBuf), CachedDirScan>,
     seeded_sessions: HashSet<String>,
     seeded_code_sessions: HashSet<String>,
+    /// Tracks files that just dropped from non-empty to 0 bytes so a mid-write `O_TRUNC`
+    /// from a non-atomic writer does not get ingested as a destructive rewrite before `write()`.
+    pending_zero: HashSet<(String, String)>,
 }
 
 impl SessionPcWatcher {
@@ -234,6 +237,7 @@ impl SessionPcWatcher {
                 self.dir_scans.clear();
                 self.seeded_sessions.clear();
                 self.seeded_code_sessions.clear();
+                self.pending_zero.clear();
             }
             return 0;
         }
@@ -298,11 +302,26 @@ impl SessionPcWatcher {
                     continue;
                 }
                 if self.sigs.get(&key) == Some(&sig) {
+                    self.pending_zero.remove(&key);
                     keep.insert(key, sig);
                     continue;
                 }
                 match std::fs::read_to_string(&full) {
                     Ok(content) => {
+                        // Guard against torn reads from concurrent non-atomic `O_TRUNC` + `write`:
+                        // 1. If metadata changed while reading, retry on the next poll tick.
+                        // 2. If a non-empty file transiently reads as 0 bytes, defer one tick before
+                        //    ingesting so an external writer's truncate-then-write settles first.
+                        let post_sig = disk_sig(&full);
+                        let torn = post_sig.as_ref() != Some(&sig);
+                        let prev_non_empty = self.sigs.get(&key).is_some_and(|prev| prev.size > 0);
+                        if torn || (content.is_empty() && prev_non_empty && self.pending_zero.insert(key.clone())) {
+                            if let Some(prev) = self.sigs.get(&key).cloned() {
+                                keep.insert(key, prev);
+                            }
+                            continue;
+                        }
+                        self.pending_zero.remove(&key);
                         match sessions.ingest_external_pc_change(&target.session_id, &rel, &content)
                         {
                             Ok(Some(_outcome)) => {
