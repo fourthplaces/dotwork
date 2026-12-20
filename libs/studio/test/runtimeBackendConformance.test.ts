@@ -356,6 +356,28 @@ fn main() {
     assert.equal(rLeft.getSnapshot().flow.state, 'renaming');
     assert.equal(rRight.getSnapshot().flow.state, 'browsing');
 
+    // Multiple project.json entries with `active: true` must NEVER highlight multiple files simultaneously
+    const multiActiveEntries = [
+      { id: 'a.pc', label: 'a.pc', path: 'a.pc', target: 'html', active: true },
+      { id: 'b.pc', label: 'b.pc', path: 'b.pc', target: 'html', active: true },
+      { id: 'c.pc', label: 'c.pc', path: 'c.pc', target: 'html', active: true },
+    ];
+    right.in.synced({
+      entries: multiActiveEntries,
+      activePath: 'b.pc',
+      symbols: [],
+      embedded: true,
+      canCreate: true,
+      canRename: true,
+      canDelete: true,
+    });
+    const activeRows = right.views.tree().rows.filter((r) => r.active);
+    assert.deepEqual(
+      activeRows.map((r) => r.id),
+      ['b.pc'],
+      'only activePath should highlight even when project.json marks multiple entries active: true',
+    );
+
     unsub();
     replay.dispose();
     group.dispose();
@@ -418,5 +440,225 @@ fn main() {
     assert.equal(hits[0].id, 'sym:file:f_00000.pc:f_00000.pc');
 
     group.dispose();
+  });
+
+  it('Phase 1D: 10,000-step TS vs compiled Rust owned-snapshot benchmark & observable parity', () => {
+    const repoRoot = resolve(import.meta.dirname, '../../..');
+    const machineBin = resolve(repoRoot, '../tinkertank/target/release/machine');
+    const machineFile = resolve(repoRoot, 'libs/studio/machines/historyTopBanner.machine');
+    const STEPS = 10_000;
+    const refs = ['main', 'feat/metal', 'feat/spatial', 'release/v1'];
+
+    // 1. Optimized TS steady-state 10,000-step dispatch + owned snapshot read
+    const group = createMachineGroup({ maxTraceEvents: 0 });
+    const ctx = createHistoryTopBannerContext({ pure: historyTopBannerPure, group });
+    ctx.in.synced({
+      activeRef: refs[0],
+      availableRefs: refs,
+      elementScopeLabel: null,
+      canClearElementScope: false,
+      selectedTargetLabel: 'Card',
+      canStartElementScope: true,
+      liveUpdatesBehind: 0,
+      placingComment: false,
+      canComment: true,
+    });
+    const heldInitial = ctx.views.ui();
+    const tsT0 = performance.now();
+    for (let i = 0; i < STEPS; i += 1) {
+      const nextRef = refs[i % refs.length]!;
+      ctx.in.synced({
+        activeRef: nextRef,
+        availableRefs: refs,
+        elementScopeLabel: i % 5 === 0 ? `Card_${i % 16}` : null,
+        canClearElementScope: i % 5 === 0,
+        selectedTargetLabel: 'Card',
+        canStartElementScope: i % 5 !== 0,
+        liveUpdatesBehind: i % 7,
+        placingComment: (i & 1) === 1,
+        canComment: true,
+      });
+      ctx.in.refSelected({ value: nextRef });
+      ctx.views.ui();
+    }
+    const tsMs = performance.now() - tsT0;
+    const tsFinal = {
+      rev: ctx.getCommitRevision(),
+      activeRef: ctx.views.ui().activeRef,
+      scopeChipText: ctx.views.ui().scopeChipText,
+      liveBehindText: ctx.views.ui().liveBehindText,
+      refsCount: ctx.views.ui().refs.length,
+    };
+    // Held snapshot from before 10,000 steps must remain untouched
+    assert.equal(heldInitial.activeRef, 'main');
+    assert.equal(heldInitial.liveBehindText, '');
+    assert.ok(tsMs < 1500, `TS 10k-step dispatch+snapshot took ${tsMs.toFixed(2)}ms`);
+    group.dispose();
+
+    // 2. Compiled Rust (-O) exact same 10,000-step workload + owned JSON snapshot serialization
+    if (!existsSync(machineBin)) {
+      return;
+    }
+    const tmp = mkdtempSync(join(tmpdir(), 'dw-phase1d-bench-'));
+    try {
+      execFileSync(machineBin, ['build', '--emit', 'rust', '--out', tmp, machineFile], {
+        stdio: 'pipe',
+      });
+      const driver = `
+#![allow(dead_code, unused_imports)]
+mod types_gen {}
+mod history_top_banner_gen;
+use history_top_banner_gen::*;
+use std::time::Instant;
+
+struct PureImpl;
+impl HistoryTopBannerPure for PureImpl {
+    fn on_ready_synced(
+        &self,
+        _st: &mut HistoryTopBannerState,
+        data: &mut HistoryTopBannerData,
+        active_ref: &str,
+        available_refs: &Vec<String>,
+        element_scope_label: &Option<String>,
+        can_clear_element_scope: bool,
+        selected_target_label: &Option<String>,
+        can_start_element_scope: bool,
+        live_updates_behind: u64,
+        placing_comment: bool,
+        can_comment: bool,
+    ) {
+        data.active_ref = active_ref.to_string();
+        data.available_refs = available_refs.clone();
+        data.element_scope_label = element_scope_label.clone();
+        data.can_clear_element_scope = can_clear_element_scope;
+        data.selected_target_label = selected_target_label.clone();
+        data.can_start_element_scope = can_start_element_scope;
+        data.live_updates_behind = live_updates_behind;
+        data.placing_comment = placing_comment;
+        data.can_comment = can_comment;
+    }
+    fn on_ready_ref_selected(&self, _st: &mut HistoryTopBannerState, data: &mut HistoryTopBannerData, value: &str) {
+        data.emit_ref = if value.is_empty() { data.active_ref.clone() } else { value.to_string() };
+    }
+    fn view_ui(&self, _st: &HistoryTopBannerState, data: &HistoryTopBannerData) -> HtbUiView {
+        let has_multiple_refs = data.available_refs.len() > 1;
+        let has_element_scope = data.element_scope_label.as_deref().is_some_and(|s| !s.is_empty());
+        let can_isolate = !has_element_scope
+            && data.selected_target_label.as_deref().is_some_and(|s| !s.is_empty())
+            && data.can_start_element_scope;
+        HtbUiView {
+            active_ref: data.active_ref.clone(),
+            scope_chip_text: match &data.element_scope_label {
+                Some(s) if !s.is_empty() => format!("Element: {s}"),
+                _ => String::new(),
+            },
+            isolate_btn_text: match &data.selected_target_label {
+                Some(s) if !s.is_empty() => format!("Isolate: {s}"),
+                _ => String::new(),
+            },
+            isolate_title: match &data.selected_target_label {
+                Some(s) if !s.is_empty() => format!("Scrub timeline for only \\"{s}\\""),
+                _ => String::new(),
+            },
+            live_behind_text: if data.live_updates_behind > 0 { format!("Live +{}", data.live_updates_behind) } else { String::new() },
+            has_multiple_refs,
+            has_element_scope,
+            can_clear_scope: has_element_scope && data.can_clear_element_scope,
+            can_isolate,
+            has_live_behind: data.live_updates_behind > 0,
+            show_comment: data.can_comment,
+            placing_comment: data.placing_comment,
+            refs: if has_multiple_refs {
+                data.available_refs.iter().map(|r| HtbRefItem { id: r.clone(), label: r.clone(), value: r.clone() }).collect()
+            } else {
+                Vec::new()
+            },
+        }
+    }
+}
+
+fn main() {
+    let pure = PureImpl;
+    let (mut m, _) = HistoryTopBannerMachine::new_with_pure(&pure);
+    let refs: Vec<String> = vec![
+        "main".into(),
+        "feat/metal".into(),
+        "feat/spatial".into(),
+        "release/v1".into(),
+    ];
+    let _ = m.step_detailed(HistoryTopBannerEvent::Synced {
+        active_ref: refs[0].clone(),
+        available_refs: refs.clone(),
+        element_scope_label: None,
+        can_clear_element_scope: false,
+        selected_target_label: Some("Card".into()),
+        can_start_element_scope: true,
+        live_updates_behind: 0,
+        placing_comment: false,
+        can_comment: true,
+    }, &pure).unwrap();
+
+    let t0 = Instant::now();
+    let mut checksum = 0usize;
+    for i in 0..${STEPS}usize {
+        let next_ref = refs[i % refs.len()].clone();
+        let _ = m.step_detailed(HistoryTopBannerEvent::Synced {
+            active_ref: next_ref.clone(),
+            available_refs: refs.clone(),
+            element_scope_label: if i % 5 == 0 { Some(format!("Card_{}", i % 16)) } else { None },
+            can_clear_element_scope: i % 5 == 0,
+            selected_target_label: Some("Card".into()),
+            can_start_element_scope: i % 5 != 0,
+            live_updates_behind: (i % 7) as u64,
+            placing_comment: (i & 1) == 1,
+            can_comment: true,
+        }, &pure).unwrap();
+        let _ = m.step_detailed(HistoryTopBannerEvent::RefSelected { value: next_ref }, &pure).unwrap();
+        let ui = m.view_ui(&pure);
+        checksum = checksum.wrapping_add(ui.active_ref.len() + ui.refs.len());
+    }
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let ui = m.view_ui(&pure);
+    println!(
+        "{{\\"rev\\":{},\\"activeRef\\":\\"{}\\",\\"scopeChipText\\":\\"{}\\",\\"liveBehindText\\":\\"{}\\",\\"refsCount\\":{},\\"rustMs\\":{:.3},\\"checksum\\":{}}}",
+        m.commit_revision(),
+        ui.active_ref,
+        ui.scope_chip_text,
+        ui.live_behind_text,
+        ui.refs.len(),
+        elapsed_ms,
+        checksum
+    );
+}
+`;
+      writeFileSync(join(tmp, 'main.rs'), driver, 'utf8');
+      const binOut = join(tmp, 'htb_bench');
+      execFileSync('rustc', ['-O', '--edition', '2021', join(tmp, 'main.rs'), '-o', binOut], {
+        stdio: 'pipe',
+      });
+      const out = JSON.parse(execFileSync(binOut, [], { encoding: 'utf8' })) as {
+        rev: number;
+        activeRef: string;
+        scopeChipText: string;
+        liveBehindText: string;
+        refsCount: number;
+        rustMs: number;
+        checksum: number;
+      };
+      assert.deepEqual(
+        {
+          rev: out.rev,
+          activeRef: out.activeRef,
+          scopeChipText: out.scopeChipText,
+          liveBehindText: out.liveBehindText,
+          refsCount: out.refsCount,
+        },
+        tsFinal,
+        'compiled Rust and TS must reach identical observable state after 10,000 steps',
+      );
+      assert.ok(out.rustMs < 500, `compiled Rust 10k-step workload took ${out.rustMs.toFixed(3)}ms`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

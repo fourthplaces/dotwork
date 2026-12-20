@@ -1820,3 +1820,341 @@ test("pcmCreateVirtualList derives .pc intrinsicHeight/slotGaps, self-measures h
   vl.destroy();
   assert.equal(disposedCount, 3, "destroy must recursively dispose all child instances");
 });
+
+test("500-mount-cycle leak & resource stability across TargetRegistry, live nested slots, reconcileVirtual, and bindInput", () => {
+  const registry = createTargetRegistry();
+  let activeSurfaceLeases = 0;
+  let activeUiLeases = 0;
+  let activeSlotChildren = 0;
+  let totalCuesDelivered = 0;
+
+  const unregSurface = registry.register(
+    "dotwork/skin",
+    (_el, _spec): SurfaceDriverHandle => {
+      activeSurfaceLeases += 1;
+      let disposed = false;
+      return {
+        family: "surface",
+        update() {},
+        dispatchCue() {
+          if (!disposed) totalCuesDelivered += 1;
+        },
+        destroy() {
+          if (disposed) return;
+          disposed = true;
+          activeSurfaceLeases -= 1;
+        },
+      };
+    },
+    { family: "surface" },
+  );
+
+  const unregUi = registry.register(
+    "host:CardShell",
+    (el, spec): UiAdapterHandle => {
+      activeUiLeases += 1;
+      let disposed = false;
+      const outlet = new FakeElement("section");
+      (el as any).appendChild(outlet);
+      const release = spec.mountSlot?.("content", outlet as any);
+      return {
+        family: "ui",
+        update() {},
+        destroy() {
+          if (disposed) return;
+          disposed = true;
+          release?.();
+          outlet.remove();
+          activeUiLeases -= 1;
+        },
+      };
+    },
+    { family: "ui" },
+  );
+
+  const hostRoot = new FakeElement("div");
+  const scroller = new FakeElement("div") as any;
+  scroller.clientHeight = 200;
+  const inp = new FakeElement("input") as any;
+
+  for (let cycle = 0; cycle < 500; cycle += 1) {
+    // 1. Nested UI adapter + live slot projector + nested surface driver with repeated identical cues
+    const projector = createLiveSlotProjector(
+      {
+        content: () => {
+          activeSlotChildren += 1;
+          const wrap = new FakeElement("div");
+          const nested = mountTarget(wrap as any, {
+            target: "dotwork/skin",
+            component: "Orb",
+            sourceFile: "orb.pc",
+            params: { cycle },
+            registry,
+          });
+          nested?.dispatchCue?.({ name: "pulse", seq: cycle * 2 + 1 });
+          nested?.dispatchCue?.({ name: "pulse", seq: cycle * 2 + 2 });
+          return {
+            root: wrap as any,
+            update() {},
+            destroy() {
+              nested?.destroy();
+              activeSlotChildren -= 1;
+            },
+          };
+        },
+      },
+      { cycle },
+    );
+
+    const cardEl = new FakeElement("div");
+    hostRoot.appendChild(cardEl);
+    const uiHandle = mountTarget(cardEl as any, {
+      target: "host",
+      component: "CardShell",
+      sourceFile: "card.pc",
+      params: { cycle },
+      mountSlot: projector.mountSlot,
+      registry,
+    })!;
+    projector.update({ cycle: cycle + 1 });
+    uiHandle.destroy();
+    uiHandle.destroy(); // idempotent double destroy
+    projector.destroy();
+    cardEl.remove();
+
+    // 2. Virtual list mount + reconcile + destroy on shared scroller
+    const s = new FakeComment("s:v");
+    const e = new FakeComment("/s:v");
+    scroller.appendChild(s);
+    scroller.appendChild(e);
+    const slot = createSlot(s as any, e as any);
+    const vh = reconcileVirtual<{ id: string }>(slot, {
+      scrollContainer: scroller,
+      itemHeight: 28,
+      key: (it) => it.id,
+      create() {
+        const el = new FakeElement("div");
+        return {
+          root: el as any,
+          nodes: {},
+          slots: {},
+          setVar() {},
+          update() {},
+          destroy() {
+            el.remove();
+          },
+        };
+      },
+      update() {},
+    });
+    vh.reconcile([{ id: `a_${cycle}` }, { id: `b_${cycle}` }]);
+    vh.destroy();
+    s.remove();
+    e.remove();
+
+    // 3. bindInput mount + destroy on shared input
+    const b = bindInput(inp, { onInput() {}, onEnter() {}, onBlur() {} });
+    b.syncValue(`v_${cycle}`);
+    b.destroy();
+  }
+
+  unregUi();
+  unregSurface();
+
+  assert.equal(activeSurfaceLeases, 0, "all 500 nested surface leases must be released");
+  assert.equal(activeUiLeases, 0, "all 500 UI adapter leases must be released");
+  assert.equal(activeSlotChildren, 0, "all 500 live slot children must be destroyed");
+  assert.equal(totalCuesDelivered, 1000, "every ordered identical cue must be delivered across 500 cycles");
+  assert.equal(hostRoot.childNodes.length, 0, "host root must have 0 leftover DOM nodes");
+  assert.equal(scroller.childNodes.length, 0, "scroller must have 0 leftover DOM nodes");
+  const scrollerListeners = [...scroller.listeners.values()].reduce((acc, set) => acc + set.size, 0);
+  const inputListeners = [...inp.listeners.values()].reduce((acc, set) => acc + set.size, 0);
+  assert.equal(scrollerListeners, 0, "scroller must have 0 leaked event listeners after 500 cycles");
+  assert.equal(inputListeners, 0, "input must have 0 leaked event listeners after 500 cycles");
+});
+
+test("20k-row reconcileVirtual preserves pinned editor DOM node across scroll, reorder, filter, resize, and undo", () => {
+  interface Row {
+    id: string;
+    kind: "file" | "renaming" | "outline";
+    label: string;
+  }
+  const heightOf = (r: Row) => (r.kind === "outline" ? 24 : 28);
+  const initialRows: Row[] = Array.from({ length: 20_000 }, (_, i) => ({
+    id: `row_${i}`,
+    kind: i === 4200 ? "renaming" : i % 8 === 0 ? "outline" : "file",
+    label: `Row ${i}`,
+  }));
+
+  const container = new FakeElement("div");
+  const start = new FakeComment("s:stress");
+  const end = new FakeComment("/s:stress");
+  container.appendChild(start);
+  container.appendChild(end);
+  const slot = createSlot(start as any, end as any);
+  const scroller = new FakeElement("div") as any;
+  scroller.clientHeight = 300;
+  scroller.scrollTop = 0;
+
+  const nodes = new Map<string, FakeElement>();
+  const vh = reconcileVirtual<Row>(slot, {
+    scrollContainer: scroller,
+    itemHeight: 28,
+    gap: 2,
+    itemHeightFor: heightOf,
+    key: (r) => r.id,
+    tag: (r) => r.kind,
+    isPinned: (r) => r.kind === "renaming",
+    overscan: 2,
+    create(item) {
+      const root = new FakeElement("div");
+      nodes.set(item.id, root);
+      return {
+        root: root as any,
+        nodes: {},
+        slots: {},
+        setVar() {},
+        update(next: any) {
+          if (next?.label !== undefined) root.textContent = String(next.label);
+        },
+        destroy() {
+          root.remove();
+        },
+      };
+    },
+    update(handle, item) {
+      nodes.set(item.id, handle.root as any);
+      handle.update({ label: item.label });
+    },
+  });
+
+  vh.reconcile(initialRows);
+  assert.equal(vh.scrollToKey("row_4200"), true);
+  const editorNode = nodes.get("row_4200")!;
+  assert.ok(editorNode);
+
+  // 1. Scroll 500 rows away -> pinned node identity survives
+  scroller.scrollTop += 500 * 30;
+  scroller.dispatchEvent({ type: "scroll" });
+  assert.equal(nodes.get("row_4200"), editorNode);
+  assert.notEqual(editorNode.style.display, "none");
+
+  // 2. Reorder dataset (move row_4200 from index 4200 -> index 1500) -> same DOM node, updated offset!
+  const reordered = initialRows.slice();
+  const [moved] = reordered.splice(4200, 1);
+  reordered.splice(1500, 0, moved!);
+  vh.reconcile(reordered);
+  assert.equal(nodes.get("row_4200"), editorNode, "pinned editor DOM node must survive reorder");
+  assert.notEqual(editorNode.style.display, "none");
+
+  // 3. Resize viewport dynamically (300 -> 640 -> 180) -> liveCount stays bounded & node identity preserved
+  scroller.clientHeight = 640;
+  vh.reconcile(reordered);
+  assert.equal(nodes.get("row_4200"), editorNode);
+  assert.ok(vh.liveCount < 40, `expected bounded liveCount after grow resize, got ${vh.liveCount}`);
+  scroller.clientHeight = 180;
+  vh.reconcile(reordered);
+  assert.equal(nodes.get("row_4200"), editorNode);
+  assert.ok(vh.liveCount < 25, `expected bounded liveCount after shrink resize, got ${vh.liveCount}`);
+
+  // 4. Filter down to 400 rows (retaining row_4200) -> same DOM node preserved
+  const filtered = reordered.filter((r, i) => i < 399 || r.id === "row_4200");
+  vh.reconcile(filtered);
+  assert.equal(nodes.get("row_4200"), editorNode, "pinned editor DOM node must survive filter");
+  assert.notEqual(editorNode.style.display, "none");
+
+  // 5. Undo / restore full 20,000 rows -> same DOM node preserved & liveCount bounded
+  vh.reconcile(initialRows);
+  assert.equal(nodes.get("row_4200"), editorNode, "pinned editor DOM node must survive undo restore");
+  assert.ok(vh.liveCount < 25);
+
+  vh.destroy();
+});
+
+test("createWasmContextBridge supports >32 views (bigint u64 & view-name arrays), atomic two-phase notification, and post-disposal fencing", () => {
+  let stateA = 0;
+  let stateB = 0;
+  let highViewVal = "init";
+  let rev = 0;
+  let coreDisposed = 0;
+
+  const viewSpecs: Record<string, { bit: number | bigint; pull: () => any }> = {
+    viewA: { bit: 1n << 0n, pull: () => ({ a: stateA }) },
+    viewB: { bit: 1n << 1n, pull: () => ({ b: stateB }) },
+  };
+  for (let i = 2; i < 40; i += 1) {
+    viewSpecs[`v${i}`] = { bit: 1n << BigInt(i), pull: () => i };
+  }
+  viewSpecs.highView40 = { bit: 1n << 40n, pull: () => ({ tag: highViewVal }) };
+
+  const bridge = createWasmContextBridge(
+    {
+      dispatch(ev) {
+        if (ev === "bumpBoth") {
+          stateA += 1;
+          stateB += 1;
+          rev += 1;
+          return { outcome: "accepted", commitRev: rev, dirtyViews: (1n << 0n) | (1n << 1n) };
+        }
+        if (ev === "bumpHigh") {
+          highViewVal = "v40-updated";
+          rev += 1;
+          return { outcome: "accepted", commitRev: rev, dirtyViews: 1n << 40n };
+        }
+        if (ev === "reject") {
+          return { outcome: "rejected", commitRev: rev, dirtyViews: (1n << 0n) | (1n << 1n) };
+        }
+        return { outcome: "ignoredStale", commitRev: rev, dirtyViews: [] };
+      },
+      can_accept: (ev, key) => ev !== "reject" && key !== "locked",
+      state_epoch: () => rev,
+      commit_revision: () => rev,
+      dispose: () => {
+        coreDisposed += 1;
+      },
+    },
+    viewSpecs,
+  );
+
+  // Atomic two-phase notify: when viewA listener runs, viewB MUST already show the new committed value!
+  let observedBDuringA = -1;
+  let aCalls = 0;
+  let highCalls = 0;
+  const heldSnapshotA = bridge.views.viewA();
+  bridge.subscribeView("viewA", () => {
+    aCalls += 1;
+    observedBDuringA = bridge.views.viewB().b;
+  });
+  bridge.subscribeView("highView40", () => {
+    highCalls += 1;
+  });
+
+  bridge.send("bumpBoth");
+  assert.equal(aCalls, 1);
+  assert.equal(observedBDuringA, 1, "viewA listener must observe already-committed viewB (no half-updated tear)");
+  assert.equal(heldSnapshotA.a, 0, "previously held owned snapshot must stay immutable across commits");
+  assert.equal(bridge.views.viewA().a, 1);
+  assert.equal(bridge.getCommitRevision(), 1);
+
+  // >32-bit dirty view mask (bit 40)
+  bridge.send("bumpHigh");
+  assert.equal(highCalls, 1);
+  assert.equal(bridge.views.highView40().tag, "v40-updated");
+
+  // Rejected transition emits 0 notifications and advances 0 revisions
+  bridge.send("reject");
+  assert.equal(aCalls, 1);
+  assert.equal(bridge.getCommitRevision(), 2);
+
+  // Keyed canAccept forwarding
+  assert.equal(bridge.canAccept("bumpBoth", "open"), true);
+  assert.equal(bridge.canAccept("bumpBoth", "locked"), false);
+
+  // Dispose fences late send / canAccept cleanly and idempotently
+  bridge.dispose();
+  bridge.dispose();
+  assert.equal(coreDisposed, 1);
+  assert.equal(bridge.canAccept("bumpBoth"), false);
+  bridge.send("bumpBoth");
+  assert.equal(aCalls, 1);
+});

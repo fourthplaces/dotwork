@@ -338,6 +338,14 @@ export function createFilesNavPure() {
     const idToIndex = new Map<string, number>();
     const allowDelete = data.canDelete && data.entries.length > 1;
     const outlineByFile = cache.outlineByFile;
+    const normActive = data.activePath ? normalizeFileKey(data.activePath) : '';
+    let activeEntryCount = 0;
+    if (!normActive) {
+      for (let i = 0; i < data.entries.length; i += 1) {
+        if (data.entries[i]!.active) activeEntryCount += 1;
+      }
+    }
+    const singleEntryActive = activeEntryCount === 1;
 
     const walk = (nodes: Array<FolderTreeNode | FileTreeNode>, depth: number) => {
       for (let i = 0; i < nodes.length; i++) {
@@ -370,7 +378,9 @@ export function createFilesNavPure() {
         } else {
           const p = node.entry.path;
           const normKey = normalizeFileKey(p);
-          const isAct = p === data.activePath || Boolean(node.entry.active);
+          const isAct = normActive
+            ? p === data.activePath || normKey === normActive
+            : singleEntryActive && Boolean(node.entry.active);
           const showBadge = Boolean(node.entry.target && node.entry.target !== 'any');
           const fileExports = outlineByFile.get(normKey) ?? [];
           const hasOutline = fileExports.length > 0;

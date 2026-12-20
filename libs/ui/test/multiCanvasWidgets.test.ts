@@ -342,3 +342,69 @@ test('createStageViewportWidget culls, pools, and clamps 500 canvas headers acro
     dom.restore();
   }
 });
+
+test('createStageViewportWidget spatially culls 2,000 canvas headers within 120Hz camera-pan budget', () => {
+  const dom = installFakeDom();
+  try {
+    const { headers } = buildGridFrames(2000);
+    const baseTools = {
+      transform: { x: 0, y: 0, z: 1 },
+      stageSize: { width: 1280, height: 800 },
+      selected: null,
+      highlighted: null,
+      frameHeaders: headers,
+      pins: [],
+      onCanvasClick: () => {},
+      onPinClick: () => {},
+      onDraftSubmit: () => {},
+      onDraftCancel: () => {},
+    };
+
+    const widget = createStageViewportWidget({
+      transform: { x: 0, y: 0, z: 1 },
+      tools: baseTools,
+    });
+
+    const toolsLayer = (widget.root as unknown as FakeElement).children[2]!;
+    const frameHeadersHost = toolsLayer.children[2]!;
+    assert.ok(
+      frameHeadersHost.children.length > 0 && frameHeadersHost.children.length < 40,
+      `expected < 40 pooled headers initially for 2,000 canvases, got ${frameHeadersHost.children.length}`,
+    );
+
+    // Warm up and measure 120 pan frames at 1x zoom across 2,000 canvases
+    const times: number[] = [];
+    for (let i = 0; i < 140; i += 1) {
+      const tr = { x: -(i % 35) * 260, y: -Math.floor(i / 35) * 320, z: 1 };
+      const t0 = performance.now();
+      widget.update({
+        transform: tr,
+        tools: { ...baseTools, transform: tr },
+      });
+      const dt = performance.now() - t0;
+      if (i >= 20) times.push(dt);
+    }
+    times.sort((a, b) => a - b);
+    const p95 = times[Math.floor(times.length * 0.95)]!;
+    assert.ok(p95 < 1.0, `2,000-canvas camera pan p95 must stay < 1.0ms (120Hz headroom), got ${p95.toFixed(3)}ms`);
+
+    // Extreme zoom-out fast path (0.04x -> 14.4px wide): only selected frame:0 remains visible
+    const tr04 = { x: 0, y: 0, z: 0.04 };
+    const tZoom0 = performance.now();
+    for (let i = 0; i < 50; i += 1) {
+      widget.update({
+        transform: { ...tr04, x: -i * 2 },
+        tools: { ...baseTools, transform: { ...tr04, x: -i * 2 } },
+      });
+    }
+    const zoomElapsed = performance.now() - tZoom0;
+    const visibleAt04 = frameHeadersHost.children.filter((c) => c.style.display !== 'none');
+    assert.equal(visibleAt04.length, 1, 'extreme zoom-out over 2,000 boards must show only selected header');
+    assert.ok(zoomElapsed < 25, `50 extreme-zoom-out frames over 2,000 boards took ${zoomElapsed.toFixed(2)}ms`);
+
+    widget.destroy();
+    assert.equal(frameHeadersHost.children.length, 0, 'destroy must remove all pooled header nodes');
+  } finally {
+    dom.restore();
+  }
+});

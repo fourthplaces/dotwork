@@ -19,6 +19,7 @@ import type {
 import {
   DOTWORK_COMPONENT_DRAG_MIME,
   type CanvasBoardLayerData,
+  type StageFrameHeader,
   type StagePixelGridSpec,
   type StageWheelPayload,
   type ToolsLayerData,
@@ -1240,10 +1241,20 @@ export function createStageViewportWidget(
           { 'data-testid': `stage-overlay-${ov.tone}` },
         );
         if (labelText) {
+          // Avoid overlapping an artboard's top-left title label when the selected rect
+          // aligns with the top edge of a frame header.
+          let collidesWithFrameHeader = false;
+          for (const fh of t.frameHeaders ?? []) {
+            const fr = boxToScreen(fh.box);
+            if (Math.abs(r.top - fr.top) < 22 && r.left < fr.left + 180 && r.left + 140 > fr.left) {
+              collidesWithFrameHeader = true;
+              break;
+            }
+          }
           const badge = el('div', {
             position: 'absolute',
-            left: '0',
-            top: '-20px',
+            left: collidesWithFrameHeader && r.height >= 28 ? '4px' : '0',
+            top: collidesWithFrameHeader ? (r.height >= 28 ? '4px' : `${r.height + 4}px`) : '-20px',
             padding: '1px 6px',
             borderRadius: '4px',
             background: colors.badgeBg,
@@ -1612,7 +1623,19 @@ export function createStageViewportWidget(
     renderSnapGuides();
   };
 
-  // Persistent pooled frame headers with viewport culling & zoom-clamped labels
+  // Persistent pooled frame headers with 2D spatial grid culling & zoom-clamped labels
+  const HEADER_GRID_THRESHOLD = 64;
+  const HEADER_GRID_CELL = 1024;
+  const HEADER_GRID_MAX_CELL_SPAN = 16;
+  const HEADER_GRID_MAX_QUERY_CELLS = 256;
+  const HEADER_CELL_OFFSET = 0x40000;
+  const HEADER_CELL_STRIDE = 0x80000;
+
+  type IndexedFrameHeader = {
+    fh: StageFrameHeader;
+    stamp: number;
+  };
+
   const frameHeaderPool = new Map<
     string,
     {
@@ -1626,6 +1649,55 @@ export function createStageViewportWidget(
     }
   >();
   let prevFrameHeadersRef: ToolsLayerData['frameHeaders'] = undefined;
+  let indexedHeaders: IndexedFrameHeader[] = [];
+  let selectedIndexedHeaders: IndexedFrameHeader[] = [];
+  let oversizedIndexedHeaders: IndexedFrameHeader[] = [];
+  const headerSpatialGrid = new Map<number, IndexedFrameHeader[]>();
+  let maxHeaderWorldWidth = 0;
+  let headerQueryStamp = 0;
+  let visibleHeaderIds = new Set<string>();
+  let nextVisibleHeaderIds = new Set<string>();
+
+  const headerCellKey = (cx: number, cy: number): number =>
+    (cx + HEADER_CELL_OFFSET) * HEADER_CELL_STRIDE + (cy + HEADER_CELL_OFFSET);
+
+  const rebuildHeaderSpatialIndex = (headers: readonly StageFrameHeader[]) => {
+    headerSpatialGrid.clear();
+    indexedHeaders = [];
+    selectedIndexedHeaders = [];
+    oversizedIndexedHeaders = [];
+    maxHeaderWorldWidth = 0;
+
+    const useGrid = headers.length > HEADER_GRID_THRESHOLD;
+    for (let i = 0; i < headers.length; i += 1) {
+      const fh = headers[i]!;
+      if (fh.box.width > maxHeaderWorldWidth) maxHeaderWorldWidth = fh.box.width;
+      const entry: IndexedFrameHeader = { fh, stamp: 0 };
+      indexedHeaders.push(entry);
+      if (fh.selected) selectedIndexedHeaders.push(entry);
+      if (!useGrid) continue;
+
+      const x0 = Math.floor(fh.box.x / HEADER_GRID_CELL);
+      const y0 = Math.floor(fh.box.y / HEADER_GRID_CELL);
+      const x1 = Math.floor((fh.box.x + fh.box.width) / HEADER_GRID_CELL);
+      const y1 = Math.floor((fh.box.y + fh.box.height) / HEADER_GRID_CELL);
+      if ((x1 - x0 + 1) * (y1 - y0 + 1) > HEADER_GRID_MAX_CELL_SPAN) {
+        oversizedIndexedHeaders.push(entry);
+        continue;
+      }
+      for (let cx = x0; cx <= x1; cx += 1) {
+        for (let cy = y0; cy <= y1; cy += 1) {
+          const key = headerCellKey(cx, cy);
+          let bucket = headerSpatialGrid.get(key);
+          if (!bucket) {
+            bucket = [];
+            headerSpatialGrid.set(key, bucket);
+          }
+          bucket.push(entry);
+        }
+      }
+    }
+  };
 
   const renderFrameHeaders = () => {
     const t = data.tools;
@@ -1642,11 +1714,16 @@ export function createStageViewportWidget(
         if (!alive.has(id)) {
           item.btn.remove();
           frameHeaderPool.delete(id);
+          visibleHeaderIds.delete(id);
         }
       }
+      rebuildHeaderSpatialIndex(headers);
     }
 
-    for (const fh of headers) {
+    nextVisibleHeaderIds.clear();
+    const z = tr.z > 0 ? tr.z : 1;
+
+    const visitHeader = (fh: StageFrameHeader) => {
       const r = boxToScreen(fh.box);
       const inView =
         r.left + r.width >= -160 &&
@@ -1654,14 +1731,9 @@ export function createStageViewportWidget(
         r.top + r.height >= -80 &&
         r.top <= vpH + 80;
       const show = inView && (fh.selected || r.width >= 28);
-      let item = frameHeaderPool.get(fh.id);
-      if (!show) {
-        if (item && item.visible) {
-          item.btn.style.display = 'none';
-          item.visible = false;
-        }
-        continue;
-      }
+      if (!show) return;
+
+      nextVisibleHeaderIds.add(fh.id);
       const nextText = fh.badge ? `${fh.label} · ${fh.badge}` : fh.label;
       const nx = Math.round(r.left * 2) / 2;
       const ny = Math.round((r.top - 22) * 2) / 2;
@@ -1670,6 +1742,7 @@ export function createStageViewportWidget(
           ? Math.max(24, Math.floor(r.width))
           : Math.max(fh.selected ? 240 : 120, Math.floor(r.width));
 
+      let item = frameHeaderPool.get(fh.id);
       if (!item) {
         const id = fh.id;
         const btn = el(
@@ -1704,7 +1777,7 @@ export function createStageViewportWidget(
         frameHeadersHost.appendChild(btn);
         item = { btn, text: nextText, selected: Boolean(fh.selected), visible: true, x: nx, y: ny, maxW };
         frameHeaderPool.set(id, item);
-        continue;
+        return;
       }
 
       if (!item.visible) {
@@ -1732,7 +1805,72 @@ export function createStageViewportWidget(
         item.btn.style.zIndex = nextSel ? '2' : '';
         item.selected = nextSel;
       }
+    };
+
+    if (headers.length > 0) {
+      if (maxHeaderWorldWidth * z < 28) {
+        // Extreme zoom-out fast path: only selected headers can ever pass `fh.selected || r.width >= 28`
+        for (let i = 0; i < selectedIndexedHeaders.length; i += 1) {
+          visitHeader(selectedIndexedHeaders[i]!.fh);
+        }
+      } else if (headers.length <= HEADER_GRID_THRESHOLD) {
+        for (let i = 0; i < headers.length; i += 1) {
+          visitHeader(headers[i]!);
+        }
+      } else {
+        const minWx = (-160 - tr.x) / z;
+        const maxWx = (vpW + 160 - tr.x) / z;
+        const minWy = (-80 - tr.y) / z;
+        const maxWy = (vpH + 80 - tr.y) / z;
+        const cx0 = Math.floor(minWx / HEADER_GRID_CELL);
+        const cx1 = Math.floor(maxWx / HEADER_GRID_CELL);
+        const cy0 = Math.floor(minWy / HEADER_GRID_CELL);
+        const cy1 = Math.floor(maxWy / HEADER_GRID_CELL);
+        const cellCount = (cx1 - cx0 + 1) * (cy1 - cy0 + 1);
+
+        if (cellCount <= HEADER_GRID_MAX_QUERY_CELLS) {
+          headerQueryStamp += 1;
+          const stamp = headerQueryStamp;
+          for (let cx = cx0; cx <= cx1; cx += 1) {
+            for (let cy = cy0; cy <= cy1; cy += 1) {
+              const bucket = headerSpatialGrid.get(headerCellKey(cx, cy));
+              if (!bucket) continue;
+              for (let i = 0; i < bucket.length; i += 1) {
+                const entry = bucket[i]!;
+                if (entry.stamp === stamp) continue;
+                entry.stamp = stamp;
+                visitHeader(entry.fh);
+              }
+            }
+          }
+          for (let i = 0; i < oversizedIndexedHeaders.length; i += 1) {
+            const entry = oversizedIndexedHeaders[i]!;
+            if (entry.stamp === stamp) continue;
+            entry.stamp = stamp;
+            visitHeader(entry.fh);
+          }
+        } else {
+          for (let i = 0; i < headers.length; i += 1) {
+            visitHeader(headers[i]!);
+          }
+        }
+      }
     }
+
+    // Hide only headers that transitioned from visible -> offscreen (O(previously visible))
+    for (const id of visibleHeaderIds) {
+      if (!nextVisibleHeaderIds.has(id)) {
+        const item = frameHeaderPool.get(id);
+        if (item && item.visible) {
+          item.btn.style.display = 'none';
+          item.visible = false;
+        }
+      }
+    }
+    const prevVisible = visibleHeaderIds;
+    visibleHeaderIds = nextVisibleHeaderIds;
+    nextVisibleHeaderIds = prevVisible;
+    nextVisibleHeaderIds.clear();
   };
 
   const snapHost = el('div', { position: 'absolute', inset: '0', pointerEvents: 'none', zIndex: '22' });
@@ -1930,6 +2068,12 @@ export function createStageViewportWidget(
       boardCards.clear();
       for (const item of frameHeaderPool.values()) item.btn.remove();
       frameHeaderPool.clear();
+      headerSpatialGrid.clear();
+      indexedHeaders = [];
+      selectedIndexedHeaders = [];
+      oversizedIndexedHeaders = [];
+      visibleHeaderIds.clear();
+      nextVisibleHeaderIds.clear();
       pinWidget.destroy();
       shell.remove();
     },
