@@ -73,6 +73,25 @@ function formatBytes(n: number | undefined | null): string {
   return `${Math.round(n)} B`;
 }
 
+/** Bounded per-list handle/listener pool: guarantees zero retained handles or listeners across updates. */
+function createListPool() {
+  let handles: PcDomHandle[] = [];
+  let cleanups: Array<() => void> = [];
+  return {
+    add(handle: PcDomHandle, cleanup?: (() => void) | null) {
+      handles.push(handle);
+      if (cleanup) cleanups.push(cleanup);
+    },
+    clear(host?: Element | null) {
+      for (const c of cleanups) c();
+      cleanups = [];
+      for (const h of handles) h.destroy();
+      handles = [];
+      host?.replaceChildren();
+    },
+  };
+}
+
 export interface MediaStylePickerArgs {
   pending: CreatedFromMediaReply;
   selectedStyleId: string | null;
@@ -92,15 +111,14 @@ export function mountMediaStylePickerModal(
   let mode: 'none' | 'synth' | 'picker' = 'none';
   let modalHandle: PcDomHandle | null = null;
   let cleanups: Array<() => void> = [];
-  let childHandles: PcDomHandle[] = [];
+  const childPool = createListPool();
   let lastGridSig = '';
   let lastStepsSig = '';
 
   const teardown = () => {
     for (const c of cleanups) c();
     cleanups = [];
-    for (const h of childHandles) h.destroy();
-    childHandles = [];
+    childPool.clear();
     modalHandle?.destroy();
     modalHandle = null;
     hostEl.replaceChildren();
@@ -161,10 +179,8 @@ export function mountMediaStylePickerModal(
       const stepsSig = `${prog.stages.join('|')}::${prog.activeIdx}`;
       if (stepsSig !== lastStepsSig) {
         lastStepsSig = stepsSig;
-        for (const h of childHandles) h.destroy();
-        childHandles = [];
         const stepsHost = modalHandle.nodes.stepsHost as HTMLDivElement;
-        stepsHost.replaceChildren();
+        childPool.clear(stepsHost);
         prog.stages.forEach((stage, idx) => {
           const row = createDesktopSynthStepRow({
             label: stage,
@@ -172,7 +188,7 @@ export function mountMediaStylePickerModal(
             active: idx === prog.activeIdx,
           });
           stepsHost.appendChild(row.root);
-          childHandles.push(row);
+          childPool.add(row);
         });
       }
       return;
@@ -211,10 +227,8 @@ export function mountMediaStylePickerModal(
     const gridSig = `${styleSuggestions.options.map((o) => o.id).join('|')}::${selectedStyle}::${primaryThumb ?? ''}`;
     if (gridSig !== lastGridSig) {
       lastGridSig = gridSig;
-      for (const h of childHandles) h.destroy();
-      childHandles = [];
       const grid = modalHandle.nodes.grid as HTMLDivElement;
-      grid.replaceChildren();
+      childPool.clear(grid);
       for (const opt of styleSuggestions.options) {
         const card = createDesktopStyleCard({
           label: opt.label,
@@ -227,9 +241,8 @@ export function mountMediaStylePickerModal(
         const aura = card.nodes.auraBg as HTMLDivElement;
         aura.style.background = `radial-gradient(circle at 50% 45%, ${c0}44 0%, ${c1}22 45%, rgba(10,13,22,0.96) 80%)`;
         const u = card.onSignal?.('clicked', () => args.onSelectStyle(opt.id));
-        if (u) cleanups.push(u);
         grid.appendChild(card.root);
-        childHandles.push(card);
+        childPool.add(card, u);
       }
     }
   };
@@ -273,8 +286,24 @@ export function mountProjectContextDrawer(
   const noteInput = drawer.nodes.noteInput as HTMLInputElement;
 
   const cleanups: Array<() => void> = [];
-  let dynCleanups: Array<() => void> = [];
-  let dynHandles: PcDomHandle[] = [];
+  const sourcesPool = createListPool();
+  const synthPool = createListPool();
+  const targetsPool = createListPool();
+  const pcFilesPool = createListPool();
+  const htmlVarPool = createListPool();
+  const diagsPool = createListPool();
+  const historyPool = createListPool();
+  const logPool = createListPool();
+  const allPools = [
+    sourcesPool,
+    synthPool,
+    targetsPool,
+    pcFilesPool,
+    htmlVarPool,
+    diagsPool,
+    historyPool,
+    logPool,
+  ];
   let lastSourcesSig = '';
   let lastSynthSig = '';
   let lastTargetsSig = '';
@@ -429,7 +458,7 @@ export function mountProjectContextDrawer(
     if (sourcesSig !== lastSourcesSig) {
       lastSourcesSig = sourcesSig;
       const list = drawer.nodes.sourcesList as HTMLDivElement;
-      list.replaceChildren();
+      sourcesPool.clear(list);
       for (const src of sources) {
         const thumb = previewUrlForSource(args.tab.endpoint, src);
         const row = createDesktopSourceRow({
@@ -446,8 +475,7 @@ export function mountProjectContextDrawer(
             mutation: { kind: 'setRole', sourceId: src.id, role: sel.value as SourceRole },
           });
         sel.addEventListener('change', onRole);
-        dynCleanups.push(() => sel.removeEventListener('change', onRole));
-        dynHandles.push(row);
+        sourcesPool.add(row, () => sel.removeEventListener('change', onRole));
         list.appendChild(row.root);
       }
     }
@@ -458,15 +486,14 @@ export function mountProjectContextDrawer(
     if (synthSig !== lastSynthSig) {
       lastSynthSig = synthSig;
       const grid = drawer.nodes.synthGrid as HTMLDivElement;
-      grid.replaceChildren();
+      synthPool.clear(grid);
       for (const opt of synthOpts) {
         const chip = createDesktopFormatChip({ label: opt.label, titleText: opt.description });
         (chip.root as HTMLButtonElement).disabled = busy;
         const u = chip.onSignal?.('clicked', () =>
           machine.context.in.mutationRequested({ mutation: { kind: 'applyStyle', styleId: opt.id } }),
         );
-        if (u) dynCleanups.push(u);
-        dynHandles.push(chip);
+        synthPool.add(chip, u);
         grid.appendChild(chip.root);
       }
     }
@@ -476,7 +503,7 @@ export function mountProjectContextDrawer(
     if (targetsSig !== lastTargetsSig) {
       lastTargetsSig = targetsSig;
       const host = drawer.nodes.createTargetsHost as HTMLDivElement;
-      host.replaceChildren();
+      targetsPool.clear(host);
       for (const eng of availableEngines) {
         const pill = createDesktopMiniPill({
           label: `+ ${eng.categoryLabel ?? eng.label}`,
@@ -488,8 +515,7 @@ export function mountProjectContextDrawer(
             mutation: { kind: 'createCanvas', target: eng.targetId },
           }),
         );
-        if (u) dynCleanups.push(u);
-        dynHandles.push(pill);
+        targetsPool.add(pill, u);
         host.appendChild(pill.root);
       }
     }
@@ -499,7 +525,7 @@ export function mountProjectContextDrawer(
     if (pcFilesSig !== lastPcFilesSig) {
       lastPcFilesSig = pcFilesSig;
       const host = drawer.nodes.pcFilesHost as HTMLDivElement;
-      host.replaceChildren();
+      pcFilesPool.clear(host);
       for (const p of pcKeys) {
         const entry = pcEntries.find((e) => e.path === p);
         const isToken = pcIndex?.tokenFiles.some((tf) => tf.path === p);
@@ -514,8 +540,7 @@ export function mountProjectContextDrawer(
           active: activePcPath === p,
         });
         const u = pill.onSignal?.('clicked', () => machine.context.in.pcFileSelected({ path: p }));
-        if (u) dynCleanups.push(u);
-        dynHandles.push(pill);
+        pcFilesPool.add(pill, u);
         host.appendChild(pill.root);
       }
     }
@@ -525,12 +550,11 @@ export function mountProjectContextDrawer(
     if (htmlVarSig !== lastHtmlVarSig) {
       lastHtmlVarSig = htmlVarSig;
       const host = drawer.nodes.htmlVariantsHost as HTMLDivElement;
-      host.replaceChildren();
+      htmlVarPool.clear(host);
       for (const v of htmlVariantNames) {
         const pill = createDesktopMiniPill({ label: v, active: Boolean(htmlVariants[v]) });
         const u = pill.onSignal?.('clicked', () => machine.context.in.htmlVariantToggled({ name: v }));
-        if (u) dynCleanups.push(u);
-        dynHandles.push(pill);
+        htmlVarPool.add(pill, u);
         host.appendChild(pill.root);
       }
     }
@@ -540,7 +564,7 @@ export function mountProjectContextDrawer(
     if (diagsSig !== lastDiagsSig) {
       lastDiagsSig = diagsSig;
       const host = drawer.nodes.pcDiagsHost as HTMLDivElement;
-      host.replaceChildren();
+      diagsPool.clear(host);
       for (const d of pcDiagnostics) {
         const row = createDesktopPcDiagRow({
           locText: `${d.severity.toUpperCase()} L${d.line}:${d.col}`,
@@ -549,7 +573,7 @@ export function mountProjectContextDrawer(
           isError: d.severity === 'error',
           hasHint: Boolean(d.hint),
         });
-        dynHandles.push(row);
+        diagsPool.add(row);
         host.appendChild(row.root);
       }
     }
@@ -559,7 +583,7 @@ export function mountProjectContextDrawer(
     if (histSig !== lastHistSig) {
       lastHistSig = histSig;
       const host = drawer.nodes.historyList as HTMLDivElement;
-      host.replaceChildren();
+      historyPool.clear(host);
       historyEntries.forEach((cp, idx) => {
         const row = createDesktopHistoryRow({
           idxText: String(idx),
@@ -575,8 +599,7 @@ export function mountProjectContextDrawer(
             mutation: { kind: 'historyAction', action: 'restore', checkpointId: cp.id },
           }),
         );
-        if (u) dynCleanups.push(u);
-        dynHandles.push(row);
+        historyPool.add(row, u);
         host.appendChild(row.root);
       });
     }
@@ -586,7 +609,7 @@ export function mountProjectContextDrawer(
     if (logSig !== lastLogSig) {
       lastLogSig = logSig;
       const host = drawer.nodes.logList as HTMLDivElement;
-      host.replaceChildren();
+      logPool.clear(host);
       for (const m of messages) {
         const row = createDesktopLogEntryRow({
           author: m.author,
@@ -596,7 +619,7 @@ export function mountProjectContextDrawer(
           hasStyle: Boolean(m.styleId),
           hasFiles: Boolean(m.pcFilesTouched && m.pcFilesTouched.length > 0),
         });
-        dynHandles.push(row);
+        logPool.add(row);
         host.appendChild(row.root);
       }
     }
@@ -621,8 +644,7 @@ export function mountProjectContextDrawer(
       machine.context.in.htmlSurfaceChanged({ mounted: false });
       machine.dispose();
       for (const c of cleanups) c();
-      for (const c of dynCleanups) c();
-      for (const h of dynHandles) h.destroy();
+      for (const pool of allPools) pool.clear();
       drawer.destroy();
       hostEl.replaceChildren();
     },

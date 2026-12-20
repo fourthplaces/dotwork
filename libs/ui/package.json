@@ -14,7 +14,7 @@
     "./styles.css": "./src/styles.css"
   },
   "scripts": {
-    "test": "tsx --test test/*.test.ts"
+    "test": "tsx --import ./test/css-loader.mjs --test test/*.test.ts"
   },
   "peerDependencies": {
     "react": "^19.0.0",

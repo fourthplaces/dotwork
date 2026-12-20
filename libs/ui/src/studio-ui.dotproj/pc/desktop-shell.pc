@@ -279,6 +279,9 @@ public component DesktopDocTabItem {
           radius: theme.radiusPill
           background: theme.ivory
         }
+        style variant dirty + hovered {
+          display: none
+        }
       }
 
       span closeX {
@@ -286,9 +289,20 @@ public component DesktopDocTabItem {
           display: inline-flex
           alignItems: center
           justifyContent: center
+          opacity: 0
+        }
+        style variant active {
+          opacity: 1
+        }
+        style variant hovered {
+          opacity: 1
         }
         style variant dirty {
           display: none
+        }
+        style variant dirty + hovered {
+          display: inline-flex
+          opacity: 1
         }
         icons.IconClose closeIcon(size: "xs")
       }

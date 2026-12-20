@@ -1,349 +1,32 @@
-//! Apple Swift 6 + SwiftUI code generator for Paperclip's Portable Core.
-//!
-//! Lowers any multi-file [`PcGraph`] into strictly typed, `Sendable`, `Equatable` SwiftUI code:
-//! - Design tokens → `public enum <Namespace>Tokens` (`Color`, `CGFloat`, `Angle`, `Double`, `String`)
-//! - Named `type` records → `public struct` (with inline string-literal union nested `enum`s + `public init`)
-//! - Named discriminated unions → `public enum` with associated payload structs + computed discriminator
-//!   and shared-field accessors (e.g. `layout.display`, `layout.gap`)
-//! - Components → `public struct <Name>: View` with typed stored props, derived prop-trigger variants
-//!   lowered to computed booleans + sound Swift `switch` / `if let` narrowing, `@ViewBuilder` slots with
-//!   convenience fallback initializers, and SwiftUI layout/styling modifiers.
+use super::*;
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use paperclip::ast::*;
-use paperclip::lower::{
-    collect_doc_tokens, collect_doc_types, collect_element_slots, expr_references_optional_prop,
-    format_clean_number as format_num, index_discriminated_union_arms, literal_union_strings,
-    to_pascal_case as pascal_case, LoweredUnionArm,
-};
-use paperclip::semantic::PcGraph;
-use paperclip::serialize::format_expr;
-use paperclip::{
-    extract_discriminated_union, is_blend_driven_variant, is_literal_union, is_prop_derived_variant,
-};
-
-use crate::color::{color_expr_to_hex, parse_oklch, swift_color_literal_from_expr};
-use crate::typography::{extract_typography, ResolvedTypography};
-
-/// Options controlling SwiftUI code generation.
-#[derive(Debug, Clone)]
-pub struct SwiftUiOptions {
-    /// When `true`, emits `.dwTrackRect("<source_id>")` modifiers on every laid-out view node
-    /// so Dotwork's live `Surface::Native` preview harness can extract pixel-accurate SwiftUI
-    /// `PreferenceKey` bounding boxes for Studio selection & hit-testing. Always `false` for
-    /// production `dotwork build` exports.
-    pub instrument_bounds: bool,
-    /// When `true` (default), emits `#if DEBUG #Preview(...)` blocks for Xcode canvas previews.
-    /// Set `false` for bare `swiftc` live-preview compilation without macro plugins.
-    pub emit_previews: bool,
-    /// When `true` (default), inlines the `PaperclipStylePatch` / `PaperclipPartOverride` runtime
-    /// adapter at the top of the generated `.swift` file when any component uses overrides.
-    /// Set `false` for multi-file Swift packages and emit [`swift_paperclip_runtime()`] once into
-    /// a shared `PaperclipRuntime.swift` file to avoid duplicate symbol declarations.
-    pub emit_runtime_shim: bool,
-    /// When `true` (default), emits declarations from imported `.pc` files (`ThemeTokens`, shared
-    /// `public type`s, `public style`s, and imported components) inline for standalone single-file
-    /// compilation. Set `false` for multi-file SwiftPM targets where each `.pc` file compiles to
-    /// its own `.swift` file in the same module.
-    pub emit_imported_decls: bool,
-    /// When `true`, strictly rejects raw HTML/DOM element tags (`div`, `span`, `article`, etc.)
-    /// instead of mapping them to `VStack`/`HStack`. Also automatically enforced for `target swiftui`
-    /// documents so arbitrary HTML never silently becomes fake native views.
-    pub strict_native: bool,
-    /// Dev-only provenance file path (e.g. `"ios/app.pc"`). When `Some`, emits `#if DEBUG`
-    /// `.pcNode("<file>#<ast_id>")` / `.pcInst("<file>#<inst_id>")` modifiers that map live
-    /// SwiftUI views directly back to `paperclip::source_map::PcSourceMap`. Always `None` in
-    /// production builds (0 bytes emitted).
-    pub dev_provenance_file: Option<String>,
-    /// Optional target fallback chain (from `dotwork.toml` `[target.name, ...target.fallback]`)
-    /// used to resolve target-keyed `select(...)` expressions in priority order.
-    pub target_chain: Vec<String>,
-    /// Optional native `platform_bindings` keyed by mounted engine target ID (e.g. `"custom/mapkit"`,
-    /// `"lottie"`), extracted from `TargetSchemaRegistry` via `collect_platform_bindings(..., "swiftui")`.
-    pub platform_bindings: BTreeMap<String, paperclip::PlatformAdapterBinding>,
-}
-
-impl Default for SwiftUiOptions {
-    fn default() -> Self {
-        Self {
-            instrument_bounds: false,
-            emit_previews: true,
-            emit_runtime_shim: true,
-            emit_imported_decls: true,
-            strict_native: false,
-            dev_provenance_file: None,
-            target_chain: Vec::new(),
-            platform_bindings: BTreeMap::new(),
-        }
-    }
-}
-
-/// Returns the standalone `PaperclipRuntime.swift` source containing the shared SwiftUI override
-/// adapter (`PaperclipStylePatch`, `PaperclipPartOverride`, `PaperclipOverrideMask`, and
-/// `View.paperclipOverride(...)`) for multi-file Swift packages compiled with
-/// `SwiftUiOptions { emit_runtime_shim: false, .. }`.
-pub fn swift_paperclip_runtime() -> String {
-    format!(
-        "// Generated by paperclip-native (Shared SwiftUI Override & Capability Runtime)\nimport SwiftUI\n\n{SWIFT_OVERRIDES_SHIM}\n{SWIFT_GLASS_HELPER}\n{SWIFT_VIEWPORT_HELPER}"
-    )
-}
-
-/// Returns the standalone `#if DEBUG`-gated `PaperclipProvenanceRuntime.swift` source containing
-/// `PaperclipNodeBoundsEntry`, `PaperclipNodeBoundsKey`, `View.pcNode(_:)`, and `View.pcInst(_:)`
-/// for multi-file Swift packages compiled with `dev_provenance_file: Some(...)` and
-/// `emit_runtime_shim: false`.
-pub fn swift_paperclip_provenance_runtime() -> String {
-    format!("// Generated by paperclip-native (Shared SwiftUI Dev Provenance Runtime)\nimport SwiftUI\n\n{SWIFT_PROVENANCE_SHIM}")
-}
-
-/// Compiled SwiftUI output for a Paperclip entry file.
-#[derive(Debug, Clone)]
-pub struct SwiftUiOutput {
-    pub swift: String,
-    pub emitted_types: Vec<String>,
-    pub emitted_components: Vec<String>,
-    pub previewable_components: Vec<String>,
-}
-
-/// Single generated file inside a runnable SwiftPM / Xcode SwiftUI App package.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SwiftUiAppFile {
-    pub filename: String,
-    pub language: String,
-    pub code: String,
-}
-
-/// Complete, zero-dependency runnable SwiftPM / Xcode SwiftUI App package output.
-#[derive(Debug, Clone)]
-pub struct SwiftUiAppOutput {
-    pub app_name: String,
-    pub files: Vec<SwiftUiAppFile>,
-    pub emitted_types: Vec<String>,
-    pub emitted_components: Vec<String>,
-    pub previewable_components: Vec<String>,
-}
-
-/// Compile a loaded [`PcGraph`] into idiomatic Swift 6 + SwiftUI source code.
-pub fn compile_swiftui(graph: &PcGraph) -> Result<SwiftUiOutput, String> {
-    compile_swiftui_with_options(graph, &SwiftUiOptions::default())
-}
-
-/// Compile a loaded [`PcGraph`] into a runnable SwiftPM / Xcode SwiftUI App package
-/// (`Package.swift`, `Sources/<AppName>/<AppName>App.swift`, `Sources/<AppName>/Views.swift`, `README.md`).
-pub fn compile_swiftui_app(graph: &PcGraph, entry_path: &str) -> Result<SwiftUiAppOutput, String> {
-    compile_swiftui_app_with_options(
-        graph,
-        entry_path,
-        &SwiftUiOptions {
-            instrument_bounds: false,
-            emit_previews: false,
-            emit_runtime_shim: true,
-            strict_native: false,
-            dev_provenance_file: None,
-            ..Default::default()
-        },
-    )
-}
-
-/// Compile a loaded [`PcGraph`] into a runnable SwiftPM / Xcode SwiftUI App package with explicit
-/// [`SwiftUiOptions`] (e.g. `platform_bindings` for `custom/lottie` and native SDK adapters).
-pub fn compile_swiftui_app_with_options(
-    graph: &PcGraph,
-    entry_path: &str,
-    options: &SwiftUiOptions,
-) -> Result<SwiftUiAppOutput, String> {
-    let mut app_opts = options.clone();
-    app_opts.instrument_bounds = false;
-    app_opts.emit_previews = false;
-    app_opts.emit_runtime_shim = true;
-    app_opts.dev_provenance_file = None;
-    let out = compile_swiftui_with_options(graph, &app_opts)?;
-
-    let path = std::path::Path::new(entry_path);
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Dotwork");
-    let raw_app_stem = if stem.eq_ignore_ascii_case("app") || stem.eq_ignore_ascii_case("index") {
-        path.parent()
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty() && *s != "paperclip" && *s != "pc")
-            .unwrap_or("Dotwork")
-    } else {
-        stem
-    };
-    let mut app_name = paperclip::lower::to_pascal_case(raw_app_stem)
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect::<String>();
-    if app_name.is_empty()
-        || !app_name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-        || app_name == "App"
-    {
-        app_name = "DotworkApp".to_string();
-    }
-    let app_struct_name = if app_name.ends_with("App") {
-        app_name.clone()
-    } else {
-        format!("{app_name}App")
-    };
-
-    let screens: Vec<String> = if !out.previewable_components.is_empty() {
-        out.previewable_components.clone()
-    } else {
-        out.emitted_components.clone()
-    };
-    let root_body = if screens.len() > 1 {
-        let mut tabs = String::new();
-        for (idx, comp) in screens.iter().enumerate() {
-            let tab_label = comp
-                .strip_suffix("Screen")
-                .filter(|s| !s.is_empty())
-                .unwrap_or(comp);
-            let icon = match idx {
-                0 => "sparkles",
-                1 => "square.grid.2x2",
-                2 => "slider.horizontal.3",
-                _ => "rectangle.stack",
-            };
-            tabs.push_str(&format!(
-                "                {comp}()\n                    .tabItem {{ Label(\"{tab_label}\", systemImage: \"{icon}\") }}\n"
-            ));
-        }
-        format!(
-            "            TabView {{\n{tabs}            }}"
-        )
-    } else if let Some(first) = screens.first() {
-        format!("            {first}()")
-    } else {
-        "            Text(\"Ready to design in Dotwork\")\n                .padding()".to_string()
-    };
-
-    let package_swift = format!(
-        r#"// swift-tools-version: 6.0
-import PackageDescription
-
-let package = Package(
-    name: "{app_name}",
-    platforms: [
-        .iOS(.v17),
-        .macOS(.v14),
-    ],
-    products: [
-        .executable(name: "{app_name}", targets: ["{app_name}"]),
-    ],
-    targets: [
-        .executableTarget(
-            name: "{app_name}",
-            path: "Sources/{app_name}"
-        ),
-    ]
-)
-"#
-    );
-
-    let app_entry_swift = format!(
-        r#"// Generated by Dotwork Studio from `{entry_path}`
-import SwiftUI
-
-@main
-struct {app_struct_name}: App {{
-    var body: some Scene {{
-        WindowGroup {{
-{root_body}
-        }}
-    }}
-}}
-"#
-    );
-
-    let readme_md = format!(
-        r#"# {app_name}
-
-Exported directly from Dotwork Studio (`{entry_path}`).
-
-## Run in Xcode (iOS Simulator or macOS)
-
-1. Unzip this folder.
-2. Double-click `Package.swift` (or run `open Package.swift`) to open in Xcode 16+.
-3. Choose an **iPhone Simulator** or **My Mac** run destination and press **⌘R**.
-
-## CLI Build Check
-
-```bash
-swift build
-```
-"#
-    );
-
-    Ok(SwiftUiAppOutput {
-        app_name: app_name.clone(),
-        files: vec![
-            SwiftUiAppFile {
-                filename: "Package.swift".to_string(),
-                language: "swift".to_string(),
-                code: package_swift,
-            },
-            SwiftUiAppFile {
-                filename: format!("Sources/{app_name}/{app_struct_name}.swift"),
-                language: "swift".to_string(),
-                code: app_entry_swift,
-            },
-            SwiftUiAppFile {
-                filename: format!("Sources/{app_name}/Views.swift"),
-                language: "swift".to_string(),
-                code: out.swift,
-            },
-            SwiftUiAppFile {
-                filename: "README.md".to_string(),
-                language: "markdown".to_string(),
-                code: readme_md,
-            },
-        ],
-        emitted_types: out.emitted_types,
-        emitted_components: out.emitted_components,
-        previewable_components: out.previewable_components,
-    })
-}
-
-/// Compile a loaded [`PcGraph`] into Swift 6 + SwiftUI with explicit [`SwiftUiOptions`].
-pub fn compile_swiftui_with_options(
-    graph: &PcGraph,
-    options: &SwiftUiOptions,
-) -> Result<SwiftUiOutput, String> {
-    let mut ctx = SwiftCtx::new(graph, options.clone());
-    ctx.compile()
-}
-
-struct StyleModifierTarget<'a> {
-    file: &'a str,
-    comp: &'a ComponentDecl,
-    el: &'a ElementNode,
-    indent: usize,
-    prop_types: &'a BTreeMap<String, (Option<TypeExpr>, String)>,
-    override_surface: &'a SwiftOverrideSurface,
+pub(super) struct StyleModifierTarget<'a> {
+    pub(super) file: &'a str,
+    pub(super) comp: &'a ComponentDecl,
+    pub(super) el: &'a ElementNode,
+    pub(super) indent: usize,
+    pub(super) prop_types: &'a BTreeMap<String, (Option<TypeExpr>, String)>,
+    pub(super) override_surface: &'a SwiftOverrideSurface,
 }
 
 #[derive(Default)]
-struct SwiftOverrideSurface {
+pub(super) struct SwiftOverrideSurface {
     /// Element `id` -> Swift field name inside `Overrides` (`PaperclipPartOverride?`).
-    element_parts: BTreeMap<String, String>,
+    pub(super) element_parts: BTreeMap<String, String>,
     /// Ordered `(field_name, element_id)` for deterministic emission.
-    ordered_elements: Vec<String>,
+    pub(super) ordered_elements: Vec<String>,
     /// Child component call `id` -> `(field_name, swift_target_type_name)`.
-    component_parts: BTreeMap<String, (String, String)>,
+    pub(super) component_parts: BTreeMap<String, (String, String)>,
     /// Ordered `(field_name, swift_target_type_name)` for deterministic emission.
-    ordered_components: Vec<(String, String)>,
+    pub(super) ordered_components: Vec<(String, String)>,
     /// Manual boolean variant name -> field name in `Overrides`.
-    bool_variants: BTreeMap<String, String>,
+    pub(super) bool_variants: BTreeMap<String, String>,
     /// Exclusive variant group name -> `(field_name_in_overrides, swift_enum_name)`.
-    exclusive_variants: BTreeMap<String, (String, String)>,
+    pub(super) exclusive_variants: BTreeMap<String, (String, String)>,
 }
 
 impl SwiftOverrideSurface {
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.ordered_elements.is_empty()
             && self.ordered_components.is_empty()
             && self.bool_variants.is_empty()
@@ -352,65 +35,65 @@ impl SwiftOverrideSurface {
 }
 
 #[derive(Debug, Clone)]
-struct SwiftInteractionParam {
-    ident: String,
-    swift_type: String,
+pub(super) struct SwiftInteractionParam {
+    pub(super) ident: String,
+    pub(super) swift_type: String,
 }
 
 #[derive(Debug, Clone, Default)]
-struct SwiftInteractionSurface {
+pub(super) struct SwiftInteractionSurface {
     /// Ordered interaction parameters (bindings and action closures) emitted on the SwiftUI `View`.
-    params: Vec<SwiftInteractionParam>,
+    pub(super) params: Vec<SwiftInteractionParam>,
     /// Element `id` -> primary binding (`Binding<T>?`) or action (`(@MainActor () -> Void)?`) ident.
-    element_primary: BTreeMap<String, String>,
+    pub(super) element_primary: BTreeMap<String, String>,
     /// Element `id` -> secondary submit action (`(@MainActor () -> Void)?`) ident (for `TextField` / `SecureField`).
-    element_submit: BTreeMap<String, String>,
+    pub(super) element_submit: BTreeMap<String, String>,
     /// Named child component call `el.id` -> ordered `(child_param_ident, parent_param_ident)` pairs to forward.
-    forwarded_calls: BTreeMap<String, Vec<(String, String)>>,
+    pub(super) forwarded_calls: BTreeMap<String, Vec<(String, String)>>,
 }
 
 #[derive(Debug, Clone)]
-struct SwiftEnvThemeInfo {
-    struct_name: String,
-    env_key: String,
-    var_name: String,
-    surface_method: String,
+pub(super) struct SwiftEnvThemeInfo {
+    pub(super) struct_name: String,
+    pub(super) env_key: String,
+    pub(super) var_name: String,
+    pub(super) surface_method: String,
     /// Map token key (`"ground"`, `"color.ground"`) -> Swift stored field ident (`"ground"`, `"colorGround"`).
-    fields: BTreeMap<String, String>,
+    pub(super) fields: BTreeMap<String, String>,
 }
 
-struct SwiftCtx<'a> {
-    graph: &'a PcGraph,
-    options: SwiftUiOptions,
+pub(super) struct SwiftCtx<'a> {
+    pub(super) graph: &'a PcGraph,
+    pub(super) options: SwiftUiOptions,
     /// Map `(file, token_name)` -> Swift qualified reference (e.g. `ThemeTokens.space04`).
-    token_refs: BTreeMap<(String, String), String>,
+    pub(super) token_refs: BTreeMap<(String, String), String>,
     /// Themeable token files (with `token variant` blocks) lowered to reactive SwiftUI `@Environment` structs.
-    env_themes: BTreeMap<String, SwiftEnvThemeInfo>,
+    pub(super) env_themes: BTreeMap<String, SwiftEnvThemeInfo>,
     /// True while emitting a SwiftUI `View.body` (reads `@Environment` themes instead of static constants).
-    in_view_body: std::cell::Cell<bool>,
+    pub(super) in_view_body: std::cell::Cell<bool>,
     /// True while emitting a reactive `public static func <style>(_ theme: ThemeValues)` helper (reads theme tokens without View-only `@Environment` vars like `_pcDisplayScale`).
-    in_theme_style_func: std::cell::Cell<bool>,
+    pub(super) in_theme_style_func: std::cell::Cell<bool>,
     /// Map `(file, type_name)` -> Swift type name.
-    emitted_types: Vec<String>,
-    emitted_components: Vec<String>,
-    previewable_components: Vec<String>,
+    pub(super) emitted_types: Vec<String>,
+    pub(super) emitted_components: Vec<String>,
+    pub(super) previewable_components: Vec<String>,
     /// Named record structs that are arms of a discriminated union, storing their discriminator field
     /// name so the struct skips storing the redundant literal tag field (it exposes a computed `var`).
-    union_arms: BTreeMap<(String, String), LoweredUnionArm>,
-    uses_simd: bool,
-    uses_overrides: std::cell::Cell<bool>,
-    uses_glass_helper: std::cell::Cell<bool>,
-    uses_viewport_helper: std::cell::Cell<bool>,
-    uses_dotwork_view: std::cell::Cell<bool>,
-    uses_provenance: std::cell::Cell<bool>,
-    extra_imports: std::cell::RefCell<BTreeSet<String>>,
-    strict_errors: std::cell::RefCell<Vec<String>>,
-    current_motion: std::cell::RefCell<Option<SwiftMotionPlan>>,
-    current_interactions: std::cell::RefCell<SwiftInteractionSurface>,
+    pub(super) union_arms: BTreeMap<(String, String), LoweredUnionArm>,
+    pub(super) uses_simd: bool,
+    pub(super) uses_overrides: std::cell::Cell<bool>,
+    pub(super) uses_glass_helper: std::cell::Cell<bool>,
+    pub(super) uses_viewport_helper: std::cell::Cell<bool>,
+    pub(super) uses_dotwork_view: std::cell::Cell<bool>,
+    pub(super) uses_provenance: std::cell::Cell<bool>,
+    pub(super) extra_imports: std::cell::RefCell<BTreeSet<String>>,
+    pub(super) strict_errors: std::cell::RefCell<Vec<String>>,
+    pub(super) current_motion: std::cell::RefCell<Option<SwiftMotionPlan>>,
+    pub(super) current_interactions: std::cell::RefCell<SwiftInteractionSurface>,
 }
 
 impl<'a> SwiftCtx<'a> {
-    fn new(graph: &'a PcGraph, options: SwiftUiOptions) -> Self {
+    pub(super) fn new(graph: &'a PcGraph, options: SwiftUiOptions) -> Self {
         Self {
             graph,
             options,
@@ -435,14 +118,14 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
-    fn require_swift_import(&self, module: &str) {
+    pub(super) fn require_swift_import(&self, module: &str) {
         let trimmed = module.trim();
         if trimmed != "SwiftUI" && crate::is_valid_native_type_ident(trimmed) {
             self.extra_imports.borrow_mut().insert(trimmed.to_string());
         }
     }
 
-    fn collect_swift_nested_style_variants(
+    pub(super) fn collect_swift_nested_style_variants(
         &self,
         file: &str,
         st: &StyleBlock,
@@ -463,7 +146,7 @@ impl<'a> SwiftCtx<'a> {
         out
     }
 
-    fn extract_swift_script(
+    pub(super) fn extract_swift_script(
         &self,
         file: &str,
         comp: &ComponentDecl,
@@ -478,7 +161,7 @@ impl<'a> SwiftCtx<'a> {
         )
     }
 
-    fn effective_target_chain(&self) -> Vec<&str> {
+    pub(super) fn effective_target_chain(&self) -> Vec<&str> {
         let mut chain: Vec<&str> = self
             .options
             .target_chain
@@ -493,7 +176,7 @@ impl<'a> SwiftCtx<'a> {
         chain
     }
 
-    fn emit_node_tracking(
+    pub(super) fn emit_node_tracking(
         &self,
         file: &str,
         id: &str,
@@ -531,7 +214,7 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
-    fn compile(&mut self) -> Result<SwiftUiOutput, String> {
+    pub(super) fn compile(&mut self) -> Result<SwiftUiOutput, String> {
         // 1. Index discriminated union arms via shared target-agnostic lowering IR.
         self.union_arms = index_discriminated_union_arms(self.graph);
 
@@ -926,7 +609,7 @@ impl<'a> SwiftCtx<'a> {
         })
     }
 
-    fn ordered_files(&self) -> Vec<String> {
+    pub(super) fn ordered_files(&self) -> Vec<String> {
         let mut files: Vec<String> = self
             .graph
             .documents
@@ -939,7 +622,7 @@ impl<'a> SwiftCtx<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn emit_swift_env_theme(
+    pub(super) fn emit_swift_env_theme(
         &self,
         file: &str,
         struct_name: &str,
@@ -1176,7 +859,7 @@ impl<'a> SwiftCtx<'a> {
         ));
     }
 
-    fn emit_type_decl(&self, file: &str, td: &TypeDecl, out: &mut String) {
+    pub(super) fn emit_type_decl(&self, file: &str, td: &TypeDecl, out: &mut String) {
         if crate::type_expr_contains_slot(&td.ty) {
             return;
         }
@@ -1361,7 +1044,7 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
-    fn emit_component(&self, file: &str, comp: &ComponentDecl, out: &mut String) {
+    pub(super) fn emit_component(&self, file: &str, comp: &ComponentDecl, out: &mut String) {
         let Some(ref render) = comp.render else {
             return;
         };
@@ -1952,7 +1635,7 @@ impl<'a> SwiftCtx<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn emit_child_view(
+    pub(super) fn emit_child_view(
         &self,
         file: &str,
         comp: &ComponentDecl,
@@ -2231,7 +1914,7 @@ impl<'a> SwiftCtx<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn emit_element_view(
+    pub(super) fn emit_element_view(
         &self,
         file: &str,
         comp: &ComponentDecl,
@@ -3874,7 +3557,7 @@ impl<'a> SwiftCtx<'a> {
         out.push('\n');
     }
 
-    fn emit_style_modifiers(&self, target: StyleModifierTarget<'_>, out: &mut String) {
+    pub(super) fn emit_style_modifiers(&self, target: StyleModifierTarget<'_>, out: &mut String) {
         let StyleModifierTarget {
             file,
             comp,
@@ -4365,7 +4048,7 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
-    fn build_override_surface(&self, file: &str, comp: &ComponentDecl) -> SwiftOverrideSurface {
+    pub(super) fn build_override_surface(&self, file: &str, comp: &ComponentDecl) -> SwiftOverrideSurface {
         let mut surface = SwiftOverrideSurface::default();
         let mut used_fields = BTreeSet::new();
 
@@ -4456,7 +4139,7 @@ impl<'a> SwiftCtx<'a> {
     /// - iOS (`paperclip-native`) lowers named controls to native SwiftUI `Binding` / closures.
     /// - Unnamed controls remain read-only `.constant(...)` / `{}` so existing components keep
     ///   zero-arg `#Preview` and backward-compatible initializers.
-    fn build_swift_interaction_surface(
+    pub(super) fn build_swift_interaction_surface(
         &self,
         file: &str,
         comp_name: &str,
@@ -4475,7 +4158,7 @@ impl<'a> SwiftCtx<'a> {
         )
     }
 
-    fn build_swift_interaction_surface_inner(
+    pub(super) fn build_swift_interaction_surface_inner(
         &self,
         file: &str,
         render: &ElementNode,
@@ -4763,7 +4446,7 @@ impl<'a> SwiftCtx<'a> {
         surface
     }
 
-    fn emit_swift_overrides_struct(
+    pub(super) fn emit_swift_overrides_struct(
         &self,
         vis: &str,
         comp_name: &str,
@@ -4826,7 +4509,7 @@ impl<'a> SwiftCtx<'a> {
         out.push_str("}\n\n");
     }
 
-    fn swift_overrides_expr(
+    pub(super) fn swift_overrides_expr(
         &self,
         caller_file: &str,
         target_file: &str,
@@ -4936,7 +4619,7 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
-    fn swift_part_override_expr(
+    pub(super) fn swift_part_override_expr(
         &self,
         caller_file: &str,
         comp: &ComponentDecl,
@@ -5010,7 +4693,7 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
-    fn swift_style_patch_expr(
+    pub(super) fn swift_style_patch_expr(
         &self,
         caller_file: &str,
         comp: &ComponentDecl,
@@ -5098,7 +4781,7 @@ impl<'a> SwiftCtx<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn emit_swift_typography_modifiers(
+    pub(super) fn emit_swift_typography_modifiers(
         &self,
         comp: &ComponentDecl,
         typo: &ResolvedTypography<'_>,
@@ -5280,7 +4963,7 @@ impl<'a> SwiftCtx<'a> {
         (emitted_color, emitted_font_size)
     }
 
-    fn collect_flattened_raw_style_block<'b>(
+    pub(super) fn collect_flattened_raw_style_block<'b>(
         &'b self,
         from_file: &str,
         sb: &'b StyleBlock,
@@ -5301,7 +4984,7 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
-    fn collect_flattened_base_decls<'b>(
+    pub(super) fn collect_flattened_base_decls<'b>(
         &'b self,
         file: &str,
         el: &'b ElementNode,
@@ -5317,7 +5000,7 @@ impl<'a> SwiftCtx<'a> {
     }
 
     #[allow(clippy::type_complexity)]
-    fn collect_flattened_style_layers<'b>(
+    pub(super) fn collect_flattened_style_layers<'b>(
         &'b self,
         file: &str,
         el: &'b ElementNode,
@@ -5382,7 +5065,7 @@ impl<'a> SwiftCtx<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn swift_layered_style_expr(
+    pub(super) fn swift_layered_style_expr(
         &self,
         file: &str,
         comp: &ComponentDecl,
@@ -5415,7 +5098,7 @@ impl<'a> SwiftCtx<'a> {
         Some(acc)
     }
 
-    fn swift_style_value(
+    pub(super) fn swift_style_value(
         &self,
         file: &str,
         comp: &ComponentDecl,
@@ -5438,7 +5121,7 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
-    fn find_union_switch_for_element(
+    pub(super) fn find_union_switch_for_element(
         &self,
         file: &str,
         comp: &ComponentDecl,
@@ -5482,7 +5165,7 @@ impl<'a> SwiftCtx<'a> {
         None
     }
 
-    fn swift_trigger_expr(
+    pub(super) fn swift_trigger_expr(
         &self,
         file: &str,
         comp: &ComponentDecl,
@@ -5551,7 +5234,7 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
-    fn prop_path_is_enum(&self, file: &str, comp: &ComponentDecl, segments: &[String]) -> bool {
+    pub(super) fn prop_path_is_enum(&self, file: &str, comp: &ComponentDecl, segments: &[String]) -> bool {
         if segments.len() < 2 {
             return false;
         }
@@ -5583,7 +5266,7 @@ impl<'a> SwiftCtx<'a> {
         false
     }
 
-    fn swift_type_for_expr(&self, ty: &TypeExpr) -> String {
+    pub(super) fn swift_type_for_expr(&self, ty: &TypeExpr) -> String {
         match ty {
             TypeExpr::Primitive { primitive } => swift_primitive_type(*primitive).to_string(),
             TypeExpr::Named { path } => {
@@ -5623,7 +5306,7 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
-    fn swift_prop_or_expr(
+    pub(super) fn swift_prop_or_expr(
         &self,
         file: &str,
         comp: &ComponentDecl,
@@ -5644,7 +5327,7 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
-    fn swift_expr_for_type(
+    pub(super) fn swift_expr_for_type(
         &self,
         file: &str,
         expr: &Expr,
@@ -5957,7 +5640,7 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
-    fn swift_record_init_args(
+    pub(super) fn swift_record_init_args(
         &self,
         expr_file: &str,
         _type_file: &str,
@@ -5978,7 +5661,7 @@ impl<'a> SwiftCtx<'a> {
         parts.join(", ")
     }
 
-    fn swift_insets_expr(&self, file: &str, expr: &Expr) -> String {
+    pub(super) fn swift_insets_expr(&self, file: &str, expr: &Expr) -> String {
         let len_ty = Some(TypeExpr::Primitive {
             primitive: PrimitiveType::Length,
         });
@@ -6019,7 +5702,7 @@ impl<'a> SwiftCtx<'a> {
     }
 }
 
-fn swift_primitive_type(p: PrimitiveType) -> &'static str {
+pub(super) fn swift_primitive_type(p: PrimitiveType) -> &'static str {
     match p {
         PrimitiveType::String | PrimitiveType::Asset | PrimitiveType::Slot => "String",
         PrimitiveType::Int | PrimitiveType::Seed => "Int",
@@ -6034,7 +5717,7 @@ fn swift_primitive_type(p: PrimitiveType) -> &'static str {
     }
 }
 
-fn infer_swift_type_from_default(def: Option<&Expr>) -> String {
+pub(super) fn infer_swift_type_from_default(def: Option<&Expr>) -> String {
     match def {
         Some(Expr::Bool(_)) => "Bool".to_string(),
         Some(Expr::Number(_)) => "Double".to_string(),
@@ -6047,7 +5730,7 @@ fn infer_swift_type_from_default(def: Option<&Expr>) -> String {
     }
 }
 
-fn swift_token_type_and_literal(expr: &Expr, ty: Option<&TypeExpr>) -> (&'static str, String) {
+pub(super) fn swift_token_type_and_literal(expr: &Expr, ty: Option<&TypeExpr>) -> (&'static str, String) {
     if let Some(TypeExpr::Primitive { primitive }) = ty {
         if *primitive == PrimitiveType::Color {
             return ("Color", swift_color_literal(expr));
@@ -6100,11 +5783,11 @@ fn swift_token_type_and_literal(expr: &Expr, ty: Option<&TypeExpr>) -> (&'static
     }
 }
 
-fn swift_color_literal(expr: &Expr) -> String {
+pub(super) fn swift_color_literal(expr: &Expr) -> String {
     swift_color_literal_from_expr(expr)
 }
 
-fn is_swift_derived_variant(comp: &ComponentDecl, v: &VariantDecl) -> bool {
+pub(super) fn is_swift_derived_variant(comp: &ComponentDecl, v: &VariantDecl) -> bool {
     if is_prop_derived_variant(comp, v) {
         return true;
     }
@@ -6120,2244 +5803,3 @@ fn is_swift_derived_variant(comp: &ComponentDecl, v: &VariantDecl) -> bool {
     false
 }
 
-#[derive(Default)]
-struct SwiftEnvNeeds {
-    display_scale: bool,
-    reduce_transparency: bool,
-    contrast: bool,
-    reduce_motion: bool,
-    color_scheme: bool,
-    layout_direction: bool,
-    viewport: bool,
-    container: bool,
-}
-
-fn mark_swift_env_for_uq(uq: &paperclip::UniversalQuery, needs: &mut SwiftEnvNeeds) {
-    match uq {
-        paperclip::UniversalQuery::ViewportWidth { .. }
-        | paperclip::UniversalQuery::ViewportHeight { .. }
-        | paperclip::UniversalQuery::ViewportOrientation(_) => needs.viewport = true,
-        paperclip::UniversalQuery::ContainerWidth { .. }
-        | paperclip::UniversalQuery::ContainerHeight { .. } => needs.container = true,
-        paperclip::UniversalQuery::SystemColorScheme(_) => needs.color_scheme = true,
-        paperclip::UniversalQuery::SystemContrast(_) => needs.contrast = true,
-        paperclip::UniversalQuery::SystemReducedMotion(_) => needs.reduce_motion = true,
-        paperclip::UniversalQuery::SystemReducedTransparency(_) => needs.reduce_transparency = true,
-        paperclip::UniversalQuery::SystemDirection(_) => needs.layout_direction = true,
-        paperclip::UniversalQuery::InputPointer(_) | paperclip::UniversalQuery::InputHover(_) => {}
-    }
-}
-
-fn mark_swift_env_for_portable(name: &str, needs: &mut SwiftEnvNeeds) {
-    match name {
-        "highContrast" => needs.contrast = true,
-        "reducedTransparency" => needs.reduce_transparency = true,
-        "reducedMotion" | "reduced_motion" => needs.reduce_motion = true,
-        "rtl" => needs.layout_direction = true,
-        "dark" | "light" => needs.color_scheme = true,
-        "compact" | "expanded" => needs.viewport = true,
-        _ => {}
-    }
-}
-
-fn scan_swift_env_needs(
-    graph: &PcGraph,
-    file: &str,
-    comp: &ComponentDecl,
-    el: &ElementNode,
-) -> SwiftEnvNeeds {
-    let mut needs = SwiftEnvNeeds::default();
-    for v in &comp.variants {
-        let triggers = match &v.kind {
-            VariantKind::Boolean { triggers, .. } | VariantKind::Exclusive { triggers, .. } => {
-                triggers
-            }
-        };
-        for group in triggers {
-            for atom in group {
-                if let Some(uq) = paperclip::parse_universal_query_atom(atom) {
-                    mark_swift_env_for_uq(&uq, &mut needs);
-                } else if let TriggerAtom::Reference(r) = atom {
-                    if r.segments.len() == 1 {
-                        mark_swift_env_for_portable(&r.segments[0], &mut needs);
-                    }
-                }
-            }
-        }
-    }
-    scan_swift_env_needs_inner(graph, file, el, &mut needs);
-    needs
-}
-
-fn scan_swift_env_needs_inner(
-    graph: &PcGraph,
-    file: &str,
-    el: &ElementNode,
-    needs: &mut SwiftEnvNeeds,
-) {
-    if el.tag == "DotworkView" {
-        needs.reduce_motion = true;
-    }
-    for sb in &el.styles {
-        for combo in &sb.variant_combos {
-            for vname in combo {
-                mark_swift_env_for_portable(vname, needs);
-            }
-        }
-        // Also scan 1-level `nested_styles` inside extended `public style` mixins!
-        for ext in &sb.extends {
-            if let Some((_, mixin)) = graph.resolve_style_mixin(file, ext) {
-                for nested in &mixin.nested_styles {
-                    for combo in &nested.variant_combos {
-                        for vname in combo {
-                            mark_swift_env_for_portable(vname, needs);
-                        }
-                    }
-                }
-            }
-        }
-        // Walk both raw declarations and `style extends` mixins via `flatten_style_block`!
-        let flat = graph.flatten_style_block(file, sb);
-        for (key, val) in &flat {
-            let k = key.as_str();
-            if matches!(k, "borderWidth" | "border-width") && val.as_str_like() == Some("hairline") {
-                needs.display_scale = true;
-            }
-            if matches!(k, "contrastEdge" | "contrast-edge") {
-                needs.contrast = true;
-                needs.display_scale = true;
-            }
-            if matches!(k, "background" | "backgroundColor")
-                && (matches!(val, Expr::FunctionCall { name, .. } if name == "glass")
-                    || matches!(
-                        graph.resolve_expr(file, val),
-                        Expr::FunctionCall { name, .. } if name == "glass"
-                    ))
-            {
-                needs.reduce_transparency = true;
-            }
-        }
-    }
-    for child in &el.children {
-        if let ChildNode::Element(cel) = child {
-            scan_swift_env_needs_inner(graph, file, cel, needs);
-        } else if let ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } = child {
-            for sc in children {
-                if let ChildNode::Element(cel) = sc {
-                    scan_swift_env_needs_inner(graph, file, cel, needs);
-                }
-            }
-        }
-    }
-}
-
-fn universal_query_to_swift_expr(uq: &paperclip::UniversalQuery) -> String {
-    match uq {
-        paperclip::UniversalQuery::ViewportWidth { op, value_px } => {
-            format!("(_pcViewport.width {op} {})", format_num(*value_px))
-        }
-        paperclip::UniversalQuery::ViewportHeight { op, value_px } => {
-            format!("(_pcViewport.height {op} {})", format_num(*value_px))
-        }
-        paperclip::UniversalQuery::ViewportOrientation(o) => {
-            if o == "landscape" {
-                "(_pcViewport.width > _pcViewport.height)".to_string()
-            } else {
-                "(_pcViewport.height >= _pcViewport.width)".to_string()
-            }
-        }
-        paperclip::UniversalQuery::ContainerWidth { op, value_px } => {
-            format!(
-                "(_pcContainerSize.width > 0 && _pcContainerSize.width {op} {})",
-                format_num(*value_px)
-            )
-        }
-        paperclip::UniversalQuery::ContainerHeight { op, value_px } => {
-            format!(
-                "(_pcContainerSize.height > 0 && _pcContainerSize.height {op} {})",
-                format_num(*value_px)
-            )
-        }
-        paperclip::UniversalQuery::SystemColorScheme(s) => {
-            if s == "dark" {
-                "(_pcColorScheme == .dark)".to_string()
-            } else {
-                "(_pcColorScheme == .light)".to_string()
-            }
-        }
-        paperclip::UniversalQuery::SystemContrast(c) => {
-            if c == "more" {
-                "(_pcContrast == .increased)".to_string()
-            } else {
-                "(_pcContrast == .standard)".to_string()
-            }
-        }
-        paperclip::UniversalQuery::SystemReducedMotion(reduced) => {
-            if *reduced {
-                "_pcReduceMotion".to_string()
-            } else {
-                "!_pcReduceMotion".to_string()
-            }
-        }
-        paperclip::UniversalQuery::SystemReducedTransparency(reduced) => {
-            if *reduced {
-                "_pcReduceTransparency".to_string()
-            } else {
-                "!_pcReduceTransparency".to_string()
-            }
-        }
-        paperclip::UniversalQuery::SystemDirection(d) => {
-            if d == "rtl" {
-                "(_pcLayoutDir == .rightToLeft)".to_string()
-            } else {
-                "(_pcLayoutDir == .leftToRight)".to_string()
-            }
-        }
-        paperclip::UniversalQuery::InputPointer(p) => {
-            if p == "coarse" {
-                "({ #if os(iOS)\n return true\n #else\n return false\n #endif }())".to_string()
-            } else {
-                "({ #if os(macOS)\n return true\n #else\n return false\n #endif }())".to_string()
-            }
-        }
-        paperclip::UniversalQuery::InputHover(can) => {
-            if *can {
-                "({ #if os(macOS)\n return true\n #else\n return false\n #endif }())".to_string()
-            } else {
-                "({ #if os(iOS)\n return true\n #else\n return false\n #endif }())".to_string()
-            }
-        }
-    }
-}
-
-fn collect_doc_token_variants(doc: &Document) -> Vec<(Option<String>, &TokenVariantBlock)> {
-    let mut out = Vec::new();
-    for tv in &doc.token_variants {
-        out.push((None, tv));
-    }
-    fn walk_ns<'a>(
-        prefix: Option<String>,
-        namespaces: &'a [NamespaceDecl],
-        out: &mut Vec<(Option<String>, &'a TokenVariantBlock)>,
-    ) {
-        for ns in namespaces {
-            let next = match &prefix {
-                Some(p) => format!("{p}.{}", ns.name),
-                None => ns.name.clone(),
-            };
-            for tv in &ns.token_variants {
-                out.push((Some(next.clone()), tv));
-            }
-            walk_ns(Some(next), &ns.namespaces, out);
-        }
-    }
-    walk_ns(None, &doc.namespaces, &mut out);
-    out
-}
-
-fn is_pill_radius_expr(graph: &PcGraph, file: &str, expr: &Expr) -> bool {
-    let resolved = graph.resolve_expr(file, expr);
-    match resolved {
-        Expr::Keyword(k) | Expr::Str(k)
-            if k.eq_ignore_ascii_case("full") || k.eq_ignore_ascii_case("capsule") =>
-        {
-            true
-        }
-        Expr::Number(n) | Expr::Measurement { value: n, .. } if n >= 999.0 => true,
-        Expr::FunctionCall { name, args } if name == "continuous" => args
-            .first()
-            .and_then(|a| a.value.as_f64())
-            .is_some_and(|n| n >= 999.0),
-        _ => false,
-    }
-}
-
-fn is_web_only_viewport_unit(expr: &Expr) -> bool {
-    matches!(
-        expr,
-        Expr::Measurement { unit, .. }
-            if matches!(
-                unit.as_str(),
-                "vh" | "vw" | "dvh" | "dvw" | "svh" | "svw" | "lvh" | "lvw" | "vmin" | "vmax" | "cqw" | "cqh"
-            )
-    )
-}
-
-fn extract_glass_fallback_expr(expr: &Expr) -> Option<Expr> {
-    let Expr::FunctionCall { name, args } = expr else {
-        return None;
-    };
-    if name != "glass" {
-        return None;
-    }
-    if let Some(found) = args.iter().find(|a| a.name.as_deref() == Some("fallback")) {
-        return Some(found.value.clone());
-    }
-    if let Some(first) = args.iter().find(|a| a.name.is_none()) {
-        return Some(first.value.clone());
-    }
-    Some(Expr::HexColor("#fefefd".to_string()))
-}
-
-fn swift_linear_gradient_expr(expr: &Expr) -> Option<String> {
-    let raw = paperclip::serialize::format_expr(expr);
-    if !raw.contains("linear-gradient(") && !raw.contains("radial-gradient(") {
-        return None;
-    }
-    let is_horizontal = raw.contains("90deg") || raw.contains("to right");
-    // Extract hex `#rrggbb` and `rgba(r, g, b, a)` color stops in order.
-    let mut colors: Vec<String> = Vec::new();
-    let bytes = raw.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'#' {
-            let start = i + 1;
-            let mut end = start;
-            while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
-                end += 1;
-            }
-            let hex = &raw[start..end];
-            if hex.len() == 6 {
-                if let (Ok(r), Ok(g), Ok(b)) = (
-                    u8::from_str_radix(&hex[0..2], 16),
-                    u8::from_str_radix(&hex[2..4], 16),
-                    u8::from_str_radix(&hex[4..6], 16),
-                ) {
-                    colors.push(format!(
-                        "Color(red: {:.4}, green: {:.4}, blue: {:.4})",
-                        r as f64 / 255.0,
-                        g as f64 / 255.0,
-                        b as f64 / 255.0
-                    ));
-                }
-            }
-            i = end;
-            continue;
-        }
-        if raw[i..].starts_with("rgba(") {
-            if let Some(close_rel) = raw[i + 5..].find(')') {
-                let inner = &raw[i + 5..i + 5 + close_rel];
-                let parts: Vec<f64> = inner
-                    .split(',')
-                    .filter_map(|p| p.trim().parse::<f64>().ok())
-                    .collect();
-                if parts.len() == 4 {
-                    colors.push(format!(
-                        "Color(red: {:.4}, green: {:.4}, blue: {:.4}, opacity: {:.4})",
-                        (parts[0] / 255.0).clamp(0.0, 1.0),
-                        (parts[1] / 255.0).clamp(0.0, 1.0),
-                        (parts[2] / 255.0).clamp(0.0, 1.0),
-                        parts[3].clamp(0.0, 1.0)
-                    ));
-                }
-                i += 5 + close_rel + 1;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    if colors.len() < 2 {
-        return None;
-    }
-    let (start_pt, end_pt) = if is_horizontal {
-        (".leading", ".trailing")
-    } else {
-        (".top", ".bottom")
-    };
-    Some(format!(
-        "LinearGradient(colors: [{}], startPoint: {start_pt}, endPoint: {end_pt})",
-        colors.join(", ")
-    ))
-}
-
-fn swift_dynamic_text_style(role: &str) -> Option<&'static str> {
-    match role.trim().to_ascii_lowercase().as_str() {
-        "largetitle" | "large-title" => Some(".largeTitle"),
-        "title" | "title1" => Some(".title"),
-        "title2" => Some(".title2"),
-        "title3" => Some(".title3"),
-        "headline" => Some(".headline"),
-        "subheadline" => Some(".subheadline"),
-        "body" => Some(".body"),
-        "callout" => Some(".callout"),
-        "footnote" => Some(".footnote"),
-        "caption" => Some(".caption"),
-        "caption2" => Some(".caption2"),
-        _ => None,
-    }
-}
-
-const SWIFT_VIEWPORT_HELPER: &str = r#"private struct _PaperclipViewportKey: EnvironmentKey {
-    static let defaultValue: CGSize = CGSize(width: 390, height: 844)
-}
-
-public extension EnvironmentValues {
-    var paperclipViewport: CGSize {
-        get { self[_PaperclipViewportKey.self] }
-        set { self[_PaperclipViewportKey.self] = newValue }
-    }
-}
-
-public extension View {
-    func paperclipViewport(_ size: CGSize) -> some View {
-        environment(\.paperclipViewport, size)
-    }
-}
-"#;
-
-const SWIFT_GLASS_HELPER: &str = r#"@ViewBuilder
-private func _pcGlassBackground<S: Shape>(_ fallback: Color, in shape: S, reduceTransparency: Bool) -> some View {
-    if reduceTransparency {
-        shape.fill(fallback)
-    } else {
-        #if os(iOS)
-        if #available(iOS 26.0, *) {
-            Color.clear.glassEffect(.regular, in: shape)
-        } else {
-            shape.fill(.ultraThinMaterial)
-        }
-        #else
-        shape.fill(.ultraThinMaterial)
-        #endif
-    }
-}
-"#;
-
-fn type_expr_uses_vec3(ty: &TypeExpr) -> bool {
-    match ty {
-        TypeExpr::Primitive {
-            primitive: PrimitiveType::Vec3,
-        } => true,
-        TypeExpr::Optional { inner } | TypeExpr::Array { element: inner } => {
-            type_expr_uses_vec3(inner)
-        }
-        TypeExpr::Tuple { elements } | TypeExpr::Union { variants: elements } => {
-            elements.iter().any(type_expr_uses_vec3)
-        }
-        TypeExpr::Record { fields } => fields.iter().any(|f| type_expr_uses_vec3(&f.ty)),
-        _ => false,
-    }
-}
-
-fn token_enum_name_for_file(file: &str) -> String {
-    let stem = file
-        .rsplit('/')
-        .next()
-        .unwrap_or(file)
-        .trim_end_matches(".pc");
-    if stem.eq_ignore_ascii_case("tokens") {
-        "ThemeTokens".to_string()
-    } else {
-        format!("{}Tokens", pascal_case(stem))
-    }
-}
-
-fn sanitize_swift_type_name(name: &str) -> String {
-    let p = pascal_case(name);
-    if p.is_empty() {
-        "GeneratedType".to_string()
-    } else {
-        p
-    }
-}
-
-fn swift_camel_ident(s: &str) -> String {
-    let parts: Vec<&str> = s
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|p| !p.is_empty())
-        .collect();
-    let mut out = String::new();
-    for (i, part) in parts.iter().enumerate() {
-        if i == 0 {
-            let mut chars = part.chars();
-            if let Some(c) = chars.next() {
-                out.push(c.to_ascii_lowercase());
-                out.push_str(chars.as_str());
-            }
-        } else {
-            out.push_str(&pascal_case(part));
-        }
-    }
-    escape_swift_ident(&out)
-}
-
-fn swift_case_ident(tag: &str) -> String {
-    swift_camel_ident(tag)
-}
-
-fn escape_swift_ident(s: &str) -> String {
-    const SWIFT_KEYWORDS: &[&str] = &[
-        "default", "class", "struct", "enum", "func", "var", "let", "in", "for", "if", "else",
-        "switch", "case", "return", "import", "public", "private", "internal", "static", "self",
-        "Self", "true", "false", "nil", "where", "typealias", "protocol", "extension", "init",
-        "as", "is", "try", "catch", "throw", "repeat", "while", "break", "continue", "operator",
-    ];
-    if SWIFT_KEYWORDS.contains(&s) {
-        format!("`{s}`")
-    } else {
-        s.to_string()
-    }
-}
-
-fn swift_variant_combos_cond(comp: &ComponentDecl, combos: &[Vec<String>]) -> Option<String> {
-    let or_parts: Vec<String> = combos
-        .iter()
-        .filter_map(|group| {
-            let and_parts: Vec<String> = group
-                .iter()
-                .filter_map(|vname| {
-                    for vd in &comp.variants {
-                        if is_blend_driven_variant(comp, vd) {
-                            continue;
-                        }
-                        match &vd.kind {
-                            VariantKind::Boolean { name, .. } if name == vname => {
-                                return Some(escape_swift_ident(name));
-                            }
-                            VariantKind::Exclusive { group, states, .. }
-                                if states.iter().any(|s| s == vname) =>
-                            {
-                                return Some(format!(
-                                    "{} == .{}",
-                                    escape_swift_ident(group),
-                                    swift_case_ident(vname)
-                                ));
-                            }
-                            _ => {}
-                        }
-                    }
-                    // Built-in portable triggers lowered directly to SwiftUI `@Environment` checks
-                    match vname.as_str() {
-                        "highContrast" => Some("(_pcContrast == .increased)".to_string()),
-                        "reducedTransparency" => Some("_pcReduceTransparency".to_string()),
-                        "reducedMotion" | "reduced_motion" => Some("_pcReduceMotion".to_string()),
-                        "rtl" => Some("(_pcLayoutDir == .rightToLeft)".to_string()),
-                        "dark" => Some("(_pcColorScheme == .dark)".to_string()),
-                        "light" => Some("(_pcColorScheme == .light)".to_string()),
-                        "compact" => Some("(_pcViewport.width < 640)".to_string()),
-                        "expanded" => Some("(_pcViewport.width >= 1024)".to_string()),
-                        _ => None,
-                    }
-                })
-                .collect();
-            if and_parts.len() == group.len() && !and_parts.is_empty() {
-                Some(if and_parts.len() > 1 {
-                    format!("({})", and_parts.join(" && "))
-                } else {
-                    and_parts[0].clone()
-                })
-            } else {
-                None
-            }
-        })
-        .collect();
-    if or_parts.is_empty() {
-        None
-    } else if or_parts.len() == 1 {
-        Some(or_parts[0].clone())
-    } else {
-        Some(format!("({})", or_parts.join(" || ")))
-    }
-}
-
-fn swift_font_weight(weight: u16) -> &'static str {
-    match weight {
-        0..=149 => ".ultraLight",
-        150..=249 => ".thin",
-        250..=349 => ".light",
-        350..=449 => ".regular",
-        450..=549 => ".medium",
-        550..=649 => ".semibold",
-        650..=749 => ".bold",
-        750..=849 => ".heavy",
-        _ => ".black",
-    }
-}
-
-fn escape_swift_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\0' => out.push_str("\\0"),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-fn attach_swift_variant_styles(
-    base_patch: Option<String>,
-    nested_variants: &BTreeMap<String, String>,
-) -> String {
-    let mut patch_expr = base_patch.unwrap_or_else(|| "PaperclipStylePatch()".to_string());
-    if !nested_variants.is_empty() {
-        let entries: Vec<String> = nested_variants
-            .iter()
-            .map(|(k, v)| format!("\"{}\": {v}", escape_swift_str(k)))
-            .collect();
-        let v_arg = format!("variantStyles: [{}]", entries.join(", "));
-        if patch_expr == "PaperclipStylePatch()" {
-            patch_expr = format!("PaperclipStylePatch({v_arg})");
-        } else if let Some(inner) = patch_expr
-            .strip_prefix("PaperclipStylePatch(")
-            .and_then(|s| s.strip_suffix(')'))
-        {
-            patch_expr = format!("PaperclipStylePatch({inner}, {v_arg})");
-        }
-    }
-    patch_expr
-}
-
-const SWIFT_OVERRIDES_SHIM: &str = r#"// Paperclip Universal Override Adapter (SwiftUI)
-public struct PaperclipStylePatch: Sendable {
-    public var color: Color?
-    public var background: Color?
-    public var opacity: Double?
-    public var fontSize: CGFloat?
-    public var cornerRadius: CGFloat?
-    public var padding: EdgeInsets?
-    public var width: CGFloat?
-    public var height: CGFloat?
-    public var borderColor: Color?
-    public var borderWidth: CGFloat?
-    public var hidden: Bool?
-    public var variantStyles: [String: PaperclipStylePatch]
-
-    public init(
-        color: Color? = nil,
-        background: Color? = nil,
-        opacity: Double? = nil,
-        fontSize: CGFloat? = nil,
-        cornerRadius: CGFloat? = nil,
-        padding: EdgeInsets? = nil,
-        width: CGFloat? = nil,
-        height: CGFloat? = nil,
-        borderColor: Color? = nil,
-        borderWidth: CGFloat? = nil,
-        hidden: Bool? = nil,
-        variantStyles: [String: PaperclipStylePatch] = [:]
-    ) {
-        self.color = color
-        self.background = background
-        self.opacity = opacity
-        self.fontSize = fontSize
-        self.cornerRadius = cornerRadius
-        self.padding = padding
-        self.width = width
-        self.height = height
-        self.borderColor = borderColor
-        self.borderWidth = borderWidth
-        self.hidden = hidden
-        self.variantStyles = variantStyles
-    }
-
-    public func merged(with other: PaperclipStylePatch) -> PaperclipStylePatch {
-        let mergedVariants: [String: PaperclipStylePatch]
-        if other.variantStyles.isEmpty {
-            mergedVariants = variantStyles
-        } else if variantStyles.isEmpty {
-            mergedVariants = other.variantStyles
-        } else {
-            var m = variantStyles
-            for (k, v) in other.variantStyles {
-                m[k] = m[k]?.merged(with: v) ?? v
-            }
-            mergedVariants = m
-        }
-        return PaperclipStylePatch(
-            color: other.color ?? color,
-            background: other.background ?? background,
-            opacity: other.opacity ?? opacity,
-            fontSize: other.fontSize ?? fontSize,
-            cornerRadius: other.cornerRadius ?? cornerRadius,
-            padding: other.padding ?? padding,
-            width: other.width ?? width,
-            height: other.height ?? height,
-            borderColor: other.borderColor ?? borderColor,
-            borderWidth: other.borderWidth ?? borderWidth,
-            hidden: other.hidden ?? hidden,
-            variantStyles: mergedVariants
-        )
-    }
-
-    fileprivate static func _applyVariantStyles(
-        _ variantStyles: [String: PaperclipStylePatch],
-        onto base: PaperclipStylePatch,
-        activeVariants: Set<String>
-    ) -> PaperclipStylePatch {
-        if variantStyles.isEmpty || activeVariants.isEmpty {
-            return base
-        }
-        // Filter matching combos before sorting so 0- or 1-match hot paths do zero sorting.
-        var matched: [(combo: String, rank: Int, patch: PaperclipStylePatch)] = []
-        for (combo, vPatch) in variantStyles {
-            var rank = 0
-            var allMatch = true
-            for part in combo.split(separator: "+") {
-                rank += 1
-                if !activeVariants.contains(String(part)) {
-                    allMatch = false
-                    break
-                }
-            }
-            if rank > 0 && allMatch {
-                matched.append((combo, rank, vPatch))
-            }
-        }
-        if matched.isEmpty {
-            return base
-        }
-        if matched.count > 1 {
-            matched.sort { lhs, rhs in
-                lhs.rank != rhs.rank ? lhs.rank < rhs.rank : lhs.combo < rhs.combo
-            }
-        }
-        var patch = base
-        for item in matched {
-            let resolved = item.patch.variantStyles.isEmpty
-                ? item.patch
-                : item.patch.resolved(activeVariants: activeVariants)
-            patch = patch.merged(with: resolved)
-        }
-        return patch
-    }
-
-    public func resolved(activeVariants: Set<String>) -> PaperclipStylePatch {
-        if variantStyles.isEmpty {
-            return self
-        }
-        let base = PaperclipStylePatch(
-            color: color,
-            background: background,
-            opacity: opacity,
-            fontSize: fontSize,
-            cornerRadius: cornerRadius,
-            padding: padding,
-            width: width,
-            height: height,
-            borderColor: borderColor,
-            borderWidth: borderWidth,
-            hidden: hidden
-        )
-        return Self._applyVariantStyles(variantStyles, onto: base, activeVariants: activeVariants)
-    }
-
-    public static func resolve(
-        _ override: PaperclipPartOverride?,
-        activeVariants: Set<String>
-    ) -> PaperclipStylePatch {
-        override?.resolvedStyle(activeVariants: activeVariants) ?? PaperclipStylePatch()
-    }
-
-    public func resolvedPadding(_ base: CGFloat) -> EdgeInsets {
-        padding ?? EdgeInsets(top: base, leading: base, bottom: base, trailing: base)
-    }
-
-    public func resolvedPadding(_ base: EdgeInsets) -> EdgeInsets {
-        padding ?? base
-    }
-}
-
-public struct PaperclipPartOverride: Sendable {
-    public var text: String?
-    public var style: PaperclipStylePatch
-    public var variantStyles: [String: PaperclipStylePatch]
-    public var attrs: [String: String]
-
-    public init(
-        text: String? = nil,
-        style: PaperclipStylePatch = .init(),
-        variantStyles: [String: PaperclipStylePatch] = [:],
-        attrs: [String: String] = [:]
-    ) {
-        self.text = text
-        self.style = style
-        self.variantStyles = variantStyles
-        self.attrs = attrs
-    }
-
-    public static func merge(
-        _ base: PaperclipPartOverride?,
-        with other: PaperclipPartOverride?
-    ) -> PaperclipPartOverride? {
-        guard let base else { return other }
-        guard let other else { return base }
-        var mergedVariants = base.variantStyles
-        for (k, v) in other.variantStyles {
-            mergedVariants[k] = mergedVariants[k]?.merged(with: v) ?? v
-        }
-        var mergedAttrs = base.attrs
-        for (k, v) in other.attrs {
-            mergedAttrs[k] = v
-        }
-        return PaperclipPartOverride(
-            text: other.text ?? base.text,
-            style: base.style.merged(with: other.style),
-            variantStyles: mergedVariants,
-            attrs: mergedAttrs
-        )
-    }
-
-    public func resolvedStyle(activeVariants: Set<String>) -> PaperclipStylePatch {
-        let base = style.resolved(activeVariants: activeVariants)
-        if variantStyles.isEmpty {
-            return base
-        }
-        return PaperclipStylePatch._applyVariantStyles(
-            variantStyles,
-            onto: base,
-            activeVariants: activeVariants
-        )
-    }
-}
-
-public struct PaperclipOverrideMask: OptionSet, Sendable {
-    public let rawValue: UInt16
-    public init(rawValue: UInt16) { self.rawValue = rawValue }
-    public static let padding = PaperclipOverrideMask(rawValue: 1 << 0)
-    public static let width = PaperclipOverrideMask(rawValue: 1 << 1)
-    public static let height = PaperclipOverrideMask(rawValue: 1 << 2)
-    public static let fontSize = PaperclipOverrideMask(rawValue: 1 << 3)
-    public static let color = PaperclipOverrideMask(rawValue: 1 << 4)
-    public static let background = PaperclipOverrideMask(rawValue: 1 << 5)
-    public static let cornerRadius = PaperclipOverrideMask(rawValue: 1 << 6)
-    public static let border = PaperclipOverrideMask(rawValue: 1 << 7)
-    public static let opacity = PaperclipOverrideMask(rawValue: 1 << 8)
-}
-
-/// Zero-`@Environment` fast-path modifier used for pre-resolved overrides and static styles.
-private struct PaperclipStylePatchModifier: ViewModifier {
-    let patch: PaperclipStylePatch
-    let attrs: [String: String]
-    let skip: PaperclipOverrideMask
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if patch.hidden == true {
-            EmptyView()
-        } else {
-            content
-                .modifier(PaperclipOptPadding(insets: skip.contains(.padding) ? nil : patch.padding))
-                .modifier(PaperclipOptFrame(
-                    width: skip.contains(.width) ? nil : patch.width,
-                    height: skip.contains(.height) ? nil : patch.height
-                ))
-                .modifier(PaperclipOptFont(size: skip.contains(.fontSize) ? nil : patch.fontSize))
-                .modifier(PaperclipOptColor(color: skip.contains(.color) ? nil : patch.color))
-                .modifier(PaperclipOptBackground(
-                    color: skip.contains(.background) ? nil : patch.background,
-                    radius: skip.contains(.cornerRadius) ? nil : patch.cornerRadius
-                ))
-                .modifier(PaperclipOptBorder(
-                    color: skip.contains(.border) ? nil : patch.borderColor,
-                    width: skip.contains(.border) ? nil : patch.borderWidth,
-                    radius: patch.cornerRadius
-                ))
-                .modifier(PaperclipOptOpacity(opacity: skip.contains(.opacity) ? nil : patch.opacity))
-                .modifier(PaperclipOptAttrs(attrs: attrs))
-        }
-    }
-}
-
-/// Environment-reactive modifier only attached when `patch.variantStyles` is non-empty,
-/// avoiding unnecessary SwiftUI attribute-graph subscriptions on static styles.
-private struct PaperclipVariantStylePatchModifier: ViewModifier {
-    let patch: PaperclipStylePatch
-    let attrs: [String: String]
-    let skip: PaperclipOverrideMask
-    let activeVariants: Set<String>
-
-    @Environment(\.colorScheme) private var _pcColorScheme
-    @Environment(\.colorSchemeContrast) private var _pcContrast
-    @Environment(\.accessibilityReduceMotion) private var _pcReduceMotion
-    @Environment(\.layoutDirection) private var _pcLayoutDir
-
-    func body(content: Content) -> some View {
-        var variants = activeVariants
-        if !variants.contains("dark") && !variants.contains("light") {
-            variants.insert(_pcColorScheme == .dark ? "dark" : "light")
-        }
-        if _pcContrast == .increased { variants.insert("highContrast") }
-        if _pcReduceMotion { variants.insert("reducedMotion") }
-        if _pcLayoutDir == .rightToLeft { variants.insert("rtl") }
-        return content.modifier(
-            PaperclipStylePatchModifier(
-                patch: patch.resolved(activeVariants: variants),
-                attrs: attrs,
-                skip: skip
-            )
-        )
-    }
-}
-
-private struct PaperclipOptPadding: ViewModifier {
-    let insets: EdgeInsets?
-    @ViewBuilder func body(content: Content) -> some View {
-        if let insets { content.padding(insets) } else { content }
-    }
-}
-
-private struct PaperclipOptFrame: ViewModifier {
-    let width: CGFloat?
-    let height: CGFloat?
-    @ViewBuilder func body(content: Content) -> some View {
-        if width != nil || height != nil { content.frame(width: width, height: height) } else { content }
-    }
-}
-
-private struct PaperclipOptFont: ViewModifier {
-    let size: CGFloat?
-    @ViewBuilder func body(content: Content) -> some View {
-        if let size { content.font(.system(size: size)) } else { content }
-    }
-}
-
-private struct PaperclipOptColor: ViewModifier {
-    let color: Color?
-    @ViewBuilder func body(content: Content) -> some View {
-        if let color { content.foregroundStyle(color) } else { content }
-    }
-}
-
-private struct PaperclipOptBackground: ViewModifier {
-    let color: Color?
-    let radius: CGFloat?
-    @ViewBuilder func body(content: Content) -> some View {
-        if let color, let radius {
-            content.background(color).clipShape(RoundedRectangle(cornerRadius: radius))
-        } else if let color {
-            content.background(color)
-        } else if let radius {
-            content.clipShape(RoundedRectangle(cornerRadius: radius))
-        } else {
-            content
-        }
-    }
-}
-
-private struct PaperclipOptBorder: ViewModifier {
-    let color: Color?
-    let width: CGFloat?
-    let radius: CGFloat?
-    @ViewBuilder func body(content: Content) -> some View {
-        if let color {
-            content.overlay(RoundedRectangle(cornerRadius: radius ?? 0).stroke(color, lineWidth: width ?? 1))
-        } else {
-            content
-        }
-    }
-}
-
-private struct PaperclipOptOpacity: ViewModifier {
-    let opacity: Double?
-    @ViewBuilder func body(content: Content) -> some View {
-        if let opacity { content.opacity(opacity) } else { content }
-    }
-}
-
-private struct PaperclipOptAttrs: ViewModifier {
-    let attrs: [String: String]
-    @ViewBuilder func body(content: Content) -> some View {
-        if let label = attrs["aria-label"] ?? attrs["accessibilityLabel"] {
-            content.accessibilityLabel(Text(label))
-        } else {
-            content
-        }
-    }
-}
-
-public extension View {
-    @ViewBuilder
-    func paperclipOverride(
-        _ override: PaperclipPartOverride?,
-        activeVariants: Set<String>,
-        skip: PaperclipOverrideMask = []
-    ) -> some View {
-        if let override {
-            modifier(
-                PaperclipStylePatchModifier(
-                    patch: override.resolvedStyle(activeVariants: activeVariants),
-                    attrs: override.attrs,
-                    skip: skip
-                )
-            )
-        } else {
-            self
-        }
-    }
-
-    @ViewBuilder
-    func paperclipStyle(_ styles: PaperclipStylePatch?...) -> some View {
-        paperclipStyle(styles, variants: [])
-    }
-
-    @ViewBuilder
-    func paperclipStyle(
-        _ styles: [PaperclipStylePatch?],
-        variants activeVariants: Set<String> = []
-    ) -> some View {
-        let merged: PaperclipStylePatch? = styles.reduce(nil) { acc, next in
-            guard let next else { return acc }
-            return acc?.merged(with: next) ?? next
-        }
-        if let merged {
-            if merged.variantStyles.isEmpty {
-                modifier(PaperclipStylePatchModifier(patch: merged, attrs: [:], skip: []))
-            } else {
-                modifier(
-                    PaperclipVariantStylePatchModifier(
-                        patch: merged,
-                        attrs: [:],
-                        skip: [],
-                        activeVariants: activeVariants
-                    )
-                )
-            }
-        } else {
-            self
-        }
-    }
-}
-"#;
-
-const SWIFT_PROVENANCE_SHIM: &str = r#"// Paperclip Universal Dev Provenance Adapter (SwiftUI / Swift 6)
-#if DEBUG
-public struct PaperclipNodeBoundsEntry: Sendable, Equatable {
-    public let id: String
-    public let isInstance: Bool
-    public let bounds: CGRect
-
-    public init(id: String, isInstance: Bool, bounds: CGRect) {
-        self.id = id
-        self.isInstance = isInstance
-        self.bounds = bounds
-    }
-}
-
-public struct PaperclipNodeBoundsKey: PreferenceKey {
-    public static let defaultValue: [PaperclipNodeBoundsEntry] = []
-    public static func reduce(
-        value: inout [PaperclipNodeBoundsEntry],
-        nextValue: () -> [PaperclipNodeBoundsEntry]
-    ) {
-        value.append(contentsOf: nextValue())
-    }
-}
-
-public extension View {
-    func pcNode(_ id: String) -> some View {
-        background(
-            GeometryReader { geo in
-                Color.clear.preference(
-                    key: PaperclipNodeBoundsKey.self,
-                    value: [PaperclipNodeBoundsEntry(id: id, isInstance: false, bounds: geo.frame(in: .global))]
-                )
-            }
-        )
-    }
-
-    func pcInst(_ id: String) -> some View {
-        background(
-            GeometryReader { geo in
-                Color.clear.preference(
-                    key: PaperclipNodeBoundsKey.self,
-                    value: [PaperclipNodeBoundsEntry(id: id, isInstance: true, bounds: geo.frame(in: .global))]
-                )
-            }
-        )
-    }
-}
-#endif
-"#;
-
-// ── SwiftUI Universal Motion Lowering (`transition` + `blend time` + `blend <prop>`) ──
-
-#[derive(Debug, Clone, Default)]
-struct SwiftElementMotionBinding {
-    opacity: Option<String>,
-    scale: Option<String>,
-    rotation: Option<String>,
-    offset_x: Option<String>,
-    offset_y: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-struct SwiftKeyframeSegment {
-    swift_keyframe_expr: String,
-}
-
-#[derive(Debug, Clone)]
-struct SwiftKeyframeField {
-    field_name: String,
-    swift_type: &'static str,
-    initial_value: f64,
-    segments: Vec<SwiftKeyframeSegment>,
-}
-
-#[derive(Debug, Clone)]
-struct SwiftTimeAnimator {
-    loop_mode: String,
-    when_variant: Option<String>,
-    fields: Vec<SwiftKeyframeField>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct SwiftMotionPlan {
-    time_animator: Option<SwiftTimeAnimator>,
-    element_bindings: BTreeMap<String, SwiftElementMotionBinding>,
-    transition_modifiers: Vec<String>,
-    uses_prop_eval: bool,
-    uses_reduce_motion: bool,
-}
-
-#[derive(Debug, Clone, Default)]
-struct SwiftStopPose {
-    opacity: Option<f64>,
-    scale: Option<f64>,
-    rotation: Option<f64>,
-    offset_x: Option<f64>,
-    offset_y: Option<f64>,
-}
-
-impl<'a> SwiftCtx<'a> {
-    fn collect_swift_owned_elements<'b>(
-        &self,
-        file: &str,
-        el: &'b ElementNode,
-        out: &mut Vec<&'b ElementNode>,
-    ) {
-        out.push(el);
-        for child in &el.children {
-            match child {
-                ChildNode::Element(ch) => {
-                    let is_comp = self
-                        .graph
-                        .resolve_component(file, ch.namespace.as_deref(), &ch.tag)
-                        .is_some();
-                    if !is_comp {
-                        self.collect_swift_owned_elements(file, ch, out);
-                    }
-                }
-                ChildNode::Slot { children, .. } => {
-                    for fb in children {
-                        if let ChildNode::Element(ch) = fb {
-                            let is_comp = self
-                                .graph
-                                .resolve_component(file, ch.namespace.as_deref(), &ch.tag)
-                                .is_some();
-                            if !is_comp {
-                                self.collect_swift_owned_elements(file, ch, out);
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn collect_swift_transition_props(
-        &self,
-        file: &str,
-        tr: &TransitionDecl,
-    ) -> Vec<(String, Expr)> {
-        let mut out = Vec::new();
-        if let Some(ref ext) = tr.extends {
-            if let Some((preset_file, preset)) = self.graph.resolve_transition(file, ext) {
-                for p in &preset.props {
-                    out.push((
-                        p.name.clone(),
-                        self.graph.resolve_expr(&preset_file, &p.value),
-                    ));
-                }
-            }
-        }
-        for p in &tr.props {
-            out.push((p.name.clone(), self.graph.resolve_expr(file, &p.value)));
-        }
-        out
-    }
-
-    fn resolve_swift_segment_curve(
-        &self,
-        file: &str,
-        comp: &ComponentDecl,
-        from_state: &str,
-        to_state: &str,
-    ) -> Option<Expr> {
-        for tr in &comp.transitions {
-            let matches = (tr.from == from_state && tr.to == to_state)
-                || (tr.bidirectional && tr.from == to_state && tr.to == from_state);
-            if !matches {
-                continue;
-            }
-            let mut found = None;
-            for (name, val) in self.collect_swift_transition_props(file, tr) {
-                if name == "motion" || name == "easing" {
-                    found = Some(val);
-                }
-            }
-            if found.is_some() {
-                return found;
-            }
-        }
-        None
-    }
-
-    fn extract_swift_stop_pose(
-        &self,
-        file: &str,
-        el: &ElementNode,
-        state: &str,
-    ) -> SwiftStopPose {
-        let mut pose = SwiftStopPose::default();
-        for s in &el.styles {
-            let matches = if state == "*" || state == "base" {
-                s.variant_combos.is_empty()
-            } else {
-                s.variant_combos
-                    .iter()
-                    .any(|c| c.len() == 1 && c[0] == state)
-            };
-            if !matches {
-                continue;
-            }
-            for decl in &s.declarations {
-                let resolved = self.graph.resolve_expr(file, &decl.value);
-                match decl.name.as_str() {
-                    "opacity" => {
-                        if let Some(v) = resolved.as_f64() {
-                            pose.opacity = Some(v);
-                        }
-                    }
-                    "scale" => {
-                        if let Some(v) = resolved.as_f64() {
-                            pose.scale = Some(v);
-                        }
-                    }
-                    "rotation" | "rotate" => {
-                        if let Some(v) = resolved.as_f64() {
-                            pose.rotation = Some(v);
-                        }
-                    }
-                    "offsetX" | "offset-x" => {
-                        if let Some(v) = resolved.as_f64() {
-                            pose.offset_x = Some(v);
-                        }
-                    }
-                    "offsetY" | "offset-y" => {
-                        if let Some(v) = resolved.as_f64() {
-                            pose.offset_y = Some(v);
-                        }
-                    }
-                    "transform" => {
-                        parse_transform_into_swift_pose(&resolved, &mut pose);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        pose
-    }
-
-    fn build_swift_motion_plan(&self, file: &str, comp: &ComponentDecl) -> SwiftMotionPlan {
-        let mut plan = SwiftMotionPlan::default();
-
-        // 1. State transitions -> `.animation(.spring(...), value: <stateProp>)`
-        let real_state_props: BTreeSet<String> = comp
-            .variants
-            .iter()
-            .filter(|v| !is_blend_driven_variant(comp, v))
-            .filter_map(|v| match &v.kind {
-                VariantKind::Boolean { name, .. } => Some(name.clone()),
-                VariantKind::Exclusive { group, .. } => Some(group.clone()),
-            })
-            .collect();
-        let mut emitted_anim_values = BTreeSet::new();
-        for tr in &comp.transitions {
-            let target_prop = [tr.to.as_str(), tr.from.as_str()]
-                .into_iter()
-                .find_map(|ep| {
-                    if real_state_props.contains(ep) {
-                        Some(ep.to_string())
-                    } else {
-                        comp.variants.iter().find_map(|v| match &v.kind {
-                            VariantKind::Exclusive { group, states, .. }
-                                if states.iter().any(|s| s == ep) =>
-                            {
-                                Some(group.clone())
-                            }
-                            _ => None,
-                        })
-                    }
-                });
-            let Some(prop_name) = target_prop else {
-                continue;
-            };
-            if !emitted_anim_values.insert(prop_name.clone()) {
-                continue;
-            }
-            let mut anim_expr = None;
-            let mut duration = 0.35_f64;
-            for (name, val) in self.collect_swift_transition_props(file, tr) {
-                match name.as_str() {
-                    "duration" => {
-                        if let Some(s) = expr_to_seconds(&val) {
-                            duration = s.max(0.05);
-                        }
-                    }
-                    "motion" | "easing" => {
-                        anim_expr = Some(swift_animation_expr(&val, duration));
-                    }
-                    _ => {}
-                }
-            }
-            let swift_anim = anim_expr.unwrap_or_else(|| {
-                format!(".easeInOut(duration: {})", format_swift_float(duration))
-            });
-            plan.transition_modifiers.push(format!(
-                ".animation({swift_anim}, value: {})",
-                escape_swift_ident(&prop_name)
-            ));
-        }
-
-        let Some(ref render) = comp.render else {
-            return plan;
-        };
-
-        // 1b. Lifecycle `transition enter -> <state>` + `style variant enter` -> SwiftUI `.transition(...)`
-        let has_enter_transition = comp.transitions.iter().any(|tr| tr.from == "enter");
-        if has_enter_transition {
-            let enter_pose = self.extract_swift_stop_pose(file, render, "enter");
-            let mut parts: Vec<String> = Vec::new();
-            if enter_pose.opacity.is_some() {
-                parts.push("AnyTransition.opacity".to_string());
-            }
-            if let Some(sc) = enter_pose.scale {
-                parts.push(format!("AnyTransition.scale(scale: CGFloat({}))", format_swift_float(sc)));
-            }
-            if enter_pose.offset_x.is_some() || enter_pose.offset_y.is_some() {
-                let ox = enter_pose.offset_x.unwrap_or(0.0);
-                let oy = enter_pose.offset_y.unwrap_or(0.0);
-                parts.push(format!(
-                    "AnyTransition.offset(x: CGFloat({}), y: CGFloat({}))",
-                    format_swift_float(ox),
-                    format_swift_float(oy)
-                ));
-            }
-            let full_tr = if parts.is_empty() {
-                "AnyTransition.opacity".to_string()
-            } else {
-                let mut acc = parts[0].clone();
-                for p in &parts[1..] {
-                    acc = format!("{acc}.combined(with: {p})");
-                }
-                acc
-            };
-            plan.uses_reduce_motion = true;
-            plan.transition_modifiers.push(format!(
-                ".transition(_pcReduceMotion ? AnyTransition.opacity : {full_tr})"
-            ));
-        }
-
-        let mut owned_els = Vec::new();
-        self.collect_swift_owned_elements(file, render, &mut owned_els);
-
-        // 2. Time-driven `blend time` -> SwiftUI `KeyframeAnimator`, `blend <prop>` -> inline lerp
-        for blend in &comp.blends {
-            if blend.stops.is_empty() {
-                continue;
-            }
-            let is_scroll = blend.driver.contains("scroll") || blend.driver.contains("view");
-            let matched_prop = comp
-                .all_props()
-                .into_iter()
-                .map(|(_, p)| p)
-                .find(|p| p.name == blend.driver);
-            let is_prop_driver = !is_scroll && blend.driver != "time" && matched_prop.is_some();
-
-            if is_prop_driver {
-                let p_ident = escape_swift_ident(&blend.driver);
-                let mut parsed_stops: Vec<(f64, String)> = blend
-                    .stops
-                    .iter()
-                    .map(|s| (swift_blend_stop_frac(&s.at), s.state.clone()))
-                    .collect();
-                parsed_stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-                if parsed_stops.len() >= 2 {
-                    let arg_expr = format!("Double({p_ident})");
-                    for el in &owned_els {
-                        let poses: Vec<(f64, SwiftStopPose)> = parsed_stops
-                            .iter()
-                            .map(|(f, st)| (*f, self.extract_swift_stop_pose(file, el, st)))
-                            .collect();
-                        let entry = plan.element_bindings.entry(el.id.clone()).or_default();
-                        if let Some(e) = swift_piecewise_prop_expr(&poses, 1.0, &arg_expr, false, |p| p.opacity) {
-                            entry.opacity = Some(e);
-                            plan.uses_prop_eval = true;
-                        }
-                        if let Some(e) = swift_piecewise_prop_expr(&poses, 1.0, &arg_expr, true, |p| p.scale) {
-                            entry.scale = Some(e);
-                            plan.uses_prop_eval = true;
-                        }
-                        if let Some(e) = swift_piecewise_prop_expr(&poses, 0.0, &arg_expr, false, |p| p.rotation) {
-                            entry.rotation = Some(e);
-                            plan.uses_prop_eval = true;
-                        }
-                        if let Some(e) = swift_piecewise_prop_expr(&poses, 0.0, &arg_expr, true, |p| p.offset_x) {
-                            entry.offset_x = Some(e);
-                            plan.uses_prop_eval = true;
-                        }
-                        if let Some(e) = swift_piecewise_prop_expr(&poses, 0.0, &arg_expr, true, |p| p.offset_y) {
-                            entry.offset_y = Some(e);
-                            plan.uses_prop_eval = true;
-                        }
-                    }
-                }
-                continue;
-            }
-
-            if blend.driver != "time" || plan.time_animator.is_some() {
-                continue;
-            }
-
-            let mut duration_secs = 2.0_f64;
-            let mut loop_mode = "loop".to_string();
-            let mut default_easing: Option<Expr> = None;
-            let mut when_variant: Option<String> = None;
-            for prop in &blend.props {
-                let val = self.graph.resolve_expr(file, &prop.value);
-                match prop.name.as_str() {
-                    "duration" => {
-                        if let Some(s) = expr_to_seconds(&val) {
-                            duration_secs = s.max(0.05);
-                        }
-                    }
-                    "loop" => match &val {
-                        Expr::Bool(false) => loop_mode = "once".to_string(),
-                        other => {
-                            let s = other.as_str_like().unwrap_or("infinite").to_lowercase();
-                            if matches!(s.as_str(), "once" | "none" | "1") {
-                                loop_mode = "once".to_string();
-                            } else if matches!(s.as_str(), "pingpong" | "alternate" | "bounce") {
-                                loop_mode = "pingpong".to_string();
-                            }
-                        }
-                    },
-                    "easing" | "motion" => default_easing = Some(val),
-                    "when" => {
-                        if let Some(v) = val.as_str_like() {
-                            if real_state_props.contains(v) {
-                                when_variant = Some(v.to_string());
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
-            let mut parsed_stops: Vec<(f64, String, Option<Expr>)> = blend
-                .stops
-                .iter()
-                .map(|s| {
-                    let inline_e = s.easing.as_ref().map(|e| self.graph.resolve_expr(file, e));
-                    (swift_blend_stop_frac(&s.at), s.state.clone(), inline_e)
-                })
-                .collect();
-            parsed_stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-
-            let mut fields = Vec::new();
-            for (el_idx, el) in owned_els.iter().enumerate() {
-                let prefix = if el_idx == 0 {
-                    "root".to_string()
-                } else {
-                    format!(
-                        "{}{}",
-                        swift_camel_ident(el.name.as_deref().unwrap_or(&el.tag)),
-                        el_idx
-                    )
-                };
-                let poses: Vec<SwiftStopPose> = parsed_stops
-                    .iter()
-                    .map(|(_, st, _)| self.extract_swift_stop_pose(file, el, st))
-                    .collect();
-
-                let mut push_track = |suffix: &str,
-                                      swift_type: &'static str,
-                                      default_val: f64,
-                                      extract: fn(&SwiftStopPose) -> Option<f64>|
-                 -> Option<String> {
-                    let has_non_base = parsed_stops
-                        .iter()
-                        .zip(&poses)
-                        .any(|((_, st, _), p)| st != "*" && st != "base" && extract(p).is_some());
-                    if !has_non_base {
-                        return None;
-                    }
-                    let base_val = poses
-                        .first()
-                        .and_then(extract)
-                        .unwrap_or(default_val);
-                    let mut segments = Vec::new();
-                    let mut forward_points: Vec<(f64, f64, Option<Expr>)> =
-                        vec![(parsed_stops.first().map(|(f, _, _)| *f).unwrap_or(0.0), base_val, None)];
-                    let mut prev_frac = parsed_stops.first().map(|(f, _, _)| *f).unwrap_or(0.0);
-                    let mut prev_state = parsed_stops
-                        .first()
-                        .map(|(_, st, _)| st.as_str())
-                        .unwrap_or("*");
-                    for ((frac, st, inline_e), pose) in parsed_stops.iter().zip(&poses).skip(1) {
-                        let Some(target_val) = extract(pose) else {
-                            continue;
-                        };
-                        let seg_dur = ((frac - prev_frac) * duration_secs).max(0.01);
-                        let curve = inline_e
-                            .clone()
-                            .or_else(|| {
-                                self.resolve_swift_segment_curve(file, comp, prev_state, st)
-                            })
-                            .or_else(|| default_easing.clone());
-                        segments.push(SwiftKeyframeSegment {
-                            swift_keyframe_expr: swift_keyframe_call(
-                                target_val,
-                                seg_dur,
-                                curve.as_ref(),
-                            ),
-                        });
-                        forward_points.push((*frac, target_val, curve));
-                        prev_frac = *frac;
-                        prev_state = st.as_str();
-                    }
-                    if loop_mode == "pingpong" && forward_points.len() >= 2 {
-                        for win in forward_points.windows(2).rev() {
-                            let (f_start, v_start, _) = &win[0];
-                            let (f_end, _, curve) = &win[1];
-                            let seg_dur = ((*f_end - *f_start) * duration_secs).max(0.01);
-                            segments.push(SwiftKeyframeSegment {
-                                swift_keyframe_expr: swift_keyframe_call(
-                                    *v_start,
-                                    seg_dur,
-                                    curve.as_ref(),
-                                ),
-                            });
-                        }
-                    }
-                    if segments.is_empty() {
-                        return None;
-                    }
-                    let field_name = format!("{prefix}{suffix}");
-                    fields.push(SwiftKeyframeField {
-                        field_name: field_name.clone(),
-                        swift_type,
-                        initial_value: base_val,
-                        segments,
-                    });
-                    Some(format!("_kf.{field_name}"))
-                };
-
-                let opacity = push_track("Opacity", "Double", 1.0, |p| p.opacity);
-                let scale = push_track("Scale", "CGFloat", 1.0, |p| p.scale);
-                let rotation = push_track("Rotation", "Double", 0.0, |p| p.rotation);
-                let offset_x = push_track("OffsetX", "CGFloat", 0.0, |p| p.offset_x);
-                let offset_y = push_track("OffsetY", "CGFloat", 0.0, |p| p.offset_y);
-                if opacity.is_some()
-                    || scale.is_some()
-                    || rotation.is_some()
-                    || offset_x.is_some()
-                    || offset_y.is_some()
-                {
-                    plan.element_bindings.insert(
-                        el.id.clone(),
-                        SwiftElementMotionBinding {
-                            opacity,
-                            scale,
-                            rotation,
-                            offset_x,
-                            offset_y,
-                        },
-                    );
-                }
-            }
-
-            if !fields.is_empty() {
-                plan.time_animator = Some(SwiftTimeAnimator {
-                    loop_mode,
-                    when_variant,
-                    fields,
-                });
-            }
-        }
-
-        plan
-    }
-}
-
-fn swift_blend_stop_frac(expr: &Expr) -> f64 {
-    match expr {
-        Expr::Number(n) => n.clamp(0.0, 1.0),
-        Expr::Measurement { value, unit } if unit == "%" => (value / 100.0).clamp(0.0, 1.0),
-        _ => 0.0,
-    }
-}
-
-fn format_swift_float(v: f64) -> String {
-    let s = format_num(v);
-    if s.contains('.') {
-        s
-    } else {
-        format!("{s}.0")
-    }
-}
-
-fn swift_piecewise_prop_expr(
-    poses: &[(f64, SwiftStopPose)],
-    default_val: f64,
-    arg_expr: &str,
-    as_cgfloat: bool,
-    extract: fn(&SwiftStopPose) -> Option<f64>,
-) -> Option<String> {
-    let has_any = poses.iter().skip(1).any(|(_, p)| extract(p).is_some());
-    if !has_any {
-        return None;
-    }
-    let mut pts: Vec<(f64, f64)> = Vec::new();
-    let base_v = poses.first().and_then(|(_, p)| extract(p)).unwrap_or(default_val);
-    pts.push((poses.first().map(|(f, _)| *f).unwrap_or(0.0), base_v));
-    for (frac, pose) in poses.iter().skip(1) {
-        if let Some(v) = extract(pose) {
-            pts.push((*frac, v));
-        }
-    }
-    if pts.len() < 2 {
-        return None;
-    }
-    let stops_lit = pts
-        .iter()
-        .map(|(f, v)| format!("({}, {})", format_swift_float(*f), format_swift_float(*v)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let call = format!("Self._pcEvalStops({arg_expr}, [{stops_lit}])");
-    Some(if as_cgfloat {
-        format!("CGFloat({call})")
-    } else {
-        call
-    })
-}
-
-fn parse_transform_into_swift_pose(expr: &Expr, pose: &mut SwiftStopPose) {
-    match expr {
-        Expr::Spaced(items) => {
-            for item in items {
-                parse_transform_into_swift_pose(item, pose);
-            }
-        }
-        Expr::FunctionCall { name, args } => match name.as_str() {
-            "translateY" => {
-                if let Some(v) = args.first().and_then(|a| a.value.as_f64()) {
-                    pose.offset_y = Some(v);
-                }
-            }
-            "translateX" => {
-                if let Some(v) = args.first().and_then(|a| a.value.as_f64()) {
-                    pose.offset_x = Some(v);
-                }
-            }
-            "translate" => {
-                if let Some(vx) = args.first().and_then(|a| a.value.as_f64()) {
-                    pose.offset_x = Some(vx);
-                }
-                if let Some(vy) = args.get(1).and_then(|a| a.value.as_f64()) {
-                    pose.offset_y = Some(vy);
-                }
-            }
-            "scale" => {
-                if let Some(v) = args.first().and_then(|a| a.value.as_f64()) {
-                    pose.scale = Some(v);
-                }
-            }
-            "rotate" => {
-                if let Some(v) = args.first().and_then(|a| a.value.as_f64()) {
-                    pose.rotation = Some(v);
-                }
-            }
-            _ => {}
-        },
-        _ => {}
-    }
-}
-
-fn extract_spring_params(expr: &Expr) -> Option<(f64, f64)> {
-    let Expr::FunctionCall { name, args } = expr else {
-        return None;
-    };
-    if name != "spring" {
-        return None;
-    }
-    let mut duration = 0.45_f64;
-    let mut bounce = 0.0_f64;
-    for arg in args {
-        match arg.name.as_deref() {
-            Some("duration") => duration = expr_to_seconds(&arg.value).unwrap_or(duration),
-            Some("bounce") => bounce = arg.value.as_f64().unwrap_or(bounce),
-            None => {
-                if duration == 0.45 {
-                    duration = expr_to_seconds(&arg.value).unwrap_or(duration);
-                }
-            }
-            _ => {}
-        }
-    }
-    Some((duration.max(0.05), bounce.clamp(-0.99, 0.99)))
-}
-
-fn swift_animation_expr(expr: &Expr, fallback_duration: f64) -> String {
-    if let Some((dur, bounce)) = extract_spring_params(expr) {
-        return format!(
-            ".spring(duration: {}, bounce: {})",
-            format_swift_float(dur),
-            format_swift_float(bounce)
-        );
-    }
-    if let Expr::FunctionCall { name, args } = expr {
-        if name == "curve" && args.len() >= 4 {
-            let nums: Vec<f64> = args.iter().filter_map(|a| a.value.as_f64()).collect();
-            if nums.len() >= 4 {
-                return format!(
-                    ".timingCurve({}, {}, {}, {}, duration: {})",
-                    format_swift_float(nums[0]),
-                    format_swift_float(nums[1]),
-                    format_swift_float(nums[2]),
-                    format_swift_float(nums[3]),
-                    format_swift_float(fallback_duration)
-                );
-            }
-        }
-    }
-    let dur = format_swift_float(fallback_duration);
-    match expr.as_str_like().unwrap_or("easeInOut") {
-        "linear" => format!(".linear(duration: {dur})"),
-        "easeIn" | "ease-in" => format!(".easeIn(duration: {dur})"),
-        "easeOut" | "ease-out" => format!(".easeOut(duration: {dur})"),
-        _ => format!(".easeInOut(duration: {dur})"),
-    }
-}
-
-fn swift_keyframe_call(target_val: f64, seg_duration: f64, curve: Option<&Expr>) -> String {
-    let val_s = format_swift_float(target_val);
-    let dur_s = format_swift_float(seg_duration);
-    if let Some(c) = curve {
-        if let Some((sp_dur, sp_bounce)) = extract_spring_params(c) {
-            return format!(
-                "SpringKeyframe({val_s}, duration: {dur_s}, spring: .init(duration: {}, bounce: {}))",
-                format_swift_float(sp_dur),
-                format_swift_float(sp_bounce)
-            );
-        }
-        if c.as_str_like() == Some("linear") {
-            return format!("LinearKeyframe({val_s}, duration: {dur_s})");
-        }
-    }
-    format!("CubicKeyframe({val_s}, duration: {dur_s})")
-}
-
-struct SwiftSlotSpec<'a> {
-    param_name: String,
-    generic_name: String,
-    fallback: &'a [ChildNode],
-}
-
-fn swift_slot_param_and_generic(slot_name: &str, multi_slot: bool) -> (String, String) {
-    if !multi_slot || slot_name.is_empty() || slot_name == "children" {
-        ("content".to_string(), "Content".to_string())
-    } else if slot_name == "body" {
-        // Avoid shadowing SwiftUI `View.body`!
-        ("bodyContent".to_string(), "BodyContent".to_string())
-    } else {
-        (
-            escape_swift_ident(slot_name),
-            format!("{}Content", sanitize_swift_type_name(slot_name)),
-        )
-    }
-}
-
-fn collect_swift_slot_specs(render: &ElementNode) -> Vec<SwiftSlotSpec<'_>> {
-    let raw = collect_element_slots(render);
-    let unique_names: BTreeSet<&str> = raw.iter().map(|s| s.name).collect();
-    let multi_slot = unique_names.len() > 1;
-    let mut seen = BTreeSet::new();
-    let mut named = Vec::new();
-    let mut default_slot = None;
-    for s in raw {
-        let (param_name, generic_name) = swift_slot_param_and_generic(s.name, multi_slot);
-        if !seen.insert(param_name.clone()) {
-            continue;
-        }
-        let spec = SwiftSlotSpec {
-            param_name,
-            generic_name,
-            fallback: s.fallback,
-        };
-        if spec.param_name == "content" {
-            default_slot = Some(spec);
-        } else {
-            named.push(spec);
-        }
-    }
-    if let Some(def) = default_slot {
-        named.push(def);
-    }
-    named
-}
-
-#[cfg(test)]
-mod motion_tests {
-    use super::*;
-    use paperclip::MemoryFileLoader;
-
-    #[test]
-    fn swiftui_emits_distinct_viewbuilder_params_for_multi_named_slots() {
-        let src = r#"
-target swiftui
-public component ModalShell {
-  prop title: string = "Confirm"
-  render VStack root {
-    slot header {
-      Text { text title }
-    }
-    slot children {
-      Text { text "Body" }
-    }
-    slot footer {
-      Text { text "OK" }
-    }
-  }
-}
-"#;
-        let loader = MemoryFileLoader::default().with_file("modal.pc", src);
-        let graph = PcGraph::load("modal.pc", &loader).unwrap();
-        let swift = compile_swiftui(&graph).unwrap().swift;
-        assert!(
-            swift.contains("public struct ModalShell<HeaderContent: View, FooterContent: View, Content: View>: View"),
-            "missing multi-slot generics:\n{swift}"
-        );
-        assert!(swift.contains("@ViewBuilder header: @escaping () -> HeaderContent"));
-        assert!(swift.contains("@ViewBuilder footer: @escaping () -> FooterContent"));
-        assert!(swift.contains("@ViewBuilder content: @escaping () -> Content"));
-        assert!(swift.contains("header()"));
-        assert!(swift.contains("footer()"));
-        assert!(swift.contains("content()"));
-        assert!(
-            swift.contains("where HeaderContent == AnyView, FooterContent == AnyView, Content == AnyView"),
-            "missing multi-slot convenience default extension:\n{swift}"
-        );
-    }
-
-    #[test]
-    fn swiftui_lowers_blend_time_keyframe_animator_transition_extends_and_prop_scrub_with_zero_prop_leakage() {
-        let motion_src = r#"
-public token springBounce = spring(duration: 0.48s, bounce: 0.24)
-public transition hoverLift {
-  motion: spring(duration: 0.35s, bounce: 0.18)
-}
-"#;
-        let card_src = r#"
-target swiftui
-import "./motion.pc" as motion
-
-public component OrbitalCard {
-  prop title = "Ignition"
-  prop progress = 0.5
-
-  variant expanded
-  variant lift
-  variant peak
-
-  transition * <-> expanded extends motion.hoverLift
-
-  blend time pulse {
-    duration: 2.0s
-    loop: infinite
-    0% -> *
-    40% -> lift with easeOut
-    75% -> peak with motion.springBounce
-    100% -> * with linear
-  }
-
-  render VStack root {
-    style {
-      padding: 16px
-      opacity: 0.9
-      transform: translateY(0px) scale(1)
-    }
-    style variant expanded {
-      opacity: 1
-    }
-    style variant lift {
-      transform: translateY(-6px) scale(1.02)
-    }
-    style variant peak {
-      transform: translateY(-14px) scale(1.05)
-      opacity: 1
-    }
-
-    Circle orb {
-      style {
-        width: 32px
-        height: 32px
-        transform: rotate(0deg)
-      }
-      style variant peak {
-        transform: rotate(225deg)
-      }
-    }
-
-    Text heading {
-      text title
-    }
-  }
-}
-
-public component GaugeBar {
-  prop progress = 0.4
-  variant mid
-  variant full
-
-  blend progress {
-    0 -> *
-    0.5 -> mid
-    1 -> full
-  }
-
-  render RoundedRectangle bar {
-    style {
-      width: 200px
-      height: 12px
-      opacity: 0.3
-      scale: 0.9
-    }
-    style variant mid {
-      opacity: 0.75
-      scale: 1.0
-    }
-    style variant full {
-      opacity: 1.0
-      scale: 1.05
-    }
-  }
-}
-
-public component TriggerPulse {
-  variant launched
-  variant pop
-
-  blend time burst {
-    when: launched
-    duration: 0.8s
-    loop: once
-    0% -> *
-    50% -> pop with easeOut
-    100% -> *
-  }
-
-  render Circle dot {
-    style {
-      width: 24px
-      height: 24px
-      scale: 1.0
-    }
-    style variant pop {
-      scale: 1.35
-    }
-  }
-}
-
-public component PingPongBadge {
-  variant glow
-
-  blend time sway {
-    duration: 1.2s
-    loop: pingpong
-    0% -> *
-    100% -> glow with easeInOut
-  }
-
-  render Capsule pill {
-    style {
-      width: 80px
-      height: 28px
-      opacity: 0.6
-    }
-    style variant glow {
-      opacity: 1.0
-    }
-  }
-}
-"#;
-        let loader = MemoryFileLoader::default()
-            .with_file("motion.pc", motion_src)
-            .with_file("orbital.pc", card_src);
-        let graph = PcGraph::load("orbital.pc", &loader).expect("load orbital.pc");
-        let out = compile_swiftui_with_options(
-            &graph,
-            &SwiftUiOptions {
-                emit_previews: false,
-                ..Default::default()
-            },
-        )
-        .expect("compile swiftui");
-
-        let swift = &out.swift;
-        // 1. Zero prop leakage: `lift` & `peak` & `full` are NEVER Swift struct properties or init params!
-        assert!(!swift.contains("var lift: Bool"), "blend pose leaked into Swift struct:\n{swift}");
-        assert!(!swift.contains("var peak: Bool"), "blend pose leaked into Swift struct:\n{swift}");
-        assert!(!swift.contains("var full: Bool"), "blend pose leaked into Swift struct:\n{swift}");
-        assert!(swift.contains("var expanded: Bool"), "real state variant missing:\n{swift}");
-
-        // 2. Native SwiftUI KeyframeAnimator + multi-child KeyframeTracks + SpringKeyframe + LinearKeyframe!
-        assert!(swift.contains("private struct _PcKeyframes: Sendable"), "missing _PcKeyframes:\n{swift}");
-        assert!(swift.contains("KeyframeAnimator(initialValue: _PcKeyframes()"), "missing KeyframeAnimator:\n{swift}");
-        assert!(swift.contains("KeyframeTrack(\\.rootOffsetY)"), "missing rootOffsetY track:\n{swift}");
-        assert!(swift.contains("KeyframeTrack(\\.orb1Rotation)"), "missing child orb rotation track:\n{swift}");
-        assert!(swift.contains("SpringKeyframe("), "missing SpringKeyframe:\n{swift}");
-        assert!(swift.contains("LinearKeyframe("), "missing LinearKeyframe:\n{swift}");
-        assert!(swift.contains("@Environment(\\.accessibilityReduceMotion)"), "missing reduce motion:\n{swift}");
-
-        // 3. `transition * <-> expanded extends motion.hoverLift` -> `.animation(.spring(...), value: expanded)`!
-        assert!(
-            swift.contains(".animation(.spring(duration: 0.35, bounce: 0.18), value: expanded)"),
-            "missing inherited SwiftUI spring animation:\n{swift}"
-        );
-
-        // 4. Multi-stop `blend progress` -> Self._pcEvalStops piecewise lerp; `when: + once` -> trigger overload; `pingpong` -> mirrored return track!
-        assert!(
-            swift.contains("Self._pcEvalStops(Double(progress), [(0.0, 0.3), (0.5, 0.75), (1.0, 1.0)])"),
-            "missing 3-stop piecewise prop interpolation:\n{swift}"
-        );
-        assert!(
-            swift.contains("KeyframeAnimator(initialValue: _PcKeyframes(), trigger: _pcReduceMotion ? false : launched)"),
-            "missing native one-shot trigger overload for `when: + loop: once`:\n{swift}"
-        );
-        assert!(
-            swift.contains("CubicKeyframe(1.0, duration: 1.2)")
-                && swift.contains("CubicKeyframe(0.6, duration: 1.2)"),
-            "missing mirrored return leg for `loop: pingpong`:\n{swift}"
-        );
-
-        // 5. Real Apple `swiftc -typecheck` verification on macOS when Xcode SDK is available!
-        #[cfg(target_os = "macos")]
-        {
-            let tmp = std::env::temp_dir().join("dotwork_swiftui_motion_proof.swift");
-            std::fs::write(&tmp, swift).expect("write temp swift file");
-            let sdk_out = std::process::Command::new("xcrun")
-                .args(["--show-sdk-path"])
-                .output();
-            if let Ok(sdk) = sdk_out {
-                if sdk.status.success() {
-                    let sdk_path = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
-                    let status = std::process::Command::new("swiftc")
-                        .args(["-typecheck", "-sdk", &sdk_path, tmp.to_str().unwrap()])
-                        .output()
-                        .expect("run swiftc");
-                    let _ = std::fs::remove_file(&tmp);
-                    assert!(
-                        status.status.success(),
-                        "Generated SwiftUI motion failed `swiftc -typecheck`!\nstderr:\n{}\n\nGenerated Swift:\n{swift}",
-                        String::from_utf8_lossy(&status.stderr)
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn swiftui_lowers_directional_padding_edges_cleanly() {
-        let src = r#"
-target swiftui
-
-public component PillTag {
-  render HStack root {
-    style {
-      paddingInline: 16px
-      paddingBlock: 8px
-      paddingTop: 4px
-    }
-    Text label {
-      text "Lumen"
-    }
-  }
-}
-"#;
-        let loader = MemoryFileLoader::default().with_file("pill.pc", src);
-        let graph = PcGraph::load("pill.pc", &loader).expect("load pill.pc");
-        let out = compile_swiftui_with_options(
-            &graph,
-            &SwiftUiOptions {
-                emit_previews: false,
-                ..Default::default()
-            },
-        )
-        .expect("compile swiftui");
-        let swift = &out.swift;
-        assert!(swift.contains(".padding(.horizontal, CGFloat(16))"), "{swift}");
-        assert!(swift.contains(".padding(.vertical, CGFloat(8))"), "{swift}");
-        assert!(swift.contains(".padding(.top, CGFloat(4))"), "{swift}");
-    }
-
-    #[test]
-    fn swiftui_emits_multiple_overrides_in_declared_init_order() {
-        let src = r#"
-target swiftui
-
-public component Card {
-  render VStack cardRoot {
-    HStack moreBtn {
-      Text btnLabel {
-        style {
-          fontSize: 11px
-        }
-        text "Go"
-      }
-    }
-  }
-}
-
-public component Screen {
-  render VStack {
-    Card c1 {
-      override btnLabel {
-        style {
-          fontSize: 13px
-        }
-      }
-      override moreBtn {
-        style {
-          fontSize: 15px
-        }
-      }
-    }
-  }
-}
-"#;
-        let loader = MemoryFileLoader::default().with_file("card.pc", src);
-        let graph = PcGraph::load("card.pc", &loader).expect("load card.pc");
-        let out = compile_swiftui_with_options(
-            &graph,
-            &SwiftUiOptions {
-                emit_previews: false,
-                ..Default::default()
-            },
-        )
-        .expect("compile swiftui");
-        let swift = &out.swift;
-        let call_idx = swift
-            .find("CardOverrides(")
-            .expect("expected CardOverrides(...) call");
-        let call_slice = &swift[call_idx..];
-        let more_idx = call_slice
-            .find("moreBtn:")
-            .expect("expected moreBtn override arg");
-        let label_idx = call_slice
-            .find("btnLabel:")
-            .expect("expected btnLabel override arg");
-        assert!(
-            more_idx < label_idx,
-            "SwiftUI Overrides(...) must emit `moreBtn` before `btnLabel` to match init parameter order:\n{call_slice}"
-        );
-    }
-
-    #[test]
-    fn swiftui_wraps_scalar_padding_token_in_edge_insets_and_keeps_calc_lengths_numeric() {
-        let tokens = r#"
-target html
-public token space6 14px
-public token panelW 256px
-"#;
-        let panel = r#"
-target html
-import "./tokens.pc" as t
-
-public component Panel {
-  render div root {
-    style {
-      padding: t.space6
-      width: calc(100% - 24px)
-      height: 100%
-    }
-    text "Panel"
-  }
-}
-"#;
-        let loader = MemoryFileLoader::default()
-            .with_file("tokens.pc", tokens)
-            .with_file("panel.pc", panel);
-        let graph = PcGraph::load("panel.pc", &loader).expect("load panel.pc");
-        let out = compile_swiftui_with_options(
-            &graph,
-            &SwiftUiOptions {
-                emit_previews: false,
-                ..Default::default()
-            },
-        )
-        .expect("compile html-mode panel.pc to swiftui");
-        assert!(
-            out.swift.contains("EdgeInsets(top: "),
-            "expected scalar padding token wrapped in EdgeInsets:\n{}",
-            out.swift
-        );
-        assert!(
-            !out.swift.contains("\"calc("),
-            "calc(...) length must lower to CGFloat, never a String literal:\n{}",
-            out.swift
-        );
-    }
-
-    #[test]
-    fn swiftui_wires_component_signals_into_button_textfield_and_containers() {
-        let src = r#"
-target swiftui
-
-public component SearchRow {
-  prop query: string = ""
-  signal queryChanged(value: string)
-  signal queryCommitted(value: string)
-  signal deleted
-  signal rowTapped
-
-  render HStack root {
-    on press -> rowTapped
-    TextField searchIn (placeholder: "Search...", value: query) {
-      on input -> queryChanged
-      on commit -> queryCommitted
-    }
-    Button delBtn (label: "Delete") {
-      on press -> deleted
-    }
-  }
-}
-"#;
-        let loader = MemoryFileLoader::default().with_file("row.pc", src);
-        let graph = PcGraph::load("row.pc", &loader).expect("load row.pc");
-        let out = compile_swiftui_with_options(
-            &graph,
-            &SwiftUiOptions {
-                emit_previews: false,
-                ..Default::default()
-            },
-        )
-        .expect("compile swiftui");
-        assert!(out.swift.contains("var onQueryChanged: ((String) -> Void)?"), "missing signal prop:\n{}", out.swift);
-        assert!(out.swift.contains("var onDeleted: (() -> Void)?"), "missing deleted prop:\n{}", out.swift);
-        assert!(out.swift.contains("Binding(get: { query }, set: { onQueryChanged?($0) })"), "TextField binding missing:\n{}", out.swift);
-        assert!(out.swift.contains(".onSubmit { onQueryCommitted?(query) }"), "TextField onSubmit missing:\n{}", out.swift);
-        assert!(out.swift.contains("action: { onDeleted?() }"), "Button action missing:\n{}", out.swift);
-        assert!(out.swift.contains(".disabled(deletedDisabled)"), "Button disabled missing:\n{}", out.swift);
-        assert!(out.swift.contains(".onTapGesture { onRowTapped?() }"), "Container tap missing:\n{}", out.swift);
-        // Should NOT synthesize duplicate legacy interaction params when explicit `on ... -> ...` is present
-        assert!(!out.swift.contains("onDelBtn"), "must not emit duplicate legacy button callback:\n{}", out.swift);
-    }
-}

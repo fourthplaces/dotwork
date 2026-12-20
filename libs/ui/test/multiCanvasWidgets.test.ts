@@ -27,6 +27,57 @@ class FakeElement {
     return this.children[0] ?? null;
   }
 
+  get firstChild(): FakeElement | null {
+    return this.children[0] ?? null;
+  }
+
+  get nextSibling(): FakeElement | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.children.indexOf(this);
+    return idx >= 0 ? (this.parentNode.children[idx + 1] ?? null) : null;
+  }
+
+  get childNodes(): FakeElement[] {
+    return this.children;
+  }
+
+  cloneNode(deep = false): FakeElement {
+    const copy = new FakeElement(this.tagName.toLowerCase());
+    copy.className = this.className;
+    copy.textContent = this.textContent;
+    for (const [k, v] of this.attrs) copy.attrs.set(k, v);
+    if (deep) {
+      for (const c of this.children) copy.appendChild(c.cloneNode(true));
+    }
+    return copy;
+  }
+
+  readonly content = {
+    firstChild: null as FakeElement | null,
+  };
+
+  set innerHTML(html: string) {
+    const stack: FakeElement[] = [];
+    let rootNode: FakeElement | null = null;
+    for (const m of html.matchAll(/<\/?([a-zA-Z0-9-]+)([^>]*)>/g)) {
+      const full = m[0];
+      const tag = m[1]!;
+      const rest = m[2] ?? '';
+      if (full.startsWith('</')) {
+        stack.pop();
+        continue;
+      }
+      const node = new FakeElement(tag);
+      for (const am of rest.matchAll(/([a-zA-Z0-9_-]+)="([^"]*)"/g)) {
+        node.setAttribute(am[1]!, am[2]!);
+      }
+      if (stack.length > 0) stack[stack.length - 1]!.appendChild(node);
+      else if (!rootNode) rootNode = node;
+      if (!full.endsWith('/>')) stack.push(node);
+    }
+    this.content.firstChild = rootNode;
+  }
+
   setAttribute(k: string, v: string) {
     this.attrs.set(k, v);
     if (k === 'class') this.className = v;

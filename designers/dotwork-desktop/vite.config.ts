@@ -2,6 +2,7 @@ import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 import { paperclipHmrPlugin } from '../../scripts/vite-paperclip-hmr.mjs';
 import { stripMachineSchemasPlugin } from '../../scripts/vite-strip-machine-schemas.mjs';
+import { studioManualChunks } from '../../scripts/vite-studio-chunks.mjs';
 
 const REPO_ROOT = resolve(__dirname, '../..');
 
@@ -20,5 +21,8 @@ export default defineConfig({
   build: {
     target: 'es2022',
     outDir: 'dist',
+    rollupOptions: {
+      output: { manualChunks: studioManualChunks },
+    },
   },
 });

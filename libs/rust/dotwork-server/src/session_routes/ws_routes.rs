@@ -1,0 +1,805 @@
+use super::*;
+
+pub(super) async fn run_vision(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(raw_b64) = val.get("imageBase64").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing \"imageBase64\" field.");
+    };
+    let clean = raw_b64.split(',').next_back().unwrap_or(raw_b64);
+    let bytes = match B64.decode(clean) {
+        Ok(b) => b,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid imageBase64: {e}")),
+    };
+    let op = VisionOp::parse(val.get("op").and_then(Value::as_str).unwrap_or("cutout"));
+    let slot_id = val.get("slotId").and_then(Value::as_str);
+
+    match store.run_vision(&id, op, &bytes, slot_id).await {
+        Ok(res) => {
+            let layers: Vec<Value> = res
+                .layers
+                .iter()
+                .map(|l| {
+                    json!({
+                        "id": l.id,
+                        "label": l.label,
+                        "mimeType": l.mime_type,
+                        "dataUrl": format!("data:{};base64,{}", l.mime_type, B64.encode(&l.bytes)),
+                    })
+                })
+                .collect();
+            ok_json(json!({
+                "ok": true,
+                "provider": res.provider,
+                "maskDataUrl": res.mask_png.as_ref().map(|b| format!("data:image/png;base64,{}", B64.encode(b))),
+                "cutoutDataUrl": res.cutout_png.as_ref().map(|b| format!("data:image/png;base64,{}", B64.encode(b))),
+                "layers": layers,
+            }))
+        }
+        Err(e) => err_json(StatusCode::OK, e),
+    }
+}
+
+pub(super) async fn session_events(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = store.subscribe();
+    let ready_id = id.clone();
+    let ready = stream::once(async move {
+        Ok(Event::default().data(json!({ "type": "ready", "sessionId": ready_id }).to_string()))
+    });
+    let filter_id = id;
+    let updates = stream::unfold(rx, move |mut rx| {
+        let filter_id = filter_id.clone();
+        async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) if ev.session_id == filter_id => {
+                        let data = serde_json::to_string(&ev).unwrap_or_default();
+                        return Some((Ok(Event::default().data(data)), rx));
+                    }
+                    Ok(_) => continue,
+                    Err(RecvError::Lagged(missed)) => {
+                        let data = json!({
+                            "eventType": "resync_required",
+                            "sessionId": filter_id,
+                            "missed": missed,
+                        })
+                        .to_string();
+                        return Some((Ok(Event::default().data(data)), rx));
+                    }
+                    Err(RecvError::Closed) => return None,
+                }
+            }
+        }
+    });
+    Sse::new(ready.chain(updates)).keep_alive(KeepAlive::default())
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct WsAuthQuery {
+    #[serde(default)]
+    pub(super) token: Option<String>,
+}
+
+pub(super) fn verify_ws_handshake(
+    store: &SessionStore,
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+) -> Result<(), Response> {
+    let sec = store.security_config();
+    let host_hdr = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    if let Err(err) = sec.validate_host(host_hdr) {
+        return Err(err_json(StatusCode::FORBIDDEN, err));
+    }
+    let origin_hdr = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    if let Err(err) = sec.validate_ws_origin(origin_hdr) {
+        return Err(err_json(StatusCode::FORBIDDEN, err));
+    }
+    let auth_hdr = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if let Err(err) = sec.verify_bearer(auth_hdr, query_token) {
+        return Err(err_json(StatusCode::UNAUTHORIZED, err));
+    }
+    Ok(())
+}
+
+pub(super) async fn session_ws(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(query): Query<WsAuthQuery>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if let Err(resp) = verify_ws_handshake(&store, &headers, query.token.as_deref()) {
+        return resp;
+    }
+    ws.on_upgrade(move |socket| drive_session_ws(socket, store, id))
+}
+
+static NEXT_WS_PARTICIPANT: AtomicU64 = AtomicU64::new(1);
+
+pub(super) async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, session_id: String) {
+    let ws_num = NEXT_WS_PARTICIPANT.fetch_add(1, Ordering::Relaxed);
+    let participant_id = format!("ws:human-{ws_num}");
+    let mut rx = store.subscribe();
+    let mut cap_rx = store.live_bridge().attach_client(&session_id, &participant_id);
+    let initial_awareness = store.awareness(&session_id).unwrap_or_default();
+    let _ = socket
+        .send(Message::Text(
+            json!({
+                "type": "ready",
+                "sessionId": session_id,
+                "participantId": participant_id,
+                "participants": initial_awareness,
+            })
+            .to_string()
+            .into(),
+        ))
+        .await;
+
+    loop {
+        tokio::select! {
+            Some(cap_req) = cap_rx.recv() => {
+                if socket.send(Message::Text(cap_req.payload_json.into())).await.is_err() {
+                    break;
+                }
+            }
+            ev = rx.recv() => {
+                match ev {
+                    Ok(ev) if ev.session_id == session_id => {
+                        let text = serde_json::to_string(&ev).unwrap_or_default();
+                        if socket.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(_) => continue,
+                    Err(RecvError::Lagged(skipped)) => {
+                        let lag = json!({
+                            "type": "lagged",
+                            "sessionId": session_id,
+                            "skipped": skipped,
+                        });
+                        if socket.send(Message::Text(lag.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(RecvError::Closed) => break,
+                }
+            }
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(req) = serde_json::from_str::<Value>(&text) {
+                            let msg_type = req.get("type").and_then(Value::as_str).unwrap_or("");
+                            if msg_type == "presence_update" {
+                                let name = req
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("Designer")
+                                    .to_string();
+                                let focus = req
+                                    .get("focus")
+                                    .cloned()
+                                    .and_then(|v| serde_json::from_value::<crate::observe::StudioFocus>(v).ok());
+                                let activity = req
+                                    .get("activity")
+                                    .cloned()
+                                    .and_then(|v| serde_json::from_value::<crate::observe::ParticipantActivity>(v).ok());
+                                let preview_png = req
+                                    .get("previewPngBase64")
+                                    .and_then(Value::as_str)
+                                    .and_then(|raw| {
+                                        let clean = raw.split(',').next_back().unwrap_or(raw);
+                                        B64.decode(clean).ok()
+                                    });
+                                let presence = crate::observe::ParticipantPresence {
+                                    id: participant_id.clone(),
+                                    connection_id: Some(participant_id.clone()),
+                                    kind: crate::observe::ParticipantKind::Human,
+                                    name,
+                                    focus,
+                                    activity,
+                                    updated_at_ms: crate::observe::now_epoch_ms(),
+                                    ttl_ms: None,
+                                };
+                                let _ = store.update_presence(&session_id, presence, preview_png);
+                                continue;
+                            }
+                            if msg_type == "capture_progress" {
+                                let completed = req
+                                    .get("completed")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0) as usize;
+                                let total = req
+                                    .get("total")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0) as usize;
+                                store.emit_capture_progress(&session_id, completed, total);
+                                continue;
+                            }
+                            if msg_type == "capture_response" {
+                                if let Some(req_id) = req.get("requestId").and_then(Value::as_str) {
+                                    if let Some(err) = req.get("error").and_then(Value::as_str) {
+                                        store.live_bridge().resolve(req_id, Err(err.to_string()));
+                                    } else {
+                                        let frames: Vec<crate::filmstrip::CapturedFrame> = req
+                                            .get("frames")
+                                            .and_then(Value::as_array)
+                                            .map(|arr| {
+                                                arr.iter()
+                                                    .filter_map(|item| {
+                                                        let label = item
+                                                            .get("label")
+                                                            .and_then(Value::as_str)
+                                                            .unwrap_or("frame")
+                                                            .to_string();
+                                                        let raw = item.get("pngBase64").and_then(Value::as_str)?;
+                                                        let clean = raw.split(',').next_back().unwrap_or(raw);
+                                                        let bytes = B64.decode(clean).ok()?;
+                                                        Some(crate::filmstrip::CapturedFrame {
+                                                            label,
+                                                            png_bytes: bytes,
+                                                        })
+                                                    })
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default();
+                                        store.live_bridge().resolve(req_id, Ok(frames));
+                                    }
+                                }
+                                continue;
+                            }
+                            let req_id = req.get("id").cloned().unwrap_or(Value::Null);
+                            let cmd = req.get("command").and_then(Value::as_str).unwrap_or("");
+                            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                            let origin = req.get("origin").and_then(Value::as_str).unwrap_or("designer");
+                            let expected = req.get("expectedRev").and_then(Value::as_u64);
+                            let reply = match store.dispatch_command(&session_id, cmd, &params, origin, expected) {
+                                Ok((rev, snapshot)) => json!({ "type": "reply", "id": req_id, "ok": true, "rev": rev, "snapshot": snapshot }),
+                                Err(error) => json!({ "type": "reply", "id": req_id, "ok": false, "error": error }),
+                            };
+                            if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    store.live_bridge().detach_client(&session_id, &participant_id);
+    store.remove_presence(&session_id, &participant_id);
+}
+
+pub(super) async fn bridge_ws(
+    State(store): State<Arc<SessionStore>>,
+    Query(query): Query<WsAuthQuery>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if let Err(resp) = verify_ws_handshake(&store, &headers, query.token.as_deref()) {
+        return resp;
+    }
+    ws.on_upgrade(move |socket| drive_bridge_ws(socket, store))
+}
+
+pub(super) async fn drive_bridge_ws(mut socket: WebSocket, store: Arc<SessionStore>) {
+    let mut active_streams: std::collections::HashMap<
+        (String, String, String),
+        crate::reconciler::Actor,
+    > = std::collections::HashMap::new();
+
+    while let Some(msg) = socket.recv().await {
+        let text = match msg {
+            Ok(Message::Text(t)) => t,
+            Ok(Message::Close(_)) | Err(_) => break,
+            _ => continue,
+        };
+        let Ok(req) = serde_json::from_str::<Value>(&text) else {
+            let _ = socket
+                .send(Message::Text(
+                    json!({ "type": "error", "ok": false, "error": "invalid JSON frame" })
+                        .to_string()
+                        .into(),
+                ))
+                .await;
+            continue;
+        };
+        let req_id = req.get("id").cloned().unwrap_or(Value::Null);
+        let msg_type = req.get("type").and_then(Value::as_str).unwrap_or("");
+        let reply = match msg_type {
+            "list_sessions" => {
+                let sessions: Vec<Value> = store
+                    .list_sessions()
+                    .into_iter()
+                    .map(|s| {
+                        json!({
+                            "id": s.session_id,
+                            "title": s.title,
+                            "sourcePath": s.source_path,
+                            "rev": s.rev,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "type": "list_sessions_reply",
+                    "id": req_id,
+                    "ok": true,
+                    "sessions": sessions,
+                })
+            }
+            "stream_pc" => {
+                let session_id = req
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let path = req
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let mode = req
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("replace")
+                    .to_string();
+                let chunk = req
+                    .get("chunk")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let origin = req
+                    .get("origin")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("lsp");
+                let actor = crate::reconciler::Actor::from_origin(origin);
+                let sid_opt = req
+                    .get("streamId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let base_rev = req
+                    .get("baseRev")
+                    .and_then(Value::as_u64)
+                    .filter(|v| *v > 0);
+                let include_snapshot = req
+                    .get("includeSnapshot")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+
+                let store_c = store.clone();
+                let s_id = session_id.clone();
+                let p_c = path.clone();
+                let m_c = mode.clone();
+                let a_c = actor.clone();
+                let sid_c = sid_opt.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    store_c.stream_pc_chunk_with_options(
+                        &s_id,
+                        &p_c,
+                        &m_c,
+                        &chunk,
+                        a_c,
+                        sid_c.as_deref(),
+                        base_rev,
+                        include_snapshot,
+                    )
+                })
+                .await;
+
+                match res {
+                    Ok(Ok(val)) => {
+                        let resolved_stream_id = val
+                            .get("streamId")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| {
+                                sid_opt.unwrap_or_else(|| format!("{}:{}", actor.id, path))
+                            });
+                        let key = (session_id.clone(), path.clone(), resolved_stream_id.clone());
+                        if mode == "commit" || mode == "abort" {
+                            active_streams.remove(&key);
+                        } else {
+                            active_streams.insert(key, actor);
+                        }
+                        json!({
+                            "type": "stream_pc_ack",
+                            "id": req_id,
+                            "ok": true,
+                            "sessionId": session_id,
+                            "streamId": resolved_stream_id,
+                            "path": val.get("path").and_then(Value::as_str).unwrap_or(&path),
+                            "mode": mode,
+                            "rev": val.get("rev").and_then(Value::as_u64).unwrap_or(0),
+                            "applied": val.get("applied").and_then(Value::as_bool).unwrap_or(false),
+                            "hotReloaded": val.get("hotReloaded").and_then(Value::as_bool).unwrap_or(false),
+                            "patchCount": val.get("patchCount").and_then(Value::as_u64).unwrap_or(0),
+                            "diagnostics": val.get("diagnostics").cloned().unwrap_or_else(|| json!([])),
+                            "refactorSuggestions": val.get("refactorSuggestions").cloned().unwrap_or_else(|| json!([])),
+                        })
+                    }
+                    Ok(Err(err)) => json!({
+                        "type": "stream_pc_ack",
+                        "id": req_id,
+                        "ok": false,
+                        "error": err,
+                    }),
+                    Err(e) => json!({
+                        "type": "stream_pc_ack",
+                        "id": req_id,
+                        "ok": false,
+                        "error": e.to_string(),
+                    }),
+                }
+            }
+            "refactor_pc" => {
+                let session_id = req
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let op_val = req.get("op").cloned().unwrap_or(Value::Null);
+                let op_res: Result<paperclip::GraphMutationOp, String> =
+                    serde_json::from_value(op_val).map_err(|e| format!("Invalid op: {e}"));
+                let origin = req
+                    .get("origin")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("lsp");
+                let actor = crate::reconciler::Actor::from_origin(origin);
+                let expected_rev = req
+                    .get("expectedRev")
+                    .and_then(Value::as_u64)
+                    .filter(|v| *v > 0);
+                let dry_run = req.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+                let include_snapshot = req
+                    .get("includeSnapshot")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                match op_res {
+                    Err(err) => json!({
+                        "type": "refactor_pc_reply",
+                        "id": req_id,
+                        "ok": false,
+                        "error": err,
+                    }),
+                    Ok(op) => {
+                        let store_c = store.clone();
+                        let s_id = session_id.clone();
+                        let res = tokio::task::spawn_blocking(move || {
+                            store_c.apply_pc_graph_op_with_options(
+                                &s_id,
+                                op,
+                                actor,
+                                expected_rev,
+                                crate::reconciler::ConflictPolicy::LastWriteWins,
+                                dry_run,
+                                include_snapshot,
+                            )
+                        })
+                        .await;
+                        match res {
+                            Ok(Ok(val)) => json!({
+                                "type": "refactor_pc_reply",
+                                "id": req_id,
+                                "ok": true,
+                                "rev": val.get("rev").and_then(Value::as_u64).unwrap_or(0),
+                                "dryRun": dry_run,
+                                "changedFiles": val.get("changedFiles").cloned().unwrap_or_else(|| json!([])),
+                                "addedFiles": val.get("addedFiles").cloned().unwrap_or_else(|| json!([])),
+                                "removedFiles": val.get("removedFiles").cloned().unwrap_or_else(|| json!([])),
+                            }),
+                            Ok(Err(err)) => json!({
+                                "type": "refactor_pc_reply",
+                                "id": req_id,
+                                "ok": false,
+                                "error": err,
+                            }),
+                            Err(e) => json!({
+                                "type": "refactor_pc_reply",
+                                "id": req_id,
+                                "ok": false,
+                                "error": e.to_string(),
+                            }),
+                        }
+                    }
+                }
+            }
+            _ => {
+                let session_id = req
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let cmd = req.get("command").and_then(Value::as_str).unwrap_or("");
+                let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                let origin = req.get("origin").and_then(Value::as_str).unwrap_or("designer");
+                let expected = req.get("expectedRev").and_then(Value::as_u64);
+                match store.dispatch_command(&session_id, cmd, &params, origin, expected) {
+                    Ok((rev, snapshot)) => json!({ "type": "reply", "id": req_id, "ok": true, "rev": rev, "snapshot": snapshot }),
+                    Err(error) => json!({ "type": "reply", "id": req_id, "ok": false, "error": error }),
+                }
+            }
+        };
+        if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+            break;
+        }
+    }
+
+    // Abort any uncommitted ephemeral stream buffers when the LSP/client disconnects cleanly
+    for ((session_id, path, stream_id), actor) in active_streams {
+        let store_c = store.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = store_c.stream_pc_chunk_with_options(
+                &session_id,
+                &path,
+                "abort",
+                "",
+                actor,
+                Some(&stream_id),
+                None,
+                false,
+            );
+        })
+        .await;
+    }
+}
+
+pub(super) async fn list_gallery_projects(State(store): State<Arc<SessionStore>>) -> Response {
+    let roots = store.allowed_roots();
+    let mut projects: Vec<Value> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    for root in &roots {
+        if let Ok(entries) = std::fs::read_dir(root) {
+            let mut paths: Vec<std::path::PathBuf> = entries
+                .filter_map(|e| e.ok().map(|ent| ent.path()))
+                .collect();
+            paths.sort();
+            for p in paths {
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
+                let kind = if ext == "dotproj" {
+                    Some("dotproj")
+                } else if ext == "dotwork" {
+                    Some("dotwork")
+                } else if ext == "pc" {
+                    Some("pc")
+                } else {
+                    None
+                };
+                if let Some(kind) = kind {
+                    let full = p.display().to_string();
+                    if seen.insert(full.clone()) {
+                        let title = p
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(name)
+                            .to_string();
+                        projects.push(json!({
+                            "id": full,
+                            "path": full,
+                            "title": title,
+                            "kind": kind,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    let sessions: Vec<Value> = store
+        .list_sessions()
+        .into_iter()
+        .map(|s| {
+            json!({
+                "id": s.session_id,
+                "title": s.title,
+                "sourcePath": s.source_path,
+                "rev": s.rev,
+            })
+        })
+        .collect();
+
+    Json(json!({
+        "ok": true,
+        "projects": projects,
+        "sessions": sessions,
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct McpQuery {
+    #[serde(default)]
+    pub(super) profile: Option<String>,
+    #[serde(default)]
+    pub(super) session_id: Option<String>,
+}
+
+/// Streamable HTTP MCP `GET /mcp` SSE push channel.
+/// Streams unsolicited JSON-RPC 2.0 `notifications/dotwork/inbox` notifications whenever a human
+/// posts a Room message/pin, draws a doodle, or the dev app emits a runtime error — enabling
+/// zero-polling reactive agent wake-up over both HTTP MCP and `dotwork mcp --url` stdio bridges.
+pub(super) async fn mcp_sse(
+    State(store): State<Arc<SessionStore>>,
+    Query(query): Query<McpQuery>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    let rx = store.subscribe();
+    let filter_sid = query
+        .session_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let ready = stream::once(async move {
+        Ok(Event::default().comment("dotwork-mcp-sse-ready"))
+    });
+    let updates = stream::unfold(rx, move |mut rx| {
+        let filter_sid = filter_sid.clone();
+        async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        if let Some(ref want) = filter_sid {
+                            if ev.session_id != *want {
+                                continue;
+                            }
+                        }
+                        let push_worthy = matches!(
+                            ev.event_type.as_str(),
+                            "room_message"
+                                | "room_message_appended"
+                                | "room_thread_created"
+                                | "doodle_updated"
+                                | "runtime_error"
+                                | "live_draft_pin_started"
+                        );
+                        if !push_worthy {
+                            continue;
+                        }
+                        // Suppress agent self-echoes so agents don't wake themselves on their own replies.
+                        if matches!(
+                            ev.event_type.as_str(),
+                            "room_message" | "room_message_appended"
+                        ) {
+                            let is_agent = ev
+                                .payload
+                                .get("message")
+                                .and_then(|m| m.get("actor").or_else(|| m.get("author")))
+                                .and_then(|a| a.get("kind"))
+                                .and_then(Value::as_str)
+                                == Some("agent");
+                            if is_agent {
+                                continue;
+                            }
+                        }
+                        let notif = json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/dotwork/inbox",
+                            "params": {
+                                "sessionId": ev.session_id,
+                                "eventType": ev.event_type,
+                                "rev": ev.rev,
+                                "payload": ev.payload,
+                            }
+                        })
+                        .to_string();
+                        return Some((Ok(Event::default().event("message").data(notif)), rx));
+                    }
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return None,
+                }
+            }
+        }
+    });
+    Sse::new(ready.chain(updates)).keep_alive(KeepAlive::default())
+}
+
+pub(super) async fn mcp_rpc(
+    State(store): State<Arc<SessionStore>>,
+    Query(query): Query<McpQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("Parse error: {e}") } })),
+            )
+                .into_response()
+        }
+    };
+
+    // Streamable HTTP MCP spec: JSON-RPC notifications (requests omitting "id")
+    // receive 202 Accepted with an empty body.
+    if val.get("id").is_none() {
+        return StatusCode::ACCEPTED.into_response();
+    }
+
+    let method = val.get("method").and_then(Value::as_str).unwrap_or("");
+    let incoming_sid = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let mut issued_sid: Option<String> = None;
+    let session_client_name = if method == "initialize" {
+        let client_name = val
+            .get("params")
+            .and_then(|p| p.get("clientInfo"))
+            .and_then(|c| c.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let sid = incoming_sid.clone().unwrap_or_else(|| {
+            let n = NEXT_MCP_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            format!("mcp-sess-{ts:x}-{}-{n}", std::process::id())
+        });
+        if let Some(ref name) = client_name {
+            store.register_mcp_client(sid.clone(), name.clone());
+        }
+        issued_sid = Some(sid);
+        client_name
+    } else {
+        incoming_sid
+            .as_deref()
+            .and_then(|sid| store.mcp_client_name(sid))
+    };
+
+    let effective_mcp_sid = issued_sid.as_deref().or(incoming_sid.as_deref());
+    let explicit_window_id = headers
+        .get("x-dotwork-window")
+        .and_then(|v| v.to_str().ok())
+        .and_then(crate::channel::sanitize_window_id);
+    let profile = query
+        .profile
+        .as_deref()
+        .or_else(|| headers.get("x-dotwork-profile").and_then(|v| v.to_str().ok()))
+        .and_then(dotwork_mcp_schema::ToolProfile::parse)
+        .unwrap_or(dotwork_mcp_schema::ToolProfile::Coding);
+    let verified_proxy = crate::channel_routes::resolve_verified_proxy_principal(&headers);
+    let reply = mcp::handle_rpc_with_proxy_window_profile(
+        store,
+        session_client_name.as_deref(),
+        effective_mcp_sid,
+        verified_proxy.as_ref(),
+        explicit_window_id.as_deref(),
+        profile,
+        val,
+    )
+    .await;
+    let mut resp = ok_json(reply);
+    if let Some(sid) = issued_sid {
+        if let Ok(hdr) = HeaderValue::from_str(&sid) {
+            resp.headers_mut()
+                .insert(header::HeaderName::from_static("mcp-session-id"), hdr);
+        }
+    }
+    resp
+}
+

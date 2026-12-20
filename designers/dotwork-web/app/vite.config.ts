@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { resolve } from 'node:path';
 import { paperclipHmrPlugin } from '../../../scripts/vite-paperclip-hmr.mjs';
 import { stripMachineSchemasPlugin } from '../../../scripts/vite-strip-machine-schemas.mjs';
+import { studioManualChunks } from '../../../scripts/vite-studio-chunks.mjs';
 
 const REPO_ROOT = resolve(__dirname, '../../..');
 const DEFAULT_COMPANION_PORT = 8651;
@@ -97,6 +98,12 @@ export default defineConfig({
     paperclipHmrPlugin({ repoRoot: REPO_ROOT }),
     stripMachineSchemasPlugin(),
   ],
+  build: {
+    target: 'es2022',
+    rollupOptions: {
+      output: { manualChunks: studioManualChunks },
+    },
+  },
   server: {
     port: 5185,
     proxy: {

@@ -1,0 +1,329 @@
+//! Apple Swift 6 + SwiftUI code generator for Paperclip's Portable Core.
+//!
+//! Lowers any multi-file [`PcGraph`] into strictly typed, `Sendable`, `Equatable` SwiftUI code:
+//! - Design tokens → `public enum <Namespace>Tokens` (`Color`, `CGFloat`, `Angle`, `Double`, `String`)
+//! - Named `type` records → `public struct` (with inline string-literal union nested `enum`s + `public init`)
+//! - Named discriminated unions → `public enum` with associated payload structs + computed discriminator
+//!   and shared-field accessors (e.g. `layout.display`, `layout.gap`)
+//! - Components → `public struct <Name>: View` with typed stored props, derived prop-trigger variants
+//!   lowered to computed booleans + sound Swift `switch` / `if let` narrowing, `@ViewBuilder` slots with
+//!   convenience fallback initializers, and SwiftUI layout/styling modifiers.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use paperclip::ast::*;
+use paperclip::lower::{
+    collect_doc_tokens, collect_doc_types, collect_element_slots, expr_references_optional_prop,
+    format_clean_number as format_num, index_discriminated_union_arms, literal_union_strings,
+    to_pascal_case as pascal_case, LoweredUnionArm,
+};
+use paperclip::semantic::PcGraph;
+use paperclip::serialize::format_expr;
+use paperclip::{
+    extract_discriminated_union, is_blend_driven_variant, is_literal_union, is_prop_derived_variant,
+};
+
+use crate::color::{color_expr_to_hex, parse_oklch, swift_color_literal_from_expr};
+use crate::typography::{extract_typography, ResolvedTypography};
+
+/// Options controlling SwiftUI code generation.
+#[derive(Debug, Clone)]
+pub struct SwiftUiOptions {
+    /// When `true`, emits `.dwTrackRect("<source_id>")` modifiers on every laid-out view node
+    /// so Dotwork's live `Surface::Native` preview harness can extract pixel-accurate SwiftUI
+    /// `PreferenceKey` bounding boxes for Studio selection & hit-testing. Always `false` for
+    /// production `dotwork build` exports.
+    pub instrument_bounds: bool,
+    /// When `true` (default), emits `#if DEBUG #Preview(...)` blocks for Xcode canvas previews.
+    /// Set `false` for bare `swiftc` live-preview compilation without macro plugins.
+    pub emit_previews: bool,
+    /// When `true` (default), inlines the `PaperclipStylePatch` / `PaperclipPartOverride` runtime
+    /// adapter at the top of the generated `.swift` file when any component uses overrides.
+    /// Set `false` for multi-file Swift packages and emit [`swift_paperclip_runtime()`] once into
+    /// a shared `PaperclipRuntime.swift` file to avoid duplicate symbol declarations.
+    pub emit_runtime_shim: bool,
+    /// When `true` (default), emits declarations from imported `.pc` files (`ThemeTokens`, shared
+    /// `public type`s, `public style`s, and imported components) inline for standalone single-file
+    /// compilation. Set `false` for multi-file SwiftPM targets where each `.pc` file compiles to
+    /// its own `.swift` file in the same module.
+    pub emit_imported_decls: bool,
+    /// When `true`, strictly rejects raw HTML/DOM element tags (`div`, `span`, `article`, etc.)
+    /// instead of mapping them to `VStack`/`HStack`. Also automatically enforced for `target swiftui`
+    /// documents so arbitrary HTML never silently becomes fake native views.
+    pub strict_native: bool,
+    /// Dev-only provenance file path (e.g. `"ios/app.pc"`). When `Some`, emits `#if DEBUG`
+    /// `.pcNode("<file>#<ast_id>")` / `.pcInst("<file>#<inst_id>")` modifiers that map live
+    /// SwiftUI views directly back to `paperclip::source_map::PcSourceMap`. Always `None` in
+    /// production builds (0 bytes emitted).
+    pub dev_provenance_file: Option<String>,
+    /// Optional target fallback chain (from `dotwork.toml` `[target.name, ...target.fallback]`)
+    /// used to resolve target-keyed `select(...)` expressions in priority order.
+    pub target_chain: Vec<String>,
+    /// Optional native `platform_bindings` keyed by mounted engine target ID (e.g. `"custom/mapkit"`,
+    /// `"lottie"`), extracted from `TargetSchemaRegistry` via `collect_platform_bindings(..., "swiftui")`.
+    pub platform_bindings: BTreeMap<String, paperclip::PlatformAdapterBinding>,
+}
+
+impl Default for SwiftUiOptions {
+    fn default() -> Self {
+        Self {
+            instrument_bounds: false,
+            emit_previews: true,
+            emit_runtime_shim: true,
+            emit_imported_decls: true,
+            strict_native: false,
+            dev_provenance_file: None,
+            target_chain: Vec::new(),
+            platform_bindings: BTreeMap::new(),
+        }
+    }
+}
+
+/// Returns the standalone `PaperclipRuntime.swift` source containing the shared SwiftUI override
+/// adapter (`PaperclipStylePatch`, `PaperclipPartOverride`, `PaperclipOverrideMask`, and
+/// `View.paperclipOverride(...)`) for multi-file Swift packages compiled with
+/// `SwiftUiOptions { emit_runtime_shim: false, .. }`.
+pub fn swift_paperclip_runtime() -> String {
+    format!(
+        "// Generated by paperclip-native (Shared SwiftUI Override & Capability Runtime)\nimport SwiftUI\n\n{SWIFT_OVERRIDES_SHIM}\n{SWIFT_GLASS_HELPER}\n{SWIFT_VIEWPORT_HELPER}"
+    )
+}
+
+/// Returns the standalone `#if DEBUG`-gated `PaperclipProvenanceRuntime.swift` source containing
+/// `PaperclipNodeBoundsEntry`, `PaperclipNodeBoundsKey`, `View.pcNode(_:)`, and `View.pcInst(_:)`
+/// for multi-file Swift packages compiled with `dev_provenance_file: Some(...)` and
+/// `emit_runtime_shim: false`.
+pub fn swift_paperclip_provenance_runtime() -> String {
+    format!("// Generated by paperclip-native (Shared SwiftUI Dev Provenance Runtime)\nimport SwiftUI\n\n{SWIFT_PROVENANCE_SHIM}")
+}
+
+/// Compiled SwiftUI output for a Paperclip entry file.
+#[derive(Debug, Clone)]
+pub struct SwiftUiOutput {
+    pub swift: String,
+    pub emitted_types: Vec<String>,
+    pub emitted_components: Vec<String>,
+    pub previewable_components: Vec<String>,
+}
+
+/// Single generated file inside a runnable SwiftPM / Xcode SwiftUI App package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwiftUiAppFile {
+    pub filename: String,
+    pub language: String,
+    pub code: String,
+}
+
+/// Complete, zero-dependency runnable SwiftPM / Xcode SwiftUI App package output.
+#[derive(Debug, Clone)]
+pub struct SwiftUiAppOutput {
+    pub app_name: String,
+    pub files: Vec<SwiftUiAppFile>,
+    pub emitted_types: Vec<String>,
+    pub emitted_components: Vec<String>,
+    pub previewable_components: Vec<String>,
+}
+
+/// Compile a loaded [`PcGraph`] into idiomatic Swift 6 + SwiftUI source code.
+pub fn compile_swiftui(graph: &PcGraph) -> Result<SwiftUiOutput, String> {
+    compile_swiftui_with_options(graph, &SwiftUiOptions::default())
+}
+
+/// Compile a loaded [`PcGraph`] into a runnable SwiftPM / Xcode SwiftUI App package
+/// (`Package.swift`, `Sources/<AppName>/<AppName>App.swift`, `Sources/<AppName>/Views.swift`, `README.md`).
+pub fn compile_swiftui_app(graph: &PcGraph, entry_path: &str) -> Result<SwiftUiAppOutput, String> {
+    compile_swiftui_app_with_options(
+        graph,
+        entry_path,
+        &SwiftUiOptions {
+            instrument_bounds: false,
+            emit_previews: false,
+            emit_runtime_shim: true,
+            strict_native: false,
+            dev_provenance_file: None,
+            ..Default::default()
+        },
+    )
+}
+
+/// Compile a loaded [`PcGraph`] into a runnable SwiftPM / Xcode SwiftUI App package with explicit
+/// [`SwiftUiOptions`] (e.g. `platform_bindings` for `custom/lottie` and native SDK adapters).
+pub fn compile_swiftui_app_with_options(
+    graph: &PcGraph,
+    entry_path: &str,
+    options: &SwiftUiOptions,
+) -> Result<SwiftUiAppOutput, String> {
+    let mut app_opts = options.clone();
+    app_opts.instrument_bounds = false;
+    app_opts.emit_previews = false;
+    app_opts.emit_runtime_shim = true;
+    app_opts.dev_provenance_file = None;
+    let out = compile_swiftui_with_options(graph, &app_opts)?;
+
+    let path = std::path::Path::new(entry_path);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Dotwork");
+    let raw_app_stem = if stem.eq_ignore_ascii_case("app") || stem.eq_ignore_ascii_case("index") {
+        path.parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && *s != "paperclip" && *s != "pc")
+            .unwrap_or("Dotwork")
+    } else {
+        stem
+    };
+    let mut app_name = paperclip::lower::to_pascal_case(raw_app_stem)
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<String>();
+    if app_name.is_empty()
+        || !app_name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        || app_name == "App"
+    {
+        app_name = "DotworkApp".to_string();
+    }
+    let app_struct_name = if app_name.ends_with("App") {
+        app_name.clone()
+    } else {
+        format!("{app_name}App")
+    };
+
+    let screens: Vec<String> = if !out.previewable_components.is_empty() {
+        out.previewable_components.clone()
+    } else {
+        out.emitted_components.clone()
+    };
+    let root_body = if screens.len() > 1 {
+        let mut tabs = String::new();
+        for (idx, comp) in screens.iter().enumerate() {
+            let tab_label = comp
+                .strip_suffix("Screen")
+                .filter(|s| !s.is_empty())
+                .unwrap_or(comp);
+            let icon = match idx {
+                0 => "sparkles",
+                1 => "square.grid.2x2",
+                2 => "slider.horizontal.3",
+                _ => "rectangle.stack",
+            };
+            tabs.push_str(&format!(
+                "                {comp}()\n                    .tabItem {{ Label(\"{tab_label}\", systemImage: \"{icon}\") }}\n"
+            ));
+        }
+        format!(
+            "            TabView {{\n{tabs}            }}"
+        )
+    } else if let Some(first) = screens.first() {
+        format!("            {first}()")
+    } else {
+        "            Text(\"Ready to design in Dotwork\")\n                .padding()".to_string()
+    };
+
+    let package_swift = format!(
+        r#"// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "{app_name}",
+    platforms: [
+        .iOS(.v17),
+        .macOS(.v14),
+    ],
+    products: [
+        .executable(name: "{app_name}", targets: ["{app_name}"]),
+    ],
+    targets: [
+        .executableTarget(
+            name: "{app_name}",
+            path: "Sources/{app_name}"
+        ),
+    ]
+)
+"#
+    );
+
+    let app_entry_swift = format!(
+        r#"// Generated by Dotwork Studio from `{entry_path}`
+import SwiftUI
+
+@main
+struct {app_struct_name}: App {{
+    var body: some Scene {{
+        WindowGroup {{
+{root_body}
+        }}
+    }}
+}}
+"#
+    );
+
+    let readme_md = format!(
+        r#"# {app_name}
+
+Exported directly from Dotwork Studio (`{entry_path}`).
+
+## Run in Xcode (iOS Simulator or macOS)
+
+1. Unzip this folder.
+2. Double-click `Package.swift` (or run `open Package.swift`) to open in Xcode 16+.
+3. Choose an **iPhone Simulator** or **My Mac** run destination and press **⌘R**.
+
+## CLI Build Check
+
+```bash
+swift build
+```
+"#
+    );
+
+    Ok(SwiftUiAppOutput {
+        app_name: app_name.clone(),
+        files: vec![
+            SwiftUiAppFile {
+                filename: "Package.swift".to_string(),
+                language: "swift".to_string(),
+                code: package_swift,
+            },
+            SwiftUiAppFile {
+                filename: format!("Sources/{app_name}/{app_struct_name}.swift"),
+                language: "swift".to_string(),
+                code: app_entry_swift,
+            },
+            SwiftUiAppFile {
+                filename: format!("Sources/{app_name}/Views.swift"),
+                language: "swift".to_string(),
+                code: out.swift,
+            },
+            SwiftUiAppFile {
+                filename: "README.md".to_string(),
+                language: "markdown".to_string(),
+                code: readme_md,
+            },
+        ],
+        emitted_types: out.emitted_types,
+        emitted_components: out.emitted_components,
+        previewable_components: out.previewable_components,
+    })
+}
+
+/// Compile a loaded [`PcGraph`] into Swift 6 + SwiftUI with explicit [`SwiftUiOptions`].
+pub fn compile_swiftui_with_options(
+    graph: &PcGraph,
+    options: &SwiftUiOptions,
+) -> Result<SwiftUiOutput, String> {
+    let mut ctx = SwiftCtx::new(graph, options.clone());
+    ctx.compile()
+}
+
+
+mod emit;
+mod helpers;
+mod motion;
+#[cfg(test)]
+mod tests;
+
+use emit::*;
+use helpers::*;
+use motion::*;
