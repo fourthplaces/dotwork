@@ -323,7 +323,7 @@ export function createStageChromeController(
   const buildColorOpts = () => ({
     targetId: null,
     placement: 'above' as const,
-    triggerClassName: 'dw-ink-dot dw-ink-dot--rainbow',
+    triggerVariant: 'rainbowDot' as const,
     triggerTitle: 'Custom doodle color',
     triggerTestId: 'doodle-custom-color-trigger',
     control: {

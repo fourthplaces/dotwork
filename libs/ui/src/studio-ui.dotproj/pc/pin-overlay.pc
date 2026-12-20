@@ -1,0 +1,349 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+/**
+ * Pure Paperclip Pin Overlay primitives shared by Studio StageViewport and live-bar.
+ * Compiled to zero-React direct DOM (`pin-overlay.pc.dom.ts`) + single-source `--dw-*` CSS.
+ */
+
+public component PinOverlayRoot {
+  render div root {
+    style {
+      position: absolute
+      inset: 0
+      pointerEvents: none
+      zIndex: 25
+    }
+
+    div markersLayer {
+      style {
+        position: absolute
+        inset: 0
+        pointerEvents: none
+      }
+    }
+
+    div draftLayer {
+      style {
+        position: absolute
+        inset: 0
+        pointerEvents: none
+      }
+    }
+
+    div popoverLayer {
+      style {
+        position: absolute
+        inset: 0
+        pointerEvents: none
+      }
+    }
+  }
+}
+
+public component PinMarkerChip {
+  prop leftPx: number = 0
+  prop topPx: number = 0
+  prop badgeText: string = "1"
+  prop markerTestId: string = ""
+  prop markerTitle: string = ""
+  prop activityLabel: string = ""
+  prop activityTestId: string = ""
+
+  variant active
+  variant resolved
+  variant hasActivity
+  variant hovered trigger { hover }
+
+  signal clicked
+
+  render div root {
+    style {
+      position: absolute
+      left: calc(leftPx * 1px)
+      top: calc(topPx * 1px)
+      transform: translate(-50%, -100%)
+      display: inline-flex
+      alignItems: center
+      gap: theme.space2
+      pointerEvents: auto
+    }
+
+    button marker(type: "button", data-testid: markerTestId, title: markerTitle) {
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        minWidth: 24px
+        height: 24px
+        padding: { x: theme.space3, y: 0 }
+        radius: theme.radiusPill
+        border: { width: 1.5px, style: solid, color: theme.borderStrong }
+        background: theme.bgPanel
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textMicro, weight: 700 }
+        cursor: pointer
+        shadow: { x: 0, y: 4px, blur: 14px, color: theme.shadowPanel }
+      }
+      style variant hovered {
+        borderColor: theme.accent
+      }
+      style ":focus-visible" {
+        outline: { width: 2px, style: solid, color: theme.accent }
+        outlineOffset: 2px
+      }
+      style variant active {
+        borderColor: theme.accent
+        background: theme.accent
+        color: theme.inkOnSolid
+      }
+      style variant resolved {
+        background: theme.bgWell
+        color: theme.inkMuted
+      }
+      on click -> clicked
+
+      span indexLabel {
+        style {
+          display: inline
+        }
+        style variant resolved {
+          display: none
+        }
+        text badgeText
+      }
+
+      span resolvedIcon {
+        style {
+          display: none
+        }
+        style variant resolved {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+        }
+        icons.IconCheck checkGlyph(size: "xs")
+      }
+    }
+
+    span activityPill(data-testid: activityTestId) {
+      style {
+        display: none
+      }
+      style variant hasActivity {
+        display: inline-flex
+        alignItems: center
+        padding: { x: theme.space4, y: theme.space1 }
+        radius: theme.radiusPill
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.accent }
+        color: theme.inkPrimary
+        font: { family: inherit, size: 10px, weight: 500 }
+        whiteSpace: nowrap
+        shadow: { x: 0, y: 4px, blur: 12px, color: theme.shadowPanel }
+      }
+      text activityLabel
+    }
+  }
+}
+
+public component PinContextSep {
+  render span root {
+    style {
+      font: { family: inherit, size: 10px }
+      color: theme.inkMuted
+    }
+    text "›"
+  }
+}
+
+public component PinContextChip {
+  prop label: string = ""
+
+  variant hovered trigger { hover }
+
+  signal clicked
+
+  render button root(type: "button") {
+    style {
+      border: none
+      background: theme.bgWell
+      color: theme.inkPrimary
+      radius: theme.radiusXs
+      padding: { x: theme.space3, y: theme.space1 }
+      font: { family: inherit, size: 10px, weight: 500 }
+      cursor: pointer
+    }
+    style variant hovered {
+      background: theme.bgWellHover
+    }
+    style ":focus-visible" {
+      outline: { width: 2px, style: solid, color: theme.accent }
+      outlineOffset: 1px
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component PinEntityBadge {
+  prop label: string = ""
+
+  render span root {
+    style {
+      padding: { x: theme.space3, y: 1px }
+      radius: theme.radiusXs
+      background: theme.bgWell
+      font: { family: inherit, size: 10px }
+      color: theme.inkMuted
+    }
+    text label
+  }
+}
+
+public component PinSketchBadge {
+  prop label: string = ""
+
+  render span root {
+    style {
+      padding: { x: theme.space3, y: 1px }
+      radius: theme.radiusXs
+      background: theme.accentSoft
+      font: { family: inherit, size: 10px, weight: 500 }
+      color: theme.accent
+    }
+    text label
+  }
+}
+
+public component PinDraftCard {
+  prop leftPx: number = 0
+  prop topPx: number = 0
+  prop submitLabel: string = "Pin"
+
+  variant hasChips
+
+  signal cancelClicked
+  signal submitClicked
+
+  render div root {
+    style {
+      position: absolute
+      left: calc(leftPx * 1px)
+      top: calc(topPx * 1px)
+      width: 264px
+      padding: theme.space5
+      radius: theme.radiusMd
+      background: theme.bgPanel
+      border: { width: 1px, style: solid, color: theme.border }
+      shadow: { x: 0, y: 14px, blur: 36px, color: theme.shadowOverlay }
+      display: flex
+      flexDirection: column
+      gap: theme.space4
+      color: theme.inkPrimary
+      pointerEvents: auto
+    }
+
+    div chips(data-testid: "pin-context-chips") {
+      style {
+        display: none
+      }
+      style variant hasChips {
+        display: flex
+        flexWrap: wrap
+        gap: theme.space2
+        alignItems: center
+      }
+    }
+
+    textarea input(placeholder: "Leave a comment or request…") {
+      style {
+        width: 100%
+        minHeight: 56px
+        padding: { x: theme.space4, y: theme.space3 }
+        radius: theme.radiusSm
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgWell
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textXs }
+        boxSizing: border-box
+        outline: none
+        resize: none
+      }
+    }
+
+    div foot {
+      style {
+        display: flex
+        justifyContent: flex-end
+        gap: theme.space3
+      }
+
+      button cancelBtn(type: "button") {
+        style {
+          height: 24px
+          padding: { x: theme.space4, y: 0 }
+          radius: theme.radiusSm
+          border: { width: 1px, style: solid, color: theme.border }
+          background: transparent
+          color: theme.inkMuted
+          font: { family: inherit, size: theme.textMicro }
+          cursor: pointer
+        }
+        on click -> cancelClicked
+        text "Cancel"
+      }
+
+      button submitBtn(type: "button") {
+        style {
+          height: 24px
+          padding: { x: theme.space5, y: 0 }
+          radius: theme.radiusSm
+          border: none
+          background: theme.accent
+          color: theme.inkOnSolid
+          font: { family: inherit, size: theme.textMicro, weight: 600 }
+          cursor: pointer
+        }
+        on click -> submitClicked
+        text submitLabel
+      }
+    }
+  }
+}
+
+public component PinPopoverFrame {
+  prop leftPx: number = 0
+  prop topPx: number = 0
+  prop testId: string = ""
+
+  render div root(data-testid: testId) {
+    style {
+      position: absolute
+      left: calc(leftPx * 1px)
+      top: calc(topPx * 1px)
+      width: 316px
+      maxHeight: 380px
+      zIndex: 32
+      pointerEvents: auto
+    }
+  }
+}
+
+public component PinFallbackBody {
+  prop label: string = ""
+
+  render div root {
+    style {
+      padding: theme.space5
+      radius: theme.radiusMd
+      background: theme.bgPanel
+      border: { width: 1px, style: solid, color: theme.border }
+      color: theme.inkPrimary
+      font: { family: inherit, size: theme.textXs }
+    }
+    text label
+  }
+}

@@ -1,0 +1,869 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+/**
+ * Pure Paperclip Color, Gradient & Glass Picker components.
+ * Compiled to zero-React direct DOM (`color-picker.pc.dom.ts`) + single-source `--dw-*` CSS.
+ * Dynamic 60fps drag coordinates and live color gradients update in place via `handle.nodes.*`
+ * and `handle.update(...)` with zero DOM teardown.
+ */
+
+style checkerSurface {
+  background: repeating-conic-gradient(rgba(255, 255, 255, 0.14) 0% 25%, rgba(0, 0, 0, 0.22) 0% 50%) 50% / 8px 8px
+}
+
+style pickerIconBtn {
+  display: inline-flex
+  alignItems: center
+  justifyContent: center
+  width: 22px
+  height: 22px
+  padding: 0
+  radius: theme.radiusSm
+  border: none
+  background: transparent
+  color: theme.inkMuted
+  cursor: pointer
+}
+
+style pickerSliderThumb {
+  position: absolute
+  top: 50%
+  transform: translate(-50%, -50%)
+  width: 14px
+  height: 14px
+  radius: theme.radiusPill
+  border: { width: 2px, style: solid, color: theme.thumbFill }
+  shadow: { x: 0, y: 1px, blur: 4px, color: theme.shadowOverlay }
+  pointerEvents: none
+}
+
+public component ColorPickerTrigger {
+  prop label: string = "#85aed1"
+  prop testId: string = ""
+  prop titleText: string = "Color"
+
+  variant isToken
+  variant rainbowDot
+  variant hovered trigger { hover }
+
+  signal clicked
+
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      width: 100%
+    }
+    style variant rainbowDot {
+      width: auto
+    }
+
+    button triggerBtn(
+      type: "button",
+      aria-haspopup: "dialog",
+      title: titleText,
+      aria-label: titleText,
+      data-testid: testId
+    ) {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space3
+        width: 100%
+        height: theme.controlSm
+        padding: { x: theme.space4, y: 0 }
+        radius: theme.radiusSm
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgWell
+        color: theme.inkPrimary
+        font: { family: inherit, size: theme.textXs }
+        cursor: pointer
+        textAlign: left
+      }
+      style variant hovered {
+        borderColor: theme.borderStrong
+        background: theme.bgWellHover
+      }
+      style ":focus-visible" {
+        outline: { width: 2px, style: solid, color: theme.accent }
+        outlineOffset: 1px
+      }
+      style variant rainbowDot {
+        width: 18px
+        height: 18px
+        padding: 0
+        radius: theme.radiusPill
+        border: { width: 1.5px, style: solid, color: theme.borderStrong }
+        background: conic-gradient(#f87171, #fbbf24, #34d399, #60a5fa, #c084fc, #f87171)
+        justifyContent: center
+      }
+      on click -> clicked
+
+      span swatchWrap {
+        style {
+          position: relative
+          width: 15px
+          height: 15px
+          radius: theme.radiusXs
+          border: { width: 1px, style: solid, color: theme.borderStrong }
+          overflow: hidden
+          flexShrink: 0
+        }
+        style extends checkerSurface
+        style variant rainbowDot {
+          display: none
+        }
+
+        span swatchFill {
+          style {
+            position: absolute
+            inset: 0
+          }
+        }
+      }
+
+      span labelText {
+        style {
+          flex: 1
+          minWidth: 0
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+          font: { family: theme.fontMono, size: theme.textMicro }
+          color: theme.inkPrimary
+        }
+        style variant isToken {
+          color: theme.live
+        }
+        style variant rainbowDot {
+          display: none
+        }
+        text label
+      }
+    }
+  }
+}
+
+public component ColorPickerBackdrop {
+  signal clicked
+
+  render div root {
+    style {
+      position: fixed
+      inset: 0
+      zIndex: 139
+    }
+    on click -> clicked
+  }
+}
+
+public component ColorPickerGradStopHandle {
+  prop titleText: string = ""
+
+  variant active
+
+  render button root(type: "button", title: titleText) {
+    style {
+      position: absolute
+      top: 50%
+      transform: translate(-50%, -50%)
+      width: 14px
+      height: 14px
+      padding: 0
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.thumbBorder }
+      shadow: { x: 0, y: 1px, blur: 4px, color: theme.shadowOverlay }
+      cursor: ew-resize
+      touchAction: none
+    }
+    style variant active {
+      border: { width: 2px, style: solid, color: theme.thumbFill }
+    }
+  }
+}
+
+public component ColorPickerSwatchBtn {
+  prop titleText: string = ""
+
+  variant selected
+  variant hovered trigger { hover }
+
+  signal clicked
+
+  render button root(type: "button", title: titleText) {
+    style {
+      width: 18px
+      height: 18px
+      padding: 0
+      radius: theme.radiusXs
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      cursor: pointer
+    }
+    style variant hovered {
+      borderColor: theme.inkPrimary
+    }
+    style ":focus-visible" {
+      outline: { width: 2px, style: solid, color: theme.accent }
+      outlineOffset: 1px
+    }
+    style variant selected {
+      border: { width: 2px, style: solid, color: theme.accent }
+    }
+    on click -> clicked
+  }
+}
+
+public component ColorPickerPopover {
+  prop leftPx: number = 0
+  prop topPx: number = 0
+  prop titleText: string = "Color"
+  prop ariaLabel: string = "Color picker"
+  prop formatLabel: string = "HEX"
+  prop textTestId: string = ""
+  prop contrastText: string = ""
+  prop saveButtonLabel: string = "+ Save as token"
+  prop glassBlurLabel: string = "16px"
+
+  variant showModeTabs
+  variant allowGradient
+  variant allowGlass
+  variant modeSolid
+  variant modeGradient
+  variant modeGlass
+  variant showEyedropper
+  variant showGradAngle
+  variant showRemoveStop
+  variant showSnapAa
+  variant hasSwatches
+  variant hasTokenSwatches
+  variant showSaveToken
+  variant savingToken
+
+  signal modeSolidClicked
+  signal modeGradientClicked
+  signal modeGlassClicked
+  signal eyedropperClicked
+  signal closeClicked
+  signal removeStopClicked
+  signal formatCycled
+  signal snapAaClicked
+  signal saveOpenClicked
+  signal saveConfirmClicked
+
+  render div root(
+    role: "dialog",
+    aria-label: ariaLabel,
+    data-testid: "color-picker-popover"
+  ) {
+    style {
+      position: fixed
+      left: calc(leftPx * 1px)
+      top: calc(topPx * 1px)
+      width: 264px
+      zIndex: 140
+      padding: theme.space5
+      radius: theme.radiusMd
+      background: theme.bgPill
+      backdropFilter: blur(18px)
+      border: { width: 1px, style: solid, color: theme.border }
+      shadow: { x: 0, y: 14px, blur: 40px, color: theme.shadowOverlay }
+      display: flex
+      flexDirection: column
+      gap: theme.space4
+      color: theme.inkPrimary
+    }
+
+    // Header
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space3
+      }
+
+      span title {
+        style {
+          font: { family: inherit, size: theme.textXs, weight: 600 }
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text titleText
+      }
+
+      div headTools {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space1
+          flexShrink: 0
+        }
+
+        div modeGroup {
+          style {
+            display: none
+          }
+          style variant showModeTabs {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space1
+          }
+
+          button modeSolidBtn(type: "button") {
+            style {
+              height: 20px
+              padding: { x: theme.space3, y: 0 }
+              radius: theme.radiusPill
+              border: none
+              background: transparent
+              color: theme.inkMuted
+              font: { family: inherit, size: 10px, weight: 500 }
+              cursor: pointer
+            }
+            style variant modeSolid {
+              background: theme.accentSoft
+              color: theme.accent
+              font: { family: inherit, size: 10px, weight: 600 }
+            }
+            on click -> modeSolidClicked
+            text "Solid"
+          }
+
+          button modeGradBtn(type: "button") {
+            style {
+              display: none
+            }
+            style variant allowGradient {
+              display: inline-flex
+              alignItems: center
+              height: 20px
+              padding: { x: theme.space3, y: 0 }
+              radius: theme.radiusPill
+              border: none
+              background: transparent
+              color: theme.inkMuted
+              font: { family: inherit, size: 10px, weight: 500 }
+              cursor: pointer
+            }
+            style variant modeGradient {
+              background: theme.accentSoft
+              color: theme.accent
+              font: { family: inherit, size: 10px, weight: 600 }
+            }
+            on click -> modeGradientClicked
+            text "Grad"
+          }
+
+          button modeGlassBtn(type: "button") {
+            style {
+              display: none
+            }
+            style variant allowGlass {
+              display: inline-flex
+              alignItems: center
+              height: 20px
+              padding: { x: theme.space3, y: 0 }
+              radius: theme.radiusPill
+              border: none
+              background: transparent
+              color: theme.inkMuted
+              font: { family: inherit, size: 10px, weight: 500 }
+              cursor: pointer
+            }
+            style variant modeGlass {
+              background: theme.accentSoft
+              color: theme.accent
+              font: { family: inherit, size: 10px, weight: 600 }
+            }
+            on click -> modeGlassClicked
+            text "Glass"
+          }
+        }
+
+        button eyeBtn(type: "button", title: "Eyedropper", aria-label: "Eyedropper") {
+          style {
+            display: none
+          }
+          style variant showEyedropper {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 22px
+            height: 22px
+            padding: 0
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.inkMuted
+            cursor: pointer
+          }
+          on click -> eyedropperClicked
+          icons.IconPipette eyeIcon(size: "xs")
+        }
+
+        button closeBtn(type: "button", aria-label: "Close color picker", title: "Close (Esc)") {
+          style extends pickerIconBtn
+          on click -> closeClicked
+          icons.IconClose closeIcon(size: "xs")
+        }
+      }
+    }
+
+    // Glass blur controls
+    div glassSection {
+      style {
+        display: none
+      }
+      style variant modeGlass {
+        display: flex
+        flexDirection: column
+        gap: theme.space2
+      }
+
+      div glassHead {
+        style {
+          display: flex
+          justifyContent: space-between
+          font: { family: inherit, size: theme.textMicro }
+          color: theme.inkMuted
+        }
+
+        span glassLbl {
+          text "Backdrop Blur"
+        }
+
+        span glassBlurVal {
+          style {
+            font: { family: theme.fontMono, size: theme.textMicro }
+            color: theme.inkPrimary
+          }
+          text glassBlurLabel
+        }
+      }
+
+      input glassBlurRange(
+        type: "range",
+        min: "0",
+        max: "48",
+        step: "1",
+        aria-label: "Glass blur"
+      ) {
+        style {
+          width: 100%
+          accentColor: theme.accent
+          cursor: pointer
+          margin: 0
+        }
+      }
+    }
+
+    // Gradient stops editor
+    div gradSection {
+      style {
+        display: none
+      }
+      style variant modeGradient {
+        display: flex
+        flexDirection: column
+        gap: theme.space4
+      }
+
+      div gradControls {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space2
+        }
+
+        select gradKindSelect(aria-label: "Gradient kind") {
+          style {
+            height: theme.controlXs
+            padding: { x: theme.space2, y: 0 }
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro }
+          }
+
+          option optLinear(value: "linear") {
+            text "Linear"
+          }
+          option optRadial(value: "radial") {
+            text "Radial"
+          }
+          option optConic(value: "conic") {
+            text "Conic"
+          }
+        }
+
+        input gradAngleInput(type: "number", title: "Angle (deg)", aria-label: "Gradient angle") {
+          style {
+            display: none
+          }
+          style variant showGradAngle {
+            display: block
+            width: 54px
+            height: theme.controlXs
+            padding: { x: theme.space3, y: 0 }
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: theme.fontMono, size: theme.textMicro }
+          }
+        }
+
+        button removeStopBtn(type: "button", title: "Remove active stop") {
+          style {
+            display: none
+          }
+          style variant showRemoveStop {
+            display: inline-flex
+            alignItems: center
+            marginLeft: auto
+            height: theme.controlXs
+            padding: { x: theme.space3, y: 0 }
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            background: transparent
+            color: theme.danger
+            font: { family: inherit, size: 10px }
+            cursor: pointer
+          }
+          on click -> removeStopClicked
+          text "Remove stop"
+        }
+      }
+
+      div gradBar(title: "Click bar to add stop; drag handles to reposition") {
+        style {
+          position: relative
+          height: 20px
+          radius: theme.radiusSm
+          border: { width: 1px, style: solid, color: theme.border }
+          cursor: copy
+          touchAction: none
+        }
+      }
+    }
+
+    // 2D SV Canvas + live AA+ contrast curve SVG
+    div svBox {
+      style {
+        position: relative
+        width: 100%
+        height: 132px
+        radius: theme.radiusInput
+        overflow: hidden
+        cursor: crosshair
+        border: { width: 1px, style: solid, color: theme.border }
+        touchAction: none
+      }
+
+      div whiteGrad {
+        style {
+          position: absolute
+          inset: 0
+          background: linear-gradient(to right, #fff, rgba(255, 255, 255, 0))
+          pointerEvents: none
+        }
+      }
+
+      div blackGrad {
+        style {
+          position: absolute
+          inset: 0
+          background: linear-gradient(to top, #000, rgba(0, 0, 0, 0))
+          pointerEvents: none
+        }
+      }
+
+      svg aaSvg(viewBox: "0 0 100 100", preserveAspectRatio: "none") {
+        style {
+          position: absolute
+          inset: 0
+          width: 100%
+          height: 100%
+          pointerEvents: none
+        }
+        path aaPath(
+          fill: "none",
+          stroke: "rgba(255,255,255,0.78)",
+          stroke-width: "1.4",
+          stroke-dasharray: "3 2",
+          d: ""
+        )
+      }
+
+      div svThumb {
+        style {
+          position: absolute
+          transform: translate(-50%, -50%)
+          width: 13px
+          height: 13px
+          radius: theme.radiusPill
+          border: { width: 2px, style: solid, color: theme.thumbFill }
+          shadow: { x: 0, y: 1px, blur: 4px, color: theme.shadowOverlay }
+          pointerEvents: none
+        }
+      }
+    }
+
+    // Custom Rainbow Hue Track
+    div hueTrack(role: "slider", aria-label: "Hue", aria-valuemin: "0", aria-valuemax: "360") {
+      style {
+        position: relative
+        width: 100%
+        height: 12px
+        radius: theme.radiusPill
+        background: linear-gradient(to right, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%)
+        border: { width: 1px, style: solid, color: theme.border }
+        cursor: ew-resize
+        touchAction: none
+      }
+
+      div hueThumb {
+        style extends pickerSliderThumb
+      }
+    }
+
+    // Custom Checkerboard Alpha Track
+    div alphaTrack(role: "slider", aria-label: "Opacity", aria-valuemin: "0", aria-valuemax: "100") {
+      style {
+        position: relative
+        width: 100%
+        height: 12px
+        radius: theme.radiusPill
+        border: { width: 1px, style: solid, color: theme.border }
+        cursor: ew-resize
+        touchAction: none
+      }
+      style extends checkerSurface
+
+      div alphaGrad {
+        style {
+          position: absolute
+          inset: 0
+          radius: theme.radiusPill
+          pointerEvents: none
+        }
+      }
+
+      div alphaThumb {
+        style extends pickerSliderThumb
+      }
+    }
+
+    // Value input + Alpha % input + Format toggle
+    div valRow {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space2
+      }
+
+      input textInput(type: "text", data-testid: textTestId) {
+        style {
+          flex: 1
+          minWidth: 0
+          height: theme.controlSm
+          padding: { x: theme.space3, y: 0 }
+          radius: theme.radiusSm
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkPrimary
+          font: { family: theme.fontMono, size: theme.textMicro }
+          outline: none
+        }
+      }
+
+      label alphaBox {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: 1px
+          height: theme.controlSm
+          padding: { x: theme.space2, y: 0 }
+          radius: theme.radiusSm
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.inkMuted
+          font: { family: inherit, size: 10px }
+          flexShrink: 0
+        }
+
+        input alphaInput(type: "text", inputmode: "numeric", aria-label: "Alpha percent") {
+          style {
+            width: 28px
+            padding: 0
+            border: none
+            background: transparent
+            color: theme.inkPrimary
+            font: { family: theme.fontMono, size: theme.textMicro }
+            textAlign: right
+            outline: none
+          }
+        }
+
+        span pctSign {
+          text "%"
+        }
+      }
+
+      button formatBtn(type: "button", title: "Cycle color format (HEX / RGB / HSL / OKLCH)") {
+        style {
+          height: theme.controlSm
+          padding: { x: theme.space3, y: 0 }
+          radius: theme.radiusSm
+          border: { width: 1px, style: solid, color: theme.border }
+          background: transparent
+          color: theme.inkMuted
+          font: { family: inherit, size: 10px, weight: 600 }
+          cursor: pointer
+          flexShrink: 0
+        }
+        on click -> formatCycled
+        text formatLabel
+      }
+    }
+
+    // Always-on WCAG/APCA Contrast Badge + Snap AA
+    div contrastRow {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        font: { family: inherit, size: theme.textMicro }
+        color: theme.inkMuted
+        minHeight: 20px
+      }
+
+      span contrastLbl {
+        style {
+          font: { family: theme.fontMono, size: 10px }
+        }
+        text contrastText
+      }
+
+      button snapBtn(type: "button", title: "Snap lightness to meet WCAG AA (4.5:1)") {
+        style {
+          display: none
+        }
+        style variant showSnapAa {
+          display: inline-flex
+          alignItems: center
+          height: 20px
+          padding: { x: theme.space4, y: 0 }
+          radius: theme.radiusPill
+          border: { width: 1px, style: solid, color: theme.accentBorder }
+          background: theme.accentSoft
+          color: theme.accent
+          font: { family: inherit, size: 10px, weight: 600 }
+          cursor: pointer
+        }
+        on click -> snapAaClicked
+        text "Snap AA"
+      }
+    }
+
+    // Preset hex swatches
+    div swatchesGrid {
+      style {
+        display: none
+      }
+      style variant hasSwatches {
+        display: flex
+        flexWrap: wrap
+        gap: theme.space2
+        paddingTop: theme.space2
+        borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+      }
+    }
+
+    // Design Token Swatches
+    div tokenSwatchesGrid {
+      style {
+        display: none
+      }
+      style variant hasTokenSwatches {
+        display: flex
+        flexWrap: wrap
+        gap: theme.space2
+        paddingTop: theme.space2
+        borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+      }
+    }
+
+    // Save as Token
+    div saveTokenWrap {
+      style {
+        display: none
+      }
+      style variant showSaveToken {
+        display: flex
+        flexDirection: column
+      }
+
+      button saveOpenBtn(type: "button") {
+        style {
+          height: 24px
+          radius: theme.radiusSm
+          border: { width: 1px, style: dashed, color: theme.border }
+          background: transparent
+          color: theme.inkMuted
+          font: { family: inherit, size: theme.textMicro }
+          cursor: pointer
+        }
+        style variant savingToken {
+          display: none
+        }
+        on click -> saveOpenClicked
+        text saveButtonLabel
+      }
+
+      div saveRow {
+        style {
+          display: none
+        }
+        style variant savingToken {
+          display: flex
+          gap: theme.space2
+        }
+
+        input saveTokenInput(type: "text", placeholder: "tokenName") {
+          style {
+            flex: 1
+            height: 24px
+            padding: { x: theme.space3, y: 0 }
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.accentBorder }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro }
+            outline: none
+          }
+        }
+
+        button saveConfirmBtn(type: "button") {
+          style {
+            height: 24px
+            padding: { x: theme.space4, y: 0 }
+            radius: theme.radiusSm
+            border: none
+            background: theme.accent
+            color: theme.inkOnSolid
+            font: { family: inherit, size: theme.textMicro, weight: 600 }
+            cursor: pointer
+          }
+          on click -> saveConfirmClicked
+          text "Save"
+        }
+      }
+    }
+  }
+}

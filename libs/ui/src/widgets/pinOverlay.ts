@@ -1,9 +1,22 @@
 // Pure, zero-React Wall-25b DOM Pin Overlay Layer widget (`@dotwork/ui/PinOverlay`).
-// Renders world-space comment pins (`stage-pin-marker-*`), live activity badges,
-// draft pin composer (`pin-context-chips`), and open pin thread popover (`stage-pin-popover-*`).
-// Zero React, zero `.machine` imports, zero Studio state sidecars.
+// Markup and tokens live 100% in `pin-overlay.pc` (compiled to `pin-overlay.pc.dom.ts`);
+// this thin spatial controller owns only world->screen projection, keyed marker reuse,
+// draft composer submission, and open thread slot lifecycle.
+// Zero React, zero `.machine` imports, zero Studio state sidecars, zero inline UI CSS.
 
 import type { PinOverlayData, StagePinItem } from '../models.ts';
+import {
+  createPinContextChip,
+  createPinContextSep,
+  createPinDraftCard,
+  createPinEntityBadge,
+  createPinFallbackBody,
+  createPinMarkerChip,
+  createPinOverlayRoot,
+  createPinPopoverFrame,
+  createPinSketchBadge,
+  type PcDomHandle,
+} from '../studio-ui.dotproj/pc/pin-overlay.pc.dom.ts';
 
 export type MountPinThreadFn = (
   hostEl: Element,
@@ -16,19 +29,6 @@ export type MountPinThreadFn = (
 export interface PinOverlayWidgetOptions {
   data: PinOverlayData;
   mountPinThread?: MountPinThreadFn;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  styles?: Partial<CSSStyleDeclaration>,
-  attrs?: Record<string, string>,
-): HTMLElementTagNameMap[K] {
-  const n = document.createElement(tag);
-  if (styles) Object.assign(n.style, styles);
-  if (attrs) {
-    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
-  }
-  return n;
 }
 
 function pinScreenPos(
@@ -46,218 +46,200 @@ function pinScreenPos(
 export function createPinOverlayWidget(initial: PinOverlayWidgetOptions) {
   let opts = initial;
   let draftText = '';
-  let activeThreadMount: { pinId: string; handle: { update?: (pin: StagePinItem) => void; destroy(): void }; container: HTMLDivElement } | null = null;
+  let hadPinsOrOverlay = false;
 
-  const root = el('div', {
-    position: 'absolute',
-    inset: '0',
-    pointerEvents: 'none',
-    zIndex: '25',
-  });
+  const rootHandle = createPinOverlayRoot();
+  const root = rootHandle.root as HTMLDivElement;
+  const markersLayer = rootHandle.nodes.markersLayer as HTMLDivElement;
+  const draftLayer = rootHandle.nodes.draftLayer as HTMLDivElement;
+  const popoverLayer = rootHandle.nodes.popoverLayer as HTMLDivElement;
 
-  const markersLayer = el('div', { position: 'absolute', inset: '0', pointerEvents: 'none' });
-  const draftLayer = el('div', { position: 'absolute', inset: '0', pointerEvents: 'none' });
-  const popoverLayer = el('div', { position: 'absolute', inset: '0', pointerEvents: 'none' });
-  root.append(markersLayer, draftLayer, popoverLayer);
+  const markerHandles = new Map<string, { handle: PcDomHandle; unsub: () => void }>();
+  let draftMount: {
+    card: PcDomHandle;
+    chips: PcDomHandle[];
+    unsubs: Array<() => void>;
+  } | null = null;
+  let activeThreadMount: {
+    pinId: string;
+    frame: PcDomHandle;
+    handle: { update?: (pin: StagePinItem) => void; destroy(): void };
+  } | null = null;
 
-  const teardownThread = () => {
-    if (activeThreadMount) {
-      activeThreadMount.handle.destroy();
-      activeThreadMount.container.remove();
-      activeThreadMount = null;
+  const teardownMarkers = () => {
+    for (const entry of markerHandles.values()) {
+      entry.unsub();
+      entry.handle.destroy();
     }
+    markerHandles.clear();
+    markersLayer.replaceChildren();
   };
 
-  let hadPinsOrOverlay = false;
+  const teardownDraft = () => {
+    if (!draftMount) return;
+    for (const u of draftMount.unsubs) u();
+    for (const c of draftMount.chips) c.destroy();
+    draftMount.card.destroy();
+    draftMount = null;
+    draftLayer.replaceChildren();
+  };
+
+  const teardownThread = () => {
+    if (!activeThreadMount) return;
+    activeThreadMount.handle.destroy();
+    activeThreadMount.frame.destroy();
+    activeThreadMount = null;
+    popoverLayer.replaceChildren();
+  };
 
   const render = () => {
     const data = opts.data;
-    const isEmpty =
-      data.pins.length === 0 &&
-      !data.draftPin &&
-      !activeThreadMount;
+    const isEmpty = data.pins.length === 0 && !data.draftPin && !activeThreadMount;
     if (isEmpty && !hadPinsOrOverlay) return;
     if (isEmpty) {
       hadPinsOrOverlay = false;
-      markersLayer.replaceChildren();
-      draftLayer.replaceChildren();
-      popoverLayer.replaceChildren();
+      teardownMarkers();
+      teardownDraft();
+      teardownThread();
       return;
     }
     hadPinsOrOverlay = true;
 
-    // 1. Render pin markers
-    const mFrag = document.createDocumentFragment();
+    // 1. Keyed pin markers (in-place position & variant updates on pan/zoom)
+    const seenIds = new Set<string>();
     let activePin: StagePinItem | null = null;
     for (const pin of data.pins) {
+      seenIds.add(pin.id);
       if (pin.active) activePin = pin;
       const pos = pinScreenPos(pin, data);
-      const wrap = el('div', {
-        position: 'absolute',
-        left: `${pos.left}px`,
-        top: `${pos.top}px`,
-        transform: 'translate(-50%, -100%)',
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '5px',
-        pointerEvents: 'auto',
-      });
-
-      const marker = el(
-        'button',
-        {
-          minWidth: '24px',
-          height: '24px',
-          padding: '0 6px',
-          borderRadius: '999px',
-          border: `1.5px solid ${pin.active ? 'var(--dw-accent, #85aed1)' : 'var(--dw-border, rgba(255,255,255,0.22))'}`,
-          background: pin.resolved
-            ? 'var(--dw-bgWell, rgba(24,26,32,0.86))'
-            : pin.active
-              ? 'var(--dw-accent, #85aed1)'
-              : 'var(--dw-bgPanel, #181a20)',
-          color: pin.active && !pin.resolved ? 'var(--dw-bgCanvas, #0f1216)' : 'var(--dw-inkPrimary, #eef2f6)',
-          fontSize: '11px',
-          fontWeight: '700',
-          cursor: 'pointer',
-          boxShadow: '0 4px 14px rgba(0,0,0,0.35)',
-        },
-        {
-          type: 'button',
-          'data-testid': `stage-pin-marker-${pin.id}`,
-          title: pin.label || `Pin #${pin.index}`,
-        },
-      );
-      marker.textContent = pin.resolved ? '✓' : String(pin.index);
-      marker.addEventListener('pointerdown', (e) => e.stopPropagation());
-      marker.addEventListener('click', (e) => {
-        e.stopPropagation();
-        data.onPinClick(pin.id);
-      });
-      wrap.appendChild(marker);
-
-      if (pin.activityLabel) {
-        const pill = el(
-          'span',
-          {
-            padding: '2px 7px',
-            borderRadius: '999px',
-            background: 'var(--dw-bgPanel, #181a20)',
-            border: '1px solid var(--dw-accent, #85aed1)',
-            color: 'var(--dw-inkPrimary, #eef2f6)',
-            fontSize: '10px',
-            whiteSpace: 'nowrap',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
+      const props = {
+        leftPx: pos.left,
+        topPx: pos.top,
+        badgeText: String(pin.index),
+        markerTestId: `stage-pin-marker-${pin.id}`,
+        markerTitle: pin.label || `Pin #${pin.index}`,
+        activityLabel: pin.activityLabel ?? '',
+        activityTestId: `stage-pin-activity-${pin.id}`,
+        active: Boolean(pin.active),
+        resolved: Boolean(pin.resolved),
+        hasActivity: Boolean(pin.activityLabel),
+      };
+      const existing = markerHandles.get(pin.id);
+      if (existing) {
+        existing.handle.update(props);
+      } else {
+        const handle = createPinMarkerChip(props);
+        const pinId = pin.id;
+        const markerBtn = handle.nodes.marker;
+        const onPointerDown = (e: Event) => e.stopPropagation();
+        markerBtn?.addEventListener('pointerdown', onPointerDown);
+        const unsubClick =
+          handle.onSignal?.('clicked', () => {
+            opts.data.onPinClick(pinId);
+          }) ?? (() => {});
+        const onClickStop = (e: Event) => e.stopPropagation();
+        markerBtn?.addEventListener('click', onClickStop);
+        markerHandles.set(pinId, {
+          handle,
+          unsub: () => {
+            unsubClick();
+            markerBtn?.removeEventListener('pointerdown', onPointerDown);
+            markerBtn?.removeEventListener('click', onClickStop);
           },
-          { 'data-testid': `stage-pin-activity-${pin.id}` },
-        );
-        pill.textContent = pin.activityLabel;
-        wrap.appendChild(pill);
+        });
+        markersLayer.appendChild(handle.root);
       }
-
-      mFrag.appendChild(wrap);
     }
-    markersLayer.replaceChildren(mFrag);
+    for (const [id, entry] of markerHandles) {
+      if (!seenIds.has(id)) {
+        entry.unsub();
+        entry.handle.destroy();
+        markerHandles.delete(id);
+      }
+    }
 
-    // 2. Render draft pin bubble
+    // 2. Draft pin composer bubble
     if (!data.draftPin) {
       draftText = '';
-      draftLayer.replaceChildren();
-    } else if (draftLayer.childElementCount === 0) {
+      teardownDraft();
+    } else if (!draftMount) {
       const dp = data.draftPin;
       const pos = pinScreenPos(dp, data);
-      const card = el('div', {
-        position: 'absolute',
-        left: `${Math.max(12, Math.min(pos.left + 12, Math.max(12, data.stageSize.width - 280)))}px`,
-        top: `${Math.max(12, Math.min(pos.top - 12, Math.max(12, data.stageSize.height - 180)))}px`,
-        width: '264px',
-        padding: '10px',
-        borderRadius: '10px',
-        background: 'var(--dw-bgPanel, #151920)',
-        border: '1px solid var(--dw-border, rgba(255,255,255,0.14))',
-        boxShadow: '0 14px 36px rgba(0,0,0,0.45)',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '8px',
-        color: 'var(--dw-inkPrimary, #eef2f6)',
-        pointerEvents: 'auto',
-      });
-      card.addEventListener('pointerdown', (e) => e.stopPropagation());
+      const leftPx = Math.max(12, Math.min(pos.left + 12, Math.max(12, data.stageSize.width - 280)));
+      const topPx = Math.max(12, Math.min(pos.top - 12, Math.max(12, data.stageSize.height - 180)));
 
-      // Context chips / breadcrumbs
-      const chips = el('div', { display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' }, { 'data-testid': 'pin-context-chips' });
+      const chips: PcDomHandle[] = [];
+      const unsubs: Array<() => void> = [];
       if (dp.breadcrumbs && dp.breadcrumbs.length > 0) {
         dp.breadcrumbs.forEach((bc, idx) => {
-          if (idx > 0) {
-            const sep = el('span', { fontSize: '10px', color: 'var(--dw-inkMuted)' });
-            sep.textContent = '›';
-            chips.appendChild(sep);
-          }
-          const b = el('button', { border: 'none', background: 'var(--dw-bgWell)', color: 'var(--dw-inkPrimary)', borderRadius: '4px', padding: '1px 5px', fontSize: '10px', cursor: 'pointer' }, { type: 'button' });
-          b.textContent = bc.label;
-          b.addEventListener('click', () => bc.onSelect());
-          chips.appendChild(b);
+          if (idx > 0) chips.push(createPinContextSep());
+          const chip = createPinContextChip({ label: bc.label });
+          const u = chip.onSignal?.('clicked', () => bc.onSelect());
+          if (u) unsubs.push(u);
+          chips.push(chip);
         });
       } else if (dp.entityName) {
-        const badge = el('span', { padding: '1px 6px', borderRadius: '4px', background: 'var(--dw-bgWell)', fontSize: '10px', color: 'var(--dw-inkMuted)' });
-        badge.textContent = dp.entityName;
-        chips.appendChild(badge);
+        chips.push(createPinEntityBadge({ label: dp.entityName }));
       }
       if ((data.activeSketchCount ?? 0) > 0) {
-        const sk = el('span', { padding: '1px 6px', borderRadius: '4px', background: 'var(--dw-accentSoft)', fontSize: '10px', color: 'var(--dw-accent)' });
-        sk.textContent = `${data.activeSketchCount} sketch`;
-        chips.appendChild(sk);
+        chips.push(createPinSketchBadge({ label: `${data.activeSketchCount} sketch` }));
       }
-      if (chips.childElementCount > 0) card.appendChild(chips);
 
-      const ta = el('textarea', {
-        width: '100%',
-        minHeight: '56px',
-        padding: '6px 8px',
-        borderRadius: '6px',
-        border: '1px solid var(--dw-border)',
-        background: 'var(--dw-bgWell)',
-        color: 'var(--dw-inkPrimary)',
-        fontFamily: 'inherit',
-        fontSize: '12px',
-        boxSizing: 'border-box',
-        outline: 'none',
-        resize: 'none',
-      }, { placeholder: 'Leave a comment or request…' });
-      ta.value = draftText;
-      ta.addEventListener('input', () => { draftText = ta.value; });
+      const card = createPinDraftCard({
+        leftPx,
+        topPx,
+        submitLabel: dp.submitLabel || 'Pin',
+        hasChips: chips.length > 0,
+      });
+      const onPointerDown = (e: Event) => e.stopPropagation();
+      card.root.addEventListener('pointerdown', onPointerDown);
+      unsubs.push(() => card.root.removeEventListener('pointerdown', onPointerDown));
+
+      const chipsHost = card.nodes.chips;
+      if (chipsHost) {
+        for (const c of chips) chipsHost.appendChild(c.root);
+      }
+
+      const ta = card.nodes.input as HTMLTextAreaElement | undefined;
       const submit = () => {
         const clean = draftText.trim();
         if (!clean) return;
         draftText = '';
         opts.data.onDraftPinSubmit(clean, false);
       };
-      ta.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') {
-          e.stopPropagation();
-          opts.data.onDraftPinDismiss();
-        } else if (e.key === 'Enter' && !e.shiftKey) {
-          e.preventDefault();
-          submit();
-        }
-      });
-      card.appendChild(ta);
+      if (ta) {
+        ta.value = draftText;
+        const onInput = () => {
+          draftText = ta.value;
+        };
+        const onKeyDown = (e: KeyboardEvent) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            opts.data.onDraftPinDismiss();
+          } else if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            submit();
+          }
+        };
+        ta.addEventListener('input', onInput);
+        ta.addEventListener('keydown', onKeyDown);
+        unsubs.push(() => {
+          ta.removeEventListener('input', onInput);
+          ta.removeEventListener('keydown', onKeyDown);
+        });
+      }
 
-      const foot = el('div', { display: 'flex', justifyContent: 'flex-end', gap: '6px' });
-      const cancelBtn = el('button', { height: '24px', padding: '0 8px', borderRadius: '5px', border: '1px solid var(--dw-border)', background: 'transparent', color: 'var(--dw-inkMuted)', fontSize: '11px', cursor: 'pointer' }, { type: 'button' });
-      cancelBtn.textContent = 'Cancel';
-      cancelBtn.addEventListener('click', () => opts.data.onDraftPinDismiss());
-      const subBtn = el('button', { height: '24px', padding: '0 10px', borderRadius: '5px', border: 'none', background: 'var(--dw-accent)', color: 'var(--dw-bgCanvas)', fontSize: '11px', fontWeight: '600', cursor: 'pointer' }, { type: 'button' });
-      subBtn.textContent = dp.submitLabel || 'Pin';
-      subBtn.addEventListener('click', submit);
-      foot.append(cancelBtn, subBtn);
-      card.appendChild(foot);
+      const unsubCancel = card.onSignal?.('cancelClicked', () => opts.data.onDraftPinDismiss());
+      const unsubSubmit = card.onSignal?.('submitClicked', submit);
+      if (unsubCancel) unsubs.push(unsubCancel);
+      if (unsubSubmit) unsubs.push(unsubSubmit);
 
-      draftLayer.replaceChildren(card);
-      queueMicrotask(() => ta.focus());
+      draftLayer.replaceChildren(card.root);
+      draftMount = { card, chips, unsubs };
+      if (ta) queueMicrotask(() => ta.focus());
     }
 
-    // 3. Render open pin thread popover (reusing mounted threadView instance across updates!)
+    // 3. Open pin thread popover (reuses mounted ThreadView across updates)
     if (!activePin) {
       teardownThread();
       return;
@@ -268,47 +250,47 @@ export function createPinOverlayWidget(initial: PinOverlayWidgetOptions) {
     const popTop = Math.max(12, Math.min(pos.top - 24, Math.max(12, data.stageSize.height - 340)));
 
     if (activeThreadMount && activeThreadMount.pinId === activePin.id) {
-      activeThreadMount.container.style.left = `${popLeft}px`;
-      activeThreadMount.container.style.top = `${popTop}px`;
+      activeThreadMount.frame.update({ leftPx: popLeft, topPx: popTop });
       activeThreadMount.handle.update?.(activePin);
       return;
     }
 
     teardownThread();
-    const container = el(
-      'div',
-      {
-        position: 'absolute',
-        left: `${popLeft}px`,
-        top: `${popTop}px`,
-        width: '316px',
-        maxHeight: '380px',
-        zIndex: '32',
-        pointerEvents: 'auto',
-      },
-      { 'data-testid': `stage-pin-popover-${activePin.id}` },
-    );
-    container.addEventListener('pointerdown', (e) => e.stopPropagation());
-    popoverLayer.appendChild(container);
+    const frame = createPinPopoverFrame({
+      leftPx: popLeft,
+      topPx: popTop,
+      testId: `stage-pin-popover-${activePin.id}`,
+    });
+    const onStopPointer = (e: Event) => e.stopPropagation();
+    frame.root.addEventListener('pointerdown', onStopPointer);
+    popoverLayer.appendChild(frame.root);
 
     if (opts.mountPinThread) {
-      const handle = opts.mountPinThread(container, activePin);
-      activeThreadMount = { pinId: activePin.id, handle, container };
-    } else {
-      const fallback = el('div', {
-        padding: '10px',
-        borderRadius: '10px',
-        background: 'var(--dw-bgPanel, #151920)',
-        border: '1px solid var(--dw-border)',
-        color: 'var(--dw-inkPrimary)',
-        fontSize: '12px',
-      });
-      fallback.textContent = activePin.label;
-      container.appendChild(fallback);
+      const handle = opts.mountPinThread(frame.root, activePin);
       activeThreadMount = {
         pinId: activePin.id,
-        handle: { destroy: () => fallback.remove() },
-        container,
+        frame,
+        handle: {
+          update: handle.update,
+          destroy: () => {
+            frame.root.removeEventListener('pointerdown', onStopPointer);
+            handle.destroy();
+          },
+        },
+      };
+    } else {
+      const fallback = createPinFallbackBody({ label: activePin.label });
+      frame.root.appendChild(fallback.root);
+      activeThreadMount = {
+        pinId: activePin.id,
+        frame,
+        handle: {
+          update: (nextPin) => fallback.update({ label: nextPin.label }),
+          destroy: () => {
+            frame.root.removeEventListener('pointerdown', onStopPointer);
+            fallback.destroy();
+          },
+        },
       };
     }
   };
@@ -322,8 +304,10 @@ export function createPinOverlayWidget(initial: PinOverlayWidgetOptions) {
       render();
     },
     destroy() {
+      teardownMarkers();
+      teardownDraft();
       teardownThread();
-      root.remove();
+      rootHandle.destroy();
     },
   };
 }

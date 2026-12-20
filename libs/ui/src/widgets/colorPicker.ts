@@ -1,9 +1,7 @@
 // Pure, zero-React Wall-25b DOM Color, Gradient & Glass Picker widget.
-// Features: 2D HSV canvas drag (in-place pointer-captured updates with zero DOM teardown),
-// live WCAG/APCA SVG AA+ readability curve + Snap AA, custom rainbow Hue & checkerboard Alpha tracks,
-// Solid / Linear-Radial-Conic Gradient (add/drag/remove stops) / Glass (`glass(blur, fallback)`) modes,
-// HEX/RGB/HSL/OKLCH + Alpha % inputs, swatches & token swatches, Save-as-Token, EyeDropper SVG,
-// and sidebar-clamped glass popover.
+// All markup, layout, icons, glass backdrop, and theme tokens live 100% in `color-picker.pc`
+// (compiled to `color-picker.pc.dom.ts`). This controller owns only color math, 60fps
+// pointer-captured dragging (zero DOM teardown during drag), and popover lifecycle.
 
 import type { InspectorControlSpec, InspectorTokenSwatch } from '@dotwork/stage-protocol';
 import type { SaveColorTokenRequest, SaveColorTokenResult } from '../models.ts';
@@ -29,11 +27,16 @@ import {
   type ParsedGradient,
   type RgbaColor,
 } from '../primitives/ColorMath.ts';
+import {
+  createColorPickerBackdrop,
+  createColorPickerGradStopHandle,
+  createColorPickerPopover,
+  createColorPickerSwatchBtn,
+  createColorPickerTrigger,
+  type PcDomHandle,
+} from '../studio-ui.dotproj/pc/color-picker.pc.dom.ts';
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
 const DEFAULT_CONTRAST_BG: RgbaColor = { r: 21, g: 25, b: 32, a: 1 };
-const CHECKER_BG =
-  'repeating-conic-gradient(rgba(255,255,255,0.14) 0% 25%, rgba(0,0,0,0.22) 0% 50%) 50% / 8px 8px';
 
 type EyeDropperCtor = new () => { open: () => Promise<{ sRGBHex: string }> };
 type PickerMode = 'solid' | 'gradient' | 'glass';
@@ -55,6 +58,8 @@ export interface ColorPickerWidgetOptions {
   contrastBackground?: string | null;
   placement?: 'left-of-sidebar' | 'above' | 'below';
   customTriggerLabel?: string | null;
+  triggerVariant?: 'default' | 'rainbowDot';
+  /** @deprecated Prefer `triggerVariant: 'rainbowDot'`. */
   triggerClassName?: string | null;
   triggerTestId?: string | null;
   triggerTitle?: string | null;
@@ -106,33 +111,8 @@ function resolveTokenDisplayValue(
   return { resolved: s, tokenName: varMatch ? varMatch[1]! : null };
 }
 
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  styles?: Partial<CSSStyleDeclaration>,
-  attrs?: Record<string, string>,
-): HTMLElementTagNameMap[K] {
-  const n = document.createElement(tag);
-  if (styles) Object.assign(n.style, styles);
-  if (attrs) {
-    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
-  }
-  return n;
-}
-
-function makeSvgIcon(pathD: string, size = 12): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('width', String(size));
-  svg.setAttribute('height', String(size));
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.6');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  const p = document.createElementNS(SVG_NS, 'path');
-  p.setAttribute('d', pathD);
-  svg.appendChild(p);
-  return svg;
+function isRainbowDotTrigger(opts: ColorPickerWidgetOptions): boolean {
+  return opts.triggerVariant === 'rainbowDot' || Boolean(opts.triggerClassName);
 }
 
 export function createColorPickerWidget(initialOpts: ColorPickerWidgetOptions) {
@@ -147,107 +127,33 @@ export function createColorPickerWidget(initialOpts: ColorPickerWidgetOptions) {
   );
   let activeStopIdx = 0;
   let stopIdSeq = 0;
-  let popoverEl: HTMLDivElement | null = null;
-  let backdropEl: HTMLDivElement | null = null;
-  let saveNameDraft = '';
   let saveMode = false;
   let draggingCount = 0;
-  let lastStructureSig = '';
 
-  // Mutable live refs for in-place 60fps updates (no DOM rebuild during drag!)
   let liveHsva: HsvaColor = { h: 210, s: 0.36, v: 0.82, a: 1 };
   let liveGrad: ParsedGradient | null = null;
   let liveGlass: ParsedGlass = { blur: 16, fallback: { r: 24, g: 28, b: 38, a: 0.65 } };
-  let refs: {
-    svBox?: HTMLDivElement;
-    svThumb?: HTMLDivElement;
-    aaPath?: SVGPathElement;
-    hueThumb?: HTMLDivElement;
-    alphaGrad?: HTMLDivElement;
-    alphaThumb?: HTMLDivElement;
-    textInp?: HTMLInputElement;
-    alphaInp?: HTMLInputElement;
-    contrastLbl?: HTMLSpanElement;
-    snapBtn?: HTMLButtonElement;
-    gradBar?: HTMLDivElement;
-    stopHandles?: HTMLButtonElement[];
-    degInp?: HTMLInputElement;
-    glassBlurVal?: HTMLSpanElement;
-    glassBlurRange?: HTMLInputElement;
-  } = {};
 
-  const root = el('div', {
-    display: 'inline-flex',
-    alignItems: 'center',
-    width: opts.triggerClassName ? 'auto' : '100%',
-  });
+  let popover: PcDomHandle | null = null;
+  let backdrop: PcDomHandle | null = null;
+  let popoverCleanups: Array<() => void> = [];
+  let stopHandles: Array<{ handle: PcDomHandle; cleanup: () => void }> = [];
+  let swatchHandles: Array<{ handle: PcDomHandle; unsub: () => void }> = [];
+  let tokenSwatchHandles: Array<{ handle: PcDomHandle; unsub: () => void }> = [];
+  let lastStopsSig = '';
+  let lastSwatchesSig = '';
+  let lastTokenSwatchesSig = '';
 
-  const triggerBtn = opts.triggerClassName
-    ? el(
-        'button',
-        {},
-        {
-          type: 'button',
-          class: opts.triggerClassName,
-          title: opts.triggerTitle ?? opts.control.label,
-          'aria-label': opts.triggerTitle ?? opts.control.label,
-          'aria-haspopup': 'dialog',
-          'data-testid': opts.triggerTestId ?? `color-trigger-${opts.control.id}`,
-        },
-      )
-    : el(
-        'button',
-        {
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '6px',
-          width: '100%',
-          height: '26px',
-          padding: '0 7px',
-          borderRadius: '6px',
-          border: '1px solid var(--dw-border, rgba(255,255,255,0.1))',
-          background: 'var(--dw-bgWell, rgba(255,255,255,0.04))',
-          color: 'var(--dw-inkPrimary, var(--dw-ink))',
-          fontSize: 'var(--dw-textXs, 12px)',
-          cursor: 'pointer',
-          textAlign: 'left',
-        },
-        {
-          type: 'button',
-          'aria-haspopup': 'dialog',
-          'data-testid': opts.triggerTestId ?? `color-trigger-${opts.control.id}`,
-        },
-      );
-
-  const triggerSwatchWrap = el('span', {
-    position: 'relative',
-    width: '15px',
-    height: '15px',
-    borderRadius: '4px',
-    border: '1px solid rgba(255,255,255,0.22)',
-    background: CHECKER_BG,
-    overflow: 'hidden',
-    flexShrink: '0',
+  const triggerHandle = createColorPickerTrigger({
+    label: '',
+    testId: opts.triggerTestId ?? `color-trigger-${opts.control.id}`,
+    titleText: opts.triggerTitle ?? opts.control.label,
+    isToken: false,
+    rainbowDot: isRainbowDotTrigger(opts),
   });
-  const triggerSwatch = el('span', {
-    position: 'absolute',
-    inset: '0',
-  });
-  triggerSwatchWrap.appendChild(triggerSwatch);
-
-  const triggerLabel = el('span', {
-    flex: '1',
-    minWidth: '0',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-    fontFamily: 'var(--dw-fontMono, monospace)',
-    fontSize: 'var(--dw-textMicro, 11px)',
-  });
-  if (!opts.triggerClassName) {
-    triggerBtn.append(triggerSwatchWrap, triggerLabel);
-  }
-  root.appendChild(triggerBtn);
+  const root = triggerHandle.root as HTMLDivElement;
+  const triggerBtn = triggerHandle.nodes.triggerBtn as HTMLButtonElement;
+  const triggerSwatch = triggerHandle.nodes.swatchFill as HTMLSpanElement;
 
   const getContrastBg = (): RgbaColor =>
     (opts.contrastBackground ? parseCssColor(opts.contrastBackground) : null) ?? DEFAULT_CONTRAST_BG;
@@ -345,80 +251,281 @@ export function createColorPickerWidget(initialOpts: ColorPickerWidgetOptions) {
 
   const syncTrigger = () => {
     const { css, label, isToken } = formatTriggerSummary();
+    triggerHandle.update({
+      label,
+      isToken,
+      rainbowDot: isRainbowDotTrigger(opts),
+      testId: opts.triggerTestId ?? `color-trigger-${opts.control.id}`,
+      titleText: opts.triggerTitle ?? opts.control.label,
+    });
     triggerSwatch.style.background = css;
-    triggerLabel.textContent = label;
-    triggerLabel.style.color = isToken
-      ? 'var(--dw-live, #34d399)'
-      : 'var(--dw-inkPrimary, var(--dw-ink))';
-    triggerBtn.setAttribute('data-testid', opts.triggerTestId ?? `color-trigger-${opts.control.id}`);
+  };
+
+  const clearStopHandles = () => {
+    for (const s of stopHandles) {
+      s.cleanup();
+      s.handle.destroy();
+    }
+    stopHandles = [];
+    lastStopsSig = '';
+  };
+
+  const clearSwatches = () => {
+    for (const s of swatchHandles) {
+      s.unsub();
+      s.handle.destroy();
+    }
+    swatchHandles = [];
+    lastSwatchesSig = '';
+  };
+
+  const clearTokenSwatches = () => {
+    for (const s of tokenSwatchHandles) {
+      s.unsub();
+      s.handle.destroy();
+    }
+    tokenSwatchHandles = [];
+    lastTokenSwatchesSig = '';
+  };
+
+  const syncGradientStops = () => {
+    if (!popover) return;
+    const gradBar = popover.nodes.gradBar as HTMLDivElement;
+    if (mode !== 'gradient' || !opts.control.allowGradient || !liveGrad) {
+      if (stopHandles.length > 0) {
+        clearStopHandles();
+        gradBar.replaceChildren();
+      }
+      return;
+    }
+
+    const sig = `${liveGrad.stops.length}:${liveGrad.stops.map((s) => s.id).join(',')}`;
+    if (sig !== lastStopsSig) {
+      clearStopHandles();
+      gradBar.replaceChildren();
+      lastStopsSig = sig;
+      liveGrad.stops.forEach((st, idx) => {
+        const handle = createColorPickerGradStopHandle({
+          active: idx === activeStopIdx,
+          titleText: `Stop ${idx + 1} (${Math.round(st.position)}%) · Drag to move`,
+        });
+        const btn = handle.root as HTMLButtonElement;
+        let draggingStop = false;
+        const onDown = (e: PointerEvent) => {
+          e.preventDefault();
+          e.stopPropagation();
+          btn.setPointerCapture(e.pointerId);
+          draggingStop = true;
+          draggingCount += 1;
+          activeStopIdx = idx;
+          if (liveGrad?.stops[idx]) {
+            liveHsva = rgbaToHsva(liveGrad.stops[idx]!.color);
+          }
+          syncPopoverInPlace();
+          opts.onControlDragStateChange?.(opts.control.id, true);
+        };
+        const onMove = (e: PointerEvent) => {
+          if (!draggingStop || !liveGrad) return;
+          const rect = gradBar.getBoundingClientRect();
+          const pos = Math.round(
+            Math.max(0, Math.min(100, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100)),
+          );
+          const nextStops = liveGrad.stops.map((s, i) => (i === idx ? { ...s, position: pos } : s));
+          liveGrad = { ...liveGrad, stops: nextStops };
+          syncPopoverInPlace();
+          emitGradient(liveGrad, `${opts.control.id}:stop-${idx}`);
+        };
+        const onEnd = (e: PointerEvent) => {
+          if (!draggingStop) return;
+          draggingStop = false;
+          if (draggingCount > 0) draggingCount -= 1;
+          if (btn.hasPointerCapture(e.pointerId)) btn.releasePointerCapture(e.pointerId);
+          opts.onControlDragStateChange?.(opts.control.id, false);
+        };
+        btn.addEventListener('pointerdown', onDown);
+        btn.addEventListener('pointermove', onMove);
+        btn.addEventListener('pointerup', onEnd);
+        btn.addEventListener('pointercancel', onEnd);
+        gradBar.appendChild(btn);
+        stopHandles.push({
+          handle,
+          cleanup: () => {
+            btn.removeEventListener('pointerdown', onDown);
+            btn.removeEventListener('pointermove', onMove);
+            btn.removeEventListener('pointerup', onEnd);
+            btn.removeEventListener('pointercancel', onEnd);
+          },
+        });
+      });
+    }
+
+    // Update live positions & colors in place
+    liveGrad.stops.forEach((st, idx) => {
+      const entry = stopHandles[idx];
+      if (!entry) return;
+      entry.handle.update({
+        active: idx === activeStopIdx,
+        titleText: `Stop ${idx + 1} (${Math.round(st.position)}%) · Drag to move`,
+      });
+      const btn = entry.handle.root as HTMLButtonElement;
+      btn.style.left = `${Math.max(3, Math.min(97, st.position))}%`;
+      btn.style.background = rgbaToCssString(st.color);
+    });
+  };
+
+  const syncSwatches = () => {
+    if (!popover) return;
+    const swatchesGrid = popover.nodes.swatchesGrid as HTMLDivElement;
+    const swatches = (opts.control.swatches ?? []).slice(0, 18);
+    const swSig = `${swatches.join('|')}::${opts.control.value.toLowerCase()}`;
+    if (swSig !== lastSwatchesSig) {
+      clearSwatches();
+      swatchesGrid.replaceChildren();
+      lastSwatchesSig = swSig;
+      for (const hex of swatches) {
+        const handle = createColorPickerSwatchBtn({
+          selected: opts.control.value.toLowerCase() === hex.toLowerCase(),
+          titleText: hex,
+        });
+        (handle.root as HTMLButtonElement).style.background = hex;
+        const unsub =
+          handle.onSignal?.('clicked', () => {
+            mode = detectMode(hex, opts.control.allowGradient, opts.control.allowGlass);
+            opts.onChange(opts.targetId, opts.control.id, hex);
+          }) ?? (() => {});
+        swatchesGrid.appendChild(handle.root);
+        swatchHandles.push({ handle, unsub });
+      }
+    }
+
+    const tokenGrid = popover.nodes.tokenSwatchesGrid as HTMLDivElement;
+    const tokens = (opts.control.tokenSwatches ?? []).slice(0, 24);
+    const tokSig = `${tokens.map((t) => `${t.name}=${t.ref}:${t.value}`).join('|')}::${opts.control.value}`;
+    if (tokSig !== lastTokenSwatchesSig) {
+      clearTokenSwatches();
+      tokenGrid.replaceChildren();
+      lastTokenSwatchesSig = tokSig;
+      for (const sw of tokens) {
+        const isSelected = opts.control.value === sw.ref || opts.control.value === sw.value;
+        const handle = createColorPickerSwatchBtn({
+          selected: isSelected,
+          titleText: `${sw.name} (${sw.value})`,
+        });
+        (handle.root as HTMLButtonElement).style.background = sw.value;
+        const unsub =
+          handle.onSignal?.('clicked', () => {
+            const emitVal = opts.control.supportsTokenRef !== false ? sw.ref : sw.value;
+            if (opts.control.allowGradient && isCssGradient(sw.value)) {
+              mode = 'gradient';
+            } else if (opts.control.allowGlass && isGlassValue(sw.value)) {
+              mode = 'glass';
+            } else {
+              mode = 'solid';
+            }
+            opts.onChange(opts.targetId, opts.control.id, emitVal);
+          }) ?? (() => {});
+        tokenGrid.appendChild(handle.root);
+        tokenSwatchHandles.push({ handle, unsub });
+      }
+    }
   };
 
   const syncPopoverInPlace = () => {
+    if (!popover) return;
     const rgba = hsvaToRgba(liveHsva);
     const pureHue = `hsl(${Math.round(liveHsva.h)}, 100%, 50%)`;
     const opaqueRgb = `rgb(${Math.round(rgba.r)}, ${Math.round(rgba.g)}, ${Math.round(rgba.b)})`;
     const bgRgba = getContrastBg();
+    const ratio = wcagContrastRatio(rgba, bgRgba);
+    const lc = Math.abs(apcaContrastLc(rgba, bgRgba));
+    const grade = ratio >= 7 ? 'AAA' : ratio >= 4.5 ? 'AA' : ratio >= 3 ? 'AA+' : 'Low';
+    const EyeDropperApi = (window as unknown as { EyeDropper?: EyeDropperCtor }).EyeDropper;
+    const isGrad = mode === 'gradient' && Boolean(opts.control.allowGradient) && Boolean(liveGrad);
+    const isGlass = mode === 'glass' && Boolean(opts.control.allowGlass);
 
-    if (refs.svBox) refs.svBox.style.background = pureHue;
-    if (refs.svThumb) {
-      refs.svThumb.style.left = `${liveHsva.s * 100}%`;
-      refs.svThumb.style.top = `${(1 - liveHsva.v) * 100}%`;
-      refs.svThumb.style.background = rgbaToCssString(rgba);
-    }
-    if (refs.aaPath) {
-      const d = buildAaCurvePath(liveHsva.h, bgRgba, 4.5);
-      refs.aaPath.setAttribute('d', d || '');
-    }
-    if (refs.hueThumb) {
-      refs.hueThumb.style.left = `${(liveHsva.h / 360) * 100}%`;
-      refs.hueThumb.style.background = pureHue;
-    }
-    if (refs.alphaGrad) {
-      refs.alphaGrad.style.background = `linear-gradient(to right, rgba(${Math.round(rgba.r)},${Math.round(rgba.g)},${Math.round(rgba.b)},0), ${opaqueRgb})`;
-    }
-    if (refs.alphaThumb) {
-      refs.alphaThumb.style.left = `${liveHsva.a * 100}%`;
-      refs.alphaThumb.style.background = rgbaToCssString(rgba);
-    }
-    if (refs.textInp && document.activeElement !== refs.textInp) {
-      refs.textInp.value =
-        mode === 'gradient' && liveGrad
+    popover.update({
+      titleText: opts.control.label,
+      ariaLabel: `${opts.control.label} color picker`,
+      formatLabel: format.toUpperCase(),
+      textTestId: `color-text-input-${opts.control.id}`,
+      contrastText: `${ratio.toFixed(1)}:1 · ${grade} · Lc ${Math.round(lc)}`,
+      saveButtonLabel: opts.colorTokenTargetLabel
+        ? `+ Save token to ${opts.colorTokenTargetLabel}`
+        : '+ Save as token',
+      glassBlurLabel: `${Math.round(liveGlass.blur)}px`,
+      showModeTabs: Boolean(opts.control.allowGradient || opts.control.allowGlass),
+      allowGradient: Boolean(opts.control.allowGradient),
+      allowGlass: Boolean(opts.control.allowGlass),
+      modeSolid: mode === 'solid',
+      modeGradient: isGrad,
+      modeGlass: isGlass,
+      showEyedropper: Boolean(EyeDropperApi),
+      showGradAngle: isGrad && (liveGrad!.kind === 'linear' || liveGrad!.kind === 'conic'),
+      showRemoveStop: isGrad && liveGrad!.stops.length > 2,
+      showSnapAa: ratio < 4.5,
+      hasSwatches: Boolean(opts.control.swatches && opts.control.swatches.length > 0),
+      hasTokenSwatches: Boolean(opts.control.tokenSwatches && opts.control.tokenSwatches.length > 0),
+      showSaveToken: Boolean(opts.onSaveColorToken),
+      savingToken: saveMode,
+    });
+
+    const svBox = popover.nodes.svBox as HTMLDivElement;
+    svBox.style.background = pureHue;
+
+    const svThumb = popover.nodes.svThumb as HTMLDivElement;
+    svThumb.style.left = `${liveHsva.s * 100}%`;
+    svThumb.style.top = `${(1 - liveHsva.v) * 100}%`;
+    svThumb.style.background = rgbaToCssString(rgba);
+
+    const aaPath = popover.nodes.aaPath as SVGPathElement;
+    aaPath.setAttribute('d', buildAaCurvePath(liveHsva.h, bgRgba, 4.5) || '');
+
+    const hueThumb = popover.nodes.hueThumb as HTMLDivElement;
+    hueThumb.style.left = `${(liveHsva.h / 360) * 100}%`;
+    hueThumb.style.background = pureHue;
+
+    const alphaGrad = popover.nodes.alphaGrad as HTMLDivElement;
+    alphaGrad.style.background = `linear-gradient(to right, rgba(${Math.round(rgba.r)},${Math.round(rgba.g)},${Math.round(rgba.b)},0), ${opaqueRgb})`;
+
+    const alphaThumb = popover.nodes.alphaThumb as HTMLDivElement;
+    alphaThumb.style.left = `${liveHsva.a * 100}%`;
+    alphaThumb.style.background = rgbaToCssString(rgba);
+
+    const textInp = popover.nodes.textInput as HTMLInputElement;
+    if (document.activeElement !== textInp) {
+      textInp.value =
+        isGrad && liveGrad
           ? serializeCssGradient(liveGrad)
-          : mode === 'glass'
+          : isGlass
             ? serializeGlassValue(liveGlass)
             : formatColorForDisplay(rgba, format);
     }
-    if (refs.alphaInp && document.activeElement !== refs.alphaInp) {
-      refs.alphaInp.value = String(Math.round(liveHsva.a * 100));
+
+    const alphaInp = popover.nodes.alphaInput as HTMLInputElement;
+    if (document.activeElement !== alphaInp) {
+      alphaInp.value = String(Math.round(liveHsva.a * 100));
     }
-    if (refs.contrastLbl) {
-      const ratio = wcagContrastRatio(rgba, bgRgba);
-      const lc = Math.abs(apcaContrastLc(rgba, bgRgba));
-      const grade = ratio >= 7 ? 'AAA' : ratio >= 4.5 ? 'AA' : ratio >= 3 ? 'AA+' : 'Low';
-      refs.contrastLbl.textContent = `${ratio.toFixed(1)}:1 · ${grade} · Lc ${Math.round(lc)}`;
-      if (refs.snapBtn) {
-        refs.snapBtn.style.display = ratio < 4.5 ? 'inline-flex' : 'none';
+
+    if (isGrad && liveGrad) {
+      const gradKindSelect = popover.nodes.gradKindSelect as HTMLSelectElement;
+      if (gradKindSelect.value !== liveGrad.kind) gradKindSelect.value = liveGrad.kind;
+      const gradAngleInput = popover.nodes.gradAngleInput as HTMLInputElement;
+      if (document.activeElement !== gradAngleInput) {
+        gradAngleInput.value = String(Math.round(liveGrad.angle));
+      }
+      const gradBar = popover.nodes.gradBar as HTMLDivElement;
+      gradBar.style.background = serializeCssGradient(liveGrad);
+    }
+
+    if (isGlass) {
+      const blurInp = popover.nodes.glassBlurRange as HTMLInputElement;
+      if (document.activeElement !== blurInp) {
+        blurInp.value = String(Math.round(liveGlass.blur));
       }
     }
-    if (mode === 'gradient' && liveGrad && refs.gradBar) {
-      refs.gradBar.style.background = serializeCssGradient(liveGrad);
-      if (refs.stopHandles && refs.stopHandles.length === liveGrad.stops.length) {
-        liveGrad.stops.forEach((st, idx) => {
-          const h = refs.stopHandles![idx]!;
-          h.style.left = `${Math.max(3, Math.min(97, st.position))}%`;
-          h.style.background = rgbaToCssString(st.color);
-          h.style.border =
-            idx === activeStopIdx ? '2px solid #fff' : '1px solid rgba(0,0,0,0.65)';
-          h.title = `Stop ${idx + 1} (${Math.round(st.position)}%) · Drag to move`;
-        });
-      }
-    }
-    if (mode === 'glass' && refs.glassBlurVal && refs.glassBlurRange) {
-      refs.glassBlurVal.textContent = `${Math.round(liveGlass.blur)}px`;
-      if (document.activeElement !== refs.glassBlurRange) {
-        refs.glassBlurRange.value = String(Math.round(liveGlass.blur));
-      }
-    }
+
+    syncGradientStops();
+    syncSwatches();
   };
 
   const commitHsva = (nextHsva: HsvaColor, coalesce?: string) => {
@@ -441,972 +548,318 @@ export function createColorPickerWidget(initialOpts: ColorPickerWidgetOptions) {
     }
   };
 
-  const closePopover = () => {
-    open = false;
-    saveMode = false;
-    draggingCount = 0;
-    lastStructureSig = '';
-    refs = {};
-    window.removeEventListener('keydown', onEscape);
-    if (popoverEl) {
-      popoverEl.remove();
-      popoverEl = null;
-    }
-    if (backdropEl) {
-      backdropEl.remove();
-      backdropEl = null;
-    }
-  };
-
   const onEscape = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
+      e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       closePopover();
     }
   };
 
-  const computeStructureSig = (): string => {
-    const stopsLen = mode === 'gradient' ? (liveGrad?.stops.length ?? 2) : 0;
-    const gradKind = mode === 'gradient' ? (liveGrad?.kind ?? 'linear') : '';
-    const tokCount = opts.control.tokenSwatches?.length ?? 0;
-    const swCount = opts.control.swatches?.length ?? 0;
-    return [
-      opts.targetId ?? '',
-      opts.control.id,
-      mode,
-      format,
-      saveMode ? '1' : '0',
-      activeStopIdx,
-      stopsLen,
-      gradKind,
-      tokCount,
-      swCount,
-    ].join('|');
+  const closePopover = () => {
+    open = false;
+    saveMode = false;
+    draggingCount = 0;
+    window.removeEventListener('keydown', onEscape, true);
+    for (const c of popoverCleanups) c();
+    popoverCleanups = [];
+    clearStopHandles();
+    clearSwatches();
+    clearTokenSwatches();
+    popover?.destroy();
+    popover = null;
+    backdrop?.destroy();
+    backdrop = null;
   };
 
-  const renderPopoverContent = (forceRebuild = false) => {
-    if (!popoverEl) return;
-    if (draggingCount === 0) readStateFromOpts();
-
-    const sig = computeStructureSig();
-    if (!forceRebuild && sig === lastStructureSig) {
-      syncPopoverInPlace();
-      return;
-    }
-    lastStructureSig = sig;
-    refs = {};
-    popoverEl.replaceChildren();
-
-    const rgba = hsvaToRgba(liveHsva);
-    const bgRgba = getContrastBg();
-
-    // Header
-    const head = el('div', {
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: '6px',
-    });
-    const title = el('span', {
-      fontSize: 'var(--dw-textXs, 12px)',
-      fontWeight: '600',
-      overflow: 'hidden',
-      textOverflow: 'ellipsis',
-      whiteSpace: 'nowrap',
-    });
-    title.textContent = opts.control.label;
-    head.appendChild(title);
-
-    const headTools = el('div', { display: 'inline-flex', alignItems: 'center', gap: '3px', flexShrink: '0' });
-
-    if (opts.control.allowGradient || opts.control.allowGlass) {
-      const modePill = (m: PickerMode, lbl: string) => {
-        const active = mode === m;
-        const b = el(
-          'button',
-          {
-            height: '20px',
-            padding: '0 6px',
-            borderRadius: '999px',
-            border: 'none',
-            background: active ? 'var(--dw-accentSoft)' : 'transparent',
-            color: active ? 'var(--dw-accent)' : 'var(--dw-inkMuted)',
-            fontSize: '10px',
-            fontWeight: active ? '600' : '500',
-            cursor: 'pointer',
-          },
-          { type: 'button' },
-        );
-        b.textContent = lbl;
-        b.addEventListener('click', () => {
-          mode = m;
-          if (m === 'solid') {
-            emitSolid(hsvaToRgba(liveHsva));
-          } else if (m === 'gradient') {
-            const g = liveGrad ?? createDefaultGradientFromColor(hsvaToRgba(liveHsva));
-            liveGrad = g;
-            emitGradient(g);
-          } else if (m === 'glass') {
-            const g: ParsedGlass = { blur: liveGlass.blur || 16, fallback: hsvaToRgba(liveHsva) };
-            liveGlass = g;
-            emitGlass(g);
-          }
-          renderPopoverContent(true);
-        });
-        return b;
-      };
-      headTools.appendChild(modePill('solid', 'Solid'));
-      if (opts.control.allowGradient) headTools.appendChild(modePill('gradient', 'Grad'));
-      if (opts.control.allowGlass) headTools.appendChild(modePill('glass', 'Glass'));
-    }
-
-    const EyeDropperApi = (window as unknown as { EyeDropper?: EyeDropperCtor }).EyeDropper;
-    if (EyeDropperApi) {
-      const eyeBtn = el(
-        'button',
-        {
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: '22px',
-          height: '22px',
-          borderRadius: '6px',
-          border: 'none',
-          background: 'transparent',
-          color: 'var(--dw-inkMuted)',
-          cursor: 'pointer',
-          padding: '0',
-        },
-        { type: 'button', title: 'Eyedropper', 'aria-label': 'Eyedropper' },
-      );
-      eyeBtn.appendChild(
-        makeSvgIcon('M11.6 2.4a1.8 1.8 0 0 1 2.5 2.5l-1.9 1.9.8.8-1 1-.8-.8-5.1 5.1-2.5.7.7-2.5 5.1-5.1-.8-.8 1-1 .8.8 1.4-2.6Z'),
-      );
-      eyeBtn.addEventListener('click', () => {
-        void new EyeDropperApi()
-          .open()
-          .then((res) => {
-            const parsed = parseCssColor(res.sRGBHex);
-            if (parsed) commitHsva(rgbaToHsva(parsed));
-          })
-          .catch(() => {});
-      });
-      headTools.appendChild(eyeBtn);
-    }
-
-    const closeBtn = el(
-      'button',
-      {
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        width: '22px',
-        height: '22px',
-        borderRadius: '6px',
-        border: 'none',
-        background: 'transparent',
-        color: 'var(--dw-inkMuted)',
-        cursor: 'pointer',
-        padding: '0',
-      },
-      { type: 'button', 'aria-label': 'Close color picker', title: 'Close (Esc)' },
-    );
-    closeBtn.appendChild(makeSvgIcon('M4 4l8 8M12 4l-8 8'));
-    closeBtn.addEventListener('click', closePopover);
-    headTools.appendChild(closeBtn);
-    head.appendChild(headTools);
-    popoverEl.appendChild(head);
-
-    // Glass blur controls
-    if (mode === 'glass' && opts.control.allowGlass) {
-      const gRow = el('div', { display: 'flex', flexDirection: 'column', gap: '4px' });
-      const gHead = el('div', {
-        display: 'flex',
-        justifyContent: 'space-between',
-        fontSize: '11px',
-        color: 'var(--dw-inkMuted)',
-      });
-      const gLbl = el('span');
-      gLbl.textContent = 'Backdrop Blur';
-      const gVal = el('span', {
-        fontFamily: 'var(--dw-fontMono, monospace)',
-        color: 'var(--dw-inkPrimary)',
-      });
-      gVal.textContent = `${Math.round(liveGlass.blur)}px`;
-      refs.glassBlurVal = gVal;
-      gHead.append(gLbl, gVal);
-
-      const blurInp = el(
-        'input',
-        { width: '100%', accentColor: 'var(--dw-accent)', cursor: 'pointer', margin: '0' },
-        { type: 'range', min: '0', max: '48', step: '1', 'aria-label': 'Glass blur' },
-      );
-      blurInp.value = String(Math.round(liveGlass.blur));
-      refs.glassBlurRange = blurInp;
-      blurInp.addEventListener('pointerdown', () => {
-        draggingCount += 1;
-        opts.onControlDragStateChange?.(opts.control.id, true);
-      });
-      const endBlur = () => {
-        if (draggingCount > 0) draggingCount -= 1;
-        opts.onControlDragStateChange?.(opts.control.id, false);
-      };
-      blurInp.addEventListener('pointerup', endBlur);
-      blurInp.addEventListener('pointercancel', endBlur);
-      blurInp.addEventListener('input', () => {
-        liveGlass = { ...liveGlass, blur: Number(blurInp.value) || 0 };
-        syncPopoverInPlace();
-        emitGlass(liveGlass, `${opts.control.id}:glass-blur`);
-      });
-      gRow.append(gHead, blurInp);
-      popoverEl.appendChild(gRow);
-    }
-
-    // Interactive Gradient Stops Editor (linear / radial / conic + add / drag / remove)
-    if (mode === 'gradient' && opts.control.allowGradient && liveGrad) {
-      const gRow = el('div', { display: 'flex', alignItems: 'center', gap: '4px' });
-      const kindSelect = el('select', {
-        height: '22px',
-        padding: '0 4px',
-        borderRadius: '5px',
-        border: '1px solid var(--dw-border)',
-        background: 'var(--dw-bgWell)',
-        color: 'var(--dw-inkPrimary)',
-        fontSize: '11px',
-      });
-      for (const k of ['linear', 'radial', 'conic'] as GradientKind[]) {
-        const o = document.createElement('option');
-        o.value = k;
-        o.textContent = k.charAt(0).toUpperCase() + k.slice(1);
-        if (liveGrad.kind === k) o.selected = true;
-        kindSelect.appendChild(o);
-      }
-      kindSelect.addEventListener('change', () => {
-        if (!liveGrad) return;
-        emitGradient({ ...liveGrad, kind: kindSelect.value as GradientKind });
-        renderPopoverContent(true);
-      });
-      gRow.appendChild(kindSelect);
-
-      if (liveGrad.kind === 'linear' || liveGrad.kind === 'conic') {
-        const degInp = el(
-          'input',
-          {
-            width: '54px',
-            height: '22px',
-            padding: '0 5px',
-            borderRadius: '5px',
-            border: '1px solid var(--dw-border)',
-            background: 'var(--dw-bgWell)',
-            color: 'var(--dw-inkPrimary)',
-            fontFamily: 'var(--dw-fontMono, monospace)',
-            fontSize: '11px',
-          },
-          { type: 'number', value: String(Math.round(liveGrad.angle)), title: 'Angle (deg)' },
-        );
-        refs.degInp = degInp;
-        degInp.addEventListener('input', () => {
-          const deg = Number(degInp.value);
-          if (liveGrad && Number.isFinite(deg)) {
-            emitGradient({ ...liveGrad, angle: deg }, `${opts.control.id}:angle`);
-          }
-        });
-        gRow.appendChild(degInp);
-      }
-
-      if (liveGrad.stops.length > 2) {
-        const remStopBtn = el(
-          'button',
-          {
-            marginLeft: 'auto',
-            height: '22px',
-            padding: '0 6px',
-            borderRadius: '5px',
-            border: '1px solid var(--dw-border)',
-            background: 'transparent',
-            color: 'var(--dw-danger, #f87171)',
-            fontSize: '10px',
-            cursor: 'pointer',
-          },
-          { type: 'button', title: 'Remove active stop' },
-        );
-        remStopBtn.textContent = 'Remove stop';
-        remStopBtn.addEventListener('click', () => {
-          if (!liveGrad || liveGrad.stops.length <= 2) return;
-          const nextStops = liveGrad.stops.filter((_, i) => i !== activeStopIdx);
-          activeStopIdx = Math.max(0, Math.min(activeStopIdx, nextStops.length - 1));
-          emitGradient({ ...liveGrad, stops: nextStops });
-          renderPopoverContent(true);
-        });
-        gRow.appendChild(remStopBtn);
-      }
-      popoverEl.appendChild(gRow);
-
-      const bar = el(
-        'div',
-        {
-          position: 'relative',
-          height: '20px',
-          borderRadius: '6px',
-          background: serializeCssGradient(liveGrad),
-          border: '1px solid var(--dw-border)',
-          cursor: 'copy',
-          touchAction: 'none',
-        },
-        { title: 'Click bar to add stop; drag handles to reposition' },
-      );
-      refs.gradBar = bar;
-      refs.stopHandles = [];
-
-      bar.addEventListener('click', (e) => {
-        if (e.target !== bar || !liveGrad) return;
-        const rect = bar.getBoundingClientRect();
-        const pos = Math.round(Math.max(0, Math.min(100, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100)));
-        const sampled = sampleGradientColor(liveGrad.stops, pos);
-        const newStop = {
-          id: `stop-${++stopIdSeq}-${pos}`,
-          color: sampled,
-          position: pos,
-        };
-        const nextStops = [...liveGrad.stops, newStop].sort(
-          (a, b) => a.position - b.position,
-        );
-        activeStopIdx = nextStops.findIndex((s) => s.id === newStop.id);
-        if (activeStopIdx < 0) activeStopIdx = 0;
-        emitGradient({ ...liveGrad, stops: nextStops });
-        renderPopoverContent(true);
-      });
-
-      liveGrad.stops.forEach((st, idx) => {
-        const handle = el(
-          'button',
-          {
-            position: 'absolute',
-            top: '50%',
-            left: `${Math.max(3, Math.min(97, st.position))}%`,
-            transform: 'translate(-50%, -50%)',
-            width: '14px',
-            height: '14px',
-            borderRadius: '999px',
-            border: idx === activeStopIdx ? '2px solid #fff' : '1px solid rgba(0,0,0,0.65)',
-            boxShadow: '0 1px 4px rgba(0,0,0,0.55)',
-            background: rgbaToCssString(st.color),
-            cursor: 'ew-resize',
-            padding: '0',
-            touchAction: 'none',
-          },
-          { type: 'button', title: `Stop ${idx + 1} (${Math.round(st.position)}%) · Drag to move` },
-        );
-        let draggingStop = false;
-        handle.addEventListener('pointerdown', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          handle.setPointerCapture(e.pointerId);
-          draggingStop = true;
-          draggingCount += 1;
-          activeStopIdx = idx;
-          if (liveGrad?.stops[idx]) {
-            liveHsva = rgbaToHsva(liveGrad.stops[idx]!.color);
-          }
-          syncPopoverInPlace();
-          opts.onControlDragStateChange?.(opts.control.id, true);
-        });
-        handle.addEventListener('pointermove', (e) => {
-          if (!draggingStop || !liveGrad) return;
-          const rect = bar.getBoundingClientRect();
-          const pos = Math.round(
-            Math.max(0, Math.min(100, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100)),
-          );
-          const nextStops = liveGrad.stops.map((s, i) => (i === idx ? { ...s, position: pos } : s));
-          liveGrad = { ...liveGrad, stops: nextStops };
-          syncPopoverInPlace();
-          emitGradient(liveGrad, `${opts.control.id}:stop-${idx}`);
-        });
-        const endStop = (e: PointerEvent) => {
-          if (!draggingStop) return;
-          draggingStop = false;
-          if (draggingCount > 0) draggingCount -= 1;
-          if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
-          opts.onControlDragStateChange?.(opts.control.id, false);
-        };
-        handle.addEventListener('pointerup', endStop);
-        handle.addEventListener('pointercancel', endStop);
-        refs.stopHandles!.push(handle);
-        bar.appendChild(handle);
-      });
-      popoverEl.appendChild(bar);
-    }
-
-    // 2D SV Canvas + live AA+ Contrast Curve SVG
-    const svBox = el('div', {
-      position: 'relative',
-      width: '100%',
-      height: '132px',
-      borderRadius: '8px',
-      overflow: 'hidden',
-      cursor: 'crosshair',
-      background: `hsl(${Math.round(liveHsva.h)}, 100%, 50%)`,
-      border: '1px solid var(--dw-border)',
-      touchAction: 'none',
-    });
-    refs.svBox = svBox;
-    const whiteGrad = el('div', {
-      position: 'absolute',
-      inset: '0',
-      background: 'linear-gradient(to right, #fff, rgba(255,255,255,0))',
-      pointerEvents: 'none',
-    });
-    const blackGrad = el('div', {
-      position: 'absolute',
-      inset: '0',
-      background: 'linear-gradient(to top, #000, rgba(0,0,0,0))',
-      pointerEvents: 'none',
-    });
-    svBox.append(whiteGrad, blackGrad);
-
-    const aaSvg = document.createElementNS(SVG_NS, 'svg');
-    aaSvg.setAttribute('viewBox', '0 0 100 100');
-    aaSvg.setAttribute('preserveAspectRatio', 'none');
-    Object.assign(aaSvg.style, {
-      position: 'absolute',
-      inset: '0',
-      width: '100%',
-      height: '100%',
-      pointerEvents: 'none',
-    });
-    const aaPath = document.createElementNS(SVG_NS, 'path');
-    aaPath.setAttribute('d', buildAaCurvePath(liveHsva.h, bgRgba, 4.5) || '');
-    aaPath.setAttribute('fill', 'none');
-    aaPath.setAttribute('stroke', 'rgba(255,255,255,0.78)');
-    aaPath.setAttribute('stroke-width', '1.4');
-    aaPath.setAttribute('stroke-dasharray', '3 2');
-    aaSvg.appendChild(aaPath);
-    refs.aaPath = aaPath;
-    svBox.appendChild(aaSvg);
-
-    const thumb = el('div', {
-      position: 'absolute',
-      left: `${liveHsva.s * 100}%`,
-      top: `${(1 - liveHsva.v) * 100}%`,
-      transform: 'translate(-50%, -50%)',
-      width: '13px',
-      height: '13px',
-      borderRadius: '999px',
-      border: '2px solid #fff',
-      boxShadow: '0 1px 4px rgba(0,0,0,0.55)',
-      background: rgbaToCssString(rgba),
-      pointerEvents: 'none',
-    });
-    refs.svThumb = thumb;
-    svBox.appendChild(thumb);
-
-    let draggingSv = false;
-    const updateSvFromPointer = (e: PointerEvent) => {
-      const rect = svBox.getBoundingClientRect();
-      const s = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-      const v = Math.max(0, Math.min(1, 1 - (e.clientY - rect.top) / Math.max(1, rect.height)));
-      commitHsva({ ...liveHsva, s, v }, `${opts.control.id}:sv`);
-    };
-    svBox.addEventListener('pointerdown', (e) => {
+  const bindDragTrack = (
+    el: HTMLElement,
+    onSample: (e: PointerEvent) => void,
+  ) => {
+    let active = false;
+    const onDown = (e: PointerEvent) => {
       e.preventDefault();
-      svBox.setPointerCapture(e.pointerId);
-      draggingSv = true;
+      el.setPointerCapture(e.pointerId);
+      active = true;
       draggingCount += 1;
       opts.onControlDragStateChange?.(opts.control.id, true);
-      updateSvFromPointer(e);
-    });
-    svBox.addEventListener('pointermove', (e) => {
-      if (draggingSv) updateSvFromPointer(e);
-    });
-    const endSv = (e: PointerEvent) => {
-      if (!draggingSv) return;
-      draggingSv = false;
+      onSample(e);
+    };
+    const onMove = (e: PointerEvent) => {
+      if (active) onSample(e);
+    };
+    const onEnd = (e: PointerEvent) => {
+      if (!active) return;
+      active = false;
       if (draggingCount > 0) draggingCount -= 1;
-      if (svBox.hasPointerCapture(e.pointerId)) svBox.releasePointerCapture(e.pointerId);
+      if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
       opts.onControlDragStateChange?.(opts.control.id, false);
     };
-    svBox.addEventListener('pointerup', endSv);
-    svBox.addEventListener('pointercancel', endSv);
-    popoverEl.appendChild(svBox);
-
-    // Custom Rainbow Hue Track
-    const hueTrack = el(
-      'div',
-      {
-        position: 'relative',
-        width: '100%',
-        height: '12px',
-        borderRadius: '999px',
-        background:
-          'linear-gradient(to right, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%)',
-        border: '1px solid rgba(255,255,255,0.14)',
-        cursor: 'ew-resize',
-        touchAction: 'none',
-      },
-      { role: 'slider', 'aria-label': 'Hue', 'aria-valuemin': '0', 'aria-valuemax': '360' },
-    );
-    const hueThumb = el('div', {
-      position: 'absolute',
-      top: '50%',
-      left: `${(liveHsva.h / 360) * 100}%`,
-      transform: 'translate(-50%, -50%)',
-      width: '14px',
-      height: '14px',
-      borderRadius: '999px',
-      border: '2px solid #fff',
-      boxShadow: '0 1px 4px rgba(0,0,0,0.55)',
-      background: `hsl(${Math.round(liveHsva.h)}, 100%, 50%)`,
-      pointerEvents: 'none',
+    el.addEventListener('pointerdown', onDown);
+    el.addEventListener('pointermove', onMove);
+    el.addEventListener('pointerup', onEnd);
+    el.addEventListener('pointercancel', onEnd);
+    popoverCleanups.push(() => {
+      el.removeEventListener('pointerdown', onDown);
+      el.removeEventListener('pointermove', onMove);
+      el.removeEventListener('pointerup', onEnd);
+      el.removeEventListener('pointercancel', onEnd);
     });
-    refs.hueThumb = hueThumb;
-    hueTrack.appendChild(hueThumb);
-    let draggingHue = false;
-    const updateHueFromPointer = (e: PointerEvent) => {
-      const rect = hueTrack.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-      commitHsva({ ...liveHsva, h: Math.round(ratio * 360) }, `${opts.control.id}:hue`);
-    };
-    hueTrack.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      hueTrack.setPointerCapture(e.pointerId);
-      draggingHue = true;
-      draggingCount += 1;
-      opts.onControlDragStateChange?.(opts.control.id, true);
-      updateHueFromPointer(e);
-    });
-    hueTrack.addEventListener('pointermove', (e) => {
-      if (draggingHue) updateHueFromPointer(e);
-    });
-    const endHue = (e: PointerEvent) => {
-      if (!draggingHue) return;
-      draggingHue = false;
-      if (draggingCount > 0) draggingCount -= 1;
-      if (hueTrack.hasPointerCapture(e.pointerId)) hueTrack.releasePointerCapture(e.pointerId);
-      opts.onControlDragStateChange?.(opts.control.id, false);
-    };
-    hueTrack.addEventListener('pointerup', endHue);
-    hueTrack.addEventListener('pointercancel', endHue);
-    popoverEl.appendChild(hueTrack);
-
-    // Custom Checkerboard Alpha Track
-    const alphaTrack = el(
-      'div',
-      {
-        position: 'relative',
-        width: '100%',
-        height: '12px',
-        borderRadius: '999px',
-        background: CHECKER_BG,
-        border: '1px solid rgba(255,255,255,0.14)',
-        cursor: 'ew-resize',
-        touchAction: 'none',
-      },
-      { role: 'slider', 'aria-label': 'Opacity', 'aria-valuemin': '0', 'aria-valuemax': '100' },
-    );
-    const alphaGrad = el('div', {
-      position: 'absolute',
-      inset: '0',
-      borderRadius: '999px',
-      pointerEvents: 'none',
-    });
-    refs.alphaGrad = alphaGrad;
-    const alphaThumb = el('div', {
-      position: 'absolute',
-      top: '50%',
-      left: `${liveHsva.a * 100}%`,
-      transform: 'translate(-50%, -50%)',
-      width: '14px',
-      height: '14px',
-      borderRadius: '999px',
-      border: '2px solid #fff',
-      boxShadow: '0 1px 4px rgba(0,0,0,0.55)',
-      background: rgbaToCssString(rgba),
-      pointerEvents: 'none',
-    });
-    refs.alphaThumb = alphaThumb;
-    alphaTrack.append(alphaGrad, alphaThumb);
-    let draggingAlpha = false;
-    const updateAlphaFromPointer = (e: PointerEvent) => {
-      const rect = alphaTrack.getBoundingClientRect();
-      const a = Math.round(Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))) * 100) / 100;
-      commitHsva({ ...liveHsva, a }, `${opts.control.id}:alpha`);
-    };
-    alphaTrack.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      alphaTrack.setPointerCapture(e.pointerId);
-      draggingAlpha = true;
-      draggingCount += 1;
-      opts.onControlDragStateChange?.(opts.control.id, true);
-      updateAlphaFromPointer(e);
-    });
-    alphaTrack.addEventListener('pointermove', (e) => {
-      if (draggingAlpha) updateAlphaFromPointer(e);
-    });
-    const endAlpha = (e: PointerEvent) => {
-      if (!draggingAlpha) return;
-      draggingAlpha = false;
-      if (draggingCount > 0) draggingCount -= 1;
-      if (alphaTrack.hasPointerCapture(e.pointerId)) alphaTrack.releasePointerCapture(e.pointerId);
-      opts.onControlDragStateChange?.(opts.control.id, false);
-    };
-    alphaTrack.addEventListener('pointerup', endAlpha);
-    alphaTrack.addEventListener('pointercancel', endAlpha);
-    popoverEl.appendChild(alphaTrack);
-
-    // Value input + Alpha % input + Format toggle (HEX/RGB/HSL/OKLCH)
-    const valRow = el('div', { display: 'flex', alignItems: 'center', gap: '4px' });
-    const textInp = el(
-      'input',
-      {
-        flex: '1',
-        minWidth: '0',
-        height: '26px',
-        padding: '0 6px',
-        borderRadius: '6px',
-        border: '1px solid var(--dw-border)',
-        background: 'var(--dw-bgWell)',
-        color: 'var(--dw-inkPrimary)',
-        fontFamily: 'var(--dw-fontMono, monospace)',
-        fontSize: '11px',
-        outline: 'none',
-      },
-      { type: 'text', 'data-testid': `color-text-input-${opts.control.id}` },
-    );
-    refs.textInp = textInp;
-    const commitTextInput = () => {
-      const raw = textInp.value.trim();
-      if (!raw) return;
-      opts.onChange(opts.targetId, opts.control.id, raw);
-    };
-    textInp.addEventListener('keydown', (e) => {
-      e.stopPropagation();
-      if (e.key === 'Enter') commitTextInput();
-    });
-    textInp.addEventListener('change', commitTextInput);
-
-    const alphaBox = el('label', {
-      display: 'inline-flex',
-      alignItems: 'center',
-      gap: '1px',
-      height: '26px',
-      padding: '0 4px',
-      borderRadius: '6px',
-      border: '1px solid var(--dw-border)',
-      background: 'var(--dw-bgWell)',
-      color: 'var(--dw-inkMuted)',
-      fontSize: '10px',
-      flexShrink: '0',
-    });
-    const alphaInp = el(
-      'input',
-      {
-        width: '28px',
-        border: 'none',
-        background: 'transparent',
-        color: 'var(--dw-inkPrimary)',
-        fontFamily: 'var(--dw-fontMono, monospace)',
-        fontSize: '11px',
-        textAlign: 'right',
-        outline: 'none',
-      },
-      { type: 'number', min: '0', max: '100', 'aria-label': 'Alpha percent' },
-    );
-    refs.alphaInp = alphaInp;
-    alphaInp.addEventListener('change', () => {
-      const pct = Math.max(0, Math.min(100, Number(alphaInp.value) || 0));
-      commitHsva({ ...liveHsva, a: Math.round(pct) / 100 });
-    });
-    const pctSign = el('span');
-    pctSign.textContent = '%';
-    alphaBox.append(alphaInp, pctSign);
-
-    const fmtBtn = el(
-      'button',
-      {
-        height: '26px',
-        padding: '0 5px',
-        borderRadius: '6px',
-        border: '1px solid var(--dw-border)',
-        background: 'transparent',
-        color: 'var(--dw-inkMuted)',
-        fontSize: '10px',
-        fontWeight: '600',
-        cursor: 'pointer',
-        flexShrink: '0',
-      },
-      { type: 'button', title: 'Cycle color format (HEX / RGB / HSL / OKLCH)' },
-    );
-    fmtBtn.textContent = format.toUpperCase();
-    fmtBtn.addEventListener('click', () => {
-      const order: ColorFormat[] = ['hex', 'rgb', 'hsl', 'oklch'];
-      format = order[(order.indexOf(format) + 1) % order.length] ?? 'hex';
-      renderPopoverContent(true);
-    });
-    valRow.append(textInp, alphaBox, fmtBtn);
-    popoverEl.appendChild(valRow);
-
-    // Always-on WCAG/APCA Contrast Badge + Snap AA
-    const cRow = el('div', {
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      fontSize: '11px',
-      color: 'var(--dw-inkMuted)',
-      minHeight: '20px',
-    });
-    const cLbl = el('span', { fontFamily: 'var(--dw-fontMono, monospace)', fontSize: '10px' });
-    refs.contrastLbl = cLbl;
-    const snapBtn = el(
-      'button',
-      {
-        display: 'none',
-        alignItems: 'center',
-        height: '20px',
-        padding: '0 7px',
-        borderRadius: '999px',
-        border: '1px solid var(--dw-accentBorder)',
-        background: 'var(--dw-accentSoft)',
-        color: 'var(--dw-accent)',
-        fontSize: '10px',
-        fontWeight: '600',
-        cursor: 'pointer',
-      },
-      { type: 'button', title: 'Snap lightness to meet WCAG AA (4.5:1)' },
-    );
-    snapBtn.textContent = 'Snap AA';
-    snapBtn.addEventListener('click', () => {
-      const snappedV = snapHsvaValueToContrast(liveHsva, bgRgba, 4.5);
-      commitHsva({ ...liveHsva, v: snappedV });
-    });
-    refs.snapBtn = snapBtn;
-    cRow.append(cLbl, snapBtn);
-    popoverEl.appendChild(cRow);
-
-    // Preset hex swatches (`control.swatches`)
-    if (opts.control.swatches && opts.control.swatches.length > 0) {
-      const swWrap = el('div', {
-        display: 'flex',
-        flexWrap: 'wrap',
-        gap: '4px',
-        paddingTop: '4px',
-        borderTop: '1px solid var(--dw-borderHairline)',
-      });
-      for (const hex of opts.control.swatches.slice(0, 18)) {
-        const btn = el(
-          'button',
-          {
-            width: '18px',
-            height: '18px',
-            borderRadius: '4px',
-            border:
-              opts.control.value.toLowerCase() === hex.toLowerCase()
-                ? '2px solid var(--dw-accent)'
-                : '1px solid rgba(255,255,255,0.2)',
-            background: hex,
-            cursor: 'pointer',
-            padding: '0',
-          },
-          { type: 'button', title: hex },
-        );
-        btn.addEventListener('click', () => {
-          mode = detectMode(hex, opts.control.allowGradient, opts.control.allowGlass);
-          opts.onChange(opts.targetId, opts.control.id, hex);
-        });
-        swWrap.appendChild(btn);
-      }
-      popoverEl.appendChild(swWrap);
-    }
-
-    // Design Token Swatches (respects `supportsTokenRef` & gradient tokens)
-    if (opts.control.tokenSwatches && opts.control.tokenSwatches.length > 0) {
-      const tokWrap = el('div', {
-        display: 'flex',
-        flexWrap: 'wrap',
-        gap: '4px',
-        paddingTop: '4px',
-        borderTop: '1px solid var(--dw-borderHairline)',
-      });
-      for (const sw of opts.control.tokenSwatches.slice(0, 24)) {
-        const isSelected = opts.control.value === sw.ref || opts.control.value === sw.value;
-        const btn = el(
-          'button',
-          {
-            width: '18px',
-            height: '18px',
-            borderRadius: '4px',
-            border: isSelected
-              ? '2px solid var(--dw-accent)'
-              : '1px solid rgba(255,255,255,0.22)',
-            background: sw.value,
-            cursor: 'pointer',
-            padding: '0',
-          },
-          { type: 'button', title: `${sw.name} (${sw.value})` },
-        );
-        btn.addEventListener('click', () => {
-          const emitVal = opts.control.supportsTokenRef !== false ? sw.ref : sw.value;
-          if (opts.control.allowGradient && isCssGradient(sw.value)) {
-            mode = 'gradient';
-          } else if (opts.control.allowGlass && isGlassValue(sw.value)) {
-            mode = 'glass';
-          } else {
-            mode = 'solid';
-          }
-          opts.onChange(opts.targetId, opts.control.id, emitVal);
-        });
-        tokWrap.appendChild(btn);
-      }
-      popoverEl.appendChild(tokWrap);
-    }
-
-    // Save as token
-    if (opts.onSaveColorToken) {
-      if (!saveMode) {
-        const saveBtn = el(
-          'button',
-          {
-            height: '24px',
-            borderRadius: '6px',
-            border: '1px dashed var(--dw-border)',
-            background: 'transparent',
-            color: 'var(--dw-inkMuted)',
-            fontSize: '11px',
-            cursor: 'pointer',
-          },
-          { type: 'button' },
-        );
-        saveBtn.textContent = opts.colorTokenTargetLabel
-          ? `+ Save token to ${opts.colorTokenTargetLabel}`
-          : '+ Save as token';
-        saveBtn.addEventListener('click', () => {
-          saveMode = true;
-          saveNameDraft = '';
-          renderPopoverContent(true);
-        });
-        popoverEl.appendChild(saveBtn);
-      } else {
-        const sRow = el('div', { display: 'flex', gap: '4px' });
-        const sInp = el(
-          'input',
-          {
-            flex: '1',
-            height: '24px',
-            padding: '0 6px',
-            borderRadius: '5px',
-            border: '1px solid var(--dw-accentBorder)',
-            background: 'var(--dw-bgWell)',
-            color: 'var(--dw-inkPrimary)',
-            fontSize: '11px',
-            outline: 'none',
-          },
-          { type: 'text', placeholder: 'tokenName' },
-        );
-        sInp.value = saveNameDraft;
-        const doSave = () => {
-          const clean = sInp.value.trim();
-          if (!clean) return;
-          saveMode = false;
-          void Promise.resolve(
-            opts.onSaveColorToken?.({
-              name: clean,
-              value: opts.control.value,
-              targetId: opts.targetId,
-              controlId: opts.control.id,
-            }),
-          );
-          renderPopoverContent(true);
-        };
-        sInp.addEventListener('input', () => {
-          saveNameDraft = sInp.value;
-        });
-        sInp.addEventListener('keydown', (e) => {
-          e.stopPropagation();
-          if (e.key === 'Enter') doSave();
-          else if (e.key === 'Escape') {
-            saveMode = false;
-            renderPopoverContent(true);
-          }
-        });
-        const okBtn = el(
-          'button',
-          {
-            height: '24px',
-            padding: '0 8px',
-            borderRadius: '5px',
-            border: 'none',
-            background: 'var(--dw-accent)',
-            color: 'var(--dw-ivoryInk)',
-            fontSize: '11px',
-            fontWeight: '600',
-            cursor: 'pointer',
-          },
-          { type: 'button' },
-        );
-        okBtn.textContent = 'Save';
-        okBtn.addEventListener('click', doSave);
-        sRow.append(sInp, okBtn);
-        popoverEl.appendChild(sRow);
-        queueMicrotask(() => sInp.focus());
-      }
-    }
-
-    syncPopoverInPlace();
   };
 
   const openPopover = () => {
     closePopover();
     open = true;
     readStateFromOpts();
+
     const rect = triggerBtn.getBoundingClientRect();
     const sidebar = triggerBtn.closest('[data-floating-panel="right"]');
     const sidebarLeft = sidebar ? sidebar.getBoundingClientRect().left : rect.left;
     const popW = 264;
     const popH = 380;
-    const left =
+    const leftPx =
       opts.placement === 'above' || opts.placement === 'below'
         ? Math.max(10, Math.min(rect.left, window.innerWidth - popW - 10))
         : Math.max(10, Math.min(sidebarLeft - popW - 10, window.innerWidth - popW - 10));
-    const top =
+    const topPx =
       opts.placement === 'above'
         ? Math.max(10, rect.top - popH - 8)
         : Math.max(10, Math.min(rect.top, window.innerHeight - popH - 10));
 
-    backdropEl = el('div', { position: 'fixed', inset: '0', zIndex: '139' });
-    backdropEl.addEventListener('mousedown', closePopover);
-    popoverEl = el(
-      'div',
-      {
-        position: 'fixed',
-        left: `${left}px`,
-        top: `${top}px`,
-        width: `${popW}px`,
-        zIndex: '140',
-        padding: '10px',
-        borderRadius: '10px',
-        background: 'var(--dw-bgPanel, rgba(24,26,32,0.94))',
-        backdropFilter: 'blur(18px)',
-        border: '1px solid var(--dw-border, rgba(255,255,255,0.12))',
-        boxShadow: '0 14px 40px var(--dw-shadowPanel, rgba(0,0,0,0.45))',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '8px',
-        color: 'var(--dw-inkPrimary, #f4f4f6)',
-      },
-      {
-        role: 'dialog',
-        'aria-label': `${opts.control.label} color picker`,
-        'data-testid': 'color-picker-popover',
-      },
-    );
-    renderPopoverContent(true);
-    document.body.append(backdropEl, popoverEl);
-    window.addEventListener('keydown', onEscape);
+    backdrop = createColorPickerBackdrop();
+    const onBackdropDown = () => closePopover();
+    backdrop.root.addEventListener('mousedown', onBackdropDown);
+    popoverCleanups.push(() => backdrop?.root.removeEventListener('mousedown', onBackdropDown));
+
+    popover = createColorPickerPopover({ leftPx, topPx });
+
+    const onSignal = (name: string, fn: () => void) => {
+      const u = popover?.onSignal?.(name, fn);
+      if (u) popoverCleanups.push(u);
+    };
+
+    const switchMode = (m: PickerMode) => {
+      mode = m;
+      if (m === 'solid') {
+        emitSolid(hsvaToRgba(liveHsva));
+      } else if (m === 'gradient') {
+        const g = liveGrad ?? createDefaultGradientFromColor(hsvaToRgba(liveHsva));
+        liveGrad = g;
+        emitGradient(g);
+      } else if (m === 'glass') {
+        const g: ParsedGlass = { blur: liveGlass.blur || 16, fallback: hsvaToRgba(liveHsva) };
+        liveGlass = g;
+        emitGlass(g);
+      }
+      syncPopoverInPlace();
+    };
+
+    onSignal('modeSolidClicked', () => switchMode('solid'));
+    onSignal('modeGradientClicked', () => switchMode('gradient'));
+    onSignal('modeGlassClicked', () => switchMode('glass'));
+    onSignal('closeClicked', closePopover);
+    onSignal('eyedropperClicked', () => {
+      const EyeDropperApi = (window as unknown as { EyeDropper?: EyeDropperCtor }).EyeDropper;
+      if (!EyeDropperApi) return;
+      void new EyeDropperApi()
+        .open()
+        .then((res) => {
+          const parsed = parseCssColor(res.sRGBHex);
+          if (parsed) commitHsva(rgbaToHsva(parsed));
+        })
+        .catch(() => {});
+    });
+    onSignal('removeStopClicked', () => {
+      if (!liveGrad || liveGrad.stops.length <= 2) return;
+      const nextStops = liveGrad.stops.filter((_, i) => i !== activeStopIdx);
+      activeStopIdx = Math.max(0, Math.min(activeStopIdx, nextStops.length - 1));
+      emitGradient({ ...liveGrad, stops: nextStops });
+      syncPopoverInPlace();
+    });
+    onSignal('formatCycled', () => {
+      const order: ColorFormat[] = ['hex', 'rgb', 'hsl', 'oklch'];
+      format = order[(order.indexOf(format) + 1) % order.length] ?? 'hex';
+      syncPopoverInPlace();
+    });
+    onSignal('snapAaClicked', () => {
+      const snappedV = snapHsvaValueToContrast(liveHsva, getContrastBg(), 4.5);
+      commitHsva({ ...liveHsva, v: snappedV });
+    });
+
+    const saveInp = popover.nodes.saveTokenInput as HTMLInputElement;
+    const doSaveToken = () => {
+      const clean = saveInp.value.trim();
+      if (!clean) return;
+      saveMode = false;
+      void Promise.resolve(
+        opts.onSaveColorToken?.({
+          name: clean,
+          value: opts.control.value,
+          targetId: opts.targetId,
+          controlId: opts.control.id,
+        }),
+      );
+      syncPopoverInPlace();
+    };
+    onSignal('saveOpenClicked', () => {
+      saveMode = true;
+      saveInp.value = '';
+      syncPopoverInPlace();
+      queueMicrotask(() => saveInp.focus());
+    });
+    onSignal('saveConfirmClicked', doSaveToken);
+
+    const onSaveKeyDown = (e: KeyboardEvent) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') doSaveToken();
+      else if (e.key === 'Escape') {
+        saveMode = false;
+        syncPopoverInPlace();
+      }
+    };
+    saveInp.addEventListener('keydown', onSaveKeyDown);
+    popoverCleanups.push(() => {
+      saveInp.removeEventListener('keydown', onSaveKeyDown);
+    });
+
+    // Glass blur range
+    const blurInp = popover.nodes.glassBlurRange as HTMLInputElement;
+    const onBlurDown = () => {
+      draggingCount += 1;
+      opts.onControlDragStateChange?.(opts.control.id, true);
+    };
+    const onBlurEnd = () => {
+      if (draggingCount > 0) draggingCount -= 1;
+      opts.onControlDragStateChange?.(opts.control.id, false);
+    };
+    const onBlurInput = () => {
+      liveGlass = { ...liveGlass, blur: Number(blurInp.value) || 0 };
+      syncPopoverInPlace();
+      emitGlass(liveGlass, `${opts.control.id}:glass-blur`);
+    };
+    blurInp.addEventListener('pointerdown', onBlurDown);
+    blurInp.addEventListener('pointerup', onBlurEnd);
+    blurInp.addEventListener('pointercancel', onBlurEnd);
+    blurInp.addEventListener('input', onBlurInput);
+    popoverCleanups.push(() => {
+      blurInp.removeEventListener('pointerdown', onBlurDown);
+      blurInp.removeEventListener('pointerup', onBlurEnd);
+      blurInp.removeEventListener('pointercancel', onBlurEnd);
+      blurInp.removeEventListener('input', onBlurInput);
+    });
+
+    // Gradient kind & angle & click-to-add stop
+    const gradKindSelect = popover.nodes.gradKindSelect as HTMLSelectElement;
+    const onKindChange = () => {
+      if (!liveGrad) return;
+      emitGradient({ ...liveGrad, kind: gradKindSelect.value as GradientKind });
+      syncPopoverInPlace();
+    };
+    gradKindSelect.addEventListener('change', onKindChange);
+    popoverCleanups.push(() => gradKindSelect.removeEventListener('change', onKindChange));
+
+    const gradAngleInput = popover.nodes.gradAngleInput as HTMLInputElement;
+    const onAngleInput = () => {
+      const deg = Number(gradAngleInput.value);
+      if (liveGrad && Number.isFinite(deg)) {
+        emitGradient({ ...liveGrad, angle: deg }, `${opts.control.id}:angle`);
+      }
+    };
+    gradAngleInput.addEventListener('input', onAngleInput);
+    popoverCleanups.push(() => gradAngleInput.removeEventListener('input', onAngleInput));
+
+    const gradBar = popover.nodes.gradBar as HTMLDivElement;
+    const onGradBarClick = (e: MouseEvent) => {
+      if (e.target !== gradBar || !liveGrad) return;
+      const barRect = gradBar.getBoundingClientRect();
+      const pos = Math.round(
+        Math.max(0, Math.min(100, ((e.clientX - barRect.left) / Math.max(1, barRect.width)) * 100)),
+      );
+      const sampled = sampleGradientColor(liveGrad.stops, pos);
+      const newStop = {
+        id: `stop-${++stopIdSeq}-${pos}`,
+        color: sampled,
+        position: pos,
+      };
+      const nextStops = [...liveGrad.stops, newStop].sort((a, b) => a.position - b.position);
+      activeStopIdx = nextStops.findIndex((s) => s.id === newStop.id);
+      if (activeStopIdx < 0) activeStopIdx = 0;
+      emitGradient({ ...liveGrad, stops: nextStops });
+      syncPopoverInPlace();
+    };
+    gradBar.addEventListener('click', onGradBarClick);
+    popoverCleanups.push(() => gradBar.removeEventListener('click', onGradBarClick));
+
+    // 2D SV Canvas, Hue Track, Alpha Track pointer-captured drags
+    const svBox = popover.nodes.svBox as HTMLDivElement;
+    bindDragTrack(svBox, (e) => {
+      const r = svBox.getBoundingClientRect();
+      const s = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+      const v = Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / Math.max(1, r.height)));
+      commitHsva({ ...liveHsva, s, v }, `${opts.control.id}:sv`);
+    });
+
+    const hueTrack = popover.nodes.hueTrack as HTMLDivElement;
+    bindDragTrack(hueTrack, (e) => {
+      const r = hueTrack.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+      commitHsva({ ...liveHsva, h: Math.round(ratio * 360) }, `${opts.control.id}:hue`);
+    });
+
+    const alphaTrack = popover.nodes.alphaTrack as HTMLDivElement;
+    bindDragTrack(alphaTrack, (e) => {
+      const r = alphaTrack.getBoundingClientRect();
+      const a =
+        Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))) * 100) /
+        100;
+      commitHsva({ ...liveHsva, a }, `${opts.control.id}:alpha`);
+    });
+
+    // Value & Alpha text inputs
+    const textInp = popover.nodes.textInput as HTMLInputElement;
+    const commitTextInput = () => {
+      const raw = textInp.value.trim();
+      if (!raw) return;
+      opts.onChange(opts.targetId, opts.control.id, raw);
+    };
+    const onTextKeyDown = (e: KeyboardEvent) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') commitTextInput();
+    };
+    textInp.addEventListener('keydown', onTextKeyDown);
+    textInp.addEventListener('change', commitTextInput);
+    popoverCleanups.push(() => {
+      textInp.removeEventListener('keydown', onTextKeyDown);
+      textInp.removeEventListener('change', commitTextInput);
+    });
+
+    const alphaInp = popover.nodes.alphaInput as HTMLInputElement;
+    const onAlphaChange = () => {
+      const pct = Math.max(0, Math.min(100, Number(alphaInp.value) || 0));
+      commitHsva({ ...liveHsva, a: Math.round(pct) / 100 });
+    };
+    const onAlphaKeyDown = (e: KeyboardEvent) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') onAlphaChange();
+    };
+    alphaInp.addEventListener('keydown', onAlphaKeyDown);
+    alphaInp.addEventListener('change', onAlphaChange);
+    popoverCleanups.push(() => {
+      alphaInp.removeEventListener('keydown', onAlphaKeyDown);
+      alphaInp.removeEventListener('change', onAlphaChange);
+    });
+
+    syncPopoverInPlace();
+    document.body.append(backdrop.root, popover.root);
+    window.addEventListener('keydown', onEscape, true);
   };
 
-  triggerBtn.addEventListener('click', () => {
-    if (open) closePopover();
-    else openPopover();
-  });
+  const unsubTrigger =
+    triggerHandle.onSignal?.('clicked', () => {
+      if (open) closePopover();
+      else openPopover();
+    }) ?? (() => {});
 
   syncTrigger();
 
@@ -1427,16 +880,14 @@ export function createColorPickerWidget(initialOpts: ColorPickerWidgetOptions) {
       }
       syncTrigger();
       if (open) {
-        if (draggingCount > 0) {
-          syncPopoverInPlace();
-        } else {
-          renderPopoverContent(false);
-        }
+        if (draggingCount === 0) readStateFromOpts();
+        syncPopoverInPlace();
       }
     },
     destroy() {
       closePopover();
-      root.remove();
+      unsubTrigger();
+      triggerHandle.destroy();
     },
   };
 }
