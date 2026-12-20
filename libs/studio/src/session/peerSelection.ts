@@ -8,7 +8,7 @@ import {
   type InstanceRect,
   type Size,
 } from '@dotwork/stage-protocol';
-import type { SelectableAccentColor } from '@dotwork/ui';
+import type { SelectableAccentColor } from '@dotwork/ui/metal';
 import type { ParticipantPresence, PcLayerTree } from './types.ts';
 
 export type PeerAccentColor = SelectableAccentColor;

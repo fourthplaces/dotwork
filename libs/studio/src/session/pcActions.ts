@@ -1,5 +1,5 @@
 import type { DropSource, DropTarget, RenderEnginePlugin, StageHost } from '@dotwork/stage-protocol';
-import type { SaveColorTokenRequest, SaveColorTokenResult } from '@dotwork/ui';
+import type { SaveColorTokenRequest, SaveColorTokenResult } from '@dotwork/ui/metal';
 import { selectActiveProject } from '../app/selectors.ts';
 import type { DotworkState } from '../app/state.ts';
 import type { StudioRuntime } from '../studio/studioRuntime.ts';

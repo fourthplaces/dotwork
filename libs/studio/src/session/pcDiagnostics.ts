@@ -4,7 +4,7 @@ import type {
   InspectorSection,
   PcDiagnosticItem,
 } from '@dotwork/stage-protocol';
-import type { InspectorDiagnosticEntry } from '@dotwork/ui';
+import type { InspectorDiagnosticEntry } from '@dotwork/ui/metal';
 
 function normalizeFile(path: string | null | undefined): string {
   return (path ?? '').trim().replace(/^\/+/, '').replace(/^pc\//, '');

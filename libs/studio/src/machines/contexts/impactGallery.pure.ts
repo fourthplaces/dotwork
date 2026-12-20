@@ -4,7 +4,7 @@ import {
   type IgCardView,
   type ImpactGalleryFlowData,
 } from './impactGallery.gen.ts';
-import type { ImpactGraftStrategy } from '@dotwork/ui';
+import type { ImpactGraftStrategy } from '@dotwork/ui/metal';
 
 function strategyKey(s: ImpactGraftStrategy): string {
   if (s.kind === 'detach') return 'detach';

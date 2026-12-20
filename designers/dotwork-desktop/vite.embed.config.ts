@@ -1,5 +1,4 @@
 import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
 import { resolve } from 'node:path';
 import { stripMachineSchemasPlugin } from '../../scripts/vite-strip-machine-schemas.mjs';
 
@@ -7,7 +6,7 @@ import { stripMachineSchemasPlugin } from '../../scripts/vite-strip-machine-sche
 // static server can host it under any prefix (`dotwork-serve --studio dist-embed` serves it
 // at `/studio/`).
 export default defineConfig({
-  plugins: [react(), stripMachineSchemasPlugin()],
+  plugins: [stripMachineSchemasPlugin()],
   base: './',
   clearScreen: false,
   build: {

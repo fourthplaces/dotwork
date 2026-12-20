@@ -866,11 +866,12 @@ for (const f of all) {
       );
     }
   }
-  // Wall 25d (Zero-React Studio Metal core & Web Designer shell):
-  // The standalone web designer shell and Metal Studio runtime MUST stay 100% React-free
-  // and must never import the legacy React `@dotwork/ui` root barrel (use `@dotwork/ui/metal`).
+  // Wall 25d (Zero-React Studio Metal core, Web Designer & Tauri Desktop shells):
+  // The standalone web designer shell, Tauri Desktop shell, and Metal Studio runtime MUST stay
+  // 100% React-free and must never import the legacy React `@dotwork/ui` root barrel (use `@dotwork/ui/metal`).
   if (
     f.rel.startsWith('designers/dotwork-web/app/src/') ||
+    f.rel.startsWith('designers/dotwork-desktop/src/') ||
     f.rel.startsWith('libs/studio/src/runtime/') ||
     f.rel === 'libs/studio/src/containers/quickFindCommands.ts' ||
     f.rel === 'libs/studio/src/mountStudioApp.ts' ||
@@ -1768,13 +1769,13 @@ for (const wFile of walkFiles(uiWidgetsDir)) {
   }
 }
 
-// Wall 27: Pure Paperclip (`.pc`) styling for Web Studio:
-// 27a: `libs/ui/src/styles/` may only hold legacy non-Web-Studio CSS (`desktop.css` for Tauri Desktop
-//      and `live-bar-overlays.css` for standalone Shadow DOM `live-bar.js`) — no handwritten Studio CSS.
-// 27b: `libs/ui/src/styles.css` (Web Studio entrypoint) may only `@import` compiled `*.pc.css` files
+// Wall 27: Pure Paperclip (`.pc`) styling for Web Studio & Tauri Desktop:
+// 27a: `libs/ui/src/styles/` may only hold `live-bar-overlays.css` for standalone Shadow DOM
+//      `live-bar.js` — zero handwritten Studio or Desktop CSS files.
+// 27b: `libs/ui/src/styles.css` (Studio & Desktop entrypoint) may only `@import` compiled `*.pc.css` files
 //      and must not define `.dw-*` component classes (browser root reset only, <= 40 lines).
 // 27c: Studio `.pc` components must not attach legacy `class: "dw-..."` hooks — author styles in `.pc`.
-const ALLOWED_LEGACY_UI_STYLES = new Set(['desktop.css', 'live-bar-overlays.css']);
+const ALLOWED_LEGACY_UI_STYLES = new Set(['live-bar-overlays.css']);
 const uiStylesDir = join(root, 'libs/ui/src/styles');
 if (existsSync(uiStylesDir)) {
   for (const name of readdirSync(uiStylesDir)) {

@@ -4,7 +4,7 @@ import type {
   RenderedNode,
   VariantItem,
 } from '@dotwork/stage-protocol';
-import type { LeftComponentDefinition, LeftEntityItem } from '@dotwork/ui';
+import type { LeftComponentDefinition, LeftEntityItem } from '@dotwork/ui/metal';
 import type {
   PcComponentInterface,
   PcGraphInterface,

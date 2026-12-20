@@ -1,5 +1,5 @@
 import type { LayerNode } from '@dotwork/stage-protocol';
-import type { LeftComponentDefinition, LeftEntityItem } from '@dotwork/ui';
+import type { LeftComponentDefinition, LeftEntityItem } from '@dotwork/ui/metal';
 import {
   defineLeftSidebarPure,
   type LeftSidebarFlowData,

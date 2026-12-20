@@ -1,7 +1,7 @@
 // Public front door for `@dotwork/studio` — the portable Dotwork Studio SDK.
 //
 // Exposes ONLY the clean, host-agnostic surface:
-// - `<DotworkStudio />` (`DotworkStudioProps`, `DotworkStudioHandle`)
+// - `mountDotworkStudio` (`DotworkStudioProps`, `DotworkStudioHandle`, `MountedDotworkStudio`)
 // - `DotworkSessionClient` (HTTP/SSE session client for `dotwork-server`)
 // - `createRenderProject`, `createBrushworkProject` (clean project factories)
 // - Public session & trigger DTO types
@@ -20,17 +20,19 @@ export { useStageTelemetry } from './app/hooks.ts';
 
 export { loadCustomEnginePlugin } from '@dotwork/code-runtime';
 
+export { mountDotworkStudio, type MountedDotworkStudio } from './mountStudioApp.ts';
 export {
-  DotworkStudio,
   createBrushworkProject,
   createHtmlProject,
   createRenderProject,
   createTargetProject,
-  type DotworkStudioHandle,
-  type DotworkStudioProps,
-  type StudioSelectionContext,
   type StudioProject,
-} from './DotworkStudio.tsx';
+} from './app/projectFactories.ts';
+export type {
+  DotworkStudioHandle,
+  DotworkStudioProps,
+  StudioSelectionContext,
+} from './studio/studioTypes.ts';
 
 export { StudioMachineProvider, shallowEqual } from './app/hooks.ts';
 export {

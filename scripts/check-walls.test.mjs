@@ -33,7 +33,7 @@ test('both designers may use shared libraries including @dotwork/ui and @dotwork
     'libs/ui/src/metal.ts': "export { view } from './view.ts';",
     'libs/ui/src/view.ts': 'export const view = 1;',
     'designers/dotwork-web/app/src/main.ts': "import { view } from '@dotwork/ui/metal';",
-    'designers/dotwork-desktop/src/App.tsx': "import { view } from '@dotwork/ui';",
+    'designers/dotwork-desktop/src/App.ts': "import { view } from '@dotwork/ui/metal';",
     'designers/native-studio/host.js': "import '@dotwork/stage-protocol';",
   });
   assert.equal(run.status, 0, run.output);
@@ -637,6 +637,7 @@ public component GoodPanel {
 test('wall 27 enforces pure Paperclip styling for Web Studio (no handwritten Studio CSS or legacy class: dw-* hooks)', () => {
   const bad = check({
     'libs/ui/src/styles/stage.css': '.dw-stage { color: red; }\n',
+    'libs/ui/src/styles/desktop.css': '.desk-root { display: flex; }\n',
     'libs/ui/src/styles.css': "@import './styles/stage.css';\n.dw-leak { display: flex; }\n",
     'libs/ui/src/studio-ui.dotproj/pc/bad-bar.pc': `target html
 public component BadBar {
@@ -645,15 +646,18 @@ public component BadBar {
   }
 }
 `,
+    'designers/dotwork-desktop/src/BadView.ts': "import React from 'react';\nimport { DesktopWindow } from '@dotwork/ui';\nexport const x = [React, DesktopWindow];\n",
   });
   assert.equal(bad.status, 1, bad.output);
   assert.match(bad.output, /wall 27 .*libs\/ui\/src\/styles\/stage\.css/, bad.output);
+  assert.match(bad.output, /wall 27 .*libs\/ui\/src\/styles\/desktop\.css/, bad.output);
   assert.match(bad.output, /wall 27 .*libs\/ui\/src\/styles\.css.*handwritten stylesheet/, bad.output);
   assert.match(bad.output, /wall 27 .*libs\/ui\/src\/styles\.css.*component class '\.dw-leak'/, bad.output);
   assert.match(bad.output, /wall 27 .*bad-bar\.pc.*legacy handwritten class/, bad.output);
+  assert.match(bad.output, /wall 25 .*designers\/dotwork-desktop\/src\/BadView\.ts.*imports react/, bad.output);
+  assert.match(bad.output, /wall 25 .*designers\/dotwork-desktop\/src\/BadView\.ts.*legacy '@dotwork\/ui'/, bad.output);
 
   const good = check({
-    'libs/ui/src/styles/desktop.css': '.desk-root { display: flex; }\n',
     'libs/ui/src/styles/live-bar-overlays.css': '.dw-toast { z-index: 60; }\n',
     'libs/ui/src/styles.css': "@import './studio-ui.dotproj/pc/tokens.pc.css';\nhtml, body { margin: 0; }\n",
     'libs/ui/src/studio-ui.dotproj/pc/good-bar.pc': `target html

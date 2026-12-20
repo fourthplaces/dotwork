@@ -11,8 +11,7 @@
     "./models": "./src/models.ts",
     "./live-bar": "./src/live-bar.ts",
     "./live-bar.css": "./src/live-bar.css",
-    "./styles.css": "./src/styles.css",
-    "./desktop.css": "./src/styles/desktop.css"
+    "./styles.css": "./src/styles.css"
   },
   "scripts": {
     "test": "tsx --test test/*.test.ts"

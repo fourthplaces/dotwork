@@ -6,7 +6,7 @@ import {
 import { htmlEnginePlugin } from '@dotwork/html-host';
 import { brushworkEnginePlugin } from '@dotwork/particle-host';
 import { skinEnginePlugin } from '@dotwork/render-host';
-import { createTargetProject, type StudioProject } from '@dotwork/studio';
+import { createTargetProject, type StudioProject } from '@dotwork/studio/metal';
 import type { OpenedTab } from './types';
 
 export function uint8ToBase64(bytes: Uint8Array): string {

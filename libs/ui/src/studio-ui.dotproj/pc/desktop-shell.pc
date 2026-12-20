@@ -1,0 +1,2282 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+/**
+ * Pure Paperclip Dotwork Desktop Shell & Embed UI components.
+ * Compiled to zero-React direct DOM (`desktop-shell.pc.dom.ts`) + single-source `--dw-*` CSS.
+ * Consumed directly by `designers/dotwork-desktop` via `@dotwork/ui/metal`.
+ */
+
+public component DesktopShellRoot {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      width: 100%
+      height: 100%
+      background: theme.bg
+      color: theme.ink
+      font: { family: theme.fontSans, size: theme.textBody }
+      overflow: hidden
+    }
+
+    div tabBarSlot {
+      style {
+        flexShrink: 0
+      }
+    }
+
+    div workspaceSlot {
+      style {
+        position: relative
+        flex: 1
+        minHeight: 0
+        width: 100%
+        display: flex
+        flexDirection: column
+        overflow: hidden
+      }
+    }
+
+    div popoversSlot {
+      style {
+        display: contents
+      }
+    }
+
+    div overlaysSlot {
+      style {
+        display: contents
+      }
+    }
+  }
+}
+
+public component DesktopTabStrip {
+  prop exportPctText: string = "0%"
+
+  variant showExport
+  variant exportOpen
+
+  signal homeClicked
+  signal addClicked
+  signal exportClicked
+
+  render header root(data-tauri-drag-region: "true") {
+    style {
+      display: flex
+      alignItems: stretch
+      height: 38px
+      padding: { top: 0, right: theme.space04, bottom: 0, left: 84px }
+      background: theme.bgPanelSubtle
+      borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+      flexShrink: 0
+      userSelect: none
+      position: relative
+      zIndex: 20
+    }
+
+    button homeBtn(type: "button", title: "Home (⌘1)", aria-label: "Home") {
+      style {
+        position: relative
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 40px
+        height: 38px
+        padding: 0
+        border: none
+        borderRight: { width: 1px, style: solid, color: theme.borderHairline }
+        background: transparent
+        color: theme.muted
+        cursor: pointer
+        flexShrink: 0
+      }
+      style ":hover" {
+        background: theme.tintSubtle
+        color: theme.ink
+      }
+      on click -> homeClicked
+      icons.IconHome homeIcon(size: "sm")
+    }
+
+    div tabsScroll(data-tauri-drag-region: "true") {
+      style {
+        display: flex
+        alignItems: stretch
+        flex: 1
+        minWidth: 0
+        height: 100%
+        overflowX: auto
+        scrollbarWidth: none
+      }
+
+      div tabsHost {
+        style {
+          display: flex
+          alignItems: stretch
+          height: 100%
+        }
+      }
+
+      button addBtn(type: "button", title: "New Project (⌘N)", aria-label: "New Project") {
+        style {
+          border: none
+          background: transparent
+          color: theme.muted
+          width: 30px
+          height: 26px
+          margin: { top: auto, right: 0, bottom: auto, left: theme.space3 }
+          radius: theme.radiusSm
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          cursor: pointer
+          flexShrink: 0
+        }
+        style ":hover" {
+          background: theme.tintSubtle
+          color: theme.ink
+        }
+        on click -> addClicked
+        icons.IconPlus addIcon(size: "xs")
+      }
+
+      div dragSpacer(data-tauri-drag-region: "true") {
+        style {
+          flex: 1
+          minWidth: 32px
+          height: 100%
+        }
+      }
+    }
+
+    div rightSlot {
+      style {
+        display: none
+      }
+      style variant showExport {
+        display: flex
+        alignItems: center
+        gap: theme.space1
+        flexShrink: 0
+      }
+
+      button exportBtn(type: "button", title: "Export in progress (File → Export… ⇧⌘E)") {
+        style {
+          border: none
+          background: transparent
+          color: theme.muted
+          radius: theme.radiusSm
+          height: 26px
+          padding: { x: theme.space4, y: 0 }
+          display: inline-flex
+          alignItems: center
+          gap: theme.space3
+          font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+          cursor: pointer
+        }
+        style ":hover" {
+          background: theme.tintHover
+          color: theme.ink
+        }
+        style variant exportOpen {
+          background: theme.tintHover
+          color: theme.ink
+        }
+        on click -> exportClicked
+        icons.IconOrbitSpinner spinIcon(size: "xs")
+        span pctLabel {
+          text exportPctText
+        }
+      }
+    }
+  }
+}
+
+public component DesktopDocTabItem {
+  prop title: string = "Untitled"
+  prop closeTitle: string = "Close Tab (⌘W)"
+  prop closeAria: string = "Close tab"
+
+  variant active
+  variant dirty
+  variant hovered trigger { hover }
+
+  signal selected
+  signal closeClicked
+
+  render div root(role: "tab") {
+    style {
+      position: relative
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space4
+      minWidth: 118px
+      maxWidth: 210px
+      height: 38px
+      padding: { top: 0, right: theme.space4, bottom: 0, left: theme.space6 }
+      borderRight: { width: 1px, style: solid, color: theme.borderHairline }
+      background: transparent
+      color: theme.muted
+      font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+    }
+    style variant hovered {
+      background: theme.tintSubtle
+      color: theme.ink
+    }
+    style variant active {
+      background: theme.bg
+      color: theme.ink
+      height: 39px
+      marginBottom: -1px
+    }
+    on click -> selected
+
+    span label {
+      style {
+        overflow: hidden
+        textOverflow: ellipsis
+      }
+      text title
+    }
+
+    button closeBtn(type: "button", title: closeTitle, aria-label: closeAria) {
+      style {
+        position: relative
+        border: none
+        background: transparent
+        color: theme.faint
+        width: 18px
+        height: 18px
+        radius: theme.radiusXs
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        padding: 0
+        cursor: pointer
+        flexShrink: 0
+      }
+      style ":hover" {
+        background: theme.tintHover
+        color: theme.ink
+      }
+      on click -> closeClicked
+
+      span dirtyDot {
+        style {
+          display: none
+        }
+        style variant dirty {
+          display: block
+          width: 6px
+          height: 6px
+          radius: theme.radiusPill
+          background: theme.ivory
+        }
+      }
+
+      span closeX {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+        }
+        style variant dirty {
+          display: none
+        }
+        icons.IconClose closeIcon(size: "xs")
+      }
+    }
+  }
+}
+
+public component DesktopTabPane {
+  variant visible
+
+  render div root {
+    style {
+      display: none
+    }
+    style variant visible {
+      display: flex
+      flex: 1
+      minHeight: 0
+      width: 100%
+      height: 100%
+      position: relative
+      overflow: hidden
+    }
+
+    div studioHost {
+      style {
+        position: relative
+        flex: 1
+        minWidth: 0
+        minHeight: 0
+        width: 100%
+        height: 100%
+        display: flex
+        flexDirection: column
+      }
+    }
+
+    div overlaySlot {
+      style {
+        display: contents
+      }
+    }
+  }
+}
+
+public component DesktopBlankCanvas {
+  prop loaderTitle: string = "Reading media…"
+
+  variant dragging
+  variant ingesting
+
+  signal pickClicked
+
+  render div root {
+    style {
+      flex: 1
+      width: 100%
+      height: 100%
+      display: flex
+      alignItems: center
+      justifyContent: center
+      background: theme.bg
+      border: { width: 2px, style: dashed, color: transparent }
+    }
+    style variant dragging {
+      borderColor: theme.accentBorderStrong
+      background: theme.accentSoft
+    }
+
+    div loaderStage(role: "status", aria-live: "polite") {
+      style {
+        display: none
+      }
+      style variant ingesting {
+        display: flex
+        flexDirection: column
+        alignItems: center
+        gap: theme.space4
+        color: theme.ink
+      }
+      icons.IconOrbitSpinner loaderIcon(size: "md")
+      div lTitle {
+        style {
+          font: { family: theme.fontSans, size: theme.textBody, weight: 600 }
+        }
+        text loaderTitle
+      }
+      div lSub {
+        style {
+          font: { family: theme.fontSans, size: theme.textXs }
+          color: theme.muted
+        }
+        text "Preparing style previews"
+      }
+    }
+
+    div splash {
+      style {
+        display: flex
+        flexDirection: column
+        alignItems: center
+        gap: theme.space5
+        textAlign: center
+      }
+      style variant ingesting {
+        display: none
+      }
+
+      div iconBox {
+        style {
+          width: 48px
+          height: 48px
+          radius: theme.radiusMd
+          background: theme.surface
+          border: { width: 1px, style: solid, color: theme.border }
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          color: theme.muted
+        }
+        icons.IconImage imgIcon(size: "md")
+      }
+
+      div splashTitle {
+        style {
+          font: { family: theme.fontSans, size: theme.textBody, weight: 500 }
+          color: theme.ink
+        }
+        text "Drop media onto the canvas"
+      }
+
+      button pickBtn(type: "button") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space3
+          height: theme.controlMd
+          padding: { x: theme.space6, y: 0 }
+          radius: theme.radiusSm
+          border: { width: 1px, style: solid, color: theme.borderStrong }
+          background: theme.ivory
+          color: theme.ivoryInk
+          font: { family: theme.fontSans, size: theme.textXs, weight: 600 }
+          cursor: pointer
+        }
+        on click -> pickClicked
+        icons.IconPlus pickIcon(size: "xs")
+        span pickLbl {
+          text "Choose media"
+        }
+      }
+    }
+  }
+}
+
+public component DesktopDropActionBar {
+  prop headingText: string = "Dropped file"
+
+  signal dismissClicked
+
+  render div root(role: "dialog", aria-label: "Choose drop action") {
+    style {
+      position: absolute
+      left: 50%
+      bottom: theme.space7
+      transform: translateX(-50%)
+      zIndex: 45
+      minWidth: 320px
+      maxWidth: 560px
+      padding: theme.space5
+      radius: theme.radiusMd
+      background: theme.bgPill
+      backdropFilter: blur(20px)
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      shadow: { x: 0, y: 18px, blur: 48px, color: theme.shadowOverlay }
+      display: flex
+      flexDirection: column
+      gap: theme.space4
+    }
+
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space4
+        font: { family: theme.fontSans, size: theme.textXs }
+        color: theme.prose
+      }
+      span headLbl {
+        text headingText
+      }
+      button dismissBtn(type: "button") {
+        style {
+          height: theme.controlXs
+          padding: { x: theme.space4, y: 0 }
+          radius: theme.radiusPill
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.bgWell
+          color: theme.muted
+          font: { family: theme.fontSans, size: theme.textMicro }
+          cursor: pointer
+        }
+        on click -> dismissClicked
+        text "Dismiss"
+      }
+    }
+
+    div actionsRow {
+      style {
+        display: flex
+        flexWrap: wrap
+        gap: theme.space3
+      }
+    }
+  }
+}
+
+public component DesktopDropActionItem {
+  prop label: string = "Action"
+  prop description: string = ""
+
+  variant primary
+  variant hasDesc
+
+  signal clicked
+
+  render button root(type: "button") {
+    style {
+      display: flex
+      flexDirection: column
+      alignItems: flex-start
+      gap: theme.space1
+      padding: { x: theme.space5, y: theme.space4 }
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+      color: theme.ink
+      font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+      cursor: pointer
+      textAlign: left
+    }
+    style variant primary {
+      borderColor: theme.accentBorder
+      background: theme.accentSoft
+      color: theme.accent
+    }
+    on click -> clicked
+
+    span lbl {
+      text label
+    }
+    span desc {
+      style {
+        display: none
+      }
+      style variant hasDesc {
+        display: block
+        font: { family: theme.fontSans, size: theme.textMicro }
+        color: theme.muted
+      }
+      text description
+    }
+  }
+}
+
+public component DesktopPipelineBar {
+  render div root(role: "status", aria-live: "polite") {
+    style {
+      position: absolute
+      left: 50%
+      bottom: theme.space7
+      transform: translateX(-50%)
+      zIndex: 44
+      padding: { x: theme.space6, y: theme.space4 }
+      radius: theme.radiusPill
+      background: theme.bgPill
+      backdropFilter: blur(18px)
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      shadow: { x: 0, y: 14px, blur: 36px, color: theme.shadowOverlay }
+      display: inline-flex
+      alignItems: center
+      gap: theme.space4
+      font: { family: theme.fontSans, size: theme.textXs }
+    }
+  }
+}
+
+public component DesktopPipelineStepChip {
+  prop label: string = ""
+
+  variant done
+  variant active
+
+  render span root {
+    style {
+      color: theme.muted
+      whiteSpace: nowrap
+    }
+    style variant done {
+      color: theme.live
+    }
+    style variant active {
+      color: theme.ink
+      font: { family: theme.fontSans, size: theme.textXs, weight: 600 }
+    }
+    text label
+  }
+}
+
+public component DesktopGalleryShell {
+  prop heading: string = "Projects"
+  prop allCount: string = "0"
+  prop recentsCount: string = "0"
+  prop localCount: string = "0"
+  prop archiveCount: string = "0"
+  prop engineMeta: string = "Ready"
+  prop engineTitle: string = ""
+  prop emptyText: string = "No matching projects."
+
+  variant dragging
+  variant filterAll
+  variant filterRecents
+  variant filterLocal
+  variant filterArchive
+  variant hasEngineInfo
+  variant showEmptyArchive
+  variant isEmpty
+
+  signal filterAllClicked
+  signal filterRecentsClicked
+  signal filterLocalClicked
+  signal filterArchiveClicked
+  signal fromMediaClicked
+  signal openClicked
+  signal importClicked
+  signal emptyArchiveClicked
+  signal newProjectClicked
+
+  render div root {
+    style {
+      flex: 1
+      minHeight: 0
+      width: 100%
+      display: flex
+      background: theme.bg
+      color: theme.ink
+      overflow: hidden
+    }
+    style variant dragging {
+      outline: { width: 2px, style: dashed, color: theme.accent }
+      outlineOffset: -6px
+    }
+
+    aside sidebar {
+      style {
+        width: 232px
+        flexShrink: 0
+        padding: { top: theme.space7, right: theme.space5, bottom: theme.space6, left: theme.space5 }
+        borderRight: { width: 1px, style: solid, color: theme.borderHairline }
+        background: theme.bgPanelSubtle
+        display: flex
+        flexDirection: column
+        gap: theme.space5
+      }
+
+      div brand {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space4
+          padding: { x: theme.space4, y: theme.space1 }
+          font: { family: theme.fontSans, size: theme.textBody, weight: 600 }
+          color: theme.ink
+        }
+        icons.IconOrbitSpinner brandIcon(size: "sm")
+        span brandName {
+          text "Dotwork"
+        }
+      }
+
+      div navFilters {
+        style {
+          display: flex
+          flexDirection: column
+          gap: theme.space1
+        }
+
+        button navAll(type: "button") {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            width: 100%
+            height: 30px
+            padding: { x: theme.space4, y: 0 }
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.prose
+            font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+            cursor: pointer
+          }
+          style ":hover" {
+            background: theme.tintSubtle
+            color: theme.ink
+          }
+          style variant filterAll {
+            background: theme.tintHover
+            color: theme.ink
+          }
+          on click -> filterAllClicked
+          span lAll {
+            text "All Projects"
+          }
+          span cAll {
+            style {
+              font: { family: theme.fontMono, size: theme.textMicro }
+              color: theme.muted
+            }
+            text allCount
+          }
+        }
+
+        button navRecents(type: "button") {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            width: 100%
+            height: 30px
+            padding: { x: theme.space4, y: 0 }
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.prose
+            font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+            cursor: pointer
+          }
+          style ":hover" {
+            background: theme.tintSubtle
+            color: theme.ink
+          }
+          style variant filterRecents {
+            background: theme.tintHover
+            color: theme.ink
+          }
+          on click -> filterRecentsClicked
+          span lRecents {
+            text "Recents"
+          }
+          span cRecents {
+            style {
+              font: { family: theme.fontMono, size: theme.textMicro }
+              color: theme.muted
+            }
+            text recentsCount
+          }
+        }
+
+        button navLocal(type: "button") {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            width: 100%
+            height: 30px
+            padding: { x: theme.space4, y: 0 }
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.prose
+            font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+            cursor: pointer
+          }
+          style ":hover" {
+            background: theme.tintSubtle
+            color: theme.ink
+          }
+          style variant filterLocal {
+            background: theme.tintHover
+            color: theme.ink
+          }
+          on click -> filterLocalClicked
+          span lLocal {
+            text "Local Folder"
+          }
+          span cLocal {
+            style {
+              font: { family: theme.fontMono, size: theme.textMicro }
+              color: theme.muted
+            }
+            text localCount
+          }
+        }
+
+        button navArchive(type: "button") {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            width: 100%
+            height: 30px
+            padding: { x: theme.space4, y: 0 }
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.prose
+            font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+            cursor: pointer
+          }
+          style ":hover" {
+            background: theme.tintSubtle
+            color: theme.ink
+          }
+          style variant filterArchive {
+            background: theme.tintHover
+            color: theme.ink
+          }
+          on click -> filterArchiveClicked
+          span lArchive {
+            text "Archive"
+          }
+          span cArchive {
+            style {
+              font: { family: theme.fontMono, size: theme.textMicro }
+              color: theme.muted
+            }
+            text archiveCount
+          }
+        }
+      }
+
+      div navDivider {
+        style {
+          height: 1px
+          background: theme.borderHairline
+          margin: { x: theme.space4, y: 0 }
+        }
+      }
+
+      div navActions {
+        style {
+          display: flex
+          flexDirection: column
+          gap: theme.space1
+        }
+
+        button actFromMedia(type: "button") {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            width: 100%
+            height: 30px
+            padding: { x: theme.space4, y: 0 }
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.prose
+            font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+            cursor: pointer
+          }
+          style ":hover" {
+            background: theme.tintSubtle
+            color: theme.ink
+          }
+          on click -> fromMediaClicked
+          span lMedia {
+            text "From Media…"
+          }
+          span kMedia {
+            style {
+              font: { family: theme.fontMono, size: 10px }
+              color: theme.faint
+            }
+            text "⇧⌘N"
+          }
+        }
+
+        button actOpen(type: "button") {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            width: 100%
+            height: 30px
+            padding: { x: theme.space4, y: 0 }
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.prose
+            font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+            cursor: pointer
+          }
+          style ":hover" {
+            background: theme.tintSubtle
+            color: theme.ink
+          }
+          on click -> openClicked
+          span lOpen {
+            text "Open…"
+          }
+          span kOpen {
+            style {
+              font: { family: theme.fontMono, size: 10px }
+              color: theme.faint
+            }
+            text "⌘O"
+          }
+        }
+
+        button actImport(type: "button") {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            width: 100%
+            height: 30px
+            padding: { x: theme.space4, y: 0 }
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.prose
+            font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+            cursor: pointer
+          }
+          style ":hover" {
+            background: theme.tintSubtle
+            color: theme.ink
+          }
+          on click -> importClicked
+          span lImport {
+            text "Import .dotwork…"
+          }
+          span kImport {
+            style {
+              font: { family: theme.fontMono, size: 10px }
+              color: theme.faint
+            }
+            text "⌘I"
+          }
+        }
+      }
+
+      div engineFoot(title: engineTitle) {
+        style {
+          display: none
+        }
+        style variant hasEngineInfo {
+          display: flex
+          alignItems: center
+          gap: theme.space3
+          marginTop: auto
+          padding: { x: theme.space4, y: theme.space3 }
+          radius: theme.radiusSm
+          background: theme.bgWell
+          font: { family: theme.fontSans, size: theme.textMicro }
+          color: theme.muted
+        }
+
+        span liveDot {
+          style {
+            width: 6px
+            height: 6px
+            radius: theme.radiusPill
+            background: theme.live
+            flexShrink: 0
+          }
+        }
+        span engLabel {
+          text "Local Engine"
+        }
+        span engMeta {
+          style {
+            marginLeft: auto
+            font: { family: theme.fontMono, size: 10px }
+            color: theme.prose
+          }
+          text engineMeta
+        }
+      }
+    }
+
+    main galleryMain {
+      style {
+        flex: 1
+        minWidth: 0
+        minHeight: 0
+        overflowY: auto
+        padding: { top: theme.space7, right: theme.space8, bottom: theme.space8, left: theme.space8 }
+        display: flex
+        flexDirection: column
+        gap: theme.space7
+      }
+
+      div topBar {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space5
+          flexWrap: wrap
+        }
+
+        h1 titleHeading {
+          style {
+            margin: 0
+            font: { family: theme.fontSans, size: 20px, weight: 600 }
+            color: theme.ink
+          }
+          text heading
+        }
+
+        div controls {
+          style {
+            display: flex
+            alignItems: center
+            gap: theme.space3
+            flexWrap: wrap
+          }
+
+          div searchWrap {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: theme.space3
+              height: 31px
+              padding: { x: theme.space4, y: 0 }
+              radius: theme.radiusInput
+              border: { width: 1px, style: solid, color: theme.border }
+              background: theme.bgWell
+              color: theme.muted
+            }
+            icons.IconSearch searchIcon(size: "xs")
+            input searchInput(type: "search", placeholder: "Search") {
+              style {
+                width: 170px
+                border: none
+                background: transparent
+                color: theme.ink
+                font: { family: theme.fontSans, size: theme.textXs }
+                outline: none
+              }
+            }
+          }
+
+          div startersHost {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: theme.space3
+            }
+            style variant filterArchive {
+              display: none
+            }
+          }
+
+          button emptyArchiveBtn(type: "button") {
+            style {
+              display: none
+            }
+            style variant showEmptyArchive {
+              display: inline-flex
+              alignItems: center
+              height: 31px
+              padding: { x: theme.space5, y: 0 }
+              radius: theme.radiusSm
+              border: { width: 1px, style: solid, color: theme.dangerBorder }
+              background: theme.dangerBg
+              color: theme.danger
+              font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+              cursor: pointer
+            }
+            on click -> emptyArchiveClicked
+            text "Empty Archive"
+          }
+
+          button newProjectBtn(type: "button") {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: theme.space3
+              height: 31px
+              padding: { x: theme.space5, y: 0 }
+              radius: theme.radiusSm
+              border: none
+              background: theme.ivory
+              color: theme.ivoryInk
+              font: { family: theme.fontSans, size: theme.textXs, weight: 600 }
+              cursor: pointer
+            }
+            style variant filterArchive {
+              display: none
+            }
+            on click -> newProjectClicked
+            icons.IconPlus newIcon(size: "xs")
+            span newLbl {
+              text "New Project"
+            }
+          }
+        }
+      }
+
+      div emptyMsg {
+        style {
+          display: none
+        }
+        style variant isEmpty {
+          display: flex
+          alignItems: center
+          justifyContent: center
+          padding: theme.space9
+          color: theme.muted
+          font: { family: theme.fontSans, size: theme.textXs }
+        }
+        text emptyText
+      }
+
+      div cardsGrid {
+        style {
+          display: grid
+          gridTemplateColumns: repeat(auto-fill, minmax(236px, 1fr))
+          gap: theme.space6
+        }
+        style variant isEmpty {
+          display: none
+        }
+      }
+    }
+  }
+}
+
+public component DesktopStarterBtn {
+  prop label: string = ""
+  prop titleText: string = ""
+  prop testId: string = ""
+
+  signal clicked
+
+  render button root(type: "button", title: titleText, data-testid: testId) {
+    style {
+      display: inline-flex
+      alignItems: center
+      height: 31px
+      padding: { x: theme.space5, y: 0 }
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.border }
+      background: transparent
+      color: theme.prose
+      font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+      cursor: pointer
+    }
+    style ":hover" {
+      background: theme.tintHover
+      color: theme.ink
+      borderColor: theme.borderStrong
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component DesktopProjectCard {
+  prop title: string = "Untitled"
+  prop displayDir: string = ""
+  prop previewUrl: string = ""
+
+  variant hasPreview
+  variant isOpen
+  variant archived
+  variant hovered trigger { hover }
+
+  signal clicked
+
+  render button root(type: "button") {
+    style {
+      textAlign: left
+      padding: 0
+      radius: theme.radiusMd
+      background: theme.panel
+      border: { width: 1px, style: solid, color: theme.border }
+      overflow: hidden
+      display: flex
+      flexDirection: column
+      cursor: pointer
+    }
+    style variant hovered {
+      borderColor: theme.borderStrong
+      background: theme.panelStrong
+    }
+    style variant archived {
+      opacity: 0.65
+    }
+    on click -> clicked
+
+    div media {
+      style {
+        position: relative
+        width: 100%
+        aspectRatio: 16 / 10
+        background: theme.bgPanelSubtle
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+        overflow: hidden
+      }
+
+      img previewImg(src: previewUrl, alt: title) {
+        style {
+          display: none
+        }
+        style variant hasPreview {
+          display: block
+          width: 100%
+          height: 100%
+          objectFit: cover
+        }
+      }
+
+      div placeholder {
+        style {
+          position: absolute
+          inset: 0
+          background: radial-gradient(circle at 50% 45%, rgba(236, 235, 230, 0.06), transparent 65%)
+        }
+        style variant hasPreview {
+          display: none
+        }
+      }
+    }
+
+    div body {
+      style {
+        padding: { top: theme.space5, right: theme.space6, bottom: theme.space5, left: theme.space6 }
+        display: flex
+        flexDirection: column
+        gap: theme.space1
+      }
+
+      div titleRow {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space3
+        }
+
+        span cardTitle {
+          style {
+            font: { family: theme.fontSans, size: theme.textBody, weight: 500 }
+            color: theme.ink
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          text title
+        }
+
+        span openDot(title: "Open in tab") {
+          style {
+            display: none
+          }
+          style variant isOpen {
+            display: block
+            width: 6px
+            height: 6px
+            radius: theme.radiusPill
+            background: theme.live
+            flexShrink: 0
+          }
+        }
+      }
+
+      div cardSub {
+        style {
+          font: { family: theme.fontSans, size: theme.textXs }
+          color: theme.muted
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text displayDir
+      }
+    }
+  }
+}
+
+public component DesktopExportPopover {
+  prop tabTitle: string = ""
+  prop hintText: string = ""
+  prop runLabel: string = "Export"
+
+  variant showMotionOpts
+  variant loopEnabled
+  variant showHtmlOpts
+  variant includeControls
+  variant showGlyphOpts
+  variant running
+
+  signal backdropClicked
+  signal loopToggled
+  signal controlsToggled
+  signal runClicked
+
+  render div backdrop {
+    style {
+      position: fixed
+      inset: 0
+      zIndex: 65
+    }
+    on click -> backdropClicked
+
+    div card(role: "dialog", aria-label: "Export") {
+      style {
+        position: fixed
+        top: 44px
+        right: theme.space04
+        width: 296px
+        padding: theme.space6
+        radius: theme.radiusMd
+        background: theme.bgPill
+        backdropFilter: blur(24px)
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        shadow: { x: 0, y: 24px, blur: 60px, color: theme.shadowOverlay }
+        display: flex
+        flexDirection: column
+        gap: theme.space5
+        color: theme.ink
+      }
+
+      div head {
+        style {
+          display: flex
+          alignItems: baseline
+          justifyContent: space-between
+          gap: theme.space4
+        }
+        span title {
+          style {
+            font: { family: theme.fontSans, size: theme.textBody, weight: 600 }
+            color: theme.ink
+          }
+          text "Export"
+        }
+        span sub {
+          style {
+            font: { family: theme.fontSans, size: theme.textXs }
+            color: theme.muted
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          text tabTitle
+        }
+      }
+
+      div groupsHost {
+        style {
+          display: flex
+          flexDirection: column
+          gap: theme.space5
+        }
+      }
+
+      div hint {
+        style {
+          font: { family: theme.fontSans, size: theme.textMicro }
+          color: theme.muted
+        }
+        text hintText
+      }
+
+      div motionOpts {
+        style {
+          display: none
+        }
+        style variant showMotionOpts {
+          display: flex
+          flexDirection: column
+          gap: theme.space4
+          paddingTop: theme.space3
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+        }
+
+        div durRow {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: theme.space3
+            font: { family: theme.fontSans, size: theme.textXs }
+            color: theme.prose
+          }
+          span durLbl {
+            text "Duration"
+          }
+          div durPills {
+            style {
+              display: flex
+              gap: theme.space2
+            }
+          }
+        }
+
+        div fpsRow {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: theme.space3
+            font: { family: theme.fontSans, size: theme.textXs }
+            color: theme.prose
+          }
+          span fpsLbl {
+            text "FPS"
+          }
+          div fpsPills {
+            style {
+              display: flex
+              gap: theme.space2
+            }
+          }
+        }
+
+        div loopRow {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: theme.space3
+            font: { family: theme.fontSans, size: theme.textXs }
+            color: theme.prose
+          }
+          span loopLbl {
+            text "Loop"
+          }
+          button loopToggle(type: "button", role: "switch", aria-label: "Loop") {
+            style {
+              position: relative
+              width: 34px
+              height: 18px
+              padding: 0
+              radius: theme.radiusPill
+              border: { width: 1px, style: solid, color: theme.borderStrong }
+              background: theme.bgWell
+              cursor: pointer
+            }
+            style variant loopEnabled {
+              background: theme.accent
+              borderColor: theme.accent
+            }
+            on click -> loopToggled
+            span loopThumb {
+              style {
+                position: absolute
+                top: 2px
+                left: 2px
+                width: 12px
+                height: 12px
+                radius: theme.radiusPill
+                background: theme.thumbFill
+              }
+              style variant loopEnabled {
+                left: 18px
+              }
+            }
+          }
+        }
+
+        div loopStyleRow {
+          style {
+            display: none
+          }
+          style variant loopEnabled {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: theme.space3
+            font: { family: theme.fontSans, size: theme.textXs }
+            color: theme.prose
+          }
+          span lsLbl {
+            text "Loop Style"
+          }
+          div loopKindPills {
+            style {
+              display: flex
+              gap: theme.space2
+            }
+          }
+        }
+      }
+
+      div htmlOpts {
+        style {
+          display: none
+        }
+        style variant showHtmlOpts {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space3
+          paddingTop: theme.space3
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+          font: { family: theme.fontSans, size: theme.textXs }
+          color: theme.prose
+        }
+        span ctrlLbl {
+          text "Playback controls"
+        }
+        button ctrlToggle(type: "button", role: "switch", aria-label: "Playback controls") {
+          style {
+            position: relative
+            width: 34px
+            height: 18px
+            padding: 0
+            radius: theme.radiusPill
+            border: { width: 1px, style: solid, color: theme.borderStrong }
+            background: theme.bgWell
+            cursor: pointer
+          }
+          style variant includeControls {
+            background: theme.accent
+            borderColor: theme.accent
+          }
+          on click -> controlsToggled
+          span ctrlThumb {
+            style {
+              position: absolute
+              top: 2px
+              left: 2px
+              width: 12px
+              height: 12px
+              radius: theme.radiusPill
+              background: theme.thumbFill
+            }
+            style variant includeControls {
+              left: 18px
+            }
+          }
+        }
+      }
+
+      div glyphOpts {
+        style {
+          display: none
+        }
+        style variant showGlyphOpts {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space4
+          paddingTop: theme.space3
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+          font: { family: theme.fontSans, size: theme.textXs }
+          color: theme.prose
+        }
+        span glyphLbl {
+          text "Threshold"
+        }
+        input glyphSlider(type: "range", min: "0.15", max: "0.85", step: "0.05", aria-label: "Glyph threshold") {
+          style {
+            flex: 1
+            accentColor: theme.accent
+          }
+        }
+      }
+
+      button goBtn(type: "button") {
+        style {
+          height: theme.controlMd
+          radius: theme.radiusSm
+          border: none
+          background: theme.ivory
+          color: theme.ivoryInk
+          font: { family: theme.fontSans, size: theme.textXs, weight: 600 }
+          cursor: pointer
+        }
+        style variant running {
+          opacity: 0.55
+          cursor: default
+        }
+        on click -> runClicked
+        text runLabel
+      }
+    }
+  }
+}
+
+public component DesktopExportGroup {
+  prop label: string = ""
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space3
+    }
+
+    div grpLabel {
+      style {
+        font: { family: theme.fontSans, size: 10px, weight: 600 }
+        textTransform: uppercase
+        letterSpacing: 0.06em
+        color: theme.muted
+      }
+      text label
+    }
+
+    div grid {
+      style {
+        display: grid
+        gridTemplateColumns: repeat(2, minmax(0, 1fr))
+        gap: theme.space3
+      }
+    }
+  }
+}
+
+public component DesktopFormatChip {
+  prop label: string = ""
+  prop titleText: string = ""
+
+  variant active
+
+  signal clicked
+
+  render button root(type: "button", title: titleText) {
+    style {
+      height: 28px
+      padding: { x: theme.space4, y: 0 }
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+      color: theme.prose
+      font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+    }
+    style ":hover" {
+      background: theme.surfaceHover
+      color: theme.ink
+      borderColor: theme.borderStrong
+    }
+    style variant active {
+      background: theme.ivory
+      borderColor: theme.ivory
+      color: theme.ivoryInk
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component DesktopMiniPill {
+  prop label: string = ""
+  prop tag: string = ""
+
+  variant active
+  variant hasTag
+  variant disabled
+
+  signal clicked
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space2
+      height: theme.controlXs
+      padding: { x: theme.space4, y: 0 }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.bgWell
+      color: theme.prose
+      font: { family: theme.fontSans, size: theme.textMicro, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+    }
+    style variant active {
+      background: theme.accentSoft
+      borderColor: theme.accentBorder
+      color: theme.accent
+    }
+    style variant disabled {
+      opacity: 0.45
+      cursor: default
+    }
+    on click -> clicked
+
+    span lbl {
+      text label
+    }
+    span tagEl {
+      style {
+        display: none
+      }
+      style variant hasTag {
+        display: inline-block
+        padding: { x: theme.space2, y: 0 }
+        radius: theme.radiusXs
+        background: theme.tintSubtle
+        font: { family: theme.fontMono, size: 9px }
+        color: theme.muted
+      }
+      text tag
+    }
+  }
+}
+
+public component DesktopContextMenu {
+  prop leftPx: number = 0
+  prop topPx: number = 0
+
+  signal scrimClicked
+
+  render div wrap {
+    div scrim(aria-hidden: "true") {
+      style {
+        position: fixed
+        inset: 0
+        zIndex: 119
+      }
+      on click -> scrimClicked
+    }
+
+    div menu(role: "menu", tabindex: "-1") {
+      style {
+        position: fixed
+        left: calc(leftPx * 1px)
+        top: calc(topPx * 1px)
+        zIndex: 120
+        minWidth: 196px
+        padding: theme.space2
+        radius: theme.radiusMd
+        background: theme.bgPill
+        backdropFilter: blur(20px)
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        shadow: { x: 0, y: 18px, blur: 48px, color: theme.shadowOverlay }
+        display: flex
+        flexDirection: column
+        gap: theme.space1
+        outline: none
+      }
+    }
+  }
+}
+
+public component DesktopContextMenuRow {
+  prop label: string = ""
+
+  variant danger
+
+  signal clicked
+
+  render button root(type: "button", role: "menuitem") {
+    style {
+      display: flex
+      alignItems: center
+      width: 100%
+      padding: { x: theme.space4, y: theme.space3 }
+      radius: theme.radiusSm
+      border: none
+      background: transparent
+      color: theme.ink
+      font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+      textAlign: left
+      cursor: pointer
+    }
+    style ":hover" {
+      background: theme.tintHover
+    }
+    style variant danger {
+      color: theme.danger
+    }
+    on click -> clicked
+    text label
+  }
+}
+
+public component DesktopContextMenuDivider {
+  render div root(role: "separator") {
+    style {
+      height: 1px
+      background: theme.borderHairline
+      margin: { x: theme.space2, y: theme.space1 }
+    }
+  }
+}
+
+public component DesktopExportProgressToast {
+  prop filename: string = "Export"
+  prop pctText: string = "0%"
+  prop message: string = ""
+
+  variant isDone
+  variant isError
+  variant showReveal
+
+  signal revealClicked
+  signal dismissClicked
+
+  render div root(role: "status", aria-live: "polite") {
+    style {
+      position: fixed
+      right: theme.space6
+      bottom: theme.space6
+      zIndex: 70
+      width: 288px
+      padding: theme.space5
+      radius: theme.radiusMd
+      background: theme.bgPill
+      backdropFilter: blur(20px)
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      shadow: { x: 0, y: 18px, blur: 48px, color: theme.shadowOverlay }
+      display: flex
+      flexDirection: column
+      gap: theme.space4
+      color: theme.ink
+    }
+    style variant isError {
+      borderColor: theme.dangerBorder
+    }
+
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space3
+      }
+
+      div titleWrap {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space3
+          minWidth: 0
+          font: { family: theme.fontSans, size: theme.textXs, weight: 600 }
+        }
+
+        span doneIcon {
+          style {
+            display: none
+          }
+          style variant isDone {
+            display: inline-flex
+            color: theme.live
+          }
+          icons.IconCheck okIcon(size: "xs")
+        }
+
+        span errDot {
+          style {
+            display: none
+          }
+          style variant isError {
+            display: block
+            width: 8px
+            height: 8px
+            radius: theme.radiusPill
+            background: theme.danger
+          }
+        }
+
+        span spinWrap {
+          style {
+            display: inline-flex
+            color: theme.accent
+          }
+          style variant isDone {
+            display: none
+          }
+          style variant isError {
+            display: none
+          }
+          icons.IconOrbitSpinner spin(size: "xs")
+        }
+
+        span nameLbl {
+          style {
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          text filename
+        }
+      }
+
+      div rightWrap {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space3
+          flexShrink: 0
+        }
+
+        span pctLbl {
+          style {
+            font: { family: theme.fontMono, size: theme.textMicro }
+            color: theme.muted
+          }
+          style variant isDone {
+            display: none
+          }
+          style variant isError {
+            display: none
+          }
+          text pctText
+        }
+
+        button revealBtn(type: "button") {
+          style {
+            display: none
+          }
+          style variant showReveal {
+            display: inline-flex
+            alignItems: center
+            height: theme.controlXs
+            padding: { x: theme.space4, y: 0 }
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.borderStrong }
+            background: theme.bgWell
+            color: theme.ink
+            font: { family: theme.fontSans, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          on click -> revealClicked
+          text "Reveal"
+        }
+
+        button dismissBtn(type: "button", aria-label: "Dismiss export status") {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 22px
+            height: 22px
+            padding: 0
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.muted
+            cursor: pointer
+          }
+          on click -> dismissClicked
+          icons.IconClose closeIcon(size: "xs")
+        }
+      }
+    }
+
+    div track {
+      style {
+        height: 4px
+        radius: theme.radiusPill
+        background: theme.bgWell
+        overflow: hidden
+      }
+      style variant isDone {
+        display: none
+      }
+      style variant isError {
+        display: none
+      }
+
+      div fill {
+        style {
+          height: 100%
+          radius: theme.radiusPill
+          background: theme.accent
+        }
+      }
+    }
+
+    div msg {
+      style {
+        font: { family: theme.fontSans, size: theme.textMicro }
+        color: theme.muted
+      }
+      text message
+    }
+  }
+}
+
+public component DesktopIngestModal {
+  prop title: string = "Reading media…"
+
+  render div backdrop {
+    style {
+      position: fixed
+      inset: 0
+      zIndex: 80
+      background: theme.bgBackdrop
+      backdropFilter: blur(8px)
+      display: flex
+      alignItems: center
+      justifyContent: center
+    }
+
+    div card(role: "status", aria-live: "polite") {
+      style {
+        padding: theme.space7
+        radius: theme.radiusLg
+        background: theme.bgPill
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        shadow: { x: 0, y: 24px, blur: 64px, color: theme.shadowOverlay }
+        display: flex
+        flexDirection: column
+        alignItems: center
+        gap: theme.space4
+        color: theme.ink
+      }
+      icons.IconOrbitSpinner spinner(size: "md")
+      div ttl {
+        style {
+          font: { family: theme.fontSans, size: theme.textBody, weight: 600 }
+        }
+        text title
+      }
+      div sub {
+        style {
+          font: { family: theme.fontSans, size: theme.textXs }
+          color: theme.muted
+        }
+        text "Preparing style previews"
+      }
+    }
+  }
+}
+
+public component DesktopEmbedStatus {
+  prop title: string = "Connecting to Dotwork session…"
+  prop errorText: string = ""
+  prop subtitle: string = ""
+
+  variant isError
+
+  signal retryClicked
+
+  render div root(role: "status", aria-live: "polite") {
+    style {
+      width: 100%
+      height: 100%
+      display: flex
+      flexDirection: column
+      alignItems: center
+      justifyContent: center
+      gap: theme.space4
+      padding: theme.space7
+      background: theme.bg
+      color: theme.ink
+      textAlign: center
+    }
+
+    span spinWrap {
+      style {
+        display: inline-flex
+        color: theme.accent
+      }
+      style variant isError {
+        display: none
+      }
+      icons.IconOrbitSpinner spin(size: "md")
+    }
+
+    div ttl {
+      style {
+        font: { family: theme.fontSans, size: theme.textBody, weight: 600 }
+      }
+      text title
+    }
+
+    div errBox {
+      style {
+        display: none
+      }
+      style variant isError {
+        display: block
+        maxWidth: 460px
+        padding: { x: theme.space5, y: theme.space4 }
+        radius: theme.radiusSm
+        background: theme.dangerBg
+        border: { width: 1px, style: solid, color: theme.dangerBorder }
+        color: theme.dangerInk
+        font: { family: theme.fontMono, size: theme.textXs }
+      }
+      text errorText
+    }
+
+    div sub {
+      style {
+        font: { family: theme.fontMono, size: theme.textMicro }
+        color: theme.muted
+      }
+      text subtitle
+    }
+
+    button retryBtn(type: "button") {
+      style {
+        display: none
+      }
+      style variant isError {
+        display: inline-flex
+        alignItems: center
+        height: theme.controlMd
+        padding: { x: theme.space6, y: 0 }
+        radius: theme.radiusSm
+        border: none
+        background: theme.ivory
+        color: theme.ivoryInk
+        font: { family: theme.fontSans, size: theme.textXs, weight: 600 }
+        cursor: pointer
+      }
+      on click -> retryClicked
+      text "Retry"
+    }
+  }
+}
+
+public component DesktopEmbedLauncher {
+  prop serverLabel: string = ""
+
+  variant hasSessions
+
+  signal submitClicked
+
+  render div root {
+    style {
+      width: 100%
+      height: 100%
+      display: flex
+      alignItems: center
+      justifyContent: center
+      padding: theme.space7
+      background: theme.bg
+      color: theme.ink
+    }
+
+    div card {
+      style {
+        width: 100%
+        maxWidth: 480px
+        padding: theme.space7
+        radius: theme.radiusLg
+        background: theme.panel
+        border: { width: 1px, style: solid, color: theme.border }
+        display: flex
+        flexDirection: column
+        gap: theme.space5
+      }
+
+      h1 heading {
+        style {
+          margin: 0
+          font: { family: theme.fontSans, size: 20px, weight: 600 }
+        }
+        text "Dotwork Studio"
+      }
+
+      div desc {
+        style {
+          font: { family: theme.fontMono, size: theme.textMicro }
+          color: theme.muted
+        }
+        text serverLabel
+      }
+
+      form openForm {
+        style {
+          display: flex
+          gap: theme.space3
+        }
+
+        input pathInput(type: "text", placeholder: "/path/to/project.dotproj or .pc") {
+          style {
+            flex: 1
+            minWidth: 0
+            height: theme.controlMd
+            padding: { x: theme.space4, y: 0 }
+            radius: theme.radiusInput
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.ink
+            font: { family: theme.fontMono, size: theme.textXs }
+            outline: none
+          }
+        }
+
+        button openBtn(type: "submit") {
+          style {
+            height: theme.controlMd
+            padding: { x: theme.space6, y: 0 }
+            radius: theme.radiusSm
+            border: none
+            background: theme.ivory
+            color: theme.ivoryInk
+            font: { family: theme.fontSans, size: theme.textXs, weight: 600 }
+            cursor: pointer
+          }
+          on click -> submitClicked
+          text "Open"
+        }
+      }
+
+      div sessionsSection {
+        style {
+          display: none
+        }
+        style variant hasSessions {
+          display: flex
+          flexDirection: column
+          gap: theme.space3
+          paddingTop: theme.space4
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+        }
+
+        div sessTitle {
+          style {
+            font: { family: theme.fontSans, size: 10px, weight: 600 }
+            textTransform: uppercase
+            letterSpacing: 0.06em
+            color: theme.muted
+          }
+          text "Active Sessions"
+        }
+
+        div sessionsList {
+          style {
+            display: flex
+            flexDirection: column
+            gap: theme.space2
+          }
+        }
+      }
+    }
+  }
+}
+
+public component DesktopEmbedSessionRow {
+  prop title: string = ""
+  prop meta: string = ""
+
+  signal clicked
+
+  render button root(type: "button") {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space4
+      width: 100%
+      padding: { x: theme.space4, y: theme.space3 }
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.bgWell
+      color: theme.ink
+      font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+      cursor: pointer
+      textAlign: left
+    }
+    style ":hover" {
+      background: theme.bgWellHover
+      borderColor: theme.borderStrong
+    }
+    on click -> clicked
+
+    span ttl {
+      text title
+    }
+    span mt {
+      style {
+        font: { family: theme.fontMono, size: theme.textMicro }
+        color: theme.muted
+      }
+      text meta
+    }
+  }
+}
+
+public component DesktopEmbedStageRoot {
+  prop viewportName: string = ""
+
+  render div root(data-dw-viewport: viewportName) {
+    style {
+      display: flex
+      width: 100%
+      height: 100%
+      position: relative
+      overflow: hidden
+    }
+  }
+}

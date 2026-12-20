@@ -20,7 +20,7 @@ import {
 import {
   dispatchStudioDeepLink,
   type DotworkStudioHandle,
-} from '@dotwork/studio';
+} from '@dotwork/studio/metal';
 import { parseDotworkDeepLink } from './deepLink';
 import {
   buildRegistryForSession,

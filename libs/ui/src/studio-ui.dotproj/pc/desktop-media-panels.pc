@@ -1,0 +1,1463 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+/**
+ * Pure Paperclip Desktop Media Style Picker & Project Context Drawer components.
+ * Compiled to zero-React direct DOM (`desktop-media-panels.pc.dom.ts`) + single-source `--dw-*` CSS.
+ */
+
+public component DesktopSynthesisModal {
+  prop title: string = "Synthesizing…"
+  prop subtitle: string = ""
+  prop thumbUrl: string = ""
+  prop thumbAlt: string = ""
+
+  variant hasThumb
+
+  render div backdrop {
+    style {
+      position: fixed
+      inset: 0
+      zIndex: 85
+      background: theme.bgBackdrop
+      backdropFilter: blur(10px)
+      display: flex
+      alignItems: center
+      justifyContent: center
+      padding: theme.space7
+    }
+
+    div card(role: "status", aria-live: "polite", aria-label: "Synthesizing project") {
+      style {
+        width: 380px
+        padding: theme.space7
+        radius: theme.radiusLg
+        background: theme.bgPill
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        shadow: { x: 0, y: 24px, blur: 64px, color: theme.shadowOverlay }
+        display: flex
+        flexDirection: column
+        alignItems: center
+        gap: theme.space4
+        color: theme.ink
+      }
+
+      div visual {
+        style {
+          position: relative
+          width: 112px
+          height: 80px
+          radius: theme.radiusMd
+          overflow: hidden
+          border: { width: 1px, style: solid, color: theme.border }
+          background: theme.surface
+          display: flex
+          alignItems: center
+          justifyContent: center
+        }
+
+        img thumb(src: thumbUrl, alt: thumbAlt) {
+          style {
+            display: none
+          }
+          style variant hasThumb {
+            display: block
+            width: 100%
+            height: 100%
+            objectFit: cover
+          }
+        }
+
+        div fallback {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            color: theme.accent
+          }
+          style variant hasThumb {
+            display: none
+          }
+          icons.IconOrbitSpinner spin(size: "md")
+        }
+      }
+
+      div ttl {
+        style {
+          font: { family: theme.fontSans, size: theme.textBody, weight: 600 }
+          textAlign: center
+        }
+        text title
+      }
+
+      div sub {
+        style {
+          font: { family: theme.fontSans, size: theme.textXs }
+          color: theme.muted
+          textAlign: center
+        }
+        text subtitle
+      }
+
+      div barTrack {
+        style {
+          width: 100%
+          height: 4px
+          radius: theme.radiusPill
+          background: theme.bgWell
+          overflow: hidden
+        }
+        div barFill {
+          style {
+            height: 100%
+            radius: theme.radiusPill
+            background: theme.accent
+          }
+        }
+      }
+
+      div stepsHost {
+        style {
+          width: 100%
+          display: flex
+          flexDirection: column
+          gap: theme.space2
+          paddingTop: theme.space2
+        }
+      }
+    }
+  }
+}
+
+public component DesktopSynthStepRow {
+  prop label: string = ""
+
+  variant done
+  variant active
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space3
+      font: { family: theme.fontSans, size: theme.textXs }
+      color: theme.muted
+    }
+    style variant done {
+      color: theme.live
+    }
+    style variant active {
+      color: theme.ink
+      font: { family: theme.fontSans, size: theme.textXs, weight: 600 }
+    }
+
+    span doneIcon {
+      style {
+        display: none
+      }
+      style variant done {
+        display: inline-flex
+      }
+      icons.IconCheck ok(size: "xs")
+    }
+
+    span activeIcon {
+      style {
+        display: none
+      }
+      style variant active {
+        display: inline-flex
+        color: theme.accent
+      }
+      icons.IconOrbitSpinner spin(size: "xs")
+    }
+
+    span pendingDot {
+      style {
+        display: block
+        width: 6px
+        height: 6px
+        margin: { x: 3px, y: 0 }
+        radius: theme.radiusPill
+        background: theme.borderStrong
+      }
+      style variant done {
+        display: none
+      }
+      style variant active {
+        display: none
+      }
+    }
+
+    span textLbl {
+      text label
+    }
+  }
+}
+
+public component DesktopStylePickerModal {
+  signal backdropClicked
+  signal closeClicked
+  signal backClicked
+  signal applyClicked
+
+  render div backdrop {
+    style {
+      position: fixed
+      inset: 0
+      zIndex: 85
+      background: theme.bgBackdrop
+      backdropFilter: blur(10px)
+      display: flex
+      alignItems: center
+      justifyContent: center
+      padding: theme.space7
+    }
+    on click -> backdropClicked
+
+    div card(role: "dialog", aria-label: "Choose your style") {
+      style {
+        width: 100%
+        maxWidth: 740px
+        maxHeight: 85vh
+        padding: theme.space7
+        radius: theme.radiusLg
+        background: theme.bgPill
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        shadow: { x: 0, y: 24px, blur: 64px, color: theme.shadowOverlay }
+        display: flex
+        flexDirection: column
+        gap: theme.space6
+        color: theme.ink
+        overflow: hidden
+      }
+
+      div head {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space4
+        }
+        div title {
+          style {
+            font: { family: theme.fontSans, size: 17px, weight: 600 }
+          }
+          text "Choose your style"
+        }
+        button closeBtn(type: "button", aria-label: "Close") {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 26px
+            height: 26px
+            padding: 0
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.muted
+            cursor: pointer
+          }
+          style ":hover" {
+            background: theme.tintHover
+            color: theme.ink
+          }
+          on click -> closeClicked
+          icons.IconClose closeIcon(size: "sm")
+        }
+      }
+
+      div grid {
+        style {
+          display: grid
+          gridTemplateColumns: repeat(auto-fill, minmax(210px, 1fr))
+          gap: theme.space5
+          overflowY: auto
+          minHeight: 0
+        }
+      }
+
+      div foot {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space4
+          paddingTop: theme.space3
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+        }
+
+        button backBtn(type: "button") {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space2
+            height: theme.controlMd
+            padding: { x: theme.space5, y: 0 }
+            radius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            background: transparent
+            color: theme.prose
+            font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+            cursor: pointer
+          }
+          on click -> backClicked
+          icons.IconChevronLeft backIcon(size: "xs")
+          span backLbl {
+            text "Back"
+          }
+        }
+
+        button applyBtn(type: "button") {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space3
+            height: theme.controlMd
+            padding: { x: theme.space6, y: 0 }
+            radius: theme.radiusSm
+            border: none
+            background: theme.ivory
+            color: theme.ivoryInk
+            font: { family: theme.fontSans, size: theme.textXs, weight: 600 }
+            cursor: pointer
+          }
+          on click -> applyClicked
+          icons.IconSparkles sparkIcon(size: "xs")
+          span applyLbl {
+            text "Bring to life"
+          }
+        }
+      }
+    }
+  }
+}
+
+public component DesktopStyleCard {
+  prop label: string = ""
+  prop description: string = ""
+  prop heroUrl: string = ""
+
+  variant selected
+  variant recommended
+  variant hasHero
+
+  signal clicked
+
+  render button root(type: "button") {
+    style {
+      display: flex
+      flexDirection: column
+      padding: 0
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+      color: theme.ink
+      overflow: hidden
+      textAlign: left
+      cursor: pointer
+    }
+    style ":hover" {
+      borderColor: theme.borderStrong
+    }
+    style variant selected {
+      border: { width: 1.5px, style: solid, color: theme.accent }
+      background: theme.panelStrong
+    }
+    on click -> clicked
+
+    div previewWrap {
+      style {
+        position: relative
+        width: 100%
+        aspectRatio: 16 / 10
+        background: theme.bgPanelSubtle
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+        overflow: hidden
+      }
+
+      div auraBg {
+        style {
+          position: absolute
+          inset: 0
+        }
+      }
+
+      img heroImg(src: heroUrl, alt: label) {
+        style {
+          display: none
+        }
+        style variant hasHero {
+          display: block
+          position: relative
+          width: 100%
+          height: 100%
+          objectFit: cover
+          opacity: 0.9
+        }
+      }
+
+      span checkBadge {
+        style {
+          display: none
+        }
+        style variant selected {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          position: absolute
+          top: theme.space4
+          right: theme.space4
+          width: 22px
+          height: 22px
+          radius: theme.radiusPill
+          background: theme.accent
+          color: theme.inkOnSolid
+        }
+        icons.IconCheck chk(size: "xs")
+      }
+    }
+
+    div body {
+      style {
+        padding: theme.space5
+        display: flex
+        flexDirection: column
+        gap: theme.space2
+      }
+
+      div topRow {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space3
+        }
+        span lbl {
+          style {
+            font: { family: theme.fontSans, size: theme.textXs, weight: 600 }
+            color: theme.ink
+          }
+          text label
+        }
+        span badge {
+          style {
+            display: none
+          }
+          style variant recommended {
+            display: inline-flex
+            padding: { x: theme.space3, y: 1px }
+            radius: theme.radiusPill
+            background: theme.accentSoft
+            color: theme.accent
+            font: { family: theme.fontSans, size: 10px, weight: 600 }
+          }
+          text "Recommended"
+        }
+      }
+
+      div desc {
+        style {
+          font: { family: theme.fontSans, size: theme.textMicro }
+          color: theme.muted
+        }
+        text description
+      }
+    }
+  }
+}
+
+public component DesktopProjectDrawer {
+  prop title: string = ""
+  prop subtitle: string = ""
+  prop sourcesTabLabel: string = "Sources (0)"
+  prop pcTabLabel: string = "Paperclip (0)"
+  prop logTabLabel: string = "History & Log (0)"
+  prop pcIndexLabel: string = "Paperclip Files"
+  prop htmlStageLabel: string = "Live Shadow DOM"
+  prop activePcTargetLabel: string = "any"
+  prop savePcLabel: string = "Save"
+  prop historyHeading: string = "Project History"
+
+  variant tabSources
+  variant tabPc
+  variant tabLog
+  variant sourcesEmpty
+  variant hasSuggestions
+  variant pcEmpty
+  variant showHtmlStage
+  variant hasPcDiags
+  variant savePcDisabled
+  variant hasHistory
+  variant canUndo
+  variant canRedo
+  variant logEmpty
+
+  signal backdropClicked
+  signal closeClicked
+  signal sourcesTabClicked
+  signal pcTabClicked
+  signal logTabClicked
+  signal addMediaClicked
+  signal savePcClicked
+  signal undoClicked
+  signal redoClicked
+  signal submitNoteClicked
+
+  render div backdrop {
+    style {
+      position: fixed
+      inset: 0
+      zIndex: 68
+      background: theme.bgBackdrop
+    }
+    on click -> backdropClicked
+
+    aside drawer(role: "dialog", aria-label: "Project Sources, Paperclip & Log") {
+      style {
+        position: fixed
+        top: 44px
+        right: theme.space04
+        bottom: theme.space04
+        width: 440px
+        maxWidth: 92vw
+        radius: theme.radiusLg
+        background: theme.bgPill
+        backdropFilter: blur(24px)
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        shadow: { x: 0, y: 24px, blur: 64px, color: theme.shadowOverlay }
+        display: flex
+        flexDirection: column
+        color: theme.ink
+        overflow: hidden
+      }
+
+      div head {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space4
+          padding: { top: theme.space6, right: theme.space6, bottom: theme.space4, left: theme.space6 }
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+        }
+        div headCopy {
+          style {
+            minWidth: 0
+            display: flex
+            flexDirection: column
+            gap: theme.space1
+          }
+          div ttl {
+            style {
+              font: { family: theme.fontSans, size: theme.textBody, weight: 600 }
+              overflow: hidden
+              textOverflow: ellipsis
+              whiteSpace: nowrap
+            }
+            text title
+          }
+          div sub {
+            style {
+              font: { family: theme.fontSans, size: theme.textMicro }
+              color: theme.muted
+            }
+            text subtitle
+          }
+        }
+        button closeBtn(type: "button", aria-label: "Close") {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 24px
+            height: 24px
+            padding: 0
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.muted
+            cursor: pointer
+          }
+          on click -> closeClicked
+          icons.IconClose cls(size: "xs")
+        }
+      }
+
+      div tabsRow {
+        style {
+          display: flex
+          gap: theme.space2
+          padding: { x: theme.space6, y: theme.space4 }
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+        }
+
+        button sourcesTabBtn(type: "button") {
+          style {
+            flex: 1
+            height: 28px
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.muted
+            font: { family: theme.fontSans, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant tabSources {
+            background: theme.tintHover
+            color: theme.ink
+            font: { family: theme.fontSans, size: theme.textMicro, weight: 600 }
+          }
+          on click -> sourcesTabClicked
+          text sourcesTabLabel
+        }
+
+        button pcTabBtn(type: "button") {
+          style {
+            flex: 1
+            height: 28px
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.muted
+            font: { family: theme.fontSans, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant tabPc {
+            background: theme.tintHover
+            color: theme.ink
+            font: { family: theme.fontSans, size: theme.textMicro, weight: 600 }
+          }
+          on click -> pcTabClicked
+          text pcTabLabel
+        }
+
+        button logTabBtn(type: "button") {
+          style {
+            flex: 1
+            height: 28px
+            radius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.muted
+            font: { family: theme.fontSans, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant tabLog {
+            background: theme.tintHover
+            color: theme.ink
+            font: { family: theme.fontSans, size: theme.textMicro, weight: 600 }
+          }
+          on click -> logTabClicked
+          text logTabLabel
+        }
+      }
+
+      // Sources tab
+      div sourcesBody {
+        style {
+          display: none
+        }
+        style variant tabSources {
+          display: flex
+          flex: 1
+          minHeight: 0
+          flexDirection: column
+          gap: theme.space5
+          padding: theme.space6
+          overflowY: auto
+        }
+
+        div srcBar {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: theme.space3
+          }
+          span srcLbl {
+            style {
+              font: { family: theme.fontSans, size: 10px, weight: 600 }
+              textTransform: uppercase
+              letterSpacing: 0.06em
+              color: theme.muted
+            }
+            text "Attached Inspiration"
+          }
+          button addMediaBtn(type: "button") {
+            style {
+              height: theme.controlXs
+              padding: { x: theme.space4, y: 0 }
+              radius: theme.radiusPill
+              border: { width: 1px, style: solid, color: theme.accentBorder }
+              background: theme.accentSoft
+              color: theme.accent
+              font: { family: theme.fontSans, size: theme.textMicro, weight: 600 }
+              cursor: pointer
+            }
+            on click -> addMediaClicked
+            text "+ Add Media…"
+          }
+        }
+
+        div srcEmpty {
+          style {
+            display: none
+          }
+          style variant sourcesEmpty {
+            display: block
+            padding: theme.space6
+            radius: theme.radiusSm
+            border: { width: 1px, style: dashed, color: theme.border }
+            font: { family: theme.fontSans, size: theme.textXs }
+            color: theme.muted
+          }
+          text "Drop any image, sketch, video, SVG, audio, or note onto the canvas — or click + Add Media… to attach inspiration into sources/."
+        }
+
+        div sourcesList {
+          style {
+            display: flex
+            flexDirection: column
+            gap: theme.space3
+          }
+          style variant sourcesEmpty {
+            display: none
+          }
+        }
+
+        div synthSection {
+          style {
+            display: none
+          }
+          style variant hasSuggestions {
+            display: flex
+            flexDirection: column
+            gap: theme.space3
+            paddingTop: theme.space4
+            borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+          }
+          div synthLbl {
+            style {
+              font: { family: theme.fontSans, size: 10px, weight: 600 }
+              textTransform: uppercase
+              letterSpacing: 0.06em
+              color: theme.muted
+            }
+            text "Synthesize Output Target"
+          }
+          div synthGrid {
+            style {
+              display: grid
+              gridTemplateColumns: repeat(2, minmax(0, 1fr))
+              gap: theme.space3
+            }
+          }
+        }
+      }
+
+      // Paperclip tab
+      div pcBody {
+        style {
+          display: none
+        }
+        style variant tabPc {
+          display: flex
+          flex: 1
+          minHeight: 0
+          flexDirection: column
+          gap: theme.space4
+          padding: theme.space6
+          overflowY: auto
+        }
+
+        div pcBar {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: theme.space3
+            flexWrap: wrap
+          }
+          span pcLbl {
+            style {
+              font: { family: theme.fontSans, size: 10px, weight: 600 }
+              textTransform: uppercase
+              letterSpacing: 0.06em
+              color: theme.muted
+            }
+            text pcIndexLabel
+          }
+          div createTargetsHost {
+            style {
+              display: flex
+              flexWrap: wrap
+              gap: theme.space2
+            }
+          }
+        }
+
+        div pcEmptyBox {
+          style {
+            display: none
+          }
+          style variant pcEmpty {
+            display: block
+            padding: theme.space6
+            radius: theme.radiusSm
+            border: { width: 1px, style: dashed, color: theme.border }
+            font: { family: theme.fontSans, size: theme.textXs }
+            color: theme.muted
+          }
+          text "No Paperclip .pc files yet. Drop media onto the canvas or click a + target button above."
+        }
+
+        div pcContent {
+          style {
+            display: flex
+            flex: 1
+            minHeight: 0
+            flexDirection: column
+            gap: theme.space4
+          }
+          style variant pcEmpty {
+            display: none
+          }
+
+          div pcFilesHost {
+            style {
+              display: flex
+              flexWrap: wrap
+              gap: theme.space2
+            }
+          }
+
+          div htmlStage {
+            style {
+              display: none
+            }
+            style variant showHtmlStage {
+              display: flex
+              flexDirection: column
+              gap: theme.space3
+              padding: theme.space4
+              radius: theme.radiusSm
+              border: { width: 1px, style: solid, color: theme.border }
+              background: theme.surface
+            }
+
+            div htmlBar {
+              style {
+                display: flex
+                alignItems: center
+                justifyContent: space-between
+                gap: theme.space2
+                flexWrap: wrap
+              }
+              span htmlLbl {
+                style {
+                  font: { family: theme.fontSans, size: 10px, weight: 600 }
+                  color: theme.muted
+                }
+                text htmlStageLabel
+              }
+              div htmlVariantsHost {
+                style {
+                  display: flex
+                  flexWrap: wrap
+                  gap: theme.space2
+                }
+              }
+            }
+
+            div htmlSurfaceHost {
+              style {
+                minHeight: 120px
+                radius: theme.radiusXs
+                overflow: hidden
+                background: theme.bg
+              }
+            }
+          }
+
+          textarea pcEditor(spellcheck: "false") {
+            style {
+              flex: 1
+              minHeight: 180px
+              width: 100%
+              padding: theme.space4
+              radius: theme.radiusSm
+              border: { width: 1px, style: solid, color: theme.border }
+              background: theme.bg
+              color: theme.ink
+              font: { family: theme.fontMono, size: theme.textMicro }
+              outline: none
+              resize: vertical
+            }
+          }
+
+          div pcDiagsHost {
+            style {
+              display: none
+            }
+            style variant hasPcDiags {
+              display: flex
+              flexDirection: column
+              gap: theme.space2
+              maxHeight: 130px
+              overflowY: auto
+            }
+          }
+
+          div pcFoot {
+            style {
+              display: flex
+              alignItems: center
+              justifyContent: space-between
+              gap: theme.space4
+            }
+            span targetLbl {
+              style {
+                font: { family: theme.fontMono, size: theme.textMicro }
+                color: theme.muted
+              }
+              text activePcTargetLabel
+            }
+            button savePcBtn(type: "button") {
+              style {
+                height: theme.controlSm
+                padding: { x: theme.space5, y: 0 }
+                radius: theme.radiusSm
+                border: none
+                background: theme.ivory
+                color: theme.ivoryInk
+                font: { family: theme.fontSans, size: theme.textXs, weight: 600 }
+                cursor: pointer
+              }
+              style variant savePcDisabled {
+                opacity: 0.4
+                cursor: default
+              }
+              on click -> savePcClicked
+              text savePcLabel
+            }
+          }
+        }
+      }
+
+      // History & Log tab
+      div logBody {
+        style {
+          display: none
+        }
+        style variant tabLog {
+          display: flex
+          flex: 1
+          minHeight: 0
+          flexDirection: column
+          gap: theme.space4
+          padding: theme.space6
+          overflowY: auto
+        }
+
+        div histBar {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: theme.space3
+          }
+          span histLbl {
+            style {
+              font: { family: theme.fontSans, size: 10px, weight: 600 }
+              textTransform: uppercase
+              letterSpacing: 0.06em
+              color: theme.muted
+            }
+            text historyHeading
+          }
+          div histBtns {
+            style {
+              display: flex
+              gap: theme.space2
+            }
+            button undoBtn(type: "button") {
+              style {
+                height: theme.controlXs
+                padding: { x: theme.space4, y: 0 }
+                radius: theme.radiusPill
+                border: { width: 1px, style: solid, color: theme.border }
+                background: theme.bgWell
+                color: theme.prose
+                font: { family: theme.fontSans, size: theme.textMicro }
+                cursor: pointer
+                opacity: 0.4
+              }
+              style variant canUndo {
+                opacity: 1
+              }
+              on click -> undoClicked
+              text "Undo"
+            }
+            button redoBtn(type: "button") {
+              style {
+                height: theme.controlXs
+                padding: { x: theme.space4, y: 0 }
+                radius: theme.radiusPill
+                border: { width: 1px, style: solid, color: theme.border }
+                background: theme.bgWell
+                color: theme.prose
+                font: { family: theme.fontSans, size: theme.textMicro }
+                cursor: pointer
+                opacity: 0.4
+              }
+              style variant canRedo {
+                opacity: 1
+              }
+              on click -> redoClicked
+              text "Redo"
+            }
+          }
+        }
+
+        div historyList {
+          style {
+            display: none
+          }
+          style variant hasHistory {
+            display: flex
+            flexDirection: column
+            gap: theme.space2
+          }
+        }
+
+        div logHead {
+          style {
+            font: { family: theme.fontSans, size: 10px, weight: 600 }
+            textTransform: uppercase
+            letterSpacing: 0.06em
+            color: theme.muted
+            paddingTop: theme.space3
+            borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+          }
+          text "Conversation Log"
+        }
+
+        div logEmptyBox {
+          style {
+            display: none
+          }
+          style variant logEmpty {
+            display: block
+            padding: theme.space5
+            radius: theme.radiusSm
+            border: { width: 1px, style: dashed, color: theme.border }
+            font: { family: theme.fontSans, size: theme.textXs }
+            color: theme.muted
+          }
+          text "Project conversation history (conversations/main.jsonl) will be saved here automatically across Studio & MCP sessions."
+        }
+
+        div logList {
+          style {
+            display: flex
+            flexDirection: column
+            gap: theme.space3
+          }
+          style variant logEmpty {
+            display: none
+          }
+        }
+
+        form noteForm {
+          style {
+            display: flex
+            gap: theme.space3
+            marginTop: auto
+            paddingTop: theme.space3
+          }
+          input noteInput(type: "text", placeholder: "Add note to project log…") {
+            style {
+              flex: 1
+              minWidth: 0
+              height: theme.controlSm
+              padding: { x: theme.space4, y: 0 }
+              radius: theme.radiusSm
+              border: { width: 1px, style: solid, color: theme.border }
+              background: theme.bgWell
+              color: theme.ink
+              font: { family: theme.fontSans, size: theme.textXs }
+              outline: none
+            }
+          }
+          button logSubmitBtn(type: "submit") {
+            style {
+              height: theme.controlSm
+              padding: { x: theme.space5, y: 0 }
+              radius: theme.radiusPill
+              border: { width: 1px, style: solid, color: theme.accentBorder }
+              background: theme.accentSoft
+              color: theme.accent
+              font: { family: theme.fontSans, size: theme.textMicro, weight: 600 }
+              cursor: pointer
+            }
+            on click -> submitNoteClicked
+            text "Log"
+          }
+        }
+      }
+    }
+  }
+}
+
+public component DesktopSourceRow {
+  prop filename: string = ""
+  prop infoText: string = ""
+  prop extLabel: string = "FILE"
+  prop thumbUrl: string = ""
+
+  variant hasThumb
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space4
+      padding: theme.space3
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+    }
+
+    div thumbBox {
+      style {
+        width: 38px
+        height: 38px
+        radius: theme.radiusXs
+        overflow: hidden
+        background: theme.bgWell
+        display: flex
+        alignItems: center
+        justifyContent: center
+        flexShrink: 0
+      }
+
+      img thumbImg(src: thumbUrl, alt: filename) {
+        style {
+          display: none
+        }
+        style variant hasThumb {
+          display: block
+          width: 100%
+          height: 100%
+          objectFit: cover
+        }
+      }
+
+      span extEl {
+        style {
+          font: { family: theme.fontMono, size: 9px, weight: 600 }
+          color: theme.muted
+        }
+        style variant hasThumb {
+          display: none
+        }
+        text extLabel
+      }
+    }
+
+    div meta {
+      style {
+        flex: 1
+        minWidth: 0
+        display: flex
+        flexDirection: column
+        gap: theme.space1
+      }
+
+      div name(title: filename) {
+        style {
+          font: { family: theme.fontSans, size: theme.textXs, weight: 500 }
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text filename
+      }
+
+      div infoRow {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space3
+          font: { family: theme.fontMono, size: 10px }
+          color: theme.muted
+        }
+        span sizeLbl {
+          text infoText
+        }
+        select roleSelect(aria-label: "Source role") {
+          style {
+            height: 20px
+            padding: { x: theme.space2, y: 0 }
+            radius: theme.radiusXs
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.ink
+            font: { family: theme.fontSans, size: 10px }
+          }
+          option rSubject(value: "subject") {
+            text "Subject"
+          }
+          option rStyle(value: "style-ref") {
+            text "Style Ref"
+          }
+          option rMotion(value: "motion-ref") {
+            text "Motion Ref"
+          }
+          option rPalette(value: "palette-ref") {
+            text "Palette Ref"
+          }
+          option rAudio(value: "audio") {
+            text "Audio"
+          }
+          option rNote(value: "note") {
+            text "Note"
+          }
+        }
+      }
+    }
+  }
+}
+
+public component DesktopPcDiagRow {
+  prop locText: string = ""
+  prop message: string = ""
+  prop hintText: string = ""
+
+  variant isError
+  variant hasHint
+
+  render div root {
+    style {
+      padding: theme.space3
+      radius: theme.radiusXs
+      border: { width: 1px, style: solid, color: theme.warnBorder }
+      background: theme.warnSoft
+      font: { family: theme.fontMono, size: 10px }
+      color: theme.ink
+    }
+    style variant isError {
+      borderColor: theme.dangerBorder
+      background: theme.dangerBg
+      color: theme.dangerInk
+    }
+
+    div mainLine {
+      span loc {
+        style {
+          font: { family: theme.fontMono, size: 10px, weight: 700 }
+          marginRight: theme.space2
+        }
+        text locText
+      }
+      span msg {
+        text message
+      }
+    }
+
+    div hintLine {
+      style {
+        display: none
+      }
+      style variant hasHint {
+        display: block
+        marginTop: theme.space1
+        color: theme.muted
+      }
+      text hintText
+    }
+  }
+}
+
+public component DesktopHistoryRow {
+  prop idxText: string = "0"
+  prop label: string = ""
+
+  variant active
+  variant future
+  variant isAi
+  variant disabled
+
+  signal restoreClicked
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space3
+      padding: { x: theme.space4, y: theme.space3 }
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.surface
+    }
+    style variant active {
+      borderColor: theme.accentBorder
+      background: theme.accentSoft
+    }
+    style variant future {
+      opacity: 0.55
+    }
+
+    div meta {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space3
+        minWidth: 0
+      }
+      span idx {
+        style {
+          font: { family: theme.fontMono, size: 10px }
+          color: theme.muted
+        }
+        text idxText
+      }
+      span lbl {
+        style {
+          font: { family: theme.fontSans, size: theme.textXs }
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        text label
+      }
+      span aiBadge {
+        style {
+          display: none
+        }
+        style variant isAi {
+          display: inline-flex
+          padding: { x: theme.space2, y: 0 }
+          radius: theme.radiusPill
+          background: theme.accentSoft
+          color: theme.accent
+          font: { family: theme.fontSans, size: 9px, weight: 600 }
+        }
+        text "AI"
+      }
+    }
+
+    button restoreBtn(type: "button") {
+      style {
+        height: theme.controlXs
+        padding: { x: theme.space4, y: 0 }
+        radius: theme.radiusPill
+        border: { width: 1px, style: solid, color: theme.border }
+        background: theme.bgWell
+        color: theme.prose
+        font: { family: theme.fontSans, size: theme.textMicro }
+        cursor: pointer
+        flexShrink: 0
+      }
+      style variant active {
+        display: none
+      }
+      style variant disabled {
+        opacity: 0.4
+        cursor: default
+      }
+      on click -> restoreClicked
+      text "Restore"
+    }
+
+    span currentLbl {
+      style {
+        display: none
+      }
+      style variant active {
+        display: inline-block
+        font: { family: theme.fontSans, size: 10px, weight: 600 }
+        color: theme.accent
+      }
+      text "Current"
+    }
+  }
+}
+
+public component DesktopLogEntryRow {
+  prop author: string = ""
+  prop styleTag: string = ""
+  prop filesText: string = ""
+  prop bodyText: string = ""
+
+  variant hasStyle
+  variant hasFiles
+
+  render div root {
+    style {
+      padding: theme.space4
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.surface
+      display: flex
+      flexDirection: column
+      gap: theme.space2
+    }
+
+    div meta {
+      style {
+        display: flex
+        alignItems: center
+        gap: theme.space3
+        flexWrap: wrap
+      }
+      span authLbl {
+        style {
+          font: { family: theme.fontSans, size: theme.textMicro, weight: 600 }
+          color: theme.ink
+        }
+        text author
+      }
+      span styleEl {
+        style {
+          display: none
+        }
+        style variant hasStyle {
+          display: inline-flex
+          padding: { x: theme.space2, y: 0 }
+          radius: theme.radiusPill
+          background: theme.accentSoft
+          color: theme.accent
+          font: { family: theme.fontMono, size: 9px }
+        }
+        text styleTag
+      }
+      span filesEl {
+        style {
+          display: none
+        }
+        style variant hasFiles {
+          display: inline-block
+          font: { family: theme.fontMono, size: 10px }
+          color: theme.muted
+        }
+        text filesText
+      }
+    }
+
+    div textEl {
+      style {
+        font: { family: theme.fontSans, size: theme.textXs }
+        color: theme.prose
+        whiteSpace: pre-wrap
+      }
+      text bodyText
+    }
+  }
+}

@@ -5,11 +5,50 @@
 export {
   createStudioViewportShell,
   createStudioWorkspace,
+  type PcDomHandle,
 } from './studio-ui.dotproj/pc/studio-workspace.pc.dom.ts';
 export {
   createPanelRevealRail,
   createViewportDropOverlay,
 } from './studio-ui.dotproj/pc/stage-overlays.pc.dom.ts';
+export {
+  createDesktopBlankCanvas,
+  createDesktopContextMenu,
+  createDesktopContextMenuDivider,
+  createDesktopContextMenuRow,
+  createDesktopDocTabItem,
+  createDesktopDropActionBar,
+  createDesktopDropActionItem,
+  createDesktopEmbedLauncher,
+  createDesktopEmbedSessionRow,
+  createDesktopEmbedStageRoot,
+  createDesktopEmbedStatus,
+  createDesktopExportGroup,
+  createDesktopExportPopover,
+  createDesktopExportProgressToast,
+  createDesktopFormatChip,
+  createDesktopGalleryShell,
+  createDesktopIngestModal,
+  createDesktopMiniPill,
+  createDesktopPipelineBar,
+  createDesktopPipelineStepChip,
+  createDesktopProjectCard,
+  createDesktopShellRoot,
+  createDesktopStarterBtn,
+  createDesktopTabPane,
+  createDesktopTabStrip,
+} from './studio-ui.dotproj/pc/desktop-shell.pc.dom.ts';
+export {
+  createDesktopHistoryRow,
+  createDesktopLogEntryRow,
+  createDesktopPcDiagRow,
+  createDesktopProjectDrawer,
+  createDesktopSourceRow,
+  createDesktopStyleCard,
+  createDesktopStylePickerModal,
+  createDesktopSynthesisModal,
+  createDesktopSynthStepRow,
+} from './studio-ui.dotproj/pc/desktop-media-panels.pc.dom.ts';
 
 export { mountQuickFindModalView } from './mounts/quickFind/index.ts';
 export { mountFilesNavPanel } from './mounts/filesNav/index.ts';

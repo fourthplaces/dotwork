@@ -4,7 +4,7 @@ import type {
   PcInspectorStyleItem,
   PcPropertiesPanelData,
   PcStyleMixinInspectorData,
-} from '@dotwork/ui';
+} from '@dotwork/ui/metal';
 import {
   definePcPropertiesPure,
   type PcPropertiesFlowData,

@@ -1,5 +1,5 @@
 import { defineHistoryReelBarPure, type HrbTickView } from './historyReelBar.gen.ts';
-import type { HistoryReelBeatItem, HistoryReelPlaybackSpeed } from '@dotwork/ui';
+import type { HistoryReelBeatItem, HistoryReelPlaybackSpeed } from '@dotwork/ui/metal';
 
 const SPEEDS: ReadonlyArray<HistoryReelPlaybackSpeed> = Object.freeze([0.5, 1, 2, 5, 10]);
 const MAX_VISIBLE_TICKS = 96;

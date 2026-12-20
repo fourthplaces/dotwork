@@ -1,6 +1,6 @@
 // Pure state transitions and UI projection for `chatThreadStream.machine`.
 
-import type { ThreadViewBlobRef, ThreadViewBlock } from '@dotwork/ui';
+import type { ThreadViewBlobRef, ThreadViewBlock } from '@dotwork/ui/metal';
 import {
   defineChatThreadStreamPure,
   type ChatThreadStreamFlowData,

@@ -32,6 +32,19 @@ export { webLaunchPure } from './machines/contexts/webLaunch.pure.ts';
 export { webLaunchIo, type WebLaunchHostPort } from './machines/contexts/webLaunch.io.ts';
 export { DotworkSessionClient } from './session/client.ts';
 export {
+  createWebAttentionAdapter,
+  dispatchStudioDeepLink,
+  DOTWORK_DEEP_LINK_EVENT,
+} from './session/webAttentionAdapter.ts';
+export type {
+  ExportDotworkResult,
+  StudioCapabilities,
+  StudioEvent,
+  StudioExportProgress,
+  StudioFocus,
+  StudioSessionSnapshot,
+} from './session/types.ts';
+export {
   createStageTelemetryBus,
   getStageTelemetrySnapshot,
   publishStageTelemetry,

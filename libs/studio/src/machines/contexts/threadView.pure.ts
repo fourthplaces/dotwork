@@ -1,4 +1,4 @@
-import type { ThreadViewBlobRef, ThreadViewBlock } from '@dotwork/ui';
+import type { ThreadViewBlobRef, ThreadViewBlock } from '@dotwork/ui/metal';
 import {
   defineThreadViewPure,
   type RichPromptDraftEntry,
