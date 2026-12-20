@@ -2,7 +2,10 @@
 // Exports `createStudioWorkspace`, all 21 compiled `.pcm` Metal mounts, pure Wall-25b DOM widgets,
 // models, and pure utilities with ZERO React imports.
 
-export { createStudioWorkspace } from './studio-ui.dotproj/pc/studio-workspace.pc.dom.ts';
+export {
+  createStudioViewportShell,
+  createStudioWorkspace,
+} from './studio-ui.dotproj/pc/studio-workspace.pc.dom.ts';
 export {
   createPanelRevealRail,
   createViewportDropOverlay,

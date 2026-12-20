@@ -22,7 +22,7 @@ import {
   type RendererCommand,
   type StageHost,
 } from '@dotwork/stage-protocol';
-import { createStudioWorkspace } from '@dotwork/ui/metal';
+import { createStudioViewportShell, createStudioWorkspace } from '@dotwork/ui/metal';
 import { buildEscapeContext, decideEscapeCore } from './app/designerCore.ts';
 import { registerEnginePluginMeta } from './app/inspector.ts';
 import { selectActiveProject } from './app/selectors.ts';
@@ -594,9 +594,10 @@ export function mountDotworkStudio(
   let homeLibraryBinder: ReturnType<typeof createHomeLibraryBinder> | null = null;
   let overlaysBinder: ReturnType<typeof createSessionOverlaysBinder> | null = null;
 
-  // Build root DOM shell (`dw-studio-viewport` + Paperclip `StudioWorkspace`)
-  const viewportEl = document.createElement('div');
-  viewportEl.className = 'dw-studio-viewport';
+  // Build root DOM shell (pure Paperclip `StudioViewportShell` + `StudioWorkspace`)
+  const viewportShell = createStudioViewportShell({});
+  const viewportEl = viewportShell.root as HTMLDivElement;
+  viewportEl.classList.add('dw-studio-viewport');
 
   const homeHostEl = document.createElement('div');
   homeHostEl.style.cssText = 'display:none;width:100%;height:100%;';
@@ -625,7 +626,7 @@ export function mountDotworkStudio(
   const quickFindHostEl = document.createElement('div');
   const modalsHostEl = document.createElement('div');
 
-  viewportEl.append(homeHostEl, ws.root, quickFindHostEl, modalsHostEl);
+  viewportShell.slots.content.set([homeHostEl, ws.root, quickFindHostEl, modalsHostEl]);
   rootEl.replaceChildren(viewportEl);
 
   let prevSyncState: ReturnType<typeof machine.getState> | null = null;
@@ -1462,6 +1463,7 @@ export function mountDotworkStudio(
       quickFindBinder?.dispose();
       modalsBinder?.dispose();
       ws.destroy();
+      viewportShell.destroy();
       historyReel.dispose();
       editCommitCtrl.dispose();
       machine.dispose();

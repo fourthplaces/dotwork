@@ -633,3 +633,37 @@ public component GoodPanel {
   });
   assert.equal(good.status, 0, good.output);
 });
+
+test('wall 27 enforces pure Paperclip styling for Web Studio (no handwritten Studio CSS or legacy class: dw-* hooks)', () => {
+  const bad = check({
+    'libs/ui/src/styles/stage.css': '.dw-stage { color: red; }\n',
+    'libs/ui/src/styles.css': "@import './styles/stage.css';\n.dw-leak { display: flex; }\n",
+    'libs/ui/src/studio-ui.dotproj/pc/bad-bar.pc': `target html
+public component BadBar {
+  render div root(class: "dw-presence-bar") {
+    text "hi"
+  }
+}
+`,
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /wall 27 .*libs\/ui\/src\/styles\/stage\.css/, bad.output);
+  assert.match(bad.output, /wall 27 .*libs\/ui\/src\/styles\.css.*handwritten stylesheet/, bad.output);
+  assert.match(bad.output, /wall 27 .*libs\/ui\/src\/styles\.css.*component class '\.dw-leak'/, bad.output);
+  assert.match(bad.output, /wall 27 .*bad-bar\.pc.*legacy handwritten class/, bad.output);
+
+  const good = check({
+    'libs/ui/src/styles/desktop.css': '.desk-root { display: flex; }\n',
+    'libs/ui/src/styles/live-bar-overlays.css': '.dw-toast { z-index: 60; }\n',
+    'libs/ui/src/styles.css': "@import './studio-ui.dotproj/pc/tokens.pc.css';\nhtml, body { margin: 0; }\n",
+    'libs/ui/src/studio-ui.dotproj/pc/good-bar.pc': `target html
+public component GoodBar {
+  render div root(data-testid: "top-bar") {
+    style { display: flex }
+    text "hi"
+  }
+}
+`,
+  });
+  assert.equal(good.status, 0, good.output);
+});

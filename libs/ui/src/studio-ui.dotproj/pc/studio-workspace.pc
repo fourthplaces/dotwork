@@ -6,6 +6,27 @@ import "./kit-atoms.pc" as a
 import "./kit-inputs.pc" as inp
 import "./kit-chrome.pc" as kit
 
+public font Geist {
+  url: "https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap"
+}
+
+/**
+ * Full-viewport Studio containing block (wraps Home Library, StudioWorkspace, and Modals).
+ */
+public component StudioViewportShell {
+  render div root(data-studio-viewport: "true") {
+    style {
+      position: relative
+      width: 100%
+      height: 100%
+      overflow: hidden
+      background: kt.bgCanvas
+      transform: translateZ(0)
+    }
+    slot content
+  }
+}
+
 /**
  * Full-Viewport Dotwork Studio Workspace Shell (1:1 self-hosted shell rendered by `@dotwork/studio`).
  * Composed 100% from the canonical Studio UI Kit (`kit-chrome`, `kit-inputs`, `kit-atoms`, `kit-icons`).
@@ -16,6 +37,7 @@ import "./kit-chrome.pc" as kit
  */
 public component StudioWorkspace {
   variant previewMode
+  variant compactMinimap trigger { viewport.width <= 640px }
 
   render div root {
     style {
@@ -27,6 +49,189 @@ public component StudioWorkspace {
       color: kt.inkPrimary
       font: { family: kt.fontSans, size: kt.textBody }
       overflow: hidden
+    }
+
+    // ── Studio Stage Viewport, Minimap, Ink Dot, Follow Ring & Panel Scrollbars (100% Paperclip) ──
+    style global ".dw-stage-shell" {
+      position: absolute
+      inset: 0
+      background: kt.bgCanvas
+      overflow: hidden
+      touchAction: none
+    }
+    style global ".dw-render-layer" {
+      position: absolute
+      inset: 0
+      zIndex: 0
+      pointerEvents: none
+      contain: layout style
+      willChange: transform
+    }
+    style global ".dw-render-layer canvas" {
+      width: 100%
+      height: 100%
+      display: block
+    }
+    style global ".dw-stage-shell[data-preview='true']" {
+      background: #070709
+      display: flex
+      alignItems: center
+      justifyContent: center
+    }
+    style global ".dw-stage-shell[data-preview='true'] .dw-render-layer" {
+      pointerEvents: auto
+    }
+    style global ".dw-stage-shell[data-preview='true'][data-preview-viewport='16:9'] .dw-render-layer" {
+      inset: auto
+      width: min(94vw, calc(86vh * 16 / 9))
+      aspectRatio: 16 / 9
+      borderRadius: 12px
+      overflow: hidden
+      border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.12) }
+      shadow: { x: 0, y: 28px, blur: 80px, color: rgba(0, 0, 0, 0.65) }
+    }
+    style global ".dw-stage-shell[data-preview='true'][data-preview-viewport='mobile'] .dw-render-layer" {
+      inset: auto
+      width: min(390px, 90vw)
+      height: min(844px, 84vh)
+      borderRadius: 28px
+      overflow: hidden
+      border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.16) }
+      shadow: { x: 0, y: 28px, blur: 80px, color: rgba(0, 0, 0, 0.72) }
+    }
+    style global ".dw-tools-layer" {
+      position: absolute
+      inset: 0
+      zIndex: 13
+      pointerEvents: none
+      overflow: hidden
+    }
+    style global ".dw-frame-header" {
+      position: absolute
+      pointerEvents: auto
+      zIndex: 14
+      border: none
+      background: transparent
+      padding: { x: 5px, y: 2px }
+      borderRadius: 4px
+      font: { family: kt.fontSans, size: 11px, weight: 560 }
+      color: kt.inkMuted
+      cursor: pointer
+      whiteSpace: nowrap
+      transition: color 100ms ease, background 100ms ease
+    }
+    style global ".dw-frame-header:hover" {
+      color: kt.inkPrimary
+      background: rgba(255, 255, 255, 0.08)
+    }
+    style global ".dw-frame-header--selected" {
+      color: kt.accent
+    }
+    style global ".dw-workshop-frame" {
+      position: absolute
+      inset: 0
+      pointerEvents: none
+      shadow: { inset: true, x: 0, y: 0, blur: 0, spread: 2px, color: kt.propBorder }
+      zIndex: 18
+    }
+    style global ".dw-follow-viewport-ring" {
+      position: fixed
+      inset: 0
+      pointerEvents: none
+      zIndex: 49
+    }
+    style global ".dw-right-rail-minimap-float" {
+      position: absolute
+      right: kt.inset
+      bottom: kt.inset
+      zIndex: 40
+      pointerEvents: none
+    }
+    style global ".dw-canvas-minimap" {
+      position: relative
+      flexShrink: 0
+      borderRadius: kt.radiusLg
+      background: kt.bgPanel
+      border: { width: 1px, style: solid, color: kt.border }
+      shadow: { x: 0, y: 10px, blur: 28px, color: kt.shadowPanel }
+      overflow: hidden
+      cursor: crosshair
+      pointerEvents: auto
+      userSelect: none
+      touchAction: none
+      transition: border-color 140ms ease
+    }
+    style global ".dw-canvas-minimap:hover" {
+      borderColor: kt.borderStrong
+    }
+    style global ".dw-canvas-minimap" variant compactMinimap {
+      display: none
+    }
+    style global ".dw-canvas-minimap-svg" {
+      display: block
+      width: 100%
+      height: 100%
+      overflow: hidden
+    }
+    style global ".dw-canvas-minimap-frame" {
+      fill: rgba(255, 255, 255, 0.16)
+      stroke: rgba(255, 255, 255, 0.24)
+      strokeWidth: 0.75
+    }
+    style global ".dw-canvas-minimap-frame" variant kt.light {
+      fill: rgba(15, 23, 42, 0.12)
+      stroke: rgba(15, 23, 42, 0.22)
+    }
+    style global ".dw-canvas-minimap-frame--selected" {
+      fill: rgba(96, 165, 250, 0.3)
+      stroke: rgba(96, 165, 250, 0.85)
+      strokeWidth: 1
+    }
+    style global ".dw-canvas-minimap-frame--selected" variant kt.light {
+      fill: rgba(37, 99, 235, 0.22)
+      stroke: rgba(37, 99, 235, 0.85)
+    }
+    style global ".dw-canvas-minimap-viewport" {
+      fill: rgba(96, 165, 250, 0.12)
+      stroke: rgba(147, 197, 253, 0.9)
+      strokeWidth: 1.25
+    }
+    style global ".dw-canvas-minimap-viewport" variant kt.light {
+      fill: rgba(37, 99, 235, 0.1)
+      stroke: rgba(37, 99, 235, 0.85)
+    }
+    style global ".dw-ink-dot" {
+      width: 16px
+      height: 16px
+      borderRadius: kt.radiusPill
+      padding: 0
+      border: { width: 1.5px, style: solid, color: kt.borderStrong }
+      cursor: pointer
+      transition: transform 120ms ease, box-shadow 120ms ease
+    }
+    style global ".dw-ink-dot:hover" {
+      transform: scale(1.12)
+    }
+    style global ".dw-ink-dot--selected" {
+      border: { width: 2px, style: solid, color: kt.inkPrimary }
+      transform: scale(1.14)
+      shadow: { x: 0, y: 0, blur: 0, spread: 2px, color: kt.borderStrong }
+    }
+    style global ".dw-ink-dot--rainbow" {
+      background: conicGradient(#f43f5e, #f59e0b, #10b981, #38bdf8, #a855f7, #f43f5e)
+    }
+    style global ".dw-attention-target-pulse" {
+      borderRadius: kt.radiusSm
+      background: kt.accentSoft
+      outline: { width: 1.5px, style: solid, color: kt.accent }
+      outlineOffset: -1px
+    }
+    style global "[data-floating-panel], [data-floating-panel] *" {
+      scrollbarWidth: thin
+      scrollbarColor: rgba(236, 235, 230, 0.16) transparent
+    }
+    style global "[data-floating-panel], [data-floating-panel] *" variant kt.light {
+      scrollbarColor: rgba(15, 23, 42, 0.2) transparent
     }
 
     div stageLayer {

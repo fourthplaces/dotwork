@@ -1,12 +1,28 @@
-/* Dotwork Studio UI Styles — single token source (`tokens.pc.css`) + domain partials. */
-@import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap');
+/* Dotwork Studio UI Styles — 100% compiled from Paperclip (`.pc` -> `.pc.css`) + minimal browser root reset. */
 @import './studio-ui.dotproj/pc/tokens.pc.css';
-@import './styles/primitives.css';
-@import './styles/stage.css';
-@import './styles/live-bar-overlays.css';
-@import './styles/panels-chat.css';
-@import './styles/library-modals.css';
-@import './styles/inspector.css';
-@import './styles/pipeline-playtest.css';
-@import './styles/workbench-popovers.css';
-@import './styles/board.css';
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--dw-bg);
+  color: var(--dw-ink);
+  font-family: var(--dw-fontSans);
+  font-size: var(--dw-textBody, 14px);
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font-family: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+}

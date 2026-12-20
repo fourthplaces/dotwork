@@ -1,4 +1,3 @@
-/* Minimal CSS entry for `@dotwork/live-bar` Shadow DOM injection — tokens + base + shared overlays only. */
+/* Minimal CSS entry for `@dotwork/live-bar` Shadow DOM injection — compiled tokens + live-bar overlays only. */
 @import './studio-ui.dotproj/pc/tokens.pc.css';
-@import './styles/primitives.css';
 @import './styles/live-bar-overlays.css';

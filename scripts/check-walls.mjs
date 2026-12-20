@@ -1768,6 +1768,63 @@ for (const wFile of walkFiles(uiWidgetsDir)) {
   }
 }
 
+// Wall 27: Pure Paperclip (`.pc`) styling for Web Studio:
+// 27a: `libs/ui/src/styles/` may only hold legacy non-Web-Studio CSS (`desktop.css` for Tauri Desktop
+//      and `live-bar-overlays.css` for standalone Shadow DOM `live-bar.js`) — no handwritten Studio CSS.
+// 27b: `libs/ui/src/styles.css` (Web Studio entrypoint) may only `@import` compiled `*.pc.css` files
+//      and must not define `.dw-*` component classes (browser root reset only, <= 40 lines).
+// 27c: Studio `.pc` components must not attach legacy `class: "dw-..."` hooks — author styles in `.pc`.
+const ALLOWED_LEGACY_UI_STYLES = new Set(['desktop.css', 'live-bar-overlays.css']);
+const uiStylesDir = join(root, 'libs/ui/src/styles');
+if (existsSync(uiStylesDir)) {
+  for (const name of readdirSync(uiStylesDir)) {
+    if (!name.endsWith('.css')) continue;
+    if (!ALLOWED_LEGACY_UI_STYLES.has(name)) {
+      fail(
+        27,
+        { rel: `libs/ui/src/styles/${name}` },
+        'handwritten Studio CSS file is forbidden (author all Web Studio styles in Paperclip `.pc`)',
+      );
+    }
+  }
+}
+const uiStylesEntry = join(root, 'libs/ui/src/styles.css');
+if (existsSync(uiStylesEntry)) {
+  const entryText = readFileSync(uiStylesEntry, 'utf8');
+  const entryNoComments = entryText.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const m of entryNoComments.matchAll(/@import\s+['"]([^'"]+)['"]/g)) {
+    const spec = m[1];
+    if (!spec.endsWith('.pc.css')) {
+      fail(
+        27,
+        { rel: 'libs/ui/src/styles.css' },
+        `Web Studio styles.css imports handwritten stylesheet '${spec}' (only compiled *.pc.css imports allowed)`,
+      );
+    }
+  }
+  const dwClassHit = entryNoComments.match(/\.dw-[a-zA-Z0-9_-]+/);
+  if (dwClassHit) {
+    fail(
+      27,
+      { rel: 'libs/ui/src/styles.css' },
+      `Web Studio styles.css defines component class '${dwClassHit[0]}' (move into Paperclip .pc)`,
+    );
+  }
+}
+for (const pcFile of studioPcFiles) {
+  const rel = relative(root, pcFile);
+  const text = readFileSync(pcFile, 'utf8');
+  const stripped = stripCommentsPreservingStrings(text);
+  const legacyClassHit = stripped.match(/\bclass\s*:\s*"[^"]*\bdw-[a-zA-Z0-9_-]+/);
+  if (legacyClassHit) {
+    fail(
+      27,
+      { rel },
+      `Studio .pc file references legacy handwritten class (${legacyClassHit[0]}") — author styles natively in .pc`,
+    );
+  }
+}
+
 if (broken.length > 0) {
   console.error(
     `The walls are broken in ${broken.length} place${broken.length === 1 ? '' : 's'}:\n` +
@@ -1776,4 +1833,4 @@ if (broken.length > 0) {
   process.exit(1);
 }
 
-console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–26).`);
+console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–27).`);
