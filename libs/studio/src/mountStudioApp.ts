@@ -34,15 +34,16 @@ import {
 import { buildStageSessionSyncEvent } from './domains/stage/sessionSyncHelper.ts';
 import { createLeftPanelBinder } from './runtime/leftPanelBinder.ts';
 import { createRightPanelBinder } from './runtime/rightPanelBinder.ts';
-import { createBottomDockBinder, createStageBinder } from './runtime/stageBinder.ts';
+import { createStageBinder } from './runtime/stageBinder.ts';
+import { createBottomDockBinder } from './runtime/stageChromeBinder.ts';
 import type { StudioMountEnv } from './runtime/studioBindingsTypes.ts';
 import {
   createHomeLibraryBinder,
   createModalsBinder,
-  createQuickFindBinder,
   createSessionOverlaysBinder,
-  createTopBarBinder,
-} from './runtime/topBarAndModalsBinder.ts';
+} from './runtime/modalsAndOverlaysBinder.ts';
+import { createQuickFindBinder } from './runtime/quickFindBinder.ts';
+import { createTopBarBinder } from './runtime/topBarBinder.ts';
 import {
   createStudioAttentionController,
   type StudioAttentionHandle,
