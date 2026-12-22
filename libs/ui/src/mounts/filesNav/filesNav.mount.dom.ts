@@ -18,6 +18,7 @@ pcmCommitSlot as _commitSlot,
 pcmCommitSlotList as _commitSlotList,
 pcmClearSlot as _clearSlot,
 pcmCreateVirtualList as _createVirtualList,
+pcmCreateScrollport as _createScrollport,
 type PcmTransformFn,
 type PcmTransformRegistry,
 type PcmDomSlot,
@@ -29,6 +30,7 @@ type PcmDomComponentFactory,
 type PcmDomExternFactory,
 type PcmDomRuntime,
 type PcmDomVirtualList,
+type PcmDomScrollport,
 } from "@dotwork/pc-dom";
 export type {
 PcmTransformFn,
@@ -42,6 +44,7 @@ PcmDomComponentFactory,
 PcmDomExternFactory,
 PcmDomRuntime,
 PcmDomVirtualList,
+PcmDomScrollport,
 };
 
 interface _PcmChildInstance {
@@ -67,6 +70,7 @@ void _commitSlot;
 void _commitSlotList;
 void _clearSlot;
 void _createVirtualList;
+void _createScrollport;
 
 function _bind_FnCreateBar_2(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>): void;
@@ -110,7 +114,7 @@ void views;
     handle.setSignalDisabled?.("submitted", Boolean(patch["submittedDisabled"]));
     handle.setSignalDisabled?.("cancelled", Boolean(patch["cancelledDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -163,7 +167,7 @@ void views;
     handle.setSignalDisabled?.("confirmLeaveRef", Boolean(patch["confirmLeaveRefDisabled"]));
     handle.setSignalDisabled?.("cancelled", Boolean(patch["cancelledDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -208,7 +212,7 @@ void views;
     patch["toggledDisabled"] = !rt.canAccept("toggleFolder");
     handle.setSignalDisabled?.("toggled", Boolean(patch["toggledDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -272,7 +276,7 @@ void views;
     handle.setSignalDisabled?.("startRename", Boolean(patch["startRenameDisabled"]));
     handle.setSignalDisabled?.("requestDelete", Boolean(patch["requestDeleteDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -322,7 +326,7 @@ void views;
     handle.setSignalDisabled?.("committed", Boolean(patch["committedDisabled"]));
     handle.setSignalDisabled?.("cancelled", Boolean(patch["cancelledDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -370,7 +374,7 @@ void views;
     patch["selectedDisabled"] = !rt.canAccept("selectOutlineSymbol");
     handle.setSignalDisabled?.("selected", Boolean(patch["selectedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -422,7 +426,7 @@ void views;
     handle.setSignalDisabled?.("selected", Boolean(patch["selectedDisabled"]));
     handle.setSignalDisabled?.("hovered", Boolean(patch["hoveredDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -603,7 +607,7 @@ const _col = _asCollection(_getPath(views, ["tree", "rows"]), "rows");
 _vlist_0.sync(views, _col, patch);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 

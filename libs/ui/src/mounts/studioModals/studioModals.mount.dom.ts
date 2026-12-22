@@ -18,6 +18,7 @@ pcmCommitSlot as _commitSlot,
 pcmCommitSlotList as _commitSlotList,
 pcmClearSlot as _clearSlot,
 pcmCreateVirtualList as _createVirtualList,
+pcmCreateScrollport as _createScrollport,
 type PcmTransformFn,
 type PcmTransformRegistry,
 type PcmDomSlot,
@@ -29,6 +30,7 @@ type PcmDomComponentFactory,
 type PcmDomExternFactory,
 type PcmDomRuntime,
 type PcmDomVirtualList,
+type PcmDomScrollport,
 } from "@dotwork/pc-dom";
 export type {
 PcmTransformFn,
@@ -42,6 +44,7 @@ PcmDomComponentFactory,
 PcmDomExternFactory,
 PcmDomRuntime,
 PcmDomVirtualList,
+PcmDomScrollport,
 };
 
 interface _PcmChildInstance {
@@ -67,6 +70,7 @@ void _commitSlot;
 void _commitSlotList;
 void _clearSlot;
 void _createVirtualList;
+void _createScrollport;
 
 function _bind_SmEmpty_2(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>): void;
@@ -93,7 +97,7 @@ if (destroyRootOnDispose) handle.destroy();
 void views;
     const patch: Record<string, unknown> = {};
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -143,7 +147,7 @@ void views;
     handle.setSignalDisabled?.("createClicked", Boolean(patch["createClickedDisabled"]));
     handle.setSignalDisabled?.("closed", Boolean(patch["closedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -180,7 +184,7 @@ void views;
     patch["contextual"] = _getPath(_curItem, ["contextual"]);
     patch["hasWhen"] = _getPath(_curItem, ["hasWhen"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -265,7 +269,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -356,7 +360,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -428,7 +432,7 @@ _ext_0.update(_extData);
 _commitSlot(handle, "canvasSlot", _ext_0.root, patch, _mountedNow);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -535,7 +539,7 @@ _commitSlot(handle, "activeModal", _match_0.handle.root, patch, _mountedNow);
 if (_mountedNow) _focusAutofocus(_match_0.handle.root);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 

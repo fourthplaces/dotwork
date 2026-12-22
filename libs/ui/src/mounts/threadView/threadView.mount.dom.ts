@@ -18,6 +18,7 @@ pcmCommitSlot as _commitSlot,
 pcmCommitSlotList as _commitSlotList,
 pcmClearSlot as _clearSlot,
 pcmCreateVirtualList as _createVirtualList,
+pcmCreateScrollport as _createScrollport,
 type PcmTransformFn,
 type PcmTransformRegistry,
 type PcmDomSlot,
@@ -29,6 +30,7 @@ type PcmDomComponentFactory,
 type PcmDomExternFactory,
 type PcmDomRuntime,
 type PcmDomVirtualList,
+type PcmDomScrollport,
 } from "@dotwork/pc-dom";
 export type {
 PcmTransformFn,
@@ -42,6 +44,7 @@ PcmDomComponentFactory,
 PcmDomExternFactory,
 PcmDomRuntime,
 PcmDomVirtualList,
+PcmDomScrollport,
 };
 
 interface _PcmChildInstance {
@@ -67,6 +70,7 @@ void _commitSlot;
 void _commitSlotList;
 void _clearSlot;
 void _createVirtualList;
+void _createScrollport;
 
 function _bind_ThreadStepRow_2(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
@@ -101,7 +105,7 @@ void views;
     patch["isError"] = _getPath(_curItem, ["isError"]);
     patch["hasDetail"] = _getPath(_curItem, ["hasDetail"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -145,7 +149,7 @@ void views;
     patch["undoClickedDisabled"] = !rt.canAccept("undoClicked");
     handle.setSignalDisabled?.("undoClicked", Boolean(patch["undoClickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -182,7 +186,7 @@ void views;
     patch["imageUrl"] = _safeUrl(_getPath(_curItem, ["imageUrl"]));
     patch["hasImage"] = _getPath(_curItem, ["hasImage"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -266,7 +270,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -327,7 +331,7 @@ void views;
     patch["clickedDisabled"] = !rt.canAccept("promptOptionClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -465,7 +469,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -515,7 +519,7 @@ void views;
     patch["clickedDisabled"] = !rt.canAccept("galleryItemClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -602,7 +606,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -638,7 +642,7 @@ void views;
     patch["detailText"] = _getPath(_curItem, ["detailText"]);
     patch["hasImage"] = _getPath(_curItem, ["hasImage"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -725,7 +729,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -787,7 +791,7 @@ _ext_0.update(_extData);
 _commitSlot(handle, "svgSlot", _ext_0.root, patch, _mountedNow);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -834,7 +838,7 @@ void views;
     patch["clickedDisabled"] = !rt.canAccept("reactionClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -919,7 +923,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -962,7 +966,7 @@ void views;
     patch["clickedDisabled"] = !rt.canAccept("quickReplyClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1191,7 +1195,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1228,7 +1232,7 @@ void views;
     patch["imageUrl"] = _safeUrl(_getPath(_curItem, ["imageUrl"]));
     patch["hasImage"] = _getPath(_curItem, ["hasImage"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1312,7 +1316,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1373,7 +1377,7 @@ void views;
     patch["clickedDisabled"] = !rt.canAccept("promptOptionClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1511,7 +1515,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1561,7 +1565,7 @@ void views;
     patch["clickedDisabled"] = !rt.canAccept("galleryItemClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1648,7 +1652,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1684,7 +1688,7 @@ void views;
     patch["detailText"] = _getPath(_curItem, ["detailText"]);
     patch["hasImage"] = _getPath(_curItem, ["hasImage"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1771,7 +1775,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1833,7 +1837,7 @@ _ext_0.update(_extData);
 _commitSlot(handle, "svgSlot", _ext_0.root, patch, _mountedNow);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1880,7 +1884,7 @@ void views;
     patch["clickedDisabled"] = !rt.canAccept("reactionClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1965,7 +1969,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -2140,7 +2144,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -2394,7 +2398,7 @@ _ext_0.update(_extData);
 _commitSlot(handle, "fileAttachSlot", _ext_0.root, patch, _mountedNow);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 

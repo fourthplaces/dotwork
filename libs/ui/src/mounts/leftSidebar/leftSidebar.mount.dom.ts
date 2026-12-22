@@ -18,6 +18,7 @@ pcmCommitSlot as _commitSlot,
 pcmCommitSlotList as _commitSlotList,
 pcmClearSlot as _clearSlot,
 pcmCreateVirtualList as _createVirtualList,
+pcmCreateScrollport as _createScrollport,
 type PcmTransformFn,
 type PcmTransformRegistry,
 type PcmDomSlot,
@@ -29,6 +30,7 @@ type PcmDomComponentFactory,
 type PcmDomExternFactory,
 type PcmDomRuntime,
 type PcmDomVirtualList,
+type PcmDomScrollport,
 } from "@dotwork/pc-dom";
 export type {
 PcmTransformFn,
@@ -42,6 +44,7 @@ PcmDomComponentFactory,
 PcmDomExternFactory,
 PcmDomRuntime,
 PcmDomVirtualList,
+PcmDomScrollport,
 };
 
 interface _PcmChildInstance {
@@ -67,6 +70,7 @@ void _commitSlot;
 void _commitSlotList;
 void _clearSlot;
 void _createVirtualList;
+void _createScrollport;
 
 function _bind_LsSectionItemRow_3(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
@@ -116,7 +120,7 @@ void views;
     handle.setSignalDisabled?.("selected", Boolean(patch["selectedDisabled"]));
     handle.setSignalDisabled?.("spawnClicked", Boolean(patch["spawnClickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -214,7 +218,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -261,7 +265,7 @@ void views;
     patch["selectedDisabled"] = !rt.canAccept("addMenuCompClicked");
     handle.setSignalDisabled?.("selected", Boolean(patch["selectedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -304,7 +308,7 @@ void views;
     patch["clickedDisabled"] = !rt.canAccept("drillUsedInClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -362,7 +366,7 @@ void views;
     handle.setSignalDisabled?.("duplicateClicked", Boolean(patch["duplicateClickedDisabled"]));
     handle.setSignalDisabled?.("removeClicked", Boolean(patch["removeClickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -474,7 +478,7 @@ void views;
     handle.setSignalDisabled?.("visibilityToggled", Boolean(patch["visibilityToggledDisabled"]));
     handle.setSignalDisabled?.("deleteClicked", Boolean(patch["deleteClickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -533,7 +537,7 @@ void views;
     handle.setSignalDisabled?.("renameCancelled", Boolean(patch["renameCancelledDisabled"]));
     handle.setSignalDisabled?.("renameBlurred", Boolean(patch["renameBlurredDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -578,7 +582,7 @@ void views;
     patch["selectedDisabled"] = !rt.canAccept("engineSelected");
     handle.setSignalDisabled?.("selected", Boolean(patch["selectedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -625,7 +629,7 @@ void views;
     patch["selectedDisabled"] = !rt.canAccept("slotFillOptionClicked");
     handle.setSignalDisabled?.("selected", Boolean(patch["selectedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -672,7 +676,7 @@ void views;
     patch["selectedDisabled"] = !rt.canAccept("ctxInsertCompClicked");
     handle.setSignalDisabled?.("selected", Boolean(patch["selectedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1284,7 +1288,7 @@ _ext_2.update(_extData);
 _commitSlot(handle, "layerInteractionsSlot", _ext_2.root, patch, _mountedNow);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 

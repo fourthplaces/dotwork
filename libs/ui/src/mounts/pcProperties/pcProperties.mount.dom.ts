@@ -18,6 +18,7 @@ pcmCommitSlot as _commitSlot,
 pcmCommitSlotList as _commitSlotList,
 pcmClearSlot as _clearSlot,
 pcmCreateVirtualList as _createVirtualList,
+pcmCreateScrollport as _createScrollport,
 type PcmTransformFn,
 type PcmTransformRegistry,
 type PcmDomSlot,
@@ -29,6 +30,7 @@ type PcmDomComponentFactory,
 type PcmDomExternFactory,
 type PcmDomRuntime,
 type PcmDomVirtualList,
+type PcmDomScrollport,
 } from "@dotwork/pc-dom";
 export type {
 PcmTransformFn,
@@ -42,6 +44,7 @@ PcmDomComponentFactory,
 PcmDomExternFactory,
 PcmDomRuntime,
 PcmDomVirtualList,
+PcmDomScrollport,
 };
 
 interface _PcmChildInstance {
@@ -67,6 +70,7 @@ void _commitSlot;
 void _commitSlotList;
 void _clearSlot;
 void _createVirtualList;
+void _createScrollport;
 
 function _bind_PcpTokenOption_2(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void;
@@ -97,7 +101,7 @@ void views;
     const patch: Record<string, unknown> = {};
     patch["value"] = _getPath(_curItem, ["value"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -144,7 +148,7 @@ void views;
     patch["clickedDisabled"] = !rt.canAccept("targetSiblingClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -189,7 +193,7 @@ void views;
     patch["clickedDisabled"] = !rt.canAccept("activeModeRemoved");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -223,7 +227,7 @@ void views;
     patch["value"] = _getPath(_curItem, ["value"]);
     patch["label"] = _getPath(_curItem, ["label"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -287,7 +291,7 @@ void views;
     handle.setSignalDisabled?.("valueCommitted", Boolean(patch["valueCommittedDisabled"]));
     handle.setSignalDisabled?.("removeClicked", Boolean(patch["removeClickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -330,7 +334,7 @@ void views;
     patch["hasIneffective"] = _getPath(_curItem, ["hasIneffective"]);
     patch["hasSummary"] = _getPath(_curItem, ["hasSummary"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -379,7 +383,7 @@ void views;
     patch["jumpClickedDisabled"] = !rt.canAccept("provJumpClicked");
     handle.setSignalDisabled?.("jumpClicked", Boolean(patch["jumpClickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -423,7 +427,7 @@ void views;
     patch["activateClickedDisabled"] = !rt.canAccept("provActivateClicked");
     handle.setSignalDisabled?.("activateClicked", Boolean(patch["activateClickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -487,7 +491,7 @@ void views;
     handle.setSignalDisabled?.("valueCommitted", Boolean(patch["valueCommittedDisabled"]));
     handle.setSignalDisabled?.("removeClicked", Boolean(patch["removeClickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -530,7 +534,7 @@ void views;
     patch["hasIneffective"] = _getPath(_curItem, ["hasIneffective"]);
     patch["hasSummary"] = _getPath(_curItem, ["hasSummary"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -579,7 +583,7 @@ void views;
     patch["jumpClickedDisabled"] = !rt.canAccept("provJumpClicked");
     handle.setSignalDisabled?.("jumpClicked", Boolean(patch["jumpClickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -623,7 +627,7 @@ void views;
     patch["activateClickedDisabled"] = !rt.canAccept("provActivateClicked");
     handle.setSignalDisabled?.("activateClicked", Boolean(patch["activateClickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -658,7 +662,7 @@ void views;
     patch["testId"] = _getPath(_curItem, ["testId"]);
     patch["warn"] = _getPath(_curItem, ["warn"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -709,7 +713,7 @@ void views;
     handle.setSignalDisabled?.("valueCommitted", Boolean(patch["valueCommittedDisabled"]));
     handle.setSignalDisabled?.("removeClicked", Boolean(patch["removeClickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -744,7 +748,7 @@ void views;
     patch["testId"] = _getPath(_curItem, ["testId"]);
     patch["warn"] = _getPath(_curItem, ["warn"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -795,7 +799,7 @@ void views;
     handle.setSignalDisabled?.("valueCommitted", Boolean(patch["valueCommittedDisabled"]));
     handle.setSignalDisabled?.("removeClicked", Boolean(patch["removeClickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -846,7 +850,7 @@ void views;
     handle.setSignalDisabled?.("valueCommitted", Boolean(patch["valueCommittedDisabled"]));
     handle.setSignalDisabled?.("removeClicked", Boolean(patch["removeClickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -889,7 +893,7 @@ void views;
     patch["clickedDisabled"] = !rt.canAccept("usedByClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -934,7 +938,7 @@ void views;
     patch["clickedDisabled"] = !rt.canAccept("mixinStateClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -978,7 +982,7 @@ void views;
     patch["clickedDisabled"] = !rt.canAccept("mixinPickClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1023,7 +1027,7 @@ void views;
     patch["clickedDisabled"] = !rt.canAccept("artboardClicked");
     handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1057,7 +1061,7 @@ void views;
     patch["swatchColor"] = _getPath(_curItem, ["swatchColor"]);
     patch["title"] = _getPath(_curItem, ["title"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -2219,7 +2223,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 

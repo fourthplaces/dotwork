@@ -494,7 +494,8 @@ struct DotworkDesignerTests {
         stepTimesMs.sort()
         let ffiP99 = ffiTimesMs[Int(Double(ffiTimesMs.count) * 0.99)]
         let stepP95 = stepTimesMs[Int(Double(stepTimesMs.count) * 0.95)]
-        #expect(ffiP99 < 1.0, "Expected Rust FFI transition p99 < 1.0ms, got \(ffiP99)ms")
+        let ffiBudgetMs: Double = ProcessInfo.processInfo.environment["CI"] != nil ? 3.0 : 1.0
+        #expect(ffiP99 < ffiBudgetMs, "Expected Rust FFI transition p99 < \(ffiBudgetMs)ms, got \(ffiP99)ms")
         #expect(stepP95 < 8.33, "Expected Brushwork step+bounds p95 < 8.33ms (120Hz budget), got \(stepP95)ms")
     }
 

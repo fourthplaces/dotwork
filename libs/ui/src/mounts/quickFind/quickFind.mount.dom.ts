@@ -18,6 +18,7 @@ pcmCommitSlot as _commitSlot,
 pcmCommitSlotList as _commitSlotList,
 pcmClearSlot as _clearSlot,
 pcmCreateVirtualList as _createVirtualList,
+pcmCreateScrollport as _createScrollport,
 type PcmTransformFn,
 type PcmTransformRegistry,
 type PcmDomSlot,
@@ -29,6 +30,7 @@ type PcmDomComponentFactory,
 type PcmDomExternFactory,
 type PcmDomRuntime,
 type PcmDomVirtualList,
+type PcmDomScrollport,
 } from "@dotwork/pc-dom";
 export type {
 PcmTransformFn,
@@ -42,6 +44,7 @@ PcmDomComponentFactory,
 PcmDomExternFactory,
 PcmDomRuntime,
 PcmDomVirtualList,
+PcmDomScrollport,
 };
 
 interface _PcmChildInstance {
@@ -67,6 +70,7 @@ void _commitSlot;
 void _commitSlotList;
 void _clearSlot;
 void _createVirtualList;
+void _createScrollport;
 
 function _bind_QfPreviewEmpty_2(handle: PcmDomHandle, rt: PcmDomRuntime, destroyRootOnDispose: boolean): {
 sync(views: Readonly<Record<string, unknown>>): void;
@@ -93,7 +97,7 @@ if (destroyRootOnDispose) handle.destroy();
 void views;
     const patch: Record<string, unknown> = {};
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -134,7 +138,7 @@ void views;
     patch["sendPromptDisabled"] = !rt.canAccept("sendAiPrompt");
     handle.setSignalDisabled?.("sendPrompt", Boolean(patch["sendPromptDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -183,7 +187,7 @@ void views;
     handle.setSignalDisabled?.("goToSource", Boolean(patch["goToSourceDisabled"]));
     handle.setSignalDisabled?.("insertInstance", Boolean(patch["insertInstanceDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -218,7 +222,7 @@ void views;
     patch["detail"] = _getPath(_curItem, ["detail"]);
     patch["isComponent"] = _getPath(_curItem, ["isComponent"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -314,7 +318,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -348,7 +352,7 @@ void views;
     patch["name"] = _getPath(_curItem, ["name"]);
     patch["countLabel"] = _getPath(_curItem, ["countLabel"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -442,7 +446,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -493,7 +497,7 @@ void views;
     handle.setSignalDisabled?.("goToSource", Boolean(patch["goToSourceDisabled"]));
     handle.setSignalDisabled?.("applyToken", Boolean(patch["applyTokenDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -539,7 +543,7 @@ void views;
     handle.setSignalDisabled?.("goToSource", Boolean(patch["goToSourceDisabled"]));
     handle.setSignalDisabled?.("applyToken", Boolean(patch["applyTokenDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -586,7 +590,7 @@ void views;
     patch["runCommandDisabled"] = !rt.canAccept("goToActiveSource");
     handle.setSignalDisabled?.("runCommand", Boolean(patch["runCommandDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -631,7 +635,7 @@ void views;
     patch["toggledDisabled"] = !rt.canAccept("standardSwitchToggled");
     handle.setSignalDisabled?.("toggled", Boolean(patch["toggledDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -760,7 +764,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -794,7 +798,7 @@ void views;
     patch["title"] = _getPath(_curItem, ["title"]);
     patch["keywords"] = _getPath(_curItem, ["keywords"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -840,7 +844,7 @@ void views;
     patch["selectedDisabled"] = !rt.canAccept("selectTokenItem");
     handle.setSignalDisabled?.("selected", Boolean(patch["selectedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -984,7 +988,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1017,7 +1021,7 @@ void views;
     const patch: Record<string, unknown> = {};
     patch["title"] = _getPath(_curItem, ["title"]);
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1070,7 +1074,7 @@ void views;
     handle.setSignalDisabled?.("hovered", Boolean(patch["hoveredDisabled"]));
     handle.setSignalDisabled?.("used", Boolean(patch["usedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1118,7 +1122,7 @@ void views;
     handle.setSignalDisabled?.("selected", Boolean(patch["selectedDisabled"]));
     handle.setSignalDisabled?.("hovered", Boolean(patch["hoveredDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1166,7 +1170,7 @@ void views;
     handle.setSignalDisabled?.("selected", Boolean(patch["selectedDisabled"]));
     handle.setSignalDisabled?.("hovered", Boolean(patch["hoveredDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1220,7 +1224,7 @@ void views;
     handle.setSignalDisabled?.("hovered", Boolean(patch["hoveredDisabled"]));
     handle.setSignalDisabled?.("used", Boolean(patch["usedDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1270,7 +1274,7 @@ void views;
     handle.setSignalDisabled?.("selected", Boolean(patch["selectedDisabled"]));
     handle.setSignalDisabled?.("hovered", Boolean(patch["hoveredDisabled"]));
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
@@ -1634,7 +1638,7 @@ if (_focusAutofocus(_newRoots[_ni])) break;
 if (_scrollRoot) _scrollNearest(_scrollRoot);
 }
     handle.update(patch);
-};
+  };
 return { sync, teardown, dispose };
 }
 
