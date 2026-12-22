@@ -159,3 +159,96 @@ export async function prepareLiveDraftSave(
     payload: data,
   };
 }
+
+export interface CommitLiveDraftSaveInput {
+  sessionId: string;
+  refName: string;
+  strategy?:
+    | { kind: 'detach'; preserveHeadProps: boolean }
+    | { kind: 'fork'; componentName?: string }
+    | { kind: 'upstream'; includeSharedTokens: boolean };
+  scopeFile?: string;
+  scopeElementId?: string;
+  expectedBeatId?: string;
+  allowWarnings?: boolean;
+  allowDiskOverwrite?: boolean;
+}
+
+export interface CommitLiveDraftSaveResult {
+  ok: boolean;
+  error?: string;
+  diskWrittenPaths?: string[];
+  regenerationWarnings?: string[];
+  persistenceWarning?: string | null;
+}
+
+export async function commitLiveDraftSave(
+  fetchFn: FetchLike,
+  input: CommitLiveDraftSaveInput,
+): Promise<CommitLiveDraftSaveResult> {
+  const cleanFile = input.scopeFile?.trim();
+  const cleanElementId = input.scopeElementId?.trim();
+  if (
+    input.strategy &&
+    (input.strategy.kind === 'detach' || input.strategy.kind === 'fork') &&
+    (!cleanFile || !cleanElementId)
+  ) {
+    return {
+      ok: false,
+      error: `Scoped save strategy \`${input.strategy.kind}\` requires both file and elementId.`,
+    };
+  }
+  const serializedStrategy = input.strategy
+    ? {
+        kind: input.strategy.kind,
+        file: cleanFile || undefined,
+        elementId: cleanElementId || undefined,
+        preserveHeadProps:
+          input.strategy.kind === 'detach' ? input.strategy.preserveHeadProps : undefined,
+        componentName: input.strategy.kind === 'fork' ? input.strategy.componentName : undefined,
+        includeSharedTokens:
+          input.strategy.kind === 'upstream' ? input.strategy.includeSharedTokens : undefined,
+      }
+    : undefined;
+
+  const res = await fetchFn(
+    `/__dotwork/api/sessions/${encodeURIComponent(input.sessionId)}/draft/save`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        refName: input.refName,
+        regenerateCompiled: true,
+        allowWarnings: Boolean(input.allowWarnings),
+        allowDiskOverwrite: Boolean(input.allowDiskOverwrite),
+        expectedBeatId: input.expectedBeatId,
+        strategy: serializedStrategy,
+      }),
+    },
+  );
+  const data = (await parseJsonSafe(res)) as {
+    ok?: boolean;
+    error?: string;
+    diskWrittenPaths?: unknown;
+    regenerationWarnings?: unknown;
+    persistenceWarning?: unknown;
+  };
+  if (!res.ok || data.ok !== true || !Array.isArray(data.diskWrittenPaths)) {
+    return {
+      ok: false,
+      error:
+        typeof data.error === 'string' && data.error.trim()
+          ? data.error
+          : `Save failed (HTTP ${res.status})`,
+    };
+  }
+  return {
+    ok: true,
+    diskWrittenPaths: data.diskWrittenPaths.filter((x): x is string => typeof x === 'string'),
+    regenerationWarnings: Array.isArray(data.regenerationWarnings)
+      ? data.regenerationWarnings.filter((x): x is string => typeof x === 'string')
+      : [],
+    persistenceWarning:
+      typeof data.persistenceWarning === 'string' ? data.persistenceWarning : null,
+  };
+}

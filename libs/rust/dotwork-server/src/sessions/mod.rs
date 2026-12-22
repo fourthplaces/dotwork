@@ -392,6 +392,10 @@ pub struct Session {
     pub persisted_draft_needs_full_rewrite: bool,
     /// Last loaded/written `head.json` generation for project-level cross-session staleness detection.
     pub persisted_draft_generation: u64,
+    /// Canonical filesystem root for `pc/*` workspace keys. For single-file `.pc` sessions,
+    /// holds the common ancestor across entry + transitive imports (`common_root`) so `../`
+    /// imports and same-basename files resolve identically on load, fingerprint, write, and delete.
+    pub pc_root_dir: Option<PathBuf>,
     /// Managed web stage subprocess spawned for encapsulated `[surface.web]` projects
     /// (automatically terminated when the session closes).
     pub managed_web_stage: Option<Arc<dotwork_env::ManagedWebStage>>,
@@ -1564,6 +1568,7 @@ impl SessionStore {
         let mut project_assets_policy: Option<paperclip::AssetPolicy> = None;
         let mut project_targets: Vec<paperclip::TargetEmitConfig> = Vec::new();
         let mut project_root: Option<PathBuf> = None;
+        let mut pc_root_dir: Option<PathBuf> = None;
         let normalized_source_path = input.source_path.clone().map(|p| {
             if p.is_file()
                 && p.file_name().and_then(OsStr::to_str) == Some(paperclip::DOTWORK_CONFIG_FILENAME)
@@ -1694,6 +1699,7 @@ impl SessionStore {
                         })
                 };
                 let entry_rel = rel_for(&src_canon);
+                pc_root_dir = Some(common_root.clone());
                 let stem_id = src_path
                     .file_stem()
                     .and_then(OsStr::to_str)
@@ -2185,6 +2191,7 @@ impl SessionStore {
             persisted_drafts_hydrated: false,
             persisted_draft_needs_full_rewrite: false,
             persisted_draft_generation: 0,
+            pc_root_dir,
             managed_web_stage: None,
             last_style_id: None,
         };
@@ -2586,26 +2593,22 @@ impl Session {
                 persisted_removed.push(clean.clone());
             }
         } else if sp.is_file() && sp.extension().and_then(OsStr::to_str) == Some("pc") {
-            let target_name = sp.file_name().and_then(OsStr::to_str).unwrap_or("");
-            let parent_dir = sp.parent().unwrap_or_else(|| Path::new("."));
+            let pc_root = self
+                .pc_root_dir
+                .clone()
+                .or_else(|| sp.parent().map(Path::to_path_buf))
+                .unwrap_or_else(|| PathBuf::from("."));
             for (clean, content) in written {
-                let dst = if clean == target_name
-                    || Path::new(clean).file_name().and_then(OsStr::to_str) == Some(target_name)
-                {
-                    sp.clone()
-                } else {
-                    if !is_safe_rel(clean) {
-                        return Err(format!("Unsafe relative .pc path \"{clean}\""));
-                    }
-                    let d = parent_dir.join(clean);
-                    if !path_allowed(&d) {
-                        return Err(format!(
-                            "Refusing to write imported .pc path outside allowed roots: {}",
-                            d.display()
-                        ));
-                    }
-                    d
-                };
+                if !is_safe_rel(clean) {
+                    return Err(format!("Unsafe relative .pc path \"{clean}\""));
+                }
+                let dst = pc_root.join(clean);
+                if !path_allowed(&dst) {
+                    return Err(format!(
+                        "Refusing to write .pc path outside allowed roots: {}",
+                        dst.display()
+                    ));
+                }
                 ops.push(DiskBatchOp::Write {
                     dst,
                     bytes: content.as_bytes().to_vec(),
@@ -2614,23 +2617,16 @@ impl Session {
                 persisted_paths.push(clean.clone());
             }
             for clean in removed {
-                let dst = if clean == target_name
-                    || Path::new(clean).file_name().and_then(OsStr::to_str) == Some(target_name)
-                {
-                    sp.clone()
-                } else {
-                    if !is_safe_rel(clean) {
-                        return Err(format!("Unsafe relative .pc path \"{clean}\""));
-                    }
-                    let d = parent_dir.join(clean);
-                    if !path_allowed(&d) {
-                        return Err(format!(
-                            "Refusing to remove imported .pc path outside allowed roots: {}",
-                            d.display()
-                        ));
-                    }
-                    d
-                };
+                if !is_safe_rel(clean) {
+                    return Err(format!("Unsafe relative .pc path \"{clean}\""));
+                }
+                let dst = pc_root.join(clean);
+                if !path_allowed(&dst) {
+                    return Err(format!(
+                        "Refusing to remove .pc path outside allowed roots: {}",
+                        dst.display()
+                    ));
+                }
                 if dst.is_file() {
                     ops.push(DiskBatchOp::Remove { dst });
                 }

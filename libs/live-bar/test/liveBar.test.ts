@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { toLiveHitTarget, type LiveDomHit } from '../src/domTarget.ts';
 import {
+  commitLiveDraftSave,
   discardLiveDraft,
   prepareLiveDraftSave,
   toggleCompareMode,
@@ -203,7 +204,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
   );
   assert.equal(missingBeat.ok, false);
 
-  // HTTP 200 with malformed JSON MUST fail closed for compare & discard!
+  // HTTP 200 with malformed JSON MUST fail closed for compare, discard, AND commitSave!
   const badJsonFetch: FetchLike = async () => ({
     ok: true,
     status: 200,
@@ -213,4 +214,46 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
   });
   assert.equal((await toggleCompareMode(badJsonFetch, 'disk')).ok, false);
   assert.equal((await discardLiveDraft(badJsonFetch, 's1', 'take/live-bar/default')).ok, false);
+  assert.equal(
+    (
+      await commitLiveDraftSave(badJsonFetch, {
+        sessionId: 's1',
+        refName: 'take/live-bar/default',
+      })
+    ).ok,
+    false,
+  );
+
+  // HTTP 200 `{}` (missing ok:true / diskWrittenPaths) MUST fail closed instead of inventing 1 file!
+  const emptyObjFetch: FetchLike = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return {};
+    },
+  });
+  assert.equal(
+    (
+      await commitLiveDraftSave(emptyObjFetch, {
+        sessionId: 's1',
+        refName: 'take/live-bar/default',
+      })
+    ).ok,
+    false,
+  );
+
+  // Incomplete `detach` strategy MUST fail closed BEFORE calling fetch (never widen to FullGraph)!
+  let fetchCalled = false;
+  const neverCalledFetch: FetchLike = async () => {
+    fetchCalled = true;
+    return { ok: true, status: 200, async json() { return { ok: true, diskWrittenPaths: [] }; } };
+  };
+  const incompleteDetach = await commitLiveDraftSave(neverCalledFetch, {
+    sessionId: 's1',
+    refName: 'take/live-bar/default',
+    strategy: { kind: 'detach', preserveHeadProps: true },
+    scopeFile: 'button.pc',
+  });
+  assert.equal(incompleteDetach.ok, false);
+  assert.equal(fetchCalled, false);
 });

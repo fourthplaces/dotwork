@@ -1990,7 +1990,17 @@ pub async fn dispatch_session_tool(
         }
         "dotwork_live_draft_stage" => {
             let sid = str_arg("sessionId")?;
-            let ref_name = args.get("refName").and_then(Value::as_str);
+            let ref_name: Option<&str> = match args.get("refName") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(raw)) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Err("`refName` must not be empty or whitespace.".to_string());
+                    }
+                    Some(trimmed)
+                }
+                Some(_) => return Err("`refName` must be a string.".to_string()),
+            };
             let label = args
                 .get("label")
                 .and_then(Value::as_str)
@@ -2641,11 +2651,17 @@ pub async fn dispatch_session_tool(
             let base_rev = ctx
                 .expected_rev
                 .or_else(|| args.get("baseRev").and_then(Value::as_u64));
-            let take_id = args
-                .get("takeId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let take_id: Option<&str> = match args.get("takeId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(raw)) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Err("`takeId` must not be empty or whitespace.".to_string());
+                    }
+                    Some(trimmed)
+                }
+                Some(_) => return Err("`takeId` must be a string.".to_string()),
+            };
             let include_snapshot = args
                 .get("includeSnapshot")
                 .and_then(Value::as_bool)
@@ -2982,8 +2998,14 @@ pub async fn dispatch_session_tool(
             };
             match action.as_str() {
                 "create" => {
-                    let from_ref = args.get("fromRef").and_then(Value::as_str);
-                    let take = store.history_create_take(&sid, ref_name, from_ref)?;
+                    let from_beat = match args.get("fromRef").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(from_ref_or_beat) => {
+                            let resolved = store.resolve_ref_to_beat(&sid, from_ref_or_beat)?;
+                            Some(resolved.unwrap_or_else(|| from_ref_or_beat.to_string()))
+                        }
+                        None => None,
+                    };
+                    let take = store.history_create_take(&sid, ref_name, from_beat.as_deref())?;
                     Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "take": take })))
                 }
                 "inspect_impact" => {
@@ -3042,8 +3064,9 @@ pub async fn dispatch_session_tool(
                     Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "discarded": res })))
                 }
                 "status" => {
+                    // Hydrate persisted Takes FIRST before reading DAG beats so both snapshots agree!
+                    let draft = store.live_draft_manifest(&sid, Some(ref_name))?;
                     let dag = store.history_beats(&sid)?;
-                    let draft = store.live_draft_manifest(&sid, Some(ref_name)).ok();
                     Ok(ToolReply::json(&json!({
                         "ok": true,
                         "sessionId": sid,

@@ -29,6 +29,7 @@ import {
   type EditorHandoffSpec,
 } from '@dotwork/stage-protocol';
 import {
+  commitLiveDraftSave,
   discardLiveDraft,
   prepareLiveDraftSave,
   toggleCompareMode,
@@ -643,7 +644,7 @@ export function mountLiveDesignBarApp(
               : p.strategy.includeSharedTokens
                 ? 'upstream-tokens'
                 : 'upstream';
-        const showStrategies = Boolean(p.elementScopeLabel);
+        const showStrategies = Boolean(p.elementScopeLabel && p.scopeFile && p.scopeElementId);
         const showGateBanner = p.gateVerdict?.status === 'requireReview';
         const alerts: Array<{ id: string; textVal: string; isError: boolean }> = [];
         if (p.lockedConflicts.length > 0) {
@@ -1248,51 +1249,27 @@ export function mountLiveDesignBarApp(
     saving = true;
     render();
     try {
-      const res = await fetch(
-        `/__dotwork/api/sessions/${encodeURIComponent(config.sessionId)}/draft/save`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            refName: config.refName,
-            regenerateCompiled: true,
-            allowWarnings,
-            expectedBeatId,
-            strategy:
-              strategy && scopeFile && scopeElementId
-                ? {
-                    kind: strategy.kind,
-                    file: scopeFile,
-                    elementId: scopeElementId,
-                    preserveHeadProps:
-                      strategy.kind === 'detach' ? strategy.preserveHeadProps : undefined,
-                    componentName: strategy.kind === 'fork' ? strategy.componentName : undefined,
-                    includeSharedTokens:
-                      strategy.kind === 'upstream' ? strategy.includeSharedTokens : undefined,
-                  }
-                : undefined,
-          }),
-        },
-      );
-      const data = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-        diskWrittenPaths?: string[];
-        regenerationWarnings?: string[];
-        persistenceWarning?: string | null;
-      };
-      if (!res.ok || data.ok === false) {
-        showToast(data.error ?? 'Save failed', 'error');
+      const result = await commitLiveDraftSave(fetch, {
+        sessionId: config.sessionId,
+        refName: config.refName,
+        strategy,
+        scopeFile,
+        scopeElementId,
+        expectedBeatId,
+        allowWarnings,
+      });
+      if (!result.ok) {
+        showToast(result.error ?? 'Save failed', 'error');
         return;
       }
       clearFlightCssPatch();
       saveState = null;
       compareMode = 'draft';
       await refreshConfig();
-      const count = data.diskWrittenPaths?.length ?? 1;
+      const count = result.diskWrittenPaths?.length ?? 0;
       const warnings = [
-        ...(data.regenerationWarnings ?? []),
-        ...(data.persistenceWarning ? [data.persistenceWarning] : []),
+        ...(result.regenerationWarnings ?? []),
+        ...(result.persistenceWarning ? [result.persistenceWarning] : []),
       ];
       if (warnings.length > 0) {
         showToast(

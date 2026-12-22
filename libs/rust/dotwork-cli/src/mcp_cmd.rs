@@ -1188,6 +1188,12 @@ fn execute_coding_tool_offline(
             Ok(content)
         }
         "dotwork_apply_slices" => {
+            if args.get("takeId").is_some_and(|v| !v.is_null()) {
+                return Err(
+                    "`takeId` staging requires a running live Dotwork server (`dotwork dev` / `dotwork-serve`); refusing to write Take-targeted slices directly to disk offline."
+                        .to_string(),
+                );
+            }
             let default_file = args.get("file").and_then(Value::as_str).unwrap_or("pc/app.pc");
             let default_target = args.get("target").and_then(Value::as_str).unwrap_or("html");
             let raw_slices = args

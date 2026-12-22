@@ -365,6 +365,10 @@ impl SessionStore {
                 .workspace
                 .history_mut()
                 .create_take(ref_name, from_beat_id)?;
+            if let Err(err) = self.persist_live_draft_store_full(s) {
+                let _ = s.workspace.history_mut().delete_take(ref_name);
+                return Err(format!("Failed to persist take creation to disk: {err}"));
+            }
             let refs = s.workspace.history().refs().clone();
             let active_takes = summarize_active_takes(s.workspace.history());
             let out = json!({
@@ -437,6 +441,12 @@ impl SessionStore {
         let (rev, out, takes_payload) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            self.hydrate_persisted_live_draft_if_present(s, ref_name)?;
+            let prev_ref_head = s
+                .workspace
+                .history()
+                .resolve_ref(ref_name)
+                .map(str::to_string);
             let kind = if tx.by == "ai" {
                 BeatKind::AiTurn
             } else {
@@ -451,6 +461,17 @@ impl SessionStore {
                 Vec::new(),
                 external_ref,
             )?;
+            if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
+                match prev_ref_head {
+                    Some(old_beat) => {
+                        let _ = s.workspace.history_mut().create_take(ref_name, Some(&old_beat));
+                    }
+                    None => {
+                        let _ = s.workspace.history_mut().delete_take(ref_name);
+                    }
+                }
+                return Err(format!("Failed to persist take commit to disk: {err}"));
+            }
             let refs = s.workspace.history().refs().clone();
             let active_takes = summarize_active_takes(s.workspace.history());
             let out = json!({

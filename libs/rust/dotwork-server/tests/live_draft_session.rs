@@ -1867,3 +1867,324 @@ fn m5_scoped_strategy_validation_persisted_scope_and_durable_history_takes() {
 
     let _ = fs::remove_dir_all(&project_dir);
 }
+
+#[test]
+fn m6_checked_pc_stage_with_expected_disk_fp_still_blocks_preexisting_ide_edit() {
+    let project_dir = make_temp_project("m6_checked_pc_preexisting_ide");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // 1. Pre-existing uningested IDE edit sits on disk BEFORE pin/slice runs.
+    let button_ide = button_v1.replace("Buy", "PREEXISTING IDE EDIT");
+    fs::write(project_dir.join("pc/button.pc"), &button_ide).unwrap();
+
+    // 2. Caller (like MCP slices or AI pin) reads stale `main` AND passes `expected_disk_fps`
+    //    matching the current disk file!
+    let disk_fp = store
+        .read_pc_disk_fingerprint(&sid, "button.pc")
+        .expect("fp")
+        .expect("present");
+    let mut expected_disk_fps = std::collections::BTreeMap::new();
+    expected_disk_fps.insert("pc/button.pc".to_string(), disk_fp);
+
+    store
+        .live_draft_stage_files_checked(
+            &sid,
+            Some("take/agent/slice"),
+            vec![("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#f97316"))],
+            Vec::new(),
+            "agent",
+            "Slice built from stale main",
+            None,
+            None,
+            Some(&expected_disk_fps),
+        )
+        .expect("stage succeeds");
+
+    // 3. Keep MUST STILL block overwriting the pre-existing IDE edit because `.pc` first-touch
+    //    baselines anchor strictly to `main`!
+    let err = store
+        .live_draft_save_checked(
+            &sid,
+            Some("take/agent/slice"),
+            None,
+            false,
+            false,
+            true,
+            None,
+            "agent",
+            "Keep slice",
+        )
+        .expect_err("Keep must reject overwriting pre-existing IDE edit even when expected_disk_fps was supplied");
+    assert!(err.contains("Optimistic concurrency conflict"), "got: {err}");
+    assert_eq!(
+        fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(),
+        button_ide
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn m6_single_file_session_parent_import_writes_canonical_path_not_stray_copy() {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("dotwork_m6_single_file_import_{ts}"));
+    let hist_dir = root.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let themes_dir = root.join("themes");
+    let screens_dir = root.join("screens");
+    fs::create_dir_all(&themes_dir).unwrap();
+    fs::create_dir_all(&screens_dir).unwrap();
+
+    let theme_path = themes_dir.join("colors.pc");
+    let app_path = screens_dir.join("app.pc");
+    let theme_v1 = "target html\npublic token accent #2563eb\n";
+    let app_v1 = "target html\nimport \"../themes/colors.pc\" as t\npublic component App { render div root { style { color: t.accent } text \"Hi\" } }\n";
+    fs::write(&theme_path, theme_v1).unwrap();
+    fs::write(&app_path, app_v1).unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(app_path.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open single-file app.pc");
+
+    // Stage edit to the parent-imported `themes/colors.pc` and Keep!
+    let theme_v2 = "target html\npublic token accent #16a34a\n";
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![("pc/themes/colors.pc".to_string(), theme_v2.to_string())],
+            Vec::new(),
+            "live-bar",
+            "Update parent theme",
+            None,
+        )
+        .expect("stage imported theme");
+
+    let saved = store
+        .live_draft_save_checked(&sid, None, None, false, false, false, None, "user", "Save theme")
+        .expect("Keep must resolve canonical common_root path");
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(fs::read_to_string(&theme_path).unwrap(), theme_v2);
+    assert!(
+        !screens_dir.join("themes/colors.pc").exists(),
+        "Must NOT create stray screens/themes/colors.pc!"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn m6_history_create_and_commit_on_take_survive_restart() {
+    let project_dir = make_temp_project("m6_durable_history_take");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // 1. Create an empty named Take and immediately restart!
+    store
+        .history_create_take(&sid, "take/empty/named", None)
+        .expect("create empty take");
+
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("reopen 1");
+
+    // 2. Commit onto the restored empty Take via `history_commit_on_take`, then restart AGAIN!
+    let mut tx = dotwork_server::workspace_store::WorkspaceTransaction::new(
+        "agent",
+        "ai",
+        "Commit onto restored empty take",
+    );
+    tx.ops.push(dotwork_server::workspace_store::DocOp::PutText {
+        path: "pc/button.pc".to_string(),
+        content: button_v1.replace("Buy", "DURABLE_TAKE_COMMIT"),
+        media_type: None,
+        retention: None,
+    });
+    store2
+        .history_commit_on_take(&sid2, "take/empty/named", tx, None)
+        .expect("commit onto restored empty take");
+
+    let store3 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid3, _, _) = store3
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("reopen 2");
+    let src = store3
+        .read_pc_file_on_ref(&sid3, Some("take/empty/named"), "button.pc")
+        .expect("read restored take")
+        .expect("present");
+    assert!(
+        src.contains("DURABLE_TAKE_COMMIT"),
+        "history_commit_on_take must survive restart: {src}"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn m6_stale_cross_session_keep_fails_closed_before_disk_write_and_dangling_ref_fails() {
+    let project_dir = make_temp_project("m6_cross_session_and_dangling");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid_a, _, _) = store
+        .open_session(OpenSessionInput {
+            session_id: Some("sess-a".to_string()),
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open A");
+    let (sid_b, _, _) = store
+        .open_session(OpenSessionInput {
+            session_id: Some("sess-b".to_string()),
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open B");
+
+    // Session A stages a draft (generation 1).
+    store
+        .live_draft_stage_files(
+            &sid_a,
+            Some("take/from-a"),
+            vec![("pc/button.pc".to_string(), button_v1.replace("Buy", "FROM_A"))],
+            Vec::new(),
+            "user",
+            "A edit",
+            None,
+        )
+        .expect("stage A");
+
+    // Session B hydrates (generation 1) and stages its own draft (generation 2).
+    store
+        .live_draft_stage_files(
+            &sid_b,
+            Some("take/from-b"),
+            vec![("pc/button.pc".to_string(), button_v1.replace("Buy", "FROM_B"))],
+            Vec::new(),
+            "user",
+            "B edit",
+            None,
+        )
+        .expect("stage B");
+
+    // Now Session A (stale generation 1 < disk generation 2) tries Keep -> MUST fail closed
+    // BEFORE touching `pc/button.pc` on disk!
+    let err = store
+        .live_draft_save_checked(
+            &sid_a,
+            Some("take/from-a"),
+            None,
+            false,
+            false,
+            true,
+            None,
+            "user",
+            "Stale Keep from A",
+        )
+        .expect_err("stale session A Keep must fail before writing disk");
+    assert!(
+        err.contains("updated by another session"),
+        "expected cross-session generation error, got: {err}"
+    );
+    assert_eq!(
+        fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(),
+        button_v1,
+        "Stale session A must NOT have mutated project disk files!"
+    );
+
+    // Now inject a dangling ref into `head.json` and verify a fresh session fails closed!
+    let mut head_path = None;
+    for entry in fs::read_dir(&hist_dir).unwrap() {
+        let p = entry.unwrap().path().join("live-draft").join("head.json");
+        if p.is_file() {
+            head_path = Some(p);
+            break;
+        }
+    }
+    let head_path = head_path.expect("head.json must exist");
+    let mut head_val: serde_json::Value =
+        serde_json::from_slice(&fs::read(&head_path).unwrap()).unwrap();
+    head_val["refs"]["take/dangling"] = serde_json::Value::String("b-99999".to_string());
+    fs::write(&head_path, serde_json::to_vec_pretty(&head_val).unwrap()).unwrap();
+
+    let store_fresh = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid_c, _, _) = store_fresh
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open C");
+    let dangling_err = store_fresh
+        .live_draft_manifest(&sid_c, None)
+        .expect_err("dangling ref in head.json must fail closed");
+    assert!(
+        dangling_err.contains("dangling ref"),
+        "got: {dangling_err}"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}

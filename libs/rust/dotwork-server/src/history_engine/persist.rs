@@ -5,14 +5,97 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
 use crate::workspace_store::BlobStore;
 
+use super::compose::RequestedScope;
 use super::store::{GraphHistoryStore, HistoryBeat, TreeSnapshot, MAIN_REF};
+
+/// Draft guard & review metadata committed atomically inside `head.json` alongside the journal
+/// pointer and DAG refs so baselines, requested scopes, and refs can never drift across crashes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PersistedDraftMeta {
+    #[serde(default)]
+    pub disk_baselines: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
+    pub requested_scopes: BTreeMap<String, RequestedScope>,
+}
+
+/// Loaded history store + its exact `head.json` generation and embedded draft metadata.
+pub struct LoadedHistoryWithMeta {
+    pub store: GraphHistoryStore,
+    pub generation: u64,
+    pub draft_meta: PersistedDraftMeta,
+    pub had_embedded_meta: bool,
+}
+
+/// Serializes generation check + journal/head publication across both threads (in-process) and
+/// separate OS processes (via atomic `O_CREAT | O_EXCL` lockfile).
+pub struct PersistDirLock {
+    _inproc: std::sync::MutexGuard<'static, ()>,
+    lock_file: PathBuf,
+}
+
+impl Drop for PersistDirLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.lock_file);
+    }
+}
+
+fn inproc_dir_mutex(dir: &Path) -> &'static Mutex<()> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, &'static Mutex<()>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .entry(key)
+        .or_insert_with(|| Box::leak(Box::new(Mutex::new(()))))
+}
+
+pub fn acquire_persist_lock(dir: &Path) -> Result<PersistDirLock, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("create persist dir {}: {e}", dir.display()))?;
+    let inproc = inproc_dir_mutex(dir)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let lock_file = dir.join(".dotwork-persist.lock");
+    for _ in 0..400 {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_file)
+        {
+            Ok(_) => {
+                return Ok(PersistDirLock {
+                    _inproc: inproc,
+                    lock_file,
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Auto-reclaim abandoned locks older than 60 seconds.
+                if let Ok(meta) = fs::metadata(&lock_file) {
+                    if let Ok(modified) = meta.modified() {
+                        if modified.elapsed().map(|d| d.as_secs() >= 60).unwrap_or(false) {
+                            let _ = fs::remove_file(&lock_file);
+                            continue;
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(e) => {
+                return Err(format!("acquire persist lock {}: {e}", lock_file.display()));
+            }
+        }
+    }
+    Err(format!(
+        "timed out waiting for persist lock {}",
+        lock_file.display()
+    ))
+}
 
 fn write_file_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -31,20 +114,35 @@ fn write_file_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 const LEGACY_JOURNAL_FILE: &str = "journal.jsonl";
 
-pub fn read_head_generation(dir: &Path) -> Option<u64> {
+/// Strictly read `head.json`'s generation:
+/// - `Ok(None)` ONLY when `head.json` does not exist (`NotFound`).
+/// - `Err(...)` when `head.json` exists but is unreadable or corrupt (fail closed!).
+pub fn read_head_generation_strict(dir: &Path) -> Result<Option<u64>, String> {
     #[derive(Deserialize)]
     struct GenOnly {
         #[serde(default)]
         generation: u64,
     }
-    let raw = fs::read(dir.join("head.json")).ok()?;
-    serde_json::from_slice::<GenOnly>(&raw)
-        .ok()
-        .map(|g| g.generation)
+    let path = dir.join("head.json");
+    match fs::read(&path) {
+        Ok(raw) => {
+            let parsed: GenOnly = serde_json::from_slice(&raw)
+                .map_err(|e| format!("corrupt head.json at {}: {e}", path.display()))?;
+            Ok(Some(parsed.generation))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("read {}: {e}", path.display())),
+    }
 }
 
-fn next_head_generation(dir: &Path) -> u64 {
-    read_head_generation(dir).unwrap_or(0).saturating_add(1)
+pub fn read_head_generation(dir: &Path) -> Option<u64> {
+    read_head_generation_strict(dir).ok().flatten()
+}
+
+fn next_head_generation_strict(dir: &Path) -> Result<u64, String> {
+    Ok(read_head_generation_strict(dir)?
+        .unwrap_or(0)
+        .saturating_add(1))
 }
 
 fn prune_old_journals(dir: &Path, keep_name: &str) {
@@ -69,6 +167,15 @@ impl GraphHistoryStore {
     // ── Git-clean Local Disk Persistence (`blobs/`, `trees/`, `journal-gN.jsonl`, `head.json`) ──
 
     pub fn save_to_dir(&self, dir: &Path) -> Result<(), String> {
+        let _ = self.save_to_dir_with_meta(dir, None)?;
+        Ok(())
+    }
+
+    pub fn save_to_dir_with_meta(
+        &self,
+        dir: &Path,
+        draft_meta: Option<&PersistedDraftMeta>,
+    ) -> Result<u64, String> {
         let blobs_dir = dir.join("blobs");
         let trees_dir = dir.join("trees");
         fs::create_dir_all(&blobs_dir).map_err(|e| format!("create blobs dir: {e}"))?;
@@ -98,7 +205,7 @@ impl GraphHistoryStore {
             journal.push_str(&line);
             journal.push('\n');
         }
-        let generation = next_head_generation(dir);
+        let generation = next_head_generation_strict(dir)?;
         let journal_file = format!("journal-g{generation}.jsonl");
         write_file_atomic(&dir.join(&journal_file), journal.as_bytes())
             .map_err(|e| format!("write journal: {e}"))?;
@@ -116,6 +223,8 @@ impl GraphHistoryStore {
             rev: u64,
             next_seq: u64,
             committed_journal_bytes: u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            draft_meta: Option<&'a PersistedDraftMeta>,
         }
         let head_json = serde_json::to_vec_pretty(&HeadMeta {
             generation,
@@ -128,28 +237,43 @@ impl GraphHistoryStore {
             rev: self.rev,
             next_seq: self.next_seq,
             committed_journal_bytes,
+            draft_meta,
         })
         .map_err(|e| format!("serialize head.json: {e}"))?;
         write_file_atomic(&dir.join("head.json"), &head_json)
             .map_err(|e| format!("write head.json: {e}"))?;
         prune_old_journals(dir, &journal_file);
-        Ok(())
+        Ok(generation)
     }
 
     /// Incremental persistence: writes newly added blobs/trees for the latest beat and referenced
     /// trees before atomically updating `head.json`. Falls back to a fresh generation `save_to_dir`
     /// whenever `main` changed, sibling refs diverged (e.g. post-hydration beat-ID reassignment),
     /// or the physical journal length differs from `committed_journal_bytes` (e.g. a torn tail
-    /// from an interrupted prior append).
+    /// from an interrupted prior append). Fails closed if an existing `head.json` is corrupt.
     pub fn append_latest_beat_to_dir(&self, dir: &Path) -> Result<(), String> {
+        let _ = self.append_latest_beat_to_dir_with_meta(dir, None)?;
+        Ok(())
+    }
+
+    pub fn append_latest_beat_to_dir_with_meta(
+        &self,
+        dir: &Path,
+        draft_meta: Option<&PersistedDraftMeta>,
+    ) -> Result<u64, String> {
         use std::io::Write as _;
         let blobs_dir = dir.join("blobs");
         let trees_dir = dir.join("trees");
-        if !dir.join("head.json").exists() {
-            return self.save_to_dir(dir);
-        }
+        let head_path = dir.join("head.json");
+        let head_raw = match fs::read(&head_path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return self.save_to_dir_with_meta(dir, draft_meta);
+            }
+            Err(e) => return Err(format!("read {}: {e}", head_path.display())),
+        };
         let Some(latest) = self.beats.last() else {
-            return Ok(());
+            return read_head_generation_strict(dir).map(|g| g.unwrap_or(0));
         };
         #[derive(Deserialize)]
         struct PrevHeadCheck {
@@ -165,13 +289,8 @@ impl GraphHistoryStore {
             #[serde(default)]
             committed_journal_bytes: Option<u64>,
         }
-        let prev = match fs::read(dir.join("head.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<PrevHeadCheck>(&raw).ok())
-        {
-            Some(p) => p,
-            None => return self.save_to_dir(dir),
-        };
+        let prev: PrevHeadCheck = serde_json::from_slice(&head_raw)
+            .map_err(|e| format!("corrupt head.json at {}: {e}", head_path.display()))?;
         let journal_file = prev
             .journal_file
             .clone()
@@ -179,7 +298,7 @@ impl GraphHistoryStore {
         let journal_path = dir.join(&journal_file);
         let physical_len = match fs::metadata(&journal_path) {
             Ok(m) => m.len(),
-            Err(_) => return self.save_to_dir(dir),
+            Err(_) => return self.save_to_dir_with_meta(dir, draft_meta),
         };
         // Every ref other than the single ref pointing to `latest.id` must match `prev.refs`
         // exactly; otherwise beat IDs or sibling refs diverged and require a clean generation.
@@ -207,7 +326,7 @@ impl GraphHistoryStore {
             || !refs_compatible
             || prev.committed_journal_bytes != Some(physical_len);
         if needs_full_sync {
-            return self.save_to_dir(dir);
+            return self.save_to_dir_with_meta(dir, draft_meta);
         }
         let mut required_trees: Vec<&str> = vec![&latest.tree_sha256, &self.live_tree_sha256];
         for beat_id in self.refs.values() {
@@ -262,6 +381,7 @@ impl GraphHistoryStore {
             .map_err(|e| format!("stat journal: {e}"))?
             .len();
 
+        let next_gen = prev.generation.saturating_add(1);
         #[derive(Serialize)]
         struct HeadMeta<'a> {
             generation: u64,
@@ -274,9 +394,11 @@ impl GraphHistoryStore {
             rev: u64,
             next_seq: u64,
             committed_journal_bytes: u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            draft_meta: Option<&'a PersistedDraftMeta>,
         }
         let head_json = serde_json::to_vec_pretty(&HeadMeta {
-            generation: prev.generation.saturating_add(1),
+            generation: next_gen,
             journal_file: &journal_file,
             live_beat_id: &self.live_beat_id,
             live_tree_sha256: &self.live_tree_sha256,
@@ -286,16 +408,23 @@ impl GraphHistoryStore {
             rev: self.rev,
             next_seq: self.next_seq,
             committed_journal_bytes,
+            draft_meta,
         })
         .map_err(|e| format!("serialize head.json: {e}"))?;
         write_file_atomic(&dir.join("head.json"), &head_json)
             .map_err(|e| format!("write head.json: {e}"))?;
-        Ok(())
+        Ok(next_gen)
     }
 
     pub fn load_from_dir(dir: &Path) -> Result<Self, String> {
+        Ok(Self::load_from_dir_with_meta(dir)?.store)
+    }
+
+    pub fn load_from_dir_with_meta(dir: &Path) -> Result<LoadedHistoryWithMeta, String> {
         #[derive(Deserialize)]
         struct HeadMeta {
+            #[serde(default)]
+            generation: u64,
             #[serde(default)]
             journal_file: Option<String>,
             live_beat_id: String,
@@ -308,6 +437,8 @@ impl GraphHistoryStore {
             next_seq: u64,
             #[serde(default)]
             committed_journal_bytes: Option<u64>,
+            #[serde(default)]
+            draft_meta: Option<PersistedDraftMeta>,
         }
         let head_raw = fs::read(dir.join("head.json")).map_err(|e| format!("read head.json: {e}"))?;
         let mut head: HeadMeta =
@@ -350,6 +481,16 @@ impl GraphHistoryStore {
                 .map_err(|e| format!("parse journal line {}: {e}", line_no + 1))?;
             beat_index.insert(beat.id.clone(), beats.len());
             beats.push(beat);
+        }
+
+        // Validate every ref in `head.refs` points to a real beat in the journal (fail closed on
+        // dangling refs so corrupt heads never silently drop Takes!).
+        for (ref_name, beat_id) in &head.refs {
+            if !beat_index.contains_key(beat_id) {
+                return Err(format!(
+                    "dangling ref `{ref_name}` points to missing beat `{beat_id}`"
+                ));
+            }
         }
 
         let mut trees = HashMap::new();
@@ -402,21 +543,29 @@ impl GraphHistoryStore {
             }
         }
 
-        Ok(Self {
-            blobs,
-            trees,
-            beats,
-            beat_index,
-            live_docs: live_tree.docs.clone(),
-            live_meta: live_tree.meta.clone(),
-            live_beat_id: head.live_beat_id,
-            live_tree_sha256: head.live_tree_sha256,
-            refs: head.refs,
-            undo_stack: head.undo_stack,
-            undo_cursor: head.undo_cursor,
-            rev: head.rev,
-            next_seq: head.next_seq,
-            last_coalesce_key: None,
+        let had_embedded_meta = head.draft_meta.is_some();
+        let draft_meta = head.draft_meta.unwrap_or_default();
+
+        Ok(LoadedHistoryWithMeta {
+            store: Self {
+                blobs,
+                trees,
+                beats,
+                beat_index,
+                live_docs: live_tree.docs.clone(),
+                live_meta: live_tree.meta.clone(),
+                live_beat_id: head.live_beat_id,
+                live_tree_sha256: head.live_tree_sha256,
+                refs: head.refs,
+                undo_stack: head.undo_stack,
+                undo_cursor: head.undo_cursor,
+                rev: head.rev,
+                next_seq: head.next_seq,
+                last_coalesce_key: None,
+            },
+            generation: head.generation,
+            draft_meta,
+            had_embedded_meta,
         })
     }
 }
