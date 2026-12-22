@@ -414,7 +414,7 @@ impl GraphHistoryStore {
             live_beat_id: String,
             live_tree_sha256: String,
             #[serde(default)]
-            refs: BTreeMap<String, String>,
+            refs: Option<BTreeMap<String, String>>,
             undo_stack: Vec<String>,
             undo_cursor: usize,
             rev: u64,
@@ -425,11 +425,28 @@ impl GraphHistoryStore {
             draft_meta: Option<PersistedDraftMeta>,
         }
         let head_raw = fs::read(dir.join("head.json")).map_err(|e| format!("read head.json: {e}"))?;
-        let mut head: HeadMeta =
+        let head: HeadMeta =
             serde_json::from_slice(&head_raw).map_err(|e| format!("parse head.json: {e}"))?;
-        head.refs
-            .entry(MAIN_REF.to_string())
-            .or_insert_with(|| head.live_beat_id.clone());
+        let mut refs = match head.refs {
+            Some(map) => map,
+            None if head.generation > 0 => {
+                return Err(
+                    "corrupt head.json: missing required `refs` map on generation-stamped head"
+                        .to_string(),
+                );
+            }
+            None => BTreeMap::new(),
+        };
+        if let Some(main_beat) = refs.get(MAIN_REF) {
+            if main_beat != &head.live_beat_id {
+                return Err(format!(
+                    "corrupt head.json: refs[\"main\"] (`{main_beat}`) disagrees with live_beat_id (`{}`)",
+                    head.live_beat_id
+                ));
+            }
+        } else {
+            refs.insert(MAIN_REF.to_string(), head.live_beat_id.clone());
+        }
 
         let journal_name = head
             .journal_file
@@ -469,7 +486,7 @@ impl GraphHistoryStore {
 
         // Validate every ref in `head.refs` points to a real beat in the journal (fail closed on
         // dangling refs so corrupt heads never silently drop Takes!).
-        for (ref_name, beat_id) in &head.refs {
+        for (ref_name, beat_id) in &refs {
             if !beat_index.contains_key(beat_id) {
                 return Err(format!(
                     "dangling ref `{ref_name}` points to missing beat `{beat_id}`"
@@ -540,7 +557,7 @@ impl GraphHistoryStore {
                 live_meta: live_tree.meta.clone(),
                 live_beat_id: head.live_beat_id,
                 live_tree_sha256: head.live_tree_sha256,
-                refs: head.refs,
+                refs,
                 undo_stack: head.undo_stack,
                 undo_cursor: head.undo_cursor,
                 rev: head.rev,

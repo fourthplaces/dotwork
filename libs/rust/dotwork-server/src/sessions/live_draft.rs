@@ -228,71 +228,84 @@ fn build_draft_picks(
         .to_string();
 
     if let Some(strat) = strategy {
-        if strat.kind == "upstream" && strat.include_shared_tokens.unwrap_or(true) {
-            return Ok(vec![DraftPick {
-                beat_id: draft_beat,
-                scope: CommitScope::FullGraph,
-            }]);
-        }
-        if matches!(strat.kind.as_str(), "detach" | "fork") {
-            let file = strat
-                .file
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    format!(
-                        "Scoped save strategy `{}` requires a non-empty `file`.",
-                        strat.kind
-                    )
-                })?;
-            let element_id = strat
-                .element_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    format!(
-                        "Scoped save strategy `{}` requires a non-empty `elementId`.",
-                        strat.kind
-                    )
-                })?;
-            let graft_strategy = match strat.kind.as_str() {
-                "detach" => GraftStrategy::Detach {
-                    preserve_head_props: strat.preserve_head_props.unwrap_or(true),
-                },
-                "fork" => GraftStrategy::Fork {
-                    component_name: strat.component_name.clone(),
-                },
-                _ => unreachable!(),
-            };
-            return Ok(vec![DraftPick {
-                beat_id: draft_beat,
-                scope: CommitScope::Element {
-                    file: normalize_pc_rel(file),
-                    element_id: element_id.to_string(),
-                    strategy: graft_strategy,
-                },
-            }]);
-        }
-        if let (Some(file), Some(element_id)) = (
-            strat.file.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-            strat
-                .element_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
-        ) {
-            return Ok(vec![DraftPick {
-                beat_id: draft_beat,
-                scope: CommitScope::Element {
-                    file: normalize_pc_rel(file),
-                    element_id: element_id.to_string(),
-                    strategy: GraftStrategy::Upstream {
-                        include_shared_tokens: strat.include_shared_tokens.unwrap_or(true),
+        match strat.kind.as_str() {
+            "detach" | "fork" => {
+                let file = strat
+                    .file
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        format!(
+                            "Scoped save strategy `{}` requires a non-empty `file`.",
+                            strat.kind
+                        )
+                    })?;
+                let element_id = strat
+                    .element_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        format!(
+                            "Scoped save strategy `{}` requires a non-empty `elementId`.",
+                            strat.kind
+                        )
+                    })?;
+                let graft_strategy = match strat.kind.as_str() {
+                    "detach" => GraftStrategy::Detach {
+                        preserve_head_props: strat.preserve_head_props.unwrap_or(true),
                     },
-                },
-            }]);
+                    "fork" => GraftStrategy::Fork {
+                        component_name: strat.component_name.clone(),
+                    },
+                    _ => unreachable!(),
+                };
+                return Ok(vec![DraftPick {
+                    beat_id: draft_beat,
+                    scope: CommitScope::Element {
+                        file: normalize_pc_rel(file),
+                        element_id: element_id.to_string(),
+                        strategy: graft_strategy,
+                    },
+                }]);
+            }
+            "upstream" => {
+                if strat.include_shared_tokens.unwrap_or(true) {
+                    return Ok(vec![DraftPick {
+                        beat_id: draft_beat,
+                        scope: CommitScope::FullGraph,
+                    }]);
+                }
+                if let (Some(file), Some(element_id)) = (
+                    strat.file.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                    strat
+                        .element_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                ) {
+                    return Ok(vec![DraftPick {
+                        beat_id: draft_beat,
+                        scope: CommitScope::Element {
+                            file: normalize_pc_rel(file),
+                            element_id: element_id.to_string(),
+                            strategy: GraftStrategy::Upstream {
+                                include_shared_tokens: false,
+                            },
+                        },
+                    }]);
+                }
+                return Ok(vec![DraftPick {
+                    beat_id: draft_beat,
+                    scope: CommitScope::FullGraph,
+                }]);
+            }
+            other => {
+                return Err(format!(
+                    "Unsupported save strategy `{other}` (expected `detach`, `fork`, or `upstream`)."
+                ));
+            }
         }
     }
 
@@ -617,6 +630,7 @@ fn resolve_ws_path_on_disk_checked(
         {
             return Err(format!("Unsafe non-.pc workspace path `{ws_path}`."));
         }
+        // Fail closed when both `<project>/code/<rel>` and `<project>/<rel>` exist simultaneously.
         let cand_code = root.join("code").join(rel);
         let cand_root = root.join(rel);
         if cand_code.exists() && cand_root.exists() {
@@ -626,11 +640,18 @@ fn resolve_ws_path_on_disk_checked(
                 cand_root.display()
             ));
         }
-        if cand_code.exists()
-            || ((root.join("project.json").is_file() || root.join("code").is_dir())
-                && !cand_root.exists()
-                && !rel.starts_with("src/"))
-        {
+        // Prefer the session's canonical `code_root_dir` established at load time (`<src_dir>/code`
+        // for single-file `.pc` sessions, `<project>/code` for `project.json` projects, or
+        // `<project_root>` for implicit Vite/React workspace folders), while still honoring an
+        // existing `<root>/<rel>` file in hybrid `project.json` + Vite repos (e.g. `src/App.tsx`).
+        if let Some(ref code_root) = s.code_root_dir {
+            let canonical = code_root.join(rel);
+            if canonical.exists() || !cand_root.exists() {
+                return Ok(Some(canonical));
+            }
+            return Ok(Some(cand_root));
+        }
+        if cand_code.exists() || root.join("project.json").is_file() {
             return Ok(Some(cand_code));
         }
         return Ok(Some(cand_root));
@@ -780,7 +801,7 @@ impl SessionStore {
         &self,
         s: &mut super::Session,
     ) -> Result<(), String> {
-        let Some(root) = s.project_root.as_ref().or(s.source_path.as_ref()).cloned() else {
+        let Some(root) = s.draft_persist_anchor().map(Path::to_path_buf) else {
             return Ok(());
         };
         let dir = live_draft_persist_dir(&root);
@@ -826,7 +847,7 @@ impl SessionStore {
         &self,
         s: &mut super::Session,
     ) -> Result<(), String> {
-        let Some(root) = s.project_root.as_ref().or(s.source_path.as_ref()).cloned() else {
+        let Some(root) = s.draft_persist_anchor().map(Path::to_path_buf) else {
             return Ok(());
         };
         let dir = live_draft_persist_dir(&root);
@@ -846,7 +867,7 @@ impl SessionStore {
         if s.persisted_drafts_hydrated {
             return Ok(());
         }
-        let Some(root) = s.project_root.as_ref().or(s.source_path.as_ref()).cloned() else {
+        let Some(root) = s.draft_persist_anchor().map(Path::to_path_buf) else {
             s.persisted_drafts_hydrated = true;
             return Ok(());
         };
@@ -891,7 +912,7 @@ impl SessionStore {
         let persisted_take_refs: Vec<(String, String)> = persisted
             .refs()
             .iter()
-            .filter(|(name, _)| name.as_str() != MAIN_REF)
+            .filter(|(name, _)| name.as_str() != MAIN_REF && !name.starts_with("git/"))
             .map(|(name, beat)| (name.clone(), beat.clone()))
             .collect();
 
@@ -1556,6 +1577,28 @@ impl SessionStore {
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         let h = s.workspace.history();
+        // Match Keep's ancestor no-op semantics: if the Take tip is already an ancestor of `main`,
+        // it carries zero independent edits beyond `main` and previews cleanly as a no-op!
+        if let Some(draft_beat) = h.resolve_ref(ref_key) {
+            if h.lca_beat(h.live_beat_id(), draft_beat).as_deref() == Some(draft_beat) {
+                return Ok(json!({
+                    "refName": ref_key,
+                    "beatId": draft_beat,
+                    "compatibility": "clean",
+                    "changedPaths": Vec::<String>::new(),
+                    "affectedFiles": Vec::<String>::new(),
+                    "affectedComponents": Vec::<String>::new(),
+                    "affectedComponentCount": 0,
+                    "blastRadius": Vec::<Value>::new(),
+                    "compositionConflicts": Vec::<Value>::new(),
+                    "missingDependencyPaths": Vec::<String>::new(),
+                    "lockedConflicts": Vec::<String>::new(),
+                    "diagnostics": Vec::<Value>::new(),
+                    "gateVerdict": { "status": "autoPass" },
+                    "impactGallery": Vec::<Value>::new(),
+                }));
+            }
+        }
         let picks = build_draft_picks(h, ref_key, strategy)?;
         let locked_paths: Vec<_> = s
             .reconciler
@@ -1679,7 +1722,7 @@ impl SessionStore {
             // application, and hold it through final `head.json` publication so no concurrent
             // session/process can interleave a stale generation during Keep!
             let held_persist_lock = if let Some(root) =
-                s.project_root.as_ref().or(s.source_path.as_ref()).cloned()
+                s.draft_persist_anchor().map(Path::to_path_buf)
             {
                 let dir = live_draft_persist_dir(&root);
                 let lock = crate::history_engine::persist::acquire_persist_lock(&dir)?;
@@ -1898,6 +1941,7 @@ impl SessionStore {
             }
 
             let prev_rev = s.workspace.history().rev();
+            let prev_undo = s.workspace.history().undo_snapshot();
             let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
             let mut written_pc: Vec<(String, String)> = Vec::new();
             let mut removed_pc: Vec<String> = Vec::new();
@@ -1934,7 +1978,10 @@ impl SessionStore {
                     match s.prepare_pc_disk_ops(&written_pc, &removed_pc, &allowed_roots) {
                         Ok(prepared_pc) => prepared_pc,
                         Err(err) => {
-                            let _ = s.workspace.history_mut().rollback_failed_commit(prev_rev);
+                            let _ = s
+                                .workspace
+                                .history_mut()
+                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
                             return Err(format!(
                                 "Failed to prepare saved draft .pc files for disk: {err}"
                             ));
@@ -1950,7 +1997,10 @@ impl SessionStore {
                     }
                 }
                 if let Err(err) = super::apply_disk_batch_atomic(&batch_ops) {
-                    let _ = s.workspace.history_mut().rollback_failed_commit(prev_rev);
+                    let _ = s
+                        .workspace
+                        .history_mut()
+                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
                     return Err(format!("Failed to persist saved draft files to disk: {err}"));
                 }
                 s.record_persisted_pc_flush(&persisted_pc_written, &persisted_pc_removed);

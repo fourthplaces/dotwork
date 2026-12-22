@@ -370,11 +370,33 @@ impl SessionStore {
             if s.workspace.history().resolve_ref(ref_key).is_some() {
                 return Err(format!("Take `{ref_key}` already exists."));
             }
+            let prev_baselines = s.draft_disk_baselines.clone();
+            let prev_scopes = s.draft_requested_scopes.clone();
+            // If forking from another Take's beat, inherit its recorded disk baselines & requested
+            // scope so forked Takes never lose their original disk-concurrency or review guards!
+            let source_take_ref: Option<String> = from_beat_id.and_then(|fb| {
+                s.workspace
+                    .history()
+                    .refs()
+                    .iter()
+                    .find(|(k, v)| k.as_str() != MAIN_REF && v.as_str() == fb)
+                    .map(|(k, _)| k.clone())
+            });
             let base_beat = s
                 .workspace
                 .history_mut()
                 .create_take(ref_key, from_beat_id)?;
+            if let Some(ref src_ref) = source_take_ref {
+                if let Some(src_baselines) = s.draft_disk_baselines.get(src_ref).cloned() {
+                    s.draft_disk_baselines.insert(ref_key.to_string(), src_baselines);
+                }
+                if let Some(src_scope) = s.draft_requested_scopes.get(src_ref).cloned() {
+                    s.draft_requested_scopes.insert(ref_key.to_string(), src_scope);
+                }
+            }
             if let Err(err) = self.persist_live_draft_store_full(s) {
+                s.draft_disk_baselines = prev_baselines;
+                s.draft_requested_scopes = prev_scopes;
                 let _ = s.workspace.history_mut().delete_take(ref_key);
                 return Err(format!("Failed to persist take creation to disk: {err}"));
             }
@@ -524,6 +546,14 @@ impl SessionStore {
         ref_a: &str,
         ref_b: &str,
     ) -> Result<Value, String> {
+        let needs_hydrate = {
+            let guard = self.read_session(session_id)?;
+            !guard.persisted_drafts_hydrated
+        };
+        if needs_hydrate {
+            let mut guard = self.write_session(session_id)?;
+            self.hydrate_persisted_live_draft_if_present(&mut guard, ref_a)?;
+        }
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         let report = check_take_overlap(s.workspace.history(), ref_a, ref_b)?;
@@ -541,6 +571,15 @@ impl SessionStore {
         requested_scope: Option<&RequestedScope>,
         include_html_gallery: bool,
     ) -> Result<Value, String> {
+        let tgt = target_ref.unwrap_or(MAIN_REF);
+        let needs_hydrate = {
+            let guard = self.read_session(session_id)?;
+            !guard.persisted_drafts_hydrated
+        };
+        if needs_hydrate {
+            let mut guard = self.write_session(session_id)?;
+            self.hydrate_persisted_live_draft_if_present(&mut guard, tgt)?;
+        }
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         let h = s.workspace.history();
@@ -550,7 +589,6 @@ impl SessionStore {
             .into_iter()
             .map(|l| l.path)
             .collect();
-        let tgt = target_ref.unwrap_or(MAIN_REF);
         let prepared = prepare_composition(h, tgt, picks, &locked_paths, None)?;
         let gate_verdict = requested_scope.map(|req| evaluate_blast_radius_gate(h, &prepared, req));
 
@@ -592,10 +630,19 @@ impl SessionStore {
         label: &str,
         allow_warnings: bool,
     ) -> Result<Value, String> {
-        let tgt = target_ref.unwrap_or(MAIN_REF);
+        let tgt = target_ref.unwrap_or(MAIN_REF).trim();
+        if tgt.is_empty() {
+            return Err("`targetRef` must not be empty or whitespace.".to_string());
+        }
+        if tgt.starts_with("git/") {
+            return Err(format!(
+                "Imported git branch ref `{tgt}` is read-only; fork a new `take/...` ref first."
+            ));
+        }
         let (rev, outcome_json, events, restored_payload, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            self.hydrate_persisted_live_draft_if_present(s, tgt)?;
             let locked_paths: Vec<_> = s
                 .reconciler
                 .active_locks()
@@ -638,12 +685,6 @@ impl SessionStore {
                 _ => {}
             }
 
-            if tgt.starts_with("git/") {
-                return Err(format!(
-                    "Imported git branch ref `{tgt}` is read-only; fork a new `take/...` ref first."
-                ));
-            }
-            self.hydrate_persisted_live_draft_if_present(s, tgt)?;
             let prev_tgt_head = s.workspace.history().resolve_ref(tgt).map(str::to_string);
             let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
             let mut events = Vec::new();

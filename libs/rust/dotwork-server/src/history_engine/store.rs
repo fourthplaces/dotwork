@@ -1610,6 +1610,11 @@ impl GraphHistoryStore {
         self.undo_with_changes().map(|(id, _, _)| id)
     }
 
+    /// Capture a lightweight snapshot of the linear undo/redo stack before a fallible disk commit.
+    pub fn undo_snapshot(&self) -> (Vec<String>, usize) {
+        (self.undo_stack.clone(), self.undo_cursor)
+    }
+
     /// Roll back the most recent `main` commit after a downstream disk-persistence failure:
     /// restores `live_beat_id` to the prior beat, pops the rejected beat off `undo_stack` so
     /// a subsequent `Redo` can NEVER resurrect a failed write, and restores `self.rev`.
@@ -1620,6 +1625,22 @@ impl GraphHistoryStore {
         self.undo_stack.pop();
         self.undo_cursor -= 1;
         let target_id = self.undo_stack[self.undo_cursor].clone();
+        let _ = self.switch_live_to_existing_beat(&target_id)?;
+        self.rev = prev_rev;
+        Some(target_id)
+    }
+
+    /// Roll back a failed `main` commit AND restore any pre-existing Redo suffix that was
+    /// truncated when the speculative commit pushed onto `undo_stack`.
+    pub fn rollback_failed_commit_with_undo(
+        &mut self,
+        prev_rev: u64,
+        prev_undo: (Vec<String>, usize),
+    ) -> Option<String> {
+        let (prev_stack, prev_cursor) = prev_undo;
+        let target_id = prev_stack.get(prev_cursor)?.clone();
+        self.undo_stack = prev_stack;
+        self.undo_cursor = prev_cursor;
         let _ = self.switch_live_to_existing_beat(&target_id)?;
         self.rev = prev_rev;
         Some(target_id)

@@ -2506,3 +2506,346 @@ fn m7_legacy_m5_draft_scopes_migration_and_corrupt_empty_head_rejection() {
 
     let _ = fs::remove_dir_all(&project_dir);
 }
+
+#[test]
+fn m8_single_file_sessions_isolate_draft_stores_and_resolve_sibling_code_dir() {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let repo_root = std::env::temp_dir().join(format!("dotwork_m8_single_file_iso_{ts}"));
+    let hist_dir = repo_root.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    // Shared ancestor `dotwork.toml` so both single-file demos resolve the same `project_root`.
+    fs::create_dir_all(repo_root.join("demo_a/code")).unwrap();
+    fs::create_dir_all(repo_root.join("demo_b")).unwrap();
+    fs::write(repo_root.join("dotwork.toml"), "[paperclip]\n").unwrap();
+    let app_a = repo_root.join("demo_a/app.pc");
+    let code_a = repo_root.join("demo_a/code/spa.ts");
+    let app_b = repo_root.join("demo_b/app.pc");
+    fs::write(&app_a, "target html\npublic component AppA { render div r { text \"A\" } }\n").unwrap();
+    fs::write(&code_a, "export const a = 1;\n").unwrap();
+    fs::write(&app_b, "target html\npublic component AppB { render div r { text \"B\" } }\n").unwrap();
+
+    // 1. Open demo_a, stage edits to BOTH `pc/app.pc` and `code/spa.ts`.
+    let store_a = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid_a, _, _) = store_a
+        .open_session(OpenSessionInput {
+            source_path: Some(app_a.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open A");
+    store_a
+        .live_draft_stage_files(
+            &sid_a,
+            None,
+            vec![
+                ("pc/app.pc".to_string(), "target html\npublic component AppA { render div r { text \"A2\" } }\n".to_string()),
+                ("code/spa.ts".to_string(), "export const a = 2;\n".to_string()),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Draft A",
+            None,
+        )
+        .expect("stage A");
+
+    // 2. Open sibling single-file demo_b: MUST NOT see demo_a's draft!
+    let store_b = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid_b, _, _) = store_b
+        .open_session(OpenSessionInput {
+            source_path: Some(app_b.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open B");
+    let m_b = store_b.live_draft_manifest(&sid_b, None).expect("manifest B");
+    assert_eq!(
+        m_b["hasDraft"], false,
+        "Sibling single-file session demo_b must NOT share demo_a's draft store: {m_b}"
+    );
+
+    // 3. Keep demo_a: `code/spa.ts` MUST write to `demo_a/code/spa.ts` (NOT `<repo_root>/spa.ts`)!
+    let saved_a = store_a
+        .live_draft_save_checked(&sid_a, None, None, false, false, false, None, "user", "Save A")
+        .expect("save A");
+    assert_eq!(saved_a["ok"], true, "{saved_a}");
+    assert_eq!(fs::read_to_string(&code_a).unwrap(), "export const a = 2;\n");
+    assert!(!repo_root.join("spa.ts").exists(), "Must NOT create stray repo_root/spa.ts!");
+
+    let _ = fs::remove_dir_all(&repo_root);
+}
+
+#[test]
+fn m8_project_json_new_code_src_writes_under_code_dir_and_fork_inherits_baselines() {
+    let project_dir = make_temp_project("m8_code_src_and_fork_baseline");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // 1. In a `project.json` project, a brand-new `code/src/widget.ts` MUST persist under
+    //    `<root>/code/src/widget.ts` (matching `dotproj.rs` loader!).
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/new-code"),
+            vec![("code/src/widget.ts".to_string(), "export const w = 1;\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Create code/src/widget.ts",
+            None,
+        )
+        .expect("stage new code/src/widget.ts");
+    let saved = store
+        .live_draft_save_checked(&sid, Some("take/new-code"), None, false, false, false, None, "user", "Save widget")
+        .expect("keep widget");
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(
+        fs::read_to_string(project_dir.join("code/src/widget.ts")).unwrap(),
+        "export const w = 1;\n"
+    );
+    assert!(!project_dir.join("src/widget.ts").exists());
+
+    // 2. Stage take/a against button V1, externally edit disk to V2, restart, fork take/b from
+    //    take/a -> Keeping take/b MUST inherit take/a's V1 baseline and block overwriting V2!
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/a"),
+            vec![("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#0284c7"))],
+            Vec::new(),
+            "user",
+            "Take A against V1",
+            None,
+        )
+        .expect("stage A");
+    let button_v2 = button_v1.replace("Buy", "EXTERNAL_V2");
+    fs::write(project_dir.join("pc/button.pc"), &button_v2).unwrap();
+
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("reopen");
+    let take_a_beat = store2
+        .resolve_ref_to_beat(&sid2, "take/a")
+        .expect("resolve take/a")
+        .expect("take/a exists");
+    store2
+        .history_create_take(&sid2, "take/b", Some(&take_a_beat))
+        .expect("fork take/b from take/a");
+    let fork_err = store2
+        .live_draft_save_checked(&sid2, Some("take/b"), None, false, false, false, None, "user", "Keep forked B")
+        .expect_err("forked take/b must inherit take/a's V1 baseline and block overwriting V2");
+    assert!(fork_err.contains("Optimistic concurrency conflict"), "got: {fork_err}");
+    assert_eq!(fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(), button_v2);
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn m8_failed_keep_preserves_preexisting_redo_branch_and_rejects_unknown_strategy() {
+    let project_dir = make_temp_project("m8_redo_preserve_and_strategy");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    fs::create_dir_all(project_dir.join("code/blocked.tsx")).unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // 1. Make a real `main` commit B, then Undo B so Redo has a valid pre-existing branch!
+    let actor = dotwork_server::reconciler::Actor::new(
+        "u:human",
+        dotwork_server::observe::ParticipantKind::Human,
+        "Human",
+    );
+    let button_b = button_v1.replace("Buy", "REDO_TARGET_B");
+    store
+        .reconcile_batch(
+            &sid,
+            actor,
+            "Commit B",
+            None,
+            vec![dotwork_server::reconciler::StateOp::PcReplace {
+                path: "button.pc".to_string(),
+                content: button_b.clone(),
+            }],
+            dotwork_server::reconciler::ConflictPolicy::RejectOnConflict,
+        )
+        .expect("commit B");
+    store.undo(&sid).expect("undo B");
+
+    // 2. Stage a Take that will fail during `apply_disk_batch_atomic` on `code/blocked.tsx` dir.
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![
+                ("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#10b981")),
+                ("code/blocked.tsx".to_string(), "export const x = 1;\n".to_string()),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Failing Keep",
+            None,
+        )
+        .expect("stage");
+
+    // 2a. Unknown strategy kind MUST fail closed (never widen to FullGraph)!
+    let bad_strat = dotwork_server::sessions::LiveDraftStrategyInput {
+        kind: "detatch".to_string(),
+        file: None,
+        element_id: None,
+        preserve_head_props: None,
+        component_name: None,
+        include_shared_tokens: None,
+    };
+    let strat_err = store
+        .live_draft_save_checked(&sid, None, Some(&bad_strat), false, true, false, None, "user", "Bad strategy")
+        .expect_err("unknown strategy must fail closed");
+    assert!(strat_err.contains("Unsupported save strategy"), "got: {strat_err}");
+
+    // 2b. Failing Keep MUST preserve the pre-existing Redo branch so Redo still restores B!
+    let _ = store
+        .live_draft_save_checked(&sid, None, None, false, true, false, None, "user", "Fail on dir")
+        .expect_err("must fail on blocked.tsx directory");
+    let (cp_redo, _) = store.redo(&sid).expect("redo");
+    assert!(cp_redo.is_some(), "Pre-existing Redo branch B must survive a failed Keep!");
+    let after_redo = store.read_pc_file(&sid, "button.pc").unwrap().unwrap();
+    assert!(after_redo.contains("REDO_TARGET_B"), "Redo must restore B, got: {after_redo}");
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn m8_missing_modern_head_refs_fails_closed_and_deleted_entry_still_saves_import() {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("dotwork_m8_refs_and_entry_{ts}"));
+    let hist_dir = root.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let themes_dir = root.join("themes");
+    let screens_dir = root.join("screens");
+    fs::create_dir_all(&themes_dir).unwrap();
+    fs::create_dir_all(&screens_dir).unwrap();
+    let theme_path = themes_dir.join("colors.pc");
+    let app_path = screens_dir.join("app.pc");
+    fs::write(&theme_path, "target html\npublic token accent #2563eb\n").unwrap();
+    fs::write(
+        &app_path,
+        "target html\nimport \"../themes/colors.pc\" as t\npublic component App { render div root { style { color: t.accent } text \"Hi\" } }\n",
+    )
+    .unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(app_path.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open single-file app.pc");
+
+    // 1. Stage edit to `themes/colors.pc`, delete `screens/app.pc` on disk, then Keep:
+    //    `themes/colors.pc` MUST still be written cleanly via canonical `pc_disk_base_dir()`!
+    let theme_v2 = "target html\npublic token accent #0ea5e9\n";
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![("pc/themes/colors.pc".to_string(), theme_v2.to_string())],
+            Vec::new(),
+            "live-bar",
+            "Edit theme only",
+            None,
+        )
+        .expect("stage theme");
+    fs::remove_file(&app_path).unwrap();
+    let saved = store
+        .live_draft_save_checked(&sid, None, None, false, false, false, None, "user", "Save theme")
+        .expect("Keep must still save imported theme even if entry file was removed");
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(fs::read_to_string(&theme_path).unwrap(), theme_v2);
+
+    // 2. Strip `refs` from a generation-stamped `head.json` -> reload MUST fail closed!
+    let mut head_path = None;
+    for entry in fs::read_dir(&hist_dir).unwrap() {
+        let p = entry.unwrap().path().join("live-draft").join("head.json");
+        if p.is_file() {
+            head_path = Some(p);
+            break;
+        }
+    }
+    let head_path = head_path.expect("head.json exists");
+    let mut head_val: serde_json::Value =
+        serde_json::from_slice(&fs::read(&head_path).unwrap()).unwrap();
+    head_val.as_object_mut().unwrap().remove("refs");
+    fs::write(&head_path, serde_json::to_vec_pretty(&head_val).unwrap()).unwrap();
+
+    // Recreate `app.pc` so fresh session can open it and attempt hydration.
+    fs::write(
+        &app_path,
+        "target html\nimport \"../themes/colors.pc\" as t\npublic component App { render div root { style { color: t.accent } text \"Hi\" } }\n",
+    )
+    .unwrap();
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(app_path.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("reopen");
+    let err = store2
+        .live_draft_manifest(&sid2, None)
+        .expect_err("generation-stamped head.json missing `refs` must fail closed");
+    assert!(err.contains("missing required `refs`"), "got: {err}");
+
+    let _ = fs::remove_dir_all(&root);
+}

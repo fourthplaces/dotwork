@@ -815,11 +815,31 @@ pub(super) struct LiveDraftStageRequest {
     pub(super) requested_scope: Option<crate::history_engine::RequestedScope>,
 }
 
+fn validate_optional_ref_name(
+    raw: Option<&str>,
+) -> Result<Option<&str>, (StatusCode, Json<Value>)> {
+    match raw {
+        None => Ok(None),
+        Some(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "`refName` must not be empty or whitespace." })),
+                ))
+            } else {
+                Ok(Some(trimmed))
+            }
+        }
+    }
+}
+
 pub(super) async fn post_live_draft_stage(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
     Json(body): Json<LiveDraftStageRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ref_name = validate_optional_ref_name(body.ref_name.as_deref())?;
     let writes: Vec<(String, String)> = body
         .writes
         .into_iter()
@@ -828,7 +848,7 @@ pub(super) async fn post_live_draft_stage(
     store
         .live_draft_stage_files(
             &id,
-            body.ref_name.as_deref(),
+            ref_name,
             writes,
             body.deletes,
             body.author.as_deref().unwrap_or("live-bar"),
@@ -872,10 +892,11 @@ pub(super) async fn post_live_draft_prepare(
     Path(id): Path<String>,
     Json(body): Json<LiveDraftPrepareRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ref_name = validate_optional_ref_name(body.ref_name.as_deref())?;
     store
         .live_draft_prepare(
             &id,
-            body.ref_name.as_deref(),
+            ref_name,
             body.strategy.as_ref(),
             body.requested_scope.as_ref(),
         )
@@ -909,10 +930,11 @@ pub(super) async fn post_live_draft_save(
     Path(id): Path<String>,
     Json(body): Json<LiveDraftSaveRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ref_name = validate_optional_ref_name(body.ref_name.as_deref())?;
     store
         .live_draft_save_checked(
             &id,
-            body.ref_name.as_deref(),
+            ref_name,
             body.strategy.as_ref(),
             body.allow_warnings,
             body.allow_disk_overwrite,
@@ -937,16 +959,9 @@ pub(super) async fn post_live_draft_discard(
     Path(id): Path<String>,
     Json(body): Json<LiveDraftDiscardRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if let Some(ref r) = body.ref_name {
-        if r.trim().is_empty() {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "`refName` must not be empty or whitespace." })),
-            ));
-        }
-    }
+    let ref_name = validate_optional_ref_name(body.ref_name.as_deref())?;
     store
-        .live_draft_discard(&id, body.ref_name.as_deref())
+        .live_draft_discard(&id, ref_name)
         .map(Json)
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
 }
