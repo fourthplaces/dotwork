@@ -228,6 +228,12 @@ fn build_draft_picks(
         .to_string();
 
     if let Some(strat) = strategy {
+        if strat.kind == "upstream" && strat.include_shared_tokens.unwrap_or(true) {
+            return Ok(vec![DraftPick {
+                beat_id: draft_beat,
+                scope: CommitScope::FullGraph,
+            }]);
+        }
         if let (Some(file), Some(element_id)) = (
             strat.file.as_deref().map(str::trim).filter(|s| !s.is_empty()),
             strat
@@ -517,21 +523,82 @@ fn extract_pc_code_block(raw: &str) -> Option<String> {
     None
 }
 
+fn draft_baselines_path(dir: &Path) -> PathBuf {
+    dir.join("draft_baselines.json")
+}
+
+fn write_draft_baselines_atomic(
+    dir: &Path,
+    baselines: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let path = draft_baselines_path(dir);
+    if baselines.is_empty() {
+        if path.exists() {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("remove {}: {e}", path.display()))?;
+        }
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("create_dir_all {}: {e}", dir.display()))?;
+    let bytes = serde_json::to_vec_pretty(baselines)
+        .map_err(|e| format!("serialize draft baselines: {e}"))?;
+    let tmp = dir.join(format!(".draft_baselines.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("rename {} -> {}: {e}", tmp.display(), path.display()));
+    }
+    Ok(())
+}
+
+fn load_draft_baselines(dir: &Path) -> BTreeMap<String, String> {
+    let path = draft_baselines_path(dir);
+    std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, String>>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn resolve_ws_path_on_disk(s: &super::Session, ws_path: &str) -> Option<PathBuf> {
+    if let Some(rel) = ws_path.strip_prefix("pc/") {
+        let sp = s.source_path.as_ref().or(s.project_root.as_ref())?;
+        if sp.is_dir() {
+            let base = if sp.join("project.json").is_file() || sp.join("pc").is_dir() {
+                sp.join("pc")
+            } else {
+                sp.clone()
+            };
+            Some(base.join(rel))
+        } else {
+            Some(sp.clone())
+        }
+    } else {
+        let root = s.project_root.as_ref().or(s.source_path.as_ref())?;
+        let rel_on_disk = ws_path.strip_prefix("code/").unwrap_or(ws_path);
+        Some(root.join(rel_on_disk))
+    }
+}
+
 impl SessionStore {
-    fn persist_live_draft_store_if_disk_backed(&self, s: &super::Session) {
+    fn persist_live_draft_store_if_disk_backed(&self, s: &super::Session) -> Result<(), String> {
         let Some(ref root) = s.project_root.as_ref().or(s.source_path.as_ref()) else {
-            return;
+            return Ok(());
         };
         let dir = live_draft_persist_dir(root);
-        let _ = s.workspace.history().append_latest_beat_to_dir(&dir);
+        s.workspace.history().append_latest_beat_to_dir(&dir)?;
+        write_draft_baselines_atomic(&dir, &s.draft_disk_baselines)?;
+        Ok(())
     }
 
-    fn persist_live_draft_store_full(&self, s: &super::Session) {
+    fn persist_live_draft_store_full(&self, s: &super::Session) -> Result<(), String> {
         let Some(ref root) = s.project_root.as_ref().or(s.source_path.as_ref()) else {
-            return;
+            return Ok(());
         };
         let dir = live_draft_persist_dir(root);
-        let _ = s.workspace.history().save_to_dir(&dir);
+        s.workspace.history().save_to_dir(&dir)?;
+        write_draft_baselines_atomic(&dir, &s.draft_disk_baselines)?;
+        Ok(())
     }
 
     /// Rehydrate a previously persisted unsaved live-bar draft Take if one exists in
@@ -557,13 +624,29 @@ impl SessionStore {
                 return;
             }
         };
+        let Some(persisted_draft_beat) = persisted.resolve_ref(ref_name).map(str::to_string) else {
+            return;
+        };
         let Some(persisted_draft_view) = persisted.project_ref(ref_name) else {
             return;
         };
-        let persisted_main_view = persisted.live_view();
-        let persisted_diff = diff_tree_paths(&persisted_main_view, &persisted_draft_view);
+        // Diff against the TRUE fork ancestor (LCA of persisted `main` and the draft Take) so
+        // unrelated collaborator edits on `main` are NEVER misclassified as draft changes!
+        let persisted_base_view = persisted
+            .lca_beat(persisted.live_beat_id(), &persisted_draft_beat)
+            .and_then(|lca| persisted.project_beat(&lca))
+            .unwrap_or_else(|| persisted.live_view());
+        let persisted_diff = diff_tree_paths(&persisted_base_view, &persisted_draft_view);
         if persisted_diff.is_empty() {
             return;
+        }
+
+        // Restore persisted disk baselines (and backfill from `persisted_base_view` for any
+        // touched path whose baseline wasn't previously recorded) so same-file disk edits made
+        // while the server was stopped trigger optimistic concurrency protection on Keep.
+        let loaded_baselines = load_draft_baselines(&dir);
+        for (k, v) in loaded_baselines {
+            s.draft_disk_baselines.entry(k).or_insert(v);
         }
 
         let mut ops: Vec<DocOp> = Vec::new();
@@ -571,6 +654,12 @@ impl SessionStore {
             let Some(path) = item.get("path").and_then(Value::as_str) else {
                 continue;
             };
+            if !s.draft_disk_baselines.contains_key(path) {
+                if let Some(base_bytes) = persisted_base_view.read_bytes(path) {
+                    s.draft_disk_baselines
+                        .insert(path.to_string(), super::sha256_hex(base_bytes.as_ref()));
+                }
+            }
             let kind = item
                 .get("changeKind")
                 .and_then(Value::as_str)
@@ -904,13 +993,26 @@ impl SessionStore {
                 }
             }
 
-            // Record baseline disk SHA-256 for non-`.pc` host files on first touch in this draft so
-            // `live_draft_save` enforces optimistic concurrency and never clobbers concurrent IDE edits.
-            if let Some(ref root) = s.project_root {
-                for (ws_path, _) in &normalized_writes {
-                    if !ws_path.starts_with("pc/") && !s.draft_disk_baselines.contains_key(ws_path) {
-                        let rel_on_disk = ws_path.strip_prefix("code/").unwrap_or(ws_path.as_str());
-                        let dst = root.join(rel_on_disk);
+            // Snapshot prior ref + baselines so any persistence failure rolls back cleanly.
+            let prev_ref_head = s.workspace.history().resolve_ref(&ref_key).map(str::to_string);
+            let prev_baselines = s.draft_disk_baselines.clone();
+
+            // Record baseline disk SHA-256 for ALL touched files (both `.pc` and host files) on
+            // first touch in this draft so `live_draft_save` enforces optimistic concurrency even
+            // across dev-server restarts and never clobbers concurrent IDE edits.
+            for (ws_path, _) in &normalized_writes {
+                if !s.draft_disk_baselines.contains_key(ws_path) {
+                    if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
+                        if let Ok(disk_bytes) = std::fs::read(&dst) {
+                            s.draft_disk_baselines
+                                .insert(ws_path.clone(), super::sha256_hex(&disk_bytes));
+                        }
+                    }
+                }
+            }
+            for ws_path in &normalized_deletes {
+                if !s.draft_disk_baselines.contains_key(ws_path) {
+                    if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
                         if let Ok(disk_bytes) = std::fs::read(&dst) {
                             s.draft_disk_baselines
                                 .insert(ws_path.clone(), super::sha256_hex(&disk_bytes));
@@ -942,8 +1044,19 @@ impl SessionStore {
                 None,
             )?;
 
-            // 4. Persist git-clean CAS journal so browser refresh/restart restores this draft.
-            self.persist_live_draft_store_if_disk_backed(s);
+            // 4. Persist git-clean CAS journal + baselines; fail closed & roll back Take ref on I/O error.
+            if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
+                s.draft_disk_baselines = prev_baselines;
+                match prev_ref_head {
+                    Some(old_beat) => {
+                        let _ = s.workspace.history_mut().create_take(&ref_key, Some(&old_beat));
+                    }
+                    None => {
+                        let _ = s.workspace.history_mut().delete_take(&ref_key);
+                    }
+                }
+                return Err(format!("Failed to persist live draft to disk: {err}"));
+            }
 
             // 5. Build Layer-1 instant CSS patch map + Blast-Radius gate & gallery preview.
             let h = s.workspace.history();
@@ -1141,22 +1254,32 @@ impl SessionStore {
                 _ => {}
             }
 
-            // Optimistic concurrency guard: verify no staged non-`.pc` host file was concurrently
-            // modified on disk since this draft forked (unless `allow_warnings` explicitly overrides).
+            // Optimistic concurrency guard: verify no staged file was concurrently modified on disk
+            // since this draft started (for non-`.pc` host files always, and for `.pc` files when
+            // the Take is fast-forwarded / restored without live DAG divergence where 3-way merge
+            // did not already reconcile disk changes).
+            let is_fast_forward_take = {
+                let h = s.workspace.history();
+                h.resolve_ref(&ref_key).is_some_and(|draft_beat| {
+                    h.lca_beat(h.live_beat_id(), draft_beat)
+                        .is_some_and(|lca| lca == h.live_beat_id())
+                })
+            };
             if !allow_warnings {
-                if let Some(ref root) = s.project_root {
-                    for ws_path in &prepared.changed_paths {
-                        if ws_path.starts_with("pc/") {
-                            continue;
-                        }
-                        if let Some(expected_sha) = s.draft_disk_baselines.get(ws_path) {
-                            let rel_on_disk = ws_path.strip_prefix("code/").unwrap_or(ws_path.as_str());
-                            let dst = root.join(rel_on_disk);
+                for ws_path in &prepared.changed_paths {
+                    if ws_path.starts_with("pc/") && !is_fast_forward_take {
+                        continue;
+                    }
+                    if let Some(expected_sha) = s.draft_disk_baselines.get(ws_path) {
+                        if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
                             if let Ok(cur_bytes) = std::fs::read(&dst) {
                                 let actual_sha = super::sha256_hex(&cur_bytes);
                                 if actual_sha != *expected_sha {
+                                    let rel_label = ws_path
+                                        .strip_prefix("code/")
+                                        .unwrap_or(ws_path.as_str());
                                     return Err(format!(
-                                        "Optimistic concurrency conflict: `{rel_on_disk}` changed on disk since draft started (expected sha256 {}, found {}). Re-stage or pass allowWarnings: true to overwrite.",
+                                        "Optimistic concurrency conflict: `{rel_label}` changed on disk since draft started (expected sha256 {}, found {}). Re-stage or pass allowWarnings: true to overwrite.",
                                         &expected_sha[..12.min(expected_sha.len())],
                                         &actual_sha[..12.min(actual_sha.len())]
                                     ));
@@ -1222,50 +1345,36 @@ impl SessionStore {
                     }
                 }
 
-                // Flush `.pc` files to disk FIRST; propagate any failure and roll back the
-                // history commit while retaining the user's draft Take ref!
-                let persisted_pc = match s.persist_pc_changes_to_disk(
-                    &written_pc,
-                    &removed_pc,
-                    &allowed_roots,
-                ) {
-                    Ok(paths) => paths,
-                    Err(err) => {
-                        let _ = s.workspace.history_mut().undo();
-                        return Err(format!("Failed to persist saved draft .pc files to disk: {err}"));
+                // Stage & commit ALL `.pc` and non-`.pc` file writes/removals in ONE transactional
+                // batch so any mid-batch failure rolls back EVERY written file on disk + history!
+                let (mut batch_ops, persisted_pc_written, persisted_pc_removed, persisted_pc_paths) =
+                    match s.prepare_pc_disk_ops(&written_pc, &removed_pc, &allowed_roots) {
+                        Ok(prepared_pc) => prepared_pc,
+                        Err(err) => {
+                            let _ = s.workspace.history_mut().undo();
+                            return Err(format!(
+                                "Failed to prepare saved draft .pc files for disk: {err}"
+                            ));
+                        }
+                    };
+                for (_, dst, maybe_bytes) in &non_pc_writes {
+                    match maybe_bytes {
+                        Some(bytes) => batch_ops.push(super::DiskBatchOp::Write {
+                            dst: dst.clone(),
+                            bytes: bytes.clone(),
+                        }),
+                        None => batch_ops.push(super::DiskBatchOp::Remove { dst: dst.clone() }),
                     }
-                };
-                for rel in &persisted_pc {
+                }
+                if let Err(err) = super::apply_disk_batch_atomic(&batch_ops) {
+                    let _ = s.workspace.history_mut().undo();
+                    return Err(format!("Failed to persist saved draft files to disk: {err}"));
+                }
+                s.record_persisted_pc_flush(&persisted_pc_written, &persisted_pc_removed);
+                for rel in &persisted_pc_paths {
                     disk_written_paths.push(format!("pc/{rel}"));
                 }
-
-                // Persist non-`.pc` files atomically and fail closed on write errors.
-                for (ws_path, dst, maybe_bytes) in non_pc_writes {
-                    let res_io = match maybe_bytes {
-                        Some(bytes) => (|| -> Result<(), String> {
-                            if let Some(parent) = dst.parent() {
-                                std::fs::create_dir_all(parent).map_err(|e| {
-                                    format!("create_dir_all {}: {e}", parent.display())
-                                })?;
-                            }
-                            let tmp = dst.with_extension("dotwork-tmp");
-                            std::fs::write(&tmp, &bytes)
-                                .map_err(|e| format!("write {}: {e}", tmp.display()))?;
-                            if let Err(e) = std::fs::rename(&tmp, &dst) {
-                                let _ = std::fs::remove_file(&tmp);
-                                return Err(format!("rename -> {}: {e}", dst.display()));
-                            }
-                            Ok(())
-                        })(),
-                        None => std::fs::remove_file(&dst)
-                            .map_err(|e| format!("remove {}: {e}", dst.display())),
-                    };
-                    if let Err(err) = res_io {
-                        let _ = s.workspace.history_mut().undo();
-                        return Err(format!(
-                            "Failed to persist saved draft file `{ws_path}` to disk: {err}"
-                        ));
-                    }
+                for (ws_path, _, _) in non_pc_writes {
                     disk_written_paths.push(ws_path);
                 }
 
@@ -1281,6 +1390,7 @@ impl SessionStore {
 
                 // If paired `.pc.tsx` / `.pc.css` files exist alongside saved `.pc` files (e.g.
                 // Mothership), regenerate them with `emit_dev_provenance = false` (0 dev tags!).
+                let mut regeneration_warnings: Vec<String> = Vec::new();
                 if regenerate_compiled && !written_pc.is_empty() {
                     if let Some(ref sp) = s.source_path {
                         let pc_base = if sp.is_dir()
@@ -1298,7 +1408,7 @@ impl SessionStore {
                             let tsx_abs = PathBuf::from(format!("{}.tsx", pc_abs.display()));
                             let css_abs = PathBuf::from(format!("{}.css", pc_abs.display()));
                             if tsx_abs.is_file() || css_abs.is_file() {
-                                if let Ok(compiled) = compile_pc_from_view(
+                                match compile_pc_from_view(
                                     &live_view,
                                     rel,
                                     None,
@@ -1307,33 +1417,52 @@ impl SessionStore {
                                     &s.project_fonts,
                                     &s.project_global_styles,
                                 ) {
-                                    if tsx_abs.is_file() {
-                                        if let Some(tsx) = compiled.get("tsx").and_then(Value::as_str)
-                                        {
-                                            let _ = std::fs::write(&tsx_abs, tsx.as_bytes());
+                                    Ok(compiled) => {
+                                        if tsx_abs.is_file() {
+                                            if let Some(tsx) =
+                                                compiled.get("tsx").and_then(Value::as_str)
+                                            {
+                                                if let Err(e) =
+                                                    std::fs::write(&tsx_abs, tsx.as_bytes())
+                                                {
+                                                    regeneration_warnings.push(format!(
+                                                        "Failed to write {}: {e}",
+                                                        tsx_abs.display()
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                        if css_abs.is_file() {
+                                            if let Some(css) =
+                                                compiled.get("css").and_then(Value::as_str)
+                                            {
+                                                if let Err(e) =
+                                                    std::fs::write(&css_abs, css.as_bytes())
+                                                {
+                                                    regeneration_warnings.push(format!(
+                                                        "Failed to write {}: {e}",
+                                                        css_abs.display()
+                                                    ));
+                                                }
+                                            }
                                         }
                                     }
-                                    if css_abs.is_file() {
-                                        if let Some(css) = compiled.get("css").and_then(Value::as_str)
-                                        {
-                                            let _ = std::fs::write(&css_abs, css.as_bytes());
-                                        }
+                                    Err(err) => {
+                                        regeneration_warnings.push(format!(
+                                            "Failed to regenerate compiled artifacts for `{rel}`: {err}"
+                                        ));
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            // Clear baselines & draft Take ref ONLY AFTER disk persistence succeeded!
-            s.draft_disk_baselines.clear();
-            let _ = s.workspace.history_mut().delete_take(&ref_key);
-            self.persist_live_draft_store_full(s);
+                // Clear baselines & draft Take ref ONLY AFTER disk persistence succeeded!
+                s.draft_disk_baselines.clear();
+                let _ = s.workspace.history_mut().delete_take(&ref_key);
+                let persistence_warning = self.persist_live_draft_store_full(s).err();
 
-            let mut events = Vec::new();
-            let mut restored_payload = None;
-            if res.mutated {
                 let next_meta = s.workspace.meta().clone();
                 s.apply_meta(&next_meta);
                 s.rev = res.rev;
@@ -1342,25 +1471,44 @@ impl SessionStore {
                     &res.changed_paths,
                     WorkspaceChangeReason::Restore,
                 );
-                events = report.events;
-                restored_payload = Some(json!({
+                let events = report.events;
+                let restored_payload = Some(json!({
                     "rev": s.rev,
                     "beatId": res.beat_id,
                     "changedPaths": res.changed_paths,
                 }));
-            }
 
-            let out = json!({
-                "ok": true,
-                "refName": ref_key,
-                "rev": res.rev,
-                "beatId": res.beat_id,
-                "treeSha256": res.tree_sha256,
-                "changedPaths": res.changed_paths,
-                "diskWrittenPaths": disk_written_paths,
-                "mutated": res.mutated,
-            });
-            (s.rev, out, events, restored_payload)
+                let out = json!({
+                    "ok": true,
+                    "refName": ref_key,
+                    "rev": res.rev,
+                    "beatId": res.beat_id,
+                    "treeSha256": res.tree_sha256,
+                    "changedPaths": res.changed_paths,
+                    "diskWrittenPaths": disk_written_paths,
+                    "mutated": res.mutated,
+                    "regenerationWarnings": regeneration_warnings,
+                    "persistenceWarning": persistence_warning,
+                });
+                (s.rev, out, events, restored_payload)
+            } else {
+                s.draft_disk_baselines.clear();
+                let _ = s.workspace.history_mut().delete_take(&ref_key);
+                let persistence_warning = self.persist_live_draft_store_full(s).err();
+                let out = json!({
+                    "ok": true,
+                    "refName": ref_key,
+                    "rev": res.rev,
+                    "beatId": res.beat_id,
+                    "treeSha256": res.tree_sha256,
+                    "changedPaths": res.changed_paths,
+                    "diskWrittenPaths": disk_written_paths,
+                    "mutated": res.mutated,
+                    "regenerationWarnings": Vec::<String>::new(),
+                    "persistenceWarning": persistence_warning,
+                });
+                (s.rev, out, Vec::new(), None)
+            }
         };
 
         for ev in events {
@@ -1387,6 +1535,8 @@ impl SessionStore {
         let (rev, out_val) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            let prev_ref_head = s.workspace.history().resolve_ref(&ref_key).map(str::to_string);
+            let prev_baselines = s.draft_disk_baselines.clone();
             let discarded_paths: Vec<String> = {
                 let h = s.workspace.history();
                 if let Some(draft_view) = h.project_ref(&ref_key) {
@@ -1400,7 +1550,13 @@ impl SessionStore {
             };
             let deleted = s.workspace.history_mut().delete_take(&ref_key)?;
             s.draft_disk_baselines.clear();
-            self.persist_live_draft_store_full(s);
+            if let Err(err) = self.persist_live_draft_store_full(s) {
+                s.draft_disk_baselines = prev_baselines;
+                if let Some(old_beat) = prev_ref_head {
+                    let _ = s.workspace.history_mut().create_take(&ref_key, Some(&old_beat));
+                }
+                return Err(format!("Failed to persist live draft discard to disk: {err}"));
+            }
             let out = json!({
                 "ok": true,
                 "refName": ref_key,

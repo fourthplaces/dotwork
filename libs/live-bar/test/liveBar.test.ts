@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { toLiveHitTarget, type LiveDomHit } from '../src/domTarget.ts';
+import {
+  discardLiveDraft,
+  prepareLiveDraftSave,
+  toggleCompareMode,
+  type FetchLike,
+} from '../src/draftActions.ts';
 
 test('toLiveHitTarget preserves Paperclip provenance and engine sub-layer identity', () => {
   const hit: LiveDomHit = {
@@ -55,4 +61,94 @@ test('toLiveHitTarget populates fallback metadata when host DOM element has no p
     tagName: 'button',
     textPreview: 'Submit',
   });
+});
+
+test('discardLiveDraft fails closed on HTTP 502 instead of reporting fake revert success', async () => {
+  const mockFetch: FetchLike = async () => ({
+    ok: false,
+    status: 502,
+    async json() {
+      return { error: 'Dotwork daemon unreachable' };
+    },
+  });
+  const res = await discardLiveDraft(mockFetch, 's1', 'take/live-bar/default');
+  assert.equal(res.ok, false);
+  assert.match(res.error ?? '', /daemon unreachable/i);
+});
+
+test('toggleCompareMode fails closed on HTTP 502 or ok:false so UI rolls back compareMode', async () => {
+  const mock502: FetchLike = async () => ({
+    ok: false,
+    status: 502,
+    async json() {
+      return { error: 'Proxy error' };
+    },
+  });
+  const res = await toggleCompareMode(mock502, 'disk');
+  assert.equal(res.ok, false);
+  assert.match(res.error ?? '', /Proxy error/);
+});
+
+test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto-pass vs requireReview', async () => {
+  const seenRequests: Array<{ url: string; body?: string }> = [];
+  const cleanFetch: FetchLike = async (url, init) => {
+    seenRequests.push({ url, body: init?.body });
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          compatibility: 'clean',
+          changedPaths: ['pc/button.pc'],
+          affectedComponentCount: 1,
+          gateVerdict: { status: 'autoPass' },
+          impactGallery: [],
+        };
+      },
+    };
+  };
+  const clean = await prepareLiveDraftSave(cleanFetch, 's1', 'take/live-bar/default', {
+    file: 'button.pc',
+    nodeId: 'root',
+    componentName: 'HeroButton',
+  });
+  assert.equal(clean.ok, true);
+  assert.equal(clean.needsReview, false);
+  assert.equal(seenRequests[0].url, '/__dotwork/api/sessions/s1/draft/prepare');
+  assert.deepEqual(JSON.parse(seenRequests[0].body ?? '{}').requestedScope, {
+    kind: 'instanceOnly',
+    file: 'button.pc',
+    componentName: 'HeroButton',
+  });
+
+  const reviewFetch: FetchLike = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return {
+        compatibility: 'clean',
+        changedPaths: ['pc/tokens.pc'],
+        affectedComponentCount: 4,
+        gateVerdict: {
+          status: 'requireReview',
+          surpriseReason: 'Touches shared accent token used by 4 components.',
+          touchedSharedTokens: ['accent'],
+        },
+        impactGallery: [
+          {
+            componentName: 'HeroButton',
+            file: 'pc/button.pc',
+            reasons: ['Uses token accent'],
+          },
+        ],
+      };
+    },
+  });
+  const review = await prepareLiveDraftSave(reviewFetch, 's1', 'take/live-bar/default', {
+    file: 'button.pc',
+    nodeId: 'root',
+  });
+  assert.equal(review.ok, true);
+  assert.equal(review.needsReview, true);
+  assert.equal(review.payload?.gateVerdict?.status, 'requireReview');
 });

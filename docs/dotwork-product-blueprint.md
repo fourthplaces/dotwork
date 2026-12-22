@@ -35,42 +35,33 @@ Before adding any Studio UI control, panel, or capability, test it against this 
 
 ---
 
-## 4. High-Leverage Missing Features (Evaluated Through This Lens)
+## 4. High-Leverage Direct + Dial Capabilities (Shipped vs. Remaining Horizon)
 
-Auditing Dotwork Studio today against the **Direct + Dial** standard reveals **9 missing universal capabilities** that unlock the biggest UX leap across Lottie and every other engine:
+Auditing Dotwork Studio against the **Direct + Dial** standard tracks 9 universal capabilities across Lottie and every custom engine:
 
-### Tier 1 — Immediate High-Impact Unlocks (Makes Every Engine Feel 10× Slicker)
+### Tier 1 — Immediate High-Impact Unlocks
 
-1. **Tasteful, Contextual Lego Inspector (`schemaKit` Groups, `when`, 2-Up Rows, Token Preservation)**
-   - *Gap today:* Custom engines emit flat lists of 15–20 controls (showing irrelevant fields like `Corner Radius` on a Heart), and picking a Project Color token swatch flattens to raw hex instead of `var(theme.hot2)`.
-   - *Fix:* Add declarative `group`, `rowGroup`, `prefix`, `when`, `advanced`, `angle`, and `segmented` support to `schema.json` + `schemaKit.ts`, and preserve `var(...)` token refs on swatch selection.
-2. **Point-at-Any-Layer Selection on Imported Assets (Virtual Sub-Layers + Lazy Promote)**
-   - *Gap today:* Dropping an external `.json` / `.lottie` (or SVG/3D) file renders it, but its internal layers aren't individually clickable in Studio's canvas or Left Panel unless manually declared in `.pc`.
-   - *Fix:* Add a generic `sceneLayersUpdated` `RendererFact` so asset-backed engines expose clickable virtual child layers with canvas bounds. Selecting one feeds its exact identity/geometry/colors into AI `focus` (*"turn this layer into a rocket ship"*); editing or AI-replacing it auto-promotes just that layer into a clean, undoable `.pc` override or replacement.
-3. **Inline Selection Prompt Bar ("Cmd+K on What You Clicked")**
-   - *Gap today:* Prompting AI requires shifting eyes and focus to the right chat sidebar.
-   - *Fix:* When a layer/node is selected (or after drawing a doodle/pin), offer a sleek floating one-line prompt pill right beside the selection (*"Turn this into a rocket ship"*, *"Make it bouncier"*, *"Use midnight palette"*) that dispatches directly into the existing Designer turn pipeline with the selected entity + doodle attached.
-4. **Universal Direct File Drop onto Canvas**
-   - *Gap today:* Studio's top-level canvas drop only intercepts `.dotwork` archives; dropping `.json`/`.lottie` only works inside custom SPAs.
-   - *Fix:* Forward dropped local files to the active engine's `dropActions` / `onDropAction` (editable assets load live; images/GIFs/videos attach as AI style/motion references).
+1. **Tasteful, Contextual Lego Inspector (`schemaKit` Groups, `when`, 2-Up Rows, Token Preservation)** — **`SHIPPED`**
+   - Declarative `group`, `rowGroup`, `prefix`, `angle`, `segmented`, and token-reference preservation are implemented in `libs/code-runtime/src/schemaKit.ts` and verified in `libs/code-runtime/test/lottieEngine.test.ts`.
+2. **Point-at-Any-Layer Selection on Imported Assets (Virtual Sub-Layers + Lazy Promote)** — **`SHIPPED` (engine contract)**
+   - Virtual sub-layer identity and promotion are implemented and tested in `libs/code-runtime/test/lottieEngine.test.ts` and `examples/paperclip/engines/lottie/engine.ts`.
+3. **Inline Selection Prompt Bar ("Cmd+K on What You Clicked")** — **`HORIZON` (Studio canvas)**
+   - Implemented in the Live Design Bar (`@dotwork/live-bar`) for live DOM apps; floating inline prompt pill directly on the Studio canvas remains a Horizon item.
+4. **Universal Direct File Drop onto Canvas** — **`SHIPPED`**
+   - Top-level canvas drop forwards files to the active engine's `dropActions` (`libs/studio/src/mountStudioApp.ts`, `libs/code-runtime/src/defineWebEngine.ts`).
 
-### Tier 2 — The AI-First Edge (Replaces Legacy Editor Chrome)
+### Tier 2 — The AI-First Edge
 
-5. **Universal Side-by-Side Live Variations ("Try 3 Directions")**
-   - *Gap today:* Variation staging exists in Brushwork/chat, not universally across custom engines.
-   - *Fix:* When asking AI to explore a look or motion (*"give me 3 ways this rocket could launch"*), render 2–4 live, animated mini-surfaces side-by-side so you judge by eye and click the winner — the AI-native replacement for keyframe graph tweaking.
-6. **Layer / Token Guardrails ("Lock What You Love")**
-   - *Gap today:* When iterating with AI, there is no explicit one-click "freeze this layer / keep these tokens" signal preventing unintended drift.
-   - *Fix:* First-class Lock toggles on Left Panel layers & Inspector controls that flow straight into the AI `focus` brief and reconciler constraints.
-7. **Floating State / Marker / Variant Playtest Pills**
-   - *Gap today:* Variants and Lottie markers live buried in dropdowns/sidebars.
-   - *Fix:* For any engine exposing variants, markers, or cues, show a minimal floating pill strip on the stage (`idle` · `launch` · `orbit` or `default` · `hover` · `error`) so you can click between states and *feel* transitions instantly with zero timeline chrome.
-8. **Engine-Aware `Code` & One-Click Export Drawer (Zero Dead Ends)**
-   - *Gap today:* Opening `Code` on a non-HTML custom engine (`.pc` targeting `custom/lottie`) hits `/pc/compile?target=react` and returns HTTP `400`.
-   - *Fix:* Let any engine declare export formats (e.g. `.json` Bodymovin, `.lottie` ZIP, `<Mount>` embed snippet) and a clean code preview so `Code` and `Export` always deliver the real production artifact.
-9. **Hold-to-Compare Before/After Diff on AI Edits**
-   - *Gap today:* Reviewing an AI edit requires undoing/redoing manually.
-   - *Fix:* A lightweight **Compare (Before / After)** button or hotkey right after an AI turn finishes so you can blink-compare the previous checkpoint vs. the live result in half a second.
+5. **Universal Side-by-Side Live Variations ("Try 3 Directions")** — **`HORIZON`**
+   - Variation staging exists in Brushwork/chat; universal 2–4 live multi-engine variation tiles remain a Horizon item.
+6. **Layer / Token Guardrails ("Lock What You Love")** — **`PARTIAL`**
+   - Server `FieldLock` enforcement and Blast-Radius `lockedConflicts` exist (`dotwork-server`); one-click Studio Left Panel / Inspector lock toggles remain a Horizon polish item.
+7. **Floating State / Marker / Variant Playtest Pills** — **`SHIPPED`**
+   - `playtest` cues and variants flow through `libs/studio/src/domains/stage/state.ts` and `libs/studio/src/mountStudioApp.ts`.
+8. **Engine-Aware `Code` & One-Click Export Drawer (Zero Dead Ends)** — **`PARTIAL`**
+   - Custom engines declare `exportFormats` (`defineWebEngine.ts`, Lottie `engine.ts`); universal Studio `Code` drawer integration across all non-HTML engines should stay verified as engines are added.
+9. **Compare Before/After Diff on AI Edits** — **`SHIPPED` (Live Bar) / `HORIZON` (Studio canvas)**
+   - Disk vs. Draft live compare ships in `@dotwork/live-bar` (verified by `pnpm test:e2e:live-bar`); Studio canvas hold-to-compare hotkey remains a Horizon item.
 
 ---
 
@@ -88,8 +79,8 @@ See [Brushwork architecture](brushwork-architecture.md) for identity, selection 
 
 ---
 
-## Related Plans
+## Related Docs
 
-- [lottie-designer-and-universal-motion-plan.md](lottie-designer-and-universal-motion-plan.md) — Concrete 3-wave execution plan applying this blueprint to `custom/lottie` and universal Studio primitives.
-- [agentic-canvas-capabilities-homework.md](agentic-canvas-capabilities-homework.md) — Expressive canvas doodles, motion arrows, and agentic pipelines.
-- [multi-target-preview-architecture.md](multi-target-preview-architecture.md) — Unified Compiled-Canvas `Surface::Web` & cross-target architecture.
+- [brushwork-architecture.md](brushwork-architecture.md) — Brushwork identity, selection, and Paperclip ownership decisions.
+- [multiplayer-studio-blueprint.md](multiplayer-studio-blueprint.md) — Multiplayer sessions, reconciler leases, and room architecture.
+- [ENGINE_SPEC.md](ENGINE_SPEC.md) — Generated custom engine protocol and schema specification.

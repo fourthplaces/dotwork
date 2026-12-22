@@ -108,6 +108,7 @@ const TARGET_ROOTS = [
   'libs/a2ui',
   'libs/bundler-core',
   'libs/vite',
+  'libs/live-bar',
   'libs/particle-shapes',
   'libs/particle-host',
   'libs/render-host',
@@ -131,7 +132,7 @@ function walkFiles(dir) {
     if (['node_modules', 'dist', '.git', '.build', 'build', 'target'].includes(name) || name.endsWith('.xcodeproj') || name.endsWith('.xcframework')) return [];
     const full = join(dir, name);
     if (statSync(full).isDirectory()) return walkFiles(full);
-    return /\.(ts|tsx|js|mjs|cjs|css|rs|swift|toml|json|yml|yaml|h|c|cpp|m|mm|metal|wgsl|html|machine)$/.test(name) ? [full] : [];
+    return /\.(ts|tsx|js|mjs|cjs|css|rs|swift|kt|toml|json|yml|yaml|h|c|cpp|m|mm|metal|wgsl|html|machine)$/.test(name) ? [full] : [];
   });
 }
 

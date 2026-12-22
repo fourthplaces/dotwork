@@ -9,7 +9,7 @@ const checker = join(import.meta.dirname, 'check-walls.mjs');
 function check(files) {
   const root = mkdtempSync(join(tmpdir(), 'dotwork-walls-'));
   try {
-    for (const folder of ['libs/stage-protocol', 'libs/a2ui', 'libs/bundler-core', 'libs/vite', 'libs/particle-shapes', 'libs/particle-host', 'libs/render-host', 'libs/player', 'libs/code-runtime', 'libs/html-host', 'libs/pc-dom', 'libs/ui', 'libs/studio', 'designers/dotwork-web/app', 'designers/dotwork-desktop']) {
+    for (const folder of ['libs/stage-protocol', 'libs/a2ui', 'libs/bundler-core', 'libs/vite', 'libs/live-bar', 'libs/particle-shapes', 'libs/particle-host', 'libs/render-host', 'libs/player', 'libs/code-runtime', 'libs/html-host', 'libs/pc-dom', 'libs/ui', 'libs/studio', 'designers/dotwork-web/app', 'designers/dotwork-desktop']) {
       mkdirSync(join(root, folder), { recursive: true });
     }
     for (const [path, text] of Object.entries(files)) {

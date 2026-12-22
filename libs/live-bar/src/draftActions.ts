@@ -1,0 +1,146 @@
+import type { ImpactGalleryCardItem, ImpactGateBanner } from '@dotwork/ui/live-bar';
+
+export type FetchLike = (
+  input: string,
+  init?: { method?: string; headers?: Record<string, string>; body?: string },
+) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+
+export interface DraftActionResult {
+  ok: boolean;
+  error?: string;
+}
+
+export interface LiveDraftPreparePayload {
+  refName?: string;
+  beatId?: string;
+  compatibility?:
+    | 'clean'
+    | 'needsDependencies'
+    | 'blockedByLock'
+    | 'hasConflicts'
+    | 'hasDiagnostics';
+  changedPaths?: string[];
+  affectedComponentCount?: number;
+  compositionConflicts?: Array<{ path: string; reason: string }>;
+  missingDependencyPaths?: string[];
+  lockedConflicts?: string[];
+  diagnostics?: Array<{ message: string; file?: string }>;
+  gateVerdict?: ImpactGateBanner | null;
+  impactGallery?: ImpactGalleryCardItem[];
+}
+
+export interface PrepareDraftResult {
+  ok: boolean;
+  error?: string;
+  needsReview: boolean;
+  payload?: LiveDraftPreparePayload;
+}
+
+async function parseJsonSafe(res: { json(): Promise<unknown> }): Promise<Record<string, unknown>> {
+  try {
+    const val = await res.json();
+    return val && typeof val === 'object' ? (val as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function toggleCompareMode(
+  fetchFn: FetchLike,
+  mode: 'draft' | 'disk',
+): Promise<DraftActionResult> {
+  const res = await fetchFn('/__dotwork/compare', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ mode }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok || data.ok === false) {
+    return {
+      ok: false,
+      error:
+        typeof data.error === 'string' && data.error.trim()
+          ? data.error
+          : `Compare request failed (HTTP ${res.status})`,
+    };
+  }
+  return { ok: true };
+}
+
+export async function discardLiveDraft(
+  fetchFn: FetchLike,
+  sessionId: string,
+  refName: string,
+): Promise<DraftActionResult> {
+  const res = await fetchFn(
+    `/__dotwork/api/sessions/${encodeURIComponent(sessionId)}/draft/discard`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ refName }),
+    },
+  );
+  const data = await parseJsonSafe(res);
+  if (!res.ok || data.ok === false) {
+    return {
+      ok: false,
+      error:
+        typeof data.error === 'string' && data.error.trim()
+          ? data.error
+          : `Revert failed (HTTP ${res.status})`,
+    };
+  }
+  return { ok: true };
+}
+
+export async function prepareLiveDraftSave(
+  fetchFn: FetchLike,
+  sessionId: string,
+  refName: string,
+  requestedScope?: { file?: string; nodeId?: string; componentName?: string },
+): Promise<PrepareDraftResult> {
+  const scopePayload =
+    requestedScope?.file && requestedScope?.componentName
+      ? {
+          kind: 'instanceOnly',
+          file: requestedScope.file,
+          componentName: requestedScope.componentName,
+        }
+      : undefined;
+  const res = await fetchFn(
+    `/__dotwork/api/sessions/${encodeURIComponent(sessionId)}/draft/prepare`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        refName,
+        requestedScope: scopePayload,
+      }),
+    },
+  );
+  const data = (await parseJsonSafe(res)) as LiveDraftPreparePayload & {
+    ok?: boolean;
+    error?: string;
+  };
+  if (!res.ok || data.ok === false) {
+    return {
+      ok: false,
+      needsReview: false,
+      error:
+        typeof data.error === 'string' && data.error.trim()
+          ? data.error
+          : `Prepare save failed (HTTP ${res.status})`,
+    };
+  }
+  const needsReview =
+    (data.gateVerdict?.status === 'requireReview' && (data.impactGallery?.length ?? 0) > 0) ||
+    (data.lockedConflicts?.length ?? 0) > 0 ||
+    (data.compositionConflicts?.length ?? 0) > 0 ||
+    (data.missingDependencyPaths?.length ?? 0) > 0 ||
+    (data.diagnostics?.length ?? 0) > 0;
+  return {
+    ok: true,
+    needsReview,
+    payload: data,
+  };
+}

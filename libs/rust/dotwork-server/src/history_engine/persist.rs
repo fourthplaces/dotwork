@@ -88,15 +88,31 @@ impl GraphHistoryStore {
         Ok(())
     }
 
-    /// O(1) incremental persistence: writes newly added blobs/trees for the latest beat AND
-    /// ensures `live_tree_sha256` (and any ref target trees referenced by `head.json`) exist on
-    /// disk before atomically updating `head.json`, so restarts after concurrent `main` advances
-    /// never fail to load saved drafts.
+    /// Incremental persistence: writes newly added blobs/trees for the latest beat and referenced
+    /// trees before atomically updating `head.json`. When `main` or other takes advanced by more
+    /// than a single beat since the last persist (e.g. a collaborator committed onto `main`), falls
+    /// back to `save_to_dir` so `journal.jsonl` never drops DAG ancestors needed for LCA 3-way
+    /// merge across restarts.
     pub fn append_latest_beat_to_dir(&self, dir: &Path) -> Result<(), String> {
         use std::io::Write as _;
         let blobs_dir = dir.join("blobs");
         let trees_dir = dir.join("trees");
-        if !dir.join("journal.jsonl").exists() {
+        if !dir.join("journal.jsonl").exists() || !dir.join("head.json").exists() {
+            return self.save_to_dir(dir);
+        }
+        #[derive(Deserialize)]
+        struct PrevHeadCheck {
+            live_beat_id: String,
+            next_seq: u64,
+        }
+        let needs_full_sync = match fs::read(dir.join("head.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<PrevHeadCheck>(&raw).ok())
+        {
+            Some(prev) => prev.live_beat_id != self.live_beat_id || prev.next_seq + 1 != self.next_seq,
+            None => true,
+        };
+        if needs_full_sync {
             return self.save_to_dir(dir);
         }
         let Some(latest) = self.beats.last() else {

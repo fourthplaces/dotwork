@@ -416,10 +416,11 @@ public component HomePage {
         "Persisted draft must survive restart even when main advanced between draft beats"
     );
 
-    // 4. Save draft with ordinary Keep (FullGraph scope) on the live store where main & draft diverged.
-    let save_res = store
-        .live_draft_save(&sid, None, None, false, true, "user", "Keep draft")
-        .expect("live_draft_save must 3-way merge cleanly");
+    // 4. Save draft with ordinary Keep (FullGraph scope) THROUGH THE RESTARTED STORE so we prove
+    //    restart hydration preserves the true fork ancestor and never reverts `main`'s `page.pc` edit!
+    let save_res = store_restarted
+        .live_draft_save(&sid_restarted, None, None, false, true, "user", "Keep draft after restart")
+        .expect("restarted live_draft_save must preserve both button.pc draft and page.pc main edit");
     assert_eq!(save_res["ok"], true);
 
     // Verify BOTH the draft's `button.pc` edit AND `main`'s concurrent `page.pc` edit survived!
@@ -611,4 +612,177 @@ fn p0_live_draft_save_fails_closed_and_keeps_draft_if_disk_write_fails() {
 
     let _ = fs::remove_dir_all(&project_dir);
     let _ = fs::remove_dir_all(&other_root);
+}
+
+#[test]
+fn p1_1_restarted_keep_refuses_to_clobber_same_file_disk_edit() {
+    let project_dir = make_temp_project("restart_same_file_conflict");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // Stage a draft editing `button.pc`.
+    let button_draft = button_v1.replace("#2563eb", "#ea580c");
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![("pc/button.pc".to_string(), button_draft)],
+            Vec::new(),
+            "live-bar",
+            "Draft orange button",
+            None,
+        )
+        .expect("stage draft");
+
+    // Simulate server stopped + user/git editing the SAME `pc/button.pc` on disk.
+    let button_newer_disk = button_v1.replace("Buy", "Shipped From IDE");
+    fs::write(project_dir.join("pc/button.pc"), &button_newer_disk).unwrap();
+
+    // Restart server and try to Keep without `allow_warnings`.
+    let store_restarted = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid_restarted, _, _) = store_restarted
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("reopen after restart");
+
+    let err = store_restarted
+        .live_draft_save(&sid_restarted, None, None, false, true, "user", "Keep stale draft")
+        .expect_err("Keep after restart must fail closed when the same file changed on disk");
+    assert!(
+        err.contains("Optimistic concurrency conflict"),
+        "expected optimistic concurrency conflict error, got: {err}"
+    );
+    let disk_after = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    assert_eq!(
+        disk_after, button_newer_disk,
+        "Newer disk edit must NOT be overwritten on failed Keep"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn p1_3_multifile_disk_save_rolls_back_first_file_when_second_fails() {
+    let project_dir = make_temp_project("multifile_atomic_rollback");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    // Pre-create a directory at the second target file path so the second write fails!
+    fs::create_dir_all(project_dir.join("src/blocked.tsx")).unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    let button_draft = button_v1.replace("#2563eb", "#10b981");
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![
+                ("pc/button.pc".to_string(), button_draft),
+                (
+                    "code/src/blocked.tsx".to_string(),
+                    "export const x = 1;\n".to_string(),
+                ),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Two-file save where second fails",
+            None,
+        )
+        .expect("stage two-file draft");
+
+    let save_err = store
+        .live_draft_save(&sid, None, None, false, true, "user", "Should roll back both files")
+        .expect_err("save must fail when second file target is a directory");
+    assert!(
+        save_err.contains("Failed to persist saved draft files to disk"),
+        "unexpected error: {save_err}"
+    );
+
+    // Crucial transactional invariant: file #1 (`pc/button.pc`) MUST STILL BE AT `button_v1`!
+    let disk_button = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    assert_eq!(
+        disk_button, button_v1,
+        "First file must remain untouched / rolled back when second file write fails"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn p1_5_draft_stage_fails_closed_when_cas_persistence_fails() {
+    let project_dir = make_temp_project("cas_persist_failure");
+    // Point DOTWORK_HISTORY_DIR at a regular file so directory creation / beat append fails.
+    let blocking_file = project_dir.join("_history_is_a_file");
+    fs::write(&blocking_file, b"not a dir").unwrap();
+    let _env_guard = lock_history_dir(&blocking_file);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    let button_draft = button_v1.replace("#2563eb", "#f43f5e");
+    let err = store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![("pc/button.pc".to_string(), button_draft)],
+            Vec::new(),
+            "live-bar",
+            "Draft with broken history dir",
+            None,
+        )
+        .expect_err("live_draft_stage_files must fail closed when CAS persistence fails");
+    assert!(
+        err.contains("Failed to persist live draft to disk"),
+        "unexpected error: {err}"
+    );
+
+    // In-memory Take ref must have been rolled back cleanly!
+    let manifest = store.live_draft_manifest(&sid, None).expect("manifest");
+    assert_eq!(
+        manifest["hasDraft"], false,
+        "Rolled-back draft must not remain active in memory when persistence fails"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
 }

@@ -574,12 +574,13 @@ try {
         if (!pcBtn) return null;
         const bg = getComputedStyle(pcBtn).backgroundColor;
         const settled = window.__hmrSettledEvents.length;
-        if (bg !== 'rgb(16, 185, 129)' || settled === 0) return null;
+        const hasFlightStyle = Boolean(document.head.querySelector('style[data-dw-flight]'));
+        if (bg !== 'rgb(16, 185, 129)' || settled === 0 || hasFlightStyle) return null;
         return {
           bg,
           pageLoadId: window.__pageLoadId,
           settledCount: settled,
-          hasFlightStyle: Boolean(document.head.querySelector('style[data-dw-flight]')),
+          hasFlightStyle,
         };
       })()`),
     'style-only CSS HMR update + dotwork:hmr-settled',
@@ -710,7 +711,9 @@ try {
   });
   console.log('9b. Compare -> draft:', JSON.stringify(afterCompareDraft));
 
-  // 10. Click Keep button inside Live Design Bar -> flushes Draft Take cleanly to disk!
+  // 10. Click Keep button inside Live Design Bar -> routes through /draft/prepare!
+  //     Since Step 5 pinned HeroButton (instanceOnly) and Step 7 touched shared pc/tokens.pc,
+  //     Refactor Radar opens the Impact Review modal; confirming "Commit to Live" flushes to disk!
   const keepRect = await evalJs(`(() => {
     const sr = document.querySelector('dotwork-design-bar')?.shadowRoot;
     const btns = Array.from(sr?.querySelectorAll('button') ?? []);
@@ -718,6 +721,33 @@ try {
   })()`);
   assert.ok(keepRect, 'Keep button must be visible');
   await clickAt(keepRect.x + keepRect.width / 2, keepRect.y + keepRect.height / 2);
+
+  // If Impact Review modal opened (shared token edit under instance scope), confirm Commit to Live.
+  const reviewOrFlushed = await waitFor(async () => {
+    if (fs.readFileSync(path.join(pcDir, 'button.pc'), 'utf8').includes('Ship Now')) {
+      return { kind: 'flushed' };
+    }
+    const commitBtn = await evalJs(`(() => {
+      const sr = document.querySelector('dotwork-design-bar')?.shadowRoot;
+      const btns = Array.from(sr?.querySelectorAll('button') ?? []);
+      const b = btns.find((el) => {
+        const t = el.textContent?.trim() ?? '';
+        return t === 'Commit to Live' || t === 'Commit with Warnings';
+      });
+      if (!b || b.disabled) return null;
+      const r = b.getBoundingClientRect();
+      return r.width > 0 ? { x: r.x, y: r.y, width: r.width, height: r.height, text: b.textContent?.trim() } : null;
+    })()`);
+    return commitBtn ? { kind: 'review', btn: commitBtn } : null;
+  }, 'Keep -> Impact Review modal or direct disk flush');
+
+  if (reviewOrFlushed.kind === 'review') {
+    console.log('   Step 10 Impact Review modal opened via /draft/prepare:', reviewOrFlushed.btn.text);
+    await clickAt(
+      reviewOrFlushed.btn.x + reviewOrFlushed.btn.width / 2,
+      reviewOrFlushed.btn.y + reviewOrFlushed.btn.height / 2,
+    );
+  }
   await waitFor(
     () => fs.readFileSync(path.join(pcDir, 'button.pc'), 'utf8').includes('Ship Now'),
     'Keep flushed button.pc to disk',

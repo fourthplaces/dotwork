@@ -29,6 +29,11 @@ import {
   type EditorHandoffSpec,
 } from '@dotwork/stage-protocol';
 import {
+  discardLiveDraft,
+  prepareLiveDraftSave,
+  toggleCompareMode,
+} from './draftActions.ts';
+import {
   applyFlightCssPatch,
   buildHitForElement,
   clearFlightCssPatch,
@@ -864,7 +869,7 @@ export function mountLiveDesignBarApp(
     size: 'bar',
     label: 'Keep',
     title: 'Apply changes to disk',
-    onClick: () => void commitSaveToDisk({ kind: 'upstream', includeSharedTokens: true }),
+    onClick: () => void handleKeepDraft(),
   });
 
   const editorDivider = makeDivider();
@@ -1136,20 +1141,79 @@ export function mountLiveDesignBarApp(
   }
 
   async function handleToggleCompare() {
+    const prevMode = compareMode;
     const nextMode: 'draft' | 'disk' = compareMode === 'draft' ? 'disk' : 'draft';
     clearFlightCssPatch();
     compareMode = nextMode;
     render();
     try {
-      await fetch('/__dotwork/compare', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ mode: nextMode }),
-      });
+      const result = await toggleCompareMode(fetch, nextMode);
+      if (!result.ok) {
+        compareMode = prevMode;
+        render();
+        showToast(result.error ?? 'Failed to switch compare mode', 'error');
+        return;
+      }
       showToast(nextMode === 'disk' ? 'Showing original disk files' : 'Showing live state', 'info');
     } catch {
+      compareMode = prevMode;
+      render();
       showToast('Failed to switch compare mode', 'error');
     }
+  }
+
+  async function handleKeepDraft() {
+    if (!config?.sessionId || saving) return;
+    saving = true;
+    render();
+    const latestPin = pins[pins.length - 1];
+    const scopeHint = latestPin?.hit
+      ? {
+          file: latestPin.hit.file,
+          nodeId: latestPin.hit.nodeId,
+          componentName: latestPin.hit.componentName,
+        }
+      : undefined;
+    try {
+      const prep = await prepareLiveDraftSave(
+        fetch,
+        config.sessionId,
+        config.refName,
+        scopeHint,
+      );
+      if (!prep.ok || !prep.payload) {
+        showToast(prep.error ?? 'Failed to prepare save', 'error');
+        return;
+      }
+      if (prep.needsReview) {
+        saveState = {
+          open: true,
+          preparing: false,
+          compatibility: prep.payload.compatibility ?? 'clean',
+          changedPaths: prep.payload.changedPaths ?? [],
+          affectedComponentCount:
+            prep.payload.affectedComponentCount ?? prep.payload.impactGallery?.length ?? 0,
+          strategy: { kind: 'upstream', includeSharedTokens: true },
+          gateVerdict: prep.payload.gateVerdict ?? null,
+          cards: prep.payload.impactGallery ?? [],
+          lockedConflicts: prep.payload.lockedConflicts ?? [],
+          compositionConflicts: prep.payload.compositionConflicts ?? [],
+          missingDependencyPaths: prep.payload.missingDependencyPaths ?? [],
+          diagnostics: prep.payload.diagnostics ?? [],
+          elementScopeLabel: latestPin?.hit?.badge ?? null,
+          scopeFile: latestPin?.hit?.file,
+          scopeElementId: latestPin?.hit?.nodeId,
+        };
+        return;
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to prepare save', 'error');
+      return;
+    } finally {
+      saving = false;
+      render();
+    }
+    await commitSaveToDisk({ kind: 'upstream', includeSharedTokens: true });
   }
 
   async function commitSaveToDisk(
@@ -1211,14 +1275,11 @@ export function mountLiveDesignBarApp(
   async function handleRevertDraft() {
     if (!config?.sessionId) return;
     try {
-      await fetch(
-        `/__dotwork/api/sessions/${encodeURIComponent(config.sessionId)}/draft/discard`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ refName: config.refName }),
-        },
-      );
+      const result = await discardLiveDraft(fetch, config.sessionId, config.refName);
+      if (!result.ok) {
+        showToast(result.error ?? 'Failed to revert changes', 'error');
+        return;
+      }
       clearFlightCssPatch();
       saveState = null;
       pins = [];

@@ -49,13 +49,20 @@ Concise orientation for AI coding agents and human contributors working in this 
 - **`@dotwork/stage-protocol`** — Target-agnostic engine/stage/inspector contracts (`StageHost`, `PointerSample`, `rectSpace`).
 - **`@dotwork/code-runtime`** — `defineWebEngine()`, `defineShaderEngine()`, `defineGpuEngine()`, Proxy `guardEnginePlugin()`, `schemaKit` (`compileSchemaToControls`, `generateEngineDts`), and zero-DOM `behavior.js` runner.
 - **`@dotwork/html-host`** — Zero-React Shadow DOM HTML/CSS live renderer.
-- **`@dotwork/render-host`** — Shared WebGPU/WebGL2 + `portable-gpu` host (`@dotwork/render-host/gpu`) + `< 1 MB` `pkg-player` WASM.
+- **`@dotwork/pc-dom`** — Zero-React direct-DOM Paperclip projection runtime.
+- **`@dotwork/live-bar`, `@dotwork/vite`, & `@dotwork/bundler-core`** — Zero-React Shadow-DOM Live Design Bar, Vite 7 `.pc`/HMR plugin, and shared daemon/overlay controller.
+- **`@fourthplaces/a2ui`** — Host-agnostic, React-free A2UI protocol & store.
+- **`@dotwork/render-host` & `@dotwork/particle-host` / `@dotwork/particle-shapes`** — Shared WebGPU/WebGL2 + `portable-gpu` host (`@dotwork/render-host/gpu`), `< 1 MB` `pkg-player` WASM, and Brushwork particle host.
 - **`@dotwork/player`** — Standalone web `<dotwork-canvas>` player.
 - **`@dotwork/ui` & `@dotwork/studio`** — Paperclip-authored Studio UI (single-source `--dw-*` tokens) & state/orchestration + 60fps `telemetryBus`.
 - **`designers/dotwork-desktop` & `designers/dotwork-web`** — Thin Tauri desktop (with single canonical `/studio/` embed entry) and web shells (zero CSS outside `libs/ui`).
 
-### Apple Native SDK (`libs/swift/`)
-- Pure Metal + `JavaScriptCore` native iOS/macOS player (`DotworkPlayer` — zero `WebKit`, `DotworkPortableGpuRenderer`, `DotworkGpuScriptHost`), optional `DotworkBrushworkWeb`, macOS `DotworkCompiler`, and `dotwork-metal-preview`.
+### Native SDKs (`libs/swift/` & `libs/android/`)
+- **Apple (`libs/swift/`):** Pure Metal + `JavaScriptCore` native iOS/macOS player (`DotworkPlayer` — zero `WebKit`, `DotworkPortableGpuRenderer`, `DotworkGpuScriptHost`), optional `DotworkBrushworkWeb`, macOS `DotworkCompiler`, and `dotwork-metal-preview`.
+- **Android (`libs/android/`):** Rust JNI (`dotwork-player-ffi` `arm64-v8a`) + Kotlin Jetpack Compose + GLES 3.0 player AAR (verified in CI `android-sdk` job).
+
+### Fractal Architecture & Executable Contracts
+- See [`.fractal/PROJECT.md`](./.fractal/PROJECT.md), [`.fractal/FLOOR.md`](./.fractal/FLOOR.md), [`.fractal/USE-CASES.md`](./.fractal/USE-CASES.md), [`.fractal/gradesheets/architecture.md`](./.fractal/gradesheets/architecture.md), and [`contracts/README.md`](./contracts/README.md) for settled rulings, demand ledger, and executable verification contracts.
 
 ---
 

@@ -2475,6 +2475,40 @@ impl Session {
                 sp.display()
             ));
         }
+        let (ops, persisted_written, persisted_removed, persisted_paths) =
+            self.prepare_pc_disk_ops(written, removed, allowed_roots)?;
+        apply_disk_batch_atomic(&ops)?;
+        self.record_persisted_pc_flush(&persisted_written, &persisted_removed);
+        Ok(persisted_paths)
+    }
+
+    pub(crate) fn prepare_pc_disk_ops(
+        &self,
+        written: &[(String, String)],
+        removed: &[String],
+        allowed_roots: &[PathBuf],
+    ) -> Result<(Vec<DiskBatchOp>, Vec<(String, String)>, Vec<String>, Vec<String>), String> {
+        if written.is_empty() && removed.is_empty() {
+            return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
+        }
+        let Some(sp) = self.source_path.clone() else {
+            return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
+        };
+        let path_allowed = |p: &Path| {
+            if allowed_roots.is_empty() {
+                return true;
+            }
+            let resolved = SessionStore::canonical_or_absolute(p);
+            allowed_roots
+                .iter()
+                .any(|root| resolved.starts_with(&SessionStore::canonical_or_absolute(root)))
+        };
+        if !path_allowed(&sp) {
+            return Err(format!(
+                "Refusing to persist .pc changes outside allowed workspace roots: {}",
+                sp.display()
+            ));
+        }
         let is_safe_rel = |rel: &str| {
             let p = Path::new(rel);
             !rel.is_empty()
@@ -2484,22 +2518,7 @@ impl Session {
                     .any(|c| matches!(c, std::path::Component::ParentDir))
         };
 
-        let write_atomic = |dst: &Path, bytes: &[u8]| -> Result<(), String> {
-            static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let parent = dst.parent().ok_or_else(|| {
-                format!("Cannot determine parent directory for {}", dst.display())
-            })?;
-            let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let tmp = parent.join(format!(".dotwork-tmp-{}-{seq}", std::process::id()));
-            std::fs::write(&tmp, bytes)
-                .map_err(|e| format!("write temp file {}: {e}", tmp.display()))?;
-            if let Err(e) = std::fs::rename(&tmp, dst) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(format!("rename {} -> {}: {e}", tmp.display(), dst.display()));
-            }
-            Ok(())
-        };
-
+        let mut ops: Vec<DiskBatchOp> = Vec::new();
         let mut persisted_written: Vec<(String, String)> = Vec::new();
         let mut persisted_removed: Vec<String> = Vec::new();
         let mut persisted_paths: Vec<String> = Vec::new();
@@ -2527,17 +2546,10 @@ impl Session {
                         dst.display()
                     ));
                 }
-                if let Some(parent) = dst.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
-                }
-                if !path_allowed(&dst) {
-                    return Err(format!(
-                        "Refusing to persist .pc path outside allowed roots: {}",
-                        dst.display()
-                    ));
-                }
-                write_atomic(&dst, content.as_bytes())?;
+                ops.push(DiskBatchOp::Write {
+                    dst,
+                    bytes: content.as_bytes().to_vec(),
+                });
                 persisted_written.push((clean.clone(), content.clone()));
                 persisted_paths.push(clean.clone());
             }
@@ -2553,8 +2565,7 @@ impl Session {
                     ));
                 }
                 if dst.is_file() {
-                    std::fs::remove_file(&dst)
-                        .map_err(|e| format!("remove_file {}: {e}", dst.display()))?;
+                    ops.push(DiskBatchOp::Remove { dst });
                 }
                 persisted_removed.push(clean.clone());
             }
@@ -2564,17 +2575,27 @@ impl Session {
                 if clean == target_name
                     || Path::new(clean).file_name().and_then(OsStr::to_str) == Some(target_name)
                 {
-                    write_atomic(&sp, content.as_bytes())?;
+                    ops.push(DiskBatchOp::Write {
+                        dst: sp.clone(),
+                        bytes: content.as_bytes().to_vec(),
+                    });
                     persisted_written.push((clean.clone(), content.clone()));
                     persisted_paths.push(clean.clone());
                 }
             }
         }
+        Ok((ops, persisted_written, persisted_removed, persisted_paths))
+    }
 
+    pub(crate) fn record_persisted_pc_flush(
+        &mut self,
+        persisted_written: &[(String, String)],
+        persisted_removed: &[String],
+    ) {
         // Update `last_flushed_disk_pc` ONLY AFTER filesystem writes/deletions succeeded.
         let now_ms = now_epoch_ms();
         const BURST_WINDOW_MS: u64 = 15_000;
-        for (clean, content) in &persisted_written {
+        for (clean, content) in persisted_written {
             let prev_source = match self.last_flushed_disk_pc.get(clean) {
                 Some(prev)
                     if prev.flushed_at_ms > 0
@@ -2601,10 +2622,9 @@ impl Session {
                 },
             );
         }
-        for clean in &persisted_removed {
+        for clean in persisted_removed {
             self.last_flushed_disk_pc.remove(clean);
         }
-        Ok(persisted_paths)
     }
 
     /// Persist any `pc/*` paths touched by a history undo/redo/restore back to disk,
@@ -3385,5 +3405,142 @@ pub struct PaintAssetResult {
     pub rev: u64,
     #[serde(skip_serializing)]
     pub png_bytes: Vec<u8>,
+}
+
+/// One file operation inside an all-or-nothing transactional disk batch.
+pub(crate) enum DiskBatchOp {
+    Write { dst: PathBuf, bytes: Vec<u8> },
+    Remove { dst: PathBuf },
+}
+
+/// Apply a multi-file disk write/remove batch transactionally:
+/// 1. Snapshot prior file state for every target path before mutating anything.
+/// 2. Stage every `Write` into a sibling temp file BEFORE renaming ANY target so early I/O
+///    errors (permission denied, disk full, bad path) leave 100% of target files untouched.
+/// 3. Commit renames/removals; if ANY mid-batch step fails, roll back every previously applied
+///    target in reverse order back to its snapshotted prior state before returning `Err`.
+pub(crate) fn apply_disk_batch_atomic(ops: &[DiskBatchOp]) -> Result<(), String> {
+    if ops.is_empty() {
+        return Ok(());
+    }
+    static BATCH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let batch_id = BATCH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+
+    enum PriorState {
+        Missing,
+        File(Vec<u8>),
+    }
+
+    let make_tmp = |dst: &Path, idx: usize| -> Result<PathBuf, String> {
+        let parent = dst.parent().ok_or_else(|| {
+            format!("Cannot determine parent directory for {}", dst.display())
+        })?;
+        Ok(parent.join(format!(".dotwork-tmp-{pid}-{batch_id}-{idx}")))
+    };
+
+    let cleanup_tmps = |tmps: &[Option<PathBuf>]| {
+        for t in tmps.iter().flatten() {
+            let _ = std::fs::remove_file(t);
+        }
+    };
+
+    let mut priors: Vec<(PathBuf, PriorState)> = Vec::with_capacity(ops.len());
+    let mut staged_tmps: Vec<Option<PathBuf>> = Vec::with_capacity(ops.len());
+
+    for (idx, op) in ops.iter().enumerate() {
+        let dst = match op {
+            DiskBatchOp::Write { dst, .. } | DiskBatchOp::Remove { dst } => dst,
+        };
+        let prior = match std::fs::metadata(dst) {
+            Ok(meta) if meta.is_file() => match std::fs::read(dst) {
+                Ok(bytes) => PriorState::File(bytes),
+                Err(e) => {
+                    cleanup_tmps(&staged_tmps);
+                    return Err(format!("read prior {}: {e}", dst.display()));
+                }
+            },
+            Ok(_) => {
+                cleanup_tmps(&staged_tmps);
+                return Err(format!("target path is not a regular file: {}", dst.display()));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => PriorState::Missing,
+            Err(e) => {
+                cleanup_tmps(&staged_tmps);
+                return Err(format!("stat prior {}: {e}", dst.display()));
+            }
+        };
+        priors.push((dst.clone(), prior));
+
+        match op {
+            DiskBatchOp::Write { dst, bytes } => {
+                if let Some(parent) = dst.parent() {
+                    if let Err(e) = std::fs::create_dir_all(parent) {
+                        cleanup_tmps(&staged_tmps);
+                        return Err(format!("create_dir_all {}: {e}", parent.display()));
+                    }
+                }
+                let tmp = match make_tmp(dst, idx) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        cleanup_tmps(&staged_tmps);
+                        return Err(e);
+                    }
+                };
+                if let Err(e) = std::fs::write(&tmp, bytes) {
+                    let _ = std::fs::remove_file(&tmp);
+                    cleanup_tmps(&staged_tmps);
+                    return Err(format!("write temp file {}: {e}", tmp.display()));
+                }
+                staged_tmps.push(Some(tmp));
+            }
+            DiskBatchOp::Remove { .. } => {
+                staged_tmps.push(None);
+            }
+        }
+    }
+
+    let mut applied_count: usize = 0;
+    for (idx, op) in ops.iter().enumerate() {
+        let step_res = match op {
+            DiskBatchOp::Write { dst, .. } => {
+                let tmp = staged_tmps[idx].as_ref().expect("staged temp file");
+                std::fs::rename(tmp, dst)
+                    .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), dst.display()))
+            }
+            DiskBatchOp::Remove { dst } => {
+                if dst.exists() {
+                    std::fs::remove_file(dst)
+                        .map_err(|e| format!("remove_file {}: {e}", dst.display()))
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        if let Err(err) = step_res {
+            cleanup_tmps(&staged_tmps[idx..]);
+            for ridx in (0..applied_count).rev() {
+                let (ref dst, ref prior) = priors[ridx];
+                match prior {
+                    PriorState::Missing => {
+                        let _ = std::fs::remove_file(dst);
+                    }
+                    PriorState::File(orig_bytes) => {
+                        if let Ok(rb_tmp) = make_tmp(dst, 100_000 + ridx) {
+                            if std::fs::write(&rb_tmp, orig_bytes).is_ok() {
+                                if std::fs::rename(&rb_tmp, dst).is_err() {
+                                    let _ = std::fs::remove_file(&rb_tmp);
+                                    let _ = std::fs::write(dst, orig_bytes);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return Err(err);
+        }
+        applied_count += 1;
+    }
+    Ok(())
 }
 
