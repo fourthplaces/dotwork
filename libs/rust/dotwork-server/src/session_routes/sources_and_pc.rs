@@ -1000,13 +1000,14 @@ pub(super) async fn post_live_draft_pin_turn(
             }
         })
         .unwrap_or_else(|| "Designer".to_string());
+    let ref_name = validate_optional_ref_name(body.ref_name.as_deref())?;
     let _ = &body.author;
     store
         .live_draft_pin_turn(
             &id,
             &body.prompt,
             body.target,
-            body.ref_name.as_deref(),
+            ref_name,
             body.screenshot_base64,
             Some(&transport_author),
         )

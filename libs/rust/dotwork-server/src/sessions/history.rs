@@ -354,6 +354,19 @@ impl SessionStore {
         ref_name: &str,
         from_beat_id: Option<&str>,
     ) -> Result<Value, String> {
+        self.history_create_take_with_source_ref(session_id, ref_name, from_beat_id, None)
+    }
+
+    /// Fork a zero-copy isolated DAG Take (`ref_name`) from an explicit ref name (`from_ref_or_beat`)
+    /// OR beat ID, resolving the exact source Take ref under the session write lock so baselines
+    /// and requested scopes are inherited deterministically even when two Takes share a beat ID.
+    pub fn history_create_take_with_source_ref(
+        &self,
+        session_id: &str,
+        ref_name: &str,
+        from_beat_id: Option<&str>,
+        explicit_source_ref: Option<&str>,
+    ) -> Result<Value, String> {
         let ref_key = ref_name.trim();
         if ref_key.is_empty() || ref_key == MAIN_REF {
             return Err("Take `refName` must be a non-empty name other than `main`.".to_string());
@@ -372,26 +385,68 @@ impl SessionStore {
             }
             let prev_baselines = s.draft_disk_baselines.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
-            // If forking from another Take's beat, inherit its recorded disk baselines & requested
-            // scope so forked Takes never lose their original disk-concurrency or review guards!
-            let source_take_ref: Option<String> = from_beat_id.and_then(|fb| {
-                s.workspace
-                    .history()
-                    .refs()
-                    .iter()
-                    .find(|(k, v)| k.as_str() != MAIN_REF && v.as_str() == fb)
-                    .map(|(k, _)| k.clone())
-            });
+
+            let (resolved_from_beat, source_take_ref): (Option<String>, Option<String>) =
+                if let Some(raw_src) = explicit_source_ref.map(str::trim).filter(|s| !s.is_empty())
+                {
+                    if let Some(beat) = s.workspace.history().resolve_ref(raw_src).map(str::to_string)
+                    {
+                        let take_src = if raw_src != MAIN_REF {
+                            Some(raw_src.to_string())
+                        } else {
+                            None
+                        };
+                        (Some(beat), take_src)
+                    } else {
+                        // Treat as raw beat ID if it does not match a ref name.
+                        let matching: Vec<String> = s
+                            .workspace
+                            .history()
+                            .refs()
+                            .iter()
+                            .filter(|(k, v)| k.as_str() != MAIN_REF && v.as_str() == raw_src)
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        if matching.len() > 1 {
+                            return Err(format!(
+                                "Ambiguous fork source beat `{raw_src}` shared by multiple Takes ({}); pass an explicit `fromRef` ref name instead.",
+                                matching.join(", ")
+                            ));
+                        }
+                        (Some(raw_src.to_string()), matching.into_iter().next())
+                    }
+                } else if let Some(fb) = from_beat_id.map(str::trim).filter(|s| !s.is_empty()) {
+                    let matching: Vec<String> = s
+                        .workspace
+                        .history()
+                        .refs()
+                        .iter()
+                        .filter(|(k, v)| k.as_str() != MAIN_REF && v.as_str() == fb)
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    if matching.len() > 1 {
+                        return Err(format!(
+                            "Ambiguous fork source beat `{fb}` shared by multiple Takes ({}); pass an explicit `fromRef` ref name instead.",
+                            matching.join(", ")
+                        ));
+                    }
+                    (Some(fb.to_string()), matching.into_iter().next())
+                } else {
+                    (None, None)
+                };
+
             let base_beat = s
                 .workspace
                 .history_mut()
-                .create_take(ref_key, from_beat_id)?;
+                .create_take(ref_key, resolved_from_beat.as_deref())?;
             if let Some(ref src_ref) = source_take_ref {
                 if let Some(src_baselines) = s.draft_disk_baselines.get(src_ref).cloned() {
-                    s.draft_disk_baselines.insert(ref_key.to_string(), src_baselines);
+                    s.draft_disk_baselines
+                        .insert(ref_key.to_string(), src_baselines);
                 }
                 if let Some(src_scope) = s.draft_requested_scopes.get(src_ref).cloned() {
-                    s.draft_requested_scopes.insert(ref_key.to_string(), src_scope);
+                    s.draft_requested_scopes
+                        .insert(ref_key.to_string(), src_scope);
                 }
             }
             if let Err(err) = self.persist_live_draft_store_full(s) {
@@ -571,7 +626,16 @@ impl SessionStore {
         requested_scope: Option<&RequestedScope>,
         include_html_gallery: bool,
     ) -> Result<Value, String> {
-        let tgt = target_ref.unwrap_or(MAIN_REF);
+        let tgt = match target_ref {
+            None => MAIN_REF,
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err("`targetRef` must not be empty or whitespace.".to_string());
+                }
+                trimmed
+            }
+        };
         let needs_hydrate = {
             let guard = self.read_session(session_id)?;
             !guard.persisted_drafts_hydrated

@@ -277,28 +277,33 @@ fn build_draft_picks(
                         scope: CommitScope::FullGraph,
                     }]);
                 }
-                if let (Some(file), Some(element_id)) = (
-                    strat.file.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                    strat
-                        .element_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty()),
-                ) {
-                    return Ok(vec![DraftPick {
-                        beat_id: draft_beat,
-                        scope: CommitScope::Element {
-                            file: normalize_pc_rel(file),
-                            element_id: element_id.to_string(),
-                            strategy: GraftStrategy::Upstream {
-                                include_shared_tokens: false,
-                            },
-                        },
-                    }]);
-                }
+                let file = strat
+                    .file
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "Scoped `upstream` save with `includeSharedTokens: false` requires a non-empty `file`."
+                            .to_string()
+                    })?;
+                let element_id = strat
+                    .element_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "Scoped `upstream` save with `includeSharedTokens: false` requires a non-empty `elementId`."
+                            .to_string()
+                    })?;
                 return Ok(vec![DraftPick {
                     beat_id: draft_beat,
-                    scope: CommitScope::FullGraph,
+                    scope: CommitScope::Element {
+                        file: normalize_pc_rel(file),
+                        element_id: element_id.to_string(),
+                        strategy: GraftStrategy::Upstream {
+                            include_shared_tokens: false,
+                        },
+                    },
                 }]);
             }
             other => {
@@ -630,6 +635,11 @@ fn resolve_ws_path_on_disk_checked(
         {
             return Err(format!("Unsafe non-.pc workspace path `{ws_path}`."));
         }
+        // Single-file `.pc` sessions resolve `code/*` EXCLUSIVELY under their recorded sibling
+        // `code_root_dir` (`<src_dir>/code`), NEVER falling back to an unrelated ancestor repo file!
+        if s.pc_root_dir.is_some() {
+            return Ok(s.code_root_dir.as_ref().map(|r| r.join(rel)));
+        }
         // Fail closed when both `<project>/code/<rel>` and `<project>/<rel>` exist simultaneously.
         let cand_code = root.join("code").join(rel);
         let cand_root = root.join(rel);
@@ -640,11 +650,17 @@ fn resolve_ws_path_on_disk_checked(
                 cand_root.display()
             ));
         }
-        // Prefer the session's canonical `code_root_dir` established at load time (`<src_dir>/code`
-        // for single-file `.pc` sessions, `<project>/code` for `project.json` projects, or
-        // `<project_root>` for implicit Vite/React workspace folders), while still honoring an
-        // existing `<root>/<rel>` file in hybrid `project.json` + Vite repos (e.g. `src/App.tsx`).
         if let Some(ref code_root) = s.code_root_dir {
+            // Plain Vite/React folder (`code_root == root`): prefer an existing `<root>/code/<rel>`
+            // over `<root>/<rel>` so folders that happen to have a real `code/` subdir write to it!
+            if code_root == root {
+                if cand_code.exists() {
+                    return Ok(Some(cand_code));
+                }
+                return Ok(Some(cand_root));
+            }
+            // `project.json` project (`code_root == <root>/code`): prefer `<root>/code/<rel>`,
+            // falling back to `<root>/<rel>` only when `<root>/<rel>` already exists (hybrid repo).
             let canonical = code_root.join(rel);
             if canonical.exists() || !cand_root.exists() {
                 return Ok(Some(canonical));
@@ -1577,6 +1593,8 @@ impl SessionStore {
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         let h = s.workspace.history();
+        // Always validate strategy shape FIRST (even on ancestor no-op Takes!).
+        let picks = build_draft_picks(h, ref_key, strategy)?;
         // Match Keep's ancestor no-op semantics: if the Take tip is already an ancestor of `main`,
         // it carries zero independent edits beyond `main` and previews cleanly as a no-op!
         if let Some(draft_beat) = h.resolve_ref(ref_key) {
@@ -1599,7 +1617,6 @@ impl SessionStore {
                 }));
             }
         }
-        let picks = build_draft_picks(h, ref_key, strategy)?;
         let locked_paths: Vec<_> = s
             .reconciler
             .active_locks()
@@ -1742,6 +1759,12 @@ impl SessionStore {
                 }
             }
 
+            // Always validate strategy shape BEFORE any ancestor no-op shortcut!
+            let picks = build_draft_picks(s.workspace.history(), &ref_key, strategy)?;
+            let is_full_graph_save = picks
+                .iter()
+                .all(|p| matches!(p.scope, CommitScope::FullGraph));
+
             // If the Take tip is ALREADY an ancestor of `main` (e.g. an empty Take created before
             // another Take saved to `main`), it has ZERO new edits of its own — treat Keep as a
             // safe no-op instead of rolling `main` backwards to an older ancestor!
@@ -1781,17 +1804,12 @@ impl SessionStore {
                 });
                 (rev, out, Vec::new(), None)
             } else {
-
             let locked_paths: Vec<_> = s
                 .reconciler
                 .active_locks()
                 .into_iter()
                 .map(|l| l.path)
                 .collect();
-            let picks = build_draft_picks(s.workspace.history(), &ref_key, strategy)?;
-            let is_full_graph_save = picks
-                .iter()
-                .all(|p| matches!(p.scope, CommitScope::FullGraph));
             let prepared =
                 prepare_composition(s.workspace.history(), MAIN_REF, &picks, &locked_paths, None)?;
 

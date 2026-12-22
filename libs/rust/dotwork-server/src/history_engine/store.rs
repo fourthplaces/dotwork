@@ -1610,9 +1610,15 @@ impl GraphHistoryStore {
         self.undo_with_changes().map(|(id, _, _)| id)
     }
 
-    /// Capture a lightweight snapshot of the linear undo/redo stack before a fallible disk commit.
-    pub fn undo_snapshot(&self) -> (Vec<String>, usize) {
-        (self.undo_stack.clone(), self.undo_cursor)
+    /// Capture a lightweight snapshot of the linear undo/redo stack AND exact `live_beat_id`
+    /// before a fallible disk commit (so rollback works even when non-undoable commits advanced
+    /// `main` independently of `undo_cursor`).
+    pub fn undo_snapshot(&self) -> (Vec<String>, usize, String) {
+        (
+            self.undo_stack.clone(),
+            self.undo_cursor,
+            self.live_beat_id.clone(),
+        )
     }
 
     /// Roll back the most recent `main` commit after a downstream disk-persistence failure:
@@ -1630,20 +1636,19 @@ impl GraphHistoryStore {
         Some(target_id)
     }
 
-    /// Roll back a failed `main` commit AND restore any pre-existing Redo suffix that was
-    /// truncated when the speculative commit pushed onto `undo_stack`.
+    /// Roll back a failed `main` commit, restoring BOTH the exact pre-commit `live_beat_id` (even
+    /// after non-undoable `main` commits) AND any pre-existing Redo suffix that was truncated.
     pub fn rollback_failed_commit_with_undo(
         &mut self,
         prev_rev: u64,
-        prev_undo: (Vec<String>, usize),
+        prev_undo: (Vec<String>, usize, String),
     ) -> Option<String> {
-        let (prev_stack, prev_cursor) = prev_undo;
-        let target_id = prev_stack.get(prev_cursor)?.clone();
+        let (prev_stack, prev_cursor, prev_live_beat_id) = prev_undo;
         self.undo_stack = prev_stack;
         self.undo_cursor = prev_cursor;
-        let _ = self.switch_live_to_existing_beat(&target_id)?;
+        let _ = self.switch_live_to_existing_beat(&prev_live_beat_id)?;
         self.rev = prev_rev;
-        Some(target_id)
+        Some(prev_live_beat_id)
     }
 
     pub fn undo_with_changes(&mut self) -> Option<(String, usize, Vec<String>)> {

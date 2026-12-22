@@ -2849,3 +2849,281 @@ fn m8_missing_modern_head_refs_fails_closed_and_deleted_entry_still_saves_import
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn m9_plain_folder_code_dir_and_single_file_never_overwrite_unrelated_repo_file() {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("dotwork_m9_code_routing_{ts}"));
+    let hist_dir = root.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    // 1. Plain folder (no `project.json`) with a real `code/` subdir: `code/x.ts` MUST update
+    //    `<plain>/code/x.ts`, NOT `<plain>/x.ts`!
+    let plain_dir = root.join("plain_vite");
+    fs::create_dir_all(plain_dir.join("code")).unwrap();
+    let plain_code_x = plain_dir.join("code/x.ts");
+    fs::write(&plain_code_x, "export const x = 1;\n").unwrap();
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid_p, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(plain_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open plain folder");
+    store
+        .live_draft_stage_files(
+            &sid_p,
+            None,
+            vec![("code/x.ts".to_string(), "export const x = 2;\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Edit code/x.ts in plain folder",
+            None,
+        )
+        .expect("stage plain code/x.ts");
+    store
+        .live_draft_save_checked(&sid_p, None, None, false, false, false, None, "user", "Keep")
+        .expect("keep plain code/x.ts");
+    assert_eq!(fs::read_to_string(&plain_code_x).unwrap(), "export const x = 2;\n");
+    assert!(!plain_dir.join("x.ts").exists(), "Must NOT create stray plain_vite/x.ts!");
+
+    // 2. Single-file `.pc` session under shared `dotwork.toml` where `<repo>/index.ts` exists:
+    //    staging a brand-new `code/index.ts` MUST write `<demo>/code/index.ts` and NEVER touch `<repo>/index.ts`!
+    let repo = root.join("monorepo");
+    fs::create_dir_all(repo.join("demo")).unwrap();
+    fs::write(repo.join("dotwork.toml"), "[paperclip]\n").unwrap();
+    let unrelated_root_index = repo.join("index.ts");
+    fs::write(&unrelated_root_index, "export const UNRELATED_REPO_FILE = true;\n").unwrap();
+    let demo_app = repo.join("demo/app.pc");
+    fs::write(&demo_app, "target html\npublic component Demo { render div r { text \"Hi\" } }\n").unwrap();
+
+    let (sid_d, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(demo_app.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open single-file demo");
+    store
+        .live_draft_stage_files(
+            &sid_d,
+            None,
+            vec![("code/index.ts".to_string(), "export const demo = 1;\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Create demo/code/index.ts",
+            None,
+        )
+        .expect("stage demo code/index.ts");
+    store
+        .live_draft_save_checked(&sid_d, None, None, false, false, false, None, "user", "Keep")
+        .expect("keep demo code/index.ts");
+    assert_eq!(
+        fs::read_to_string(&unrelated_root_index).unwrap(),
+        "export const UNRELATED_REPO_FILE = true;\n",
+        "Single-file session MUST NEVER overwrite unrelated repo root file!"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("demo/code/index.ts")).unwrap(),
+        "export const demo = 1;\n"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn m9_cas_blob_tampering_modern_empty_refs_and_scoped_upstream_validation() {
+    let project_dir = make_temp_project("m9_cas_and_scoped_upstream");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/up"),
+            vec![("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#0d9488"))],
+            Vec::new(),
+            "live-bar",
+            "Draft for upstream check",
+            None,
+        )
+        .expect("stage");
+
+    // 1. `upstream` with `includeSharedTokens: false` and missing `elementId` MUST fail closed!
+    let bad_upstream = dotwork_server::sessions::LiveDraftStrategyInput {
+        kind: "upstream".to_string(),
+        file: Some("button.pc".to_string()),
+        element_id: None,
+        preserve_head_props: None,
+        component_name: None,
+        include_shared_tokens: Some(false),
+    };
+    let up_err = store
+        .live_draft_save_checked(&sid, Some("take/up"), Some(&bad_upstream), false, false, false, None, "user", "Bad upstream")
+        .expect_err("scoped upstream without elementId must fail closed");
+    assert!(up_err.contains("requires a non-empty `elementId`"), "got: {up_err}");
+
+    // Locate persisted store directory.
+    let mut live_dir = None;
+    for entry in fs::read_dir(&hist_dir).unwrap() {
+        let d = entry.unwrap().path().join("live-draft");
+        if d.join("head.json").is_file() {
+            live_dir = Some(d);
+            break;
+        }
+    }
+    let live_dir = live_dir.expect("live-draft dir");
+
+    // 2. Tamper with a persisted CAS blob -> reload MUST detect SHA-256 mismatch and fail closed!
+    let blobs_dir = live_dir.join("blobs");
+    let first_blob = fs::read_dir(&blobs_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let orig_blob = fs::read(&first_blob).unwrap();
+    fs::write(&first_blob, b"TAMPERED_UTF8_PAYLOAD").unwrap();
+    let store_tampered = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid_t, _, _) = store_tampered
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("reopen tampered");
+    let blob_err = store_tampered
+        .live_draft_manifest(&sid_t, None)
+        .expect_err("tampered CAS blob must fail closed");
+    assert!(blob_err.contains("corrupt CAS blob"), "got: {blob_err}");
+    fs::write(&first_blob, orig_blob).unwrap();
+
+    // 3. Replace `refs` with `{}` (modern head missing `main`) -> reload MUST fail closed!
+    let head_path = live_dir.join("head.json");
+    let mut head_val: serde_json::Value =
+        serde_json::from_slice(&fs::read(&head_path).unwrap()).unwrap();
+    head_val["refs"] = serde_json::json!({});
+    fs::write(&head_path, serde_json::to_vec_pretty(&head_val).unwrap()).unwrap();
+    let store_empty_refs = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid_r, _, _) = store_empty_refs
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("reopen empty refs");
+    let empty_refs_err = store_empty_refs
+        .live_draft_manifest(&sid_r, None)
+        .expect_err("modern head.json with empty refs `{}` must fail closed");
+    assert!(
+        empty_refs_err.contains("missing required `main`"),
+        "got: {empty_refs_err}"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn m9_dotproj_archive_writes_zero_loose_files_and_isolates_sibling_archives() {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("dotwork_m9_dotproj_archive_{ts}"));
+    let hist_dir = dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    // Build two valid `.dotproj` archive files in the SAME folder!
+    let make_archive = |path: &std::path::Path, title: &str| {
+        let proj_dir = std::env::temp_dir().join(format!("dotwork_m9_build_{title}_{ts}"));
+        fs::create_dir_all(proj_dir.join("pc")).unwrap();
+        fs::write(
+            proj_dir.join("project.json"),
+            format!(r#"{{ "format": "dotwork.project", "version": 1, "id": "{title}", "title": "{title}", "engine": "html", "designs": [] }}"#),
+        )
+        .unwrap();
+        fs::write(
+            proj_dir.join("pc/card.pc"),
+            format!("target html\npublic component Card {{ render div r {{ text \"{title}\" }} }}\n"),
+        )
+        .unwrap();
+        let archive = dotwork_server::dotproj::DotprojArchive::from_dir(&proj_dir).unwrap();
+        let bytes = archive.to_bytes().unwrap();
+        fs::write(path, bytes).unwrap();
+        let _ = fs::remove_dir_all(&proj_dir);
+    };
+    let archive_a = dir.join("A.dotproj");
+    let archive_b = dir.join("B.dotproj");
+    make_archive(&archive_a, "ArchiveA");
+    make_archive(&archive_b, "ArchiveB");
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid_a, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(archive_a.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open A.dotproj");
+
+    // 1. Stage draft in A.dotproj -> sibling B.dotproj MUST NOT see A's draft!
+    store
+        .live_draft_stage_files(
+            &sid_a,
+            None,
+            vec![("pc/card.pc".to_string(), "target html\npublic component Card { render div r { text \"EditedA\" } }\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Edit A",
+            None,
+        )
+        .expect("stage A");
+    let (sid_b, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(archive_b.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open B.dotproj");
+    let m_b = store.live_draft_manifest(&sid_b, None).expect("manifest B");
+    assert_eq!(m_b["hasDraft"], false, "Sibling B.dotproj must NOT share A.dotproj's draft store: {m_b}");
+
+    // 2. Keep A.dotproj -> MUST NOT write loose `card.pc` into parent folder!
+    let _ = store
+        .live_draft_save_checked(&sid_a, None, None, false, false, false, None, "user", "Save A")
+        .expect("save A");
+    assert!(
+        !dir.join("card.pc").exists(),
+        "Editing A.dotproj must NEVER write loose card.pc into parent folder!"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

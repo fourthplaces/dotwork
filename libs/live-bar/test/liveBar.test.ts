@@ -256,4 +256,13 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
   });
   assert.equal(incompleteDetach.ok, false);
   assert.equal(fetchCalled, false);
+
+  const incompleteScopedUpstream = await commitLiveDraftSave(neverCalledFetch, {
+    sessionId: 's1',
+    refName: 'take/live-bar/default',
+    strategy: { kind: 'upstream', includeSharedTokens: false },
+    scopeFile: 'button.pc',
+  });
+  assert.equal(incompleteScopedUpstream.ok, false);
+  assert.equal(fetchCalled, false);
 });

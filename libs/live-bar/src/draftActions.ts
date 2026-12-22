@@ -188,14 +188,15 @@ export async function commitLiveDraftSave(
 ): Promise<CommitLiveDraftSaveResult> {
   const cleanFile = input.scopeFile?.trim();
   const cleanElementId = input.scopeElementId?.trim();
-  if (
+  const requiresElementScope =
     input.strategy &&
-    (input.strategy.kind === 'detach' || input.strategy.kind === 'fork') &&
-    (!cleanFile || !cleanElementId)
-  ) {
+    (input.strategy.kind === 'detach' ||
+      input.strategy.kind === 'fork' ||
+      (input.strategy.kind === 'upstream' && input.strategy.includeSharedTokens === false));
+  if (requiresElementScope && (!cleanFile || !cleanElementId)) {
     return {
       ok: false,
-      error: `Scoped save strategy \`${input.strategy.kind}\` requires both file and elementId.`,
+      error: `Scoped save strategy \`${input.strategy!.kind}\` requires both file and elementId.`,
     };
   }
   const serializedStrategy = input.strategy

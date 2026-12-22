@@ -100,6 +100,8 @@ pub fn read_head_generation_strict(dir: &Path) -> Result<Option<u64>, String> {
         generation: u64,
         live_beat_id: String,
         live_tree_sha256: String,
+        #[serde(default)]
+        refs: Option<BTreeMap<String, String>>,
     }
     let path = dir.join("head.json");
     match fs::read(&path) {
@@ -111,6 +113,30 @@ pub fn read_head_generation_strict(dir: &Path) -> Result<Option<u64>, String> {
                     "corrupt head.json at {}: missing live beat or tree identity",
                     path.display()
                 ));
+            }
+            if parsed.generation > 0 {
+                let refs = parsed.refs.as_ref().ok_or_else(|| {
+                    format!(
+                        "corrupt head.json at {}: missing required `refs` map",
+                        path.display()
+                    )
+                })?;
+                match refs.get(MAIN_REF) {
+                    Some(m) if m == &parsed.live_beat_id => {}
+                    Some(m) => {
+                        return Err(format!(
+                            "corrupt head.json at {}: refs[\"main\"] (`{m}`) disagrees with live_beat_id (`{}`)",
+                            path.display(),
+                            parsed.live_beat_id
+                        ));
+                    }
+                    None => {
+                        return Err(format!(
+                            "corrupt head.json at {}: modern `refs` map missing `main` entry",
+                            path.display()
+                        ));
+                    }
+                }
             }
             Ok(Some(parsed.generation))
         }
@@ -444,6 +470,11 @@ impl GraphHistoryStore {
                     head.live_beat_id
                 ));
             }
+        } else if head.generation > 0 {
+            return Err(
+                "corrupt head.json: modern `refs` map is missing required `main` entry"
+                    .to_string(),
+            );
         } else {
             refs.insert(MAIN_REF.to_string(), head.live_beat_id.clone());
         }
@@ -504,6 +535,12 @@ impl GraphHistoryStore {
                 .map_err(|e| format!("read tree {sha}: {e}"))?;
             let tree: TreeSnapshot =
                 serde_json::from_slice(&raw).map_err(|e| format!("parse tree {sha}: {e}"))?;
+            let computed = tree.compute_hash();
+            if computed != sha {
+                return Err(format!(
+                    "corrupt CAS tree `{sha}`: computed hash `{computed}` does not match"
+                ));
+            }
             for doc in tree.docs.values() {
                 blobs_out.insert(doc.sha256.clone());
             }
@@ -537,6 +574,12 @@ impl GraphHistoryStore {
         for sha in needed_blobs {
             let bytes = fs::read(dir.join("blobs").join(&sha))
                 .map_err(|e| format!("read blob {sha}: {e}"))?;
+            let actual_sha = crate::dotproj::sha256_hex(&bytes);
+            if actual_sha != sha {
+                return Err(format!(
+                    "corrupt CAS blob `{sha}`: actual sha256 `{actual_sha}` does not match"
+                ));
+            }
             if live_text_shas.contains(sha.as_str()) {
                 blobs.put_resident_with_hash(sha, bytes);
             } else {

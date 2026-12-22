@@ -2532,15 +2532,24 @@ impl Session {
                 Some(sp.clone())
             }
         } else {
-            sp.parent().map(Path::to_path_buf)
+            // Archive files (`.dotproj`, `.dotwork`) do NOT map `pc/*` to loose files in their
+            // parent directory; only directory projects and single-file `.pc` sessions (`pc_root_dir`)
+            // have a canonical loose `.pc` disk base directory.
+            None
         }
     }
 
     /// Canonical filesystem anchor used to key `~/.dotwork/history/<hash>/live-draft/`.
-    /// Single-file `.pc` sessions key on their own `source_path` (so sibling single-file `.pc`
-    /// demos inside one repo NEVER share a draft store); folder projects key on `project_root`.
+    /// Single-file `.pc` sessions AND archive-file sessions (`.dotproj` / `.dotwork`) key on their
+    /// own `source_path` so sibling files inside one folder/repo NEVER share a draft store; folder
+    /// projects key on `project_root`.
     pub(crate) fn draft_persist_anchor(&self) -> Option<&Path> {
-        if self.pc_root_dir.is_some() {
+        if self.pc_root_dir.is_some()
+            || self
+                .source_path
+                .as_ref()
+                .is_some_and(|p| !p.is_dir() && p.extension().is_some())
+        {
             return self.source_path.as_deref().or(self.project_root.as_deref());
         }
         self.project_root.as_deref().or(self.source_path.as_deref())
@@ -2558,6 +2567,12 @@ impl Session {
         let Some(sp) = self.source_path.clone() else {
             return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
         };
+        // Archive files (`.dotproj`, `.dotwork`) do NOT persist loose `.pc` files into their
+        // parent folder — only directory projects and single-file `.pc` sessions (`pc_root_dir`)
+        // write loose `.pc` files to disk!
+        if self.pc_root_dir.is_none() && !sp.is_dir() {
+            return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
+        }
         let path_allowed = |p: &Path| {
             if allowed_roots.is_empty() {
                 return true;

@@ -3002,14 +3002,25 @@ pub async fn dispatch_session_tool(
             };
             match action.as_str() {
                 "create" => {
-                    let from_beat = match args.get("fromRef").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-                        Some(from_ref_or_beat) => {
-                            let resolved = store.resolve_ref_to_beat(&sid, from_ref_or_beat)?;
-                            Some(resolved.unwrap_or_else(|| from_ref_or_beat.to_string()))
+                    let from_ref: Option<&str> = match args.get("fromRef") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(raw)) => {
+                            let trimmed = raw.trim();
+                            if trimmed.is_empty() {
+                                return Err(
+                                    "`fromRef` must not be empty or whitespace.".to_string()
+                                );
+                            }
+                            Some(trimmed)
                         }
-                        None => None,
+                        Some(_) => return Err("`fromRef` must be a string.".to_string()),
                     };
-                    let take = store.history_create_take(&sid, ref_name, from_beat.as_deref())?;
+                    let take = store.history_create_take_with_source_ref(
+                        &sid,
+                        ref_name,
+                        None,
+                        from_ref,
+                    )?;
                     Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "take": take })))
                 }
                 "inspect_impact" => {
