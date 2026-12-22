@@ -51,7 +51,7 @@ mod brushwork_bundle_tests {
             .expect("canonical reader accepts the export");
         assert_eq!(packed.bundle.runtime_class, RuntimeClass::Brushwork);
         assert_eq!(packed.bundle.skin_hash, exported.skin_hash);
-        assert!(packed.bundle.unknown.contains_key("portableGpu"), "GPU payload travels");
+        assert!(packed.bundle.portable_gpu.is_some(), "GPU payload travels");
         let caps = packed.bundle.required_capabilities().expect("capabilities");
         assert!(
             caps.capabilities.iter().any(|c| c.as_str() == "brushwork-js"),
@@ -119,8 +119,7 @@ mod brushwork_bundle_tests {
             .expect("seed hero.pc");
 
         let committed_before = {
-            let g = store.sessions.read();
-            g.get(&sid).unwrap().html_cache.clone()
+            store.read_session(&sid).unwrap().html_cache.clone()
         };
         assert!(!committed_before.is_empty(), "html_cache must be seeded");
 
@@ -136,8 +135,8 @@ mod brushwork_bundle_tests {
             .expect("stream partial chunk");
 
         {
-            let g = store.sessions.read();
-            let s = g.get(&sid).unwrap();
+            let guard = store.read_session(&sid).unwrap();
+            let s = &*guard;
             // Committed html_cache MUST remain untouched during ephemeral streaming!
             assert_eq!(s.html_cache, committed_before);
             assert!(s.live_html_cache.is_some());
@@ -149,8 +148,8 @@ mod brushwork_bundle_tests {
             .expect("abort stream");
 
         {
-            let g = store.sessions.read();
-            let s = g.get(&sid).unwrap();
+            let guard = store.read_session(&sid).unwrap();
+            let s = &*guard;
             assert!(s.live_html_cache.is_none());
             assert!(s.streaming_pc_buffers.is_empty());
             assert_eq!(s.html_cache, committed_before);
@@ -177,8 +176,7 @@ mod brushwork_bundle_tests {
         let _ = store.write_pc_file(&sid, "app.pc", app_pc, "designer").unwrap();
 
         let committed_before = {
-            let g = store.sessions.read();
-            g.get(&sid).unwrap().html_cache.clone()
+            store.read_session(&sid).unwrap().html_cache.clone()
         };
 
         let actor_a = Actor::new("agent:w1", ParticipantKind::Agent, "Worker 1");
@@ -254,8 +252,8 @@ mod brushwork_bundle_tests {
 
         // Verify ZERO overwrites AND 100% pure committed `html_cache`!
         {
-            let g = store.sessions.read();
-            let s = g.get(&sid).unwrap();
+            let guard = store.read_session(&sid).unwrap();
+            let s = &*guard;
             assert_eq!(s.html_cache, committed_before);
             let live_json = serde_json::to_string(
                 s.live_html_cache.as_ref().unwrap().get("app.pc").unwrap(),
@@ -293,8 +291,8 @@ mod brushwork_bundle_tests {
             )
             .expect("human edit succeeds");
         {
-            let g = store.sessions.read();
-            let s = g.get(&sid).unwrap();
+            let guard = store.read_session(&sid).unwrap();
+            let s = &*guard;
             let live_out = s.live_html_cache.as_ref().unwrap().get("app.pc").unwrap();
             let live_json = serde_json::to_string(live_out).unwrap();
             let live_css = paperclip_html::render_output_css(live_out);
@@ -332,8 +330,8 @@ mod brushwork_bundle_tests {
             )
             .expect("commit MetricStrip");
         {
-            let g = store.sessions.read();
-            let s = g.get(&sid).unwrap();
+            let guard = store.read_session(&sid).unwrap();
+            let s = &*guard;
             let live_json = serde_json::to_string(
                 s.live_html_cache.as_ref().unwrap().get("app.pc").unwrap(),
             )
@@ -346,8 +344,8 @@ mod brushwork_bundle_tests {
         // 4. Worker 3 ABORTS -> ONLY Worker 3 disappears; Worker 2 stays live!
         store.abort_ui_slice_preview(&sid, "app.pc", actor_c, "shotgun:r1:app.pc:QuickActions");
         {
-            let g = store.sessions.read();
-            let s = g.get(&sid).unwrap();
+            let guard = store.read_session(&sid).unwrap();
+            let s = &*guard;
             let live_json = serde_json::to_string(
                 s.live_html_cache.as_ref().unwrap().get("app.pc").unwrap(),
             )
@@ -385,8 +383,8 @@ mod brushwork_bundle_tests {
             )
             .expect("commit ActivityFeed");
         {
-            let g = store.sessions.read();
-            let s = g.get(&sid).unwrap();
+            let guard = store.read_session(&sid).unwrap();
+            let s = &*guard;
             assert!(s.live_html_cache.is_none(), "live_html_cache must drop after last stream commits");
             assert!(s.streaming_pc_buffers.is_empty());
             let final_json = serde_json::to_string(s.html_cache.get("app.pc").unwrap()).unwrap();
@@ -548,10 +546,8 @@ public component Stage {
 
         // 3. Streaming a drilled-in child `.pc` edit leaves committed mount_index untouched.
         let committed_hash = {
-            let g = store.sessions.read();
-            g.get(&sid)
-                .unwrap()
-                .mount_index
+            let g = store.read_session(&sid).unwrap();
+            g.mount_index
                 .artifacts
                 .get("bg.pc::BgArtwork")
                 .unwrap()
@@ -565,10 +561,8 @@ public component Stage {
             .expect("stream bg.pc");
         assert_eq!(stream_res["applied"], json!(true));
         {
-            let g = store.sessions.read();
+            let g = store.read_session(&sid).unwrap();
             let after_hash = &g
-                .get(&sid)
-                .unwrap()
                 .mount_index
                 .artifacts
                 .get("bg.pc::BgArtwork")
@@ -592,11 +586,9 @@ public component Stage {
             iface.mountable_components.iter().map(|c| &c.name).collect::<Vec<_>>()
         );
         {
-            let mut g = store.sessions.write();
-            if let Some(s) = g.get_mut(&sid) {
-                for ep in &mut s.pc_entries {
-                    ep.active = ep.path == "stage.pc";
-                }
+            let mut s = store.write_session(&sid).unwrap();
+            for ep in &mut s.pc_entries {
+                ep.active = ep.path == "stage.pc";
             }
         }
         let (brief, _) = store
@@ -1559,10 +1551,7 @@ public component Page {
             compiled["payload"].get("css").is_none(),
             "live preview payload must omit redundant formatted css string"
         );
-        let has_cached_html = store
-            .sessions
-            .read()
-            .get(&sid)
+        let has_cached_html = store.try_read_session(&sid)
             .unwrap()
             .html_cache
             .contains_key("nested.pc");
@@ -1621,15 +1610,14 @@ public component Page {
             .expect("channel batch");
         assert!(matches!(batch, crate::sessions::ChannelBatchOutcome::Committed { .. }));
         {
-            let guard = store.sessions.read();
-            let s = guard.get(&sid).unwrap();
+            let guard = store.read_session(&sid).unwrap();
+            let s = &*guard;
             assert_eq!(s.rev, s.workspace.rev(), "s.rev must equal workspace.rev() after channel batch");
         }
 
         // 2. OwnedTreeView detaches cleanly with zero lock retention and reads coherent .pc content.
         let owned = {
-            let guard = store.sessions.read();
-            guard.get(&sid).unwrap().workspace.live_owned_view()
+            store.read_session(&sid).unwrap().workspace.live_owned_view()
         };
         // Session read lock is dropped; OwnedTreeView still loads PcGraph cleanly.
         let graph = paperclip::PcGraph::load("hero.pc", &owned).expect("load from OwnedTreeView");
@@ -1639,7 +1627,7 @@ public component Page {
         // 3. Decoupled durable_log & roster locks allow emit + publish_volatile_presence while
         //    another caller holds `sessions.read()` (would deadlock if either took sessions.write()).
         {
-            let _read_guard = store.sessions.read();
+            let _read_guard = store.read_session(&sid).unwrap();
             let frame = crate::channel::VolatilePresenceFrame {
                 active_document: Some("hero.pc".into()),
                 ..Default::default()
@@ -1728,7 +1716,7 @@ public component Page {
         // pc_inspect_node, pc_interface, and pc_outline must ALL succeed without deadlocking
         // (proving none of them acquire `sessions.write()`).
         {
-            let _read_guard = store.sessions.read();
+            let _read_guard = store.read_session(&sid).unwrap();
             let c2 = store
                 .compile_pc_engine_arc(&sid, "page.pc")
                 .expect("cache-hit compile under read lock");
@@ -1752,8 +1740,8 @@ public component Page {
 
         // Verify diagnostics_cache was populated at current rev
         {
-            let guard = store.sessions.read();
-            let s = guard.get(&sid).unwrap();
+            let guard = store.read_session(&sid).unwrap();
+            let s = &*guard;
             let diags = s.diagnostics_cache.lock();
             assert!(
                 diags.get("page.pc").is_some_and(|(r, _)| *r == s.rev),
@@ -1777,5 +1765,449 @@ public component Page {
             &g1.documents["tokens.pc"],
             &g3.documents["tokens.pc"]
         ));
+    }
+
+    #[test]
+    fn immutable_source_rejects_overwrite_and_unrecorded_tx_converges_main() {
+        use crate::history_engine::{BeatKind, GraphHistoryStore};
+        use crate::workspace_store::{
+            DocOp, ProjectMetaState, RetentionPolicy, WorkspaceReader, WorkspaceTransaction,
+        };
+
+        let mut store = GraphHistoryStore::new(ProjectMetaState::default());
+
+        // 1. Seed an ImmutableSource blob and text doc.
+        let mut seed = WorkspaceTransaction::new("user", "user", "Seed immutable sources");
+        seed.ops.push(DocOp::PutBlob {
+            path: "sources/ref.bin".to_string(),
+            bytes: vec![1, 2, 3, 4],
+            media_type: Some("application/octet-stream".to_string()),
+            retention: Some(RetentionPolicy::ImmutableSource),
+        });
+        seed.ops.push(DocOp::PutText {
+            path: "sources/notes.txt".to_string(),
+            content: "original immutable note".to_string(),
+            media_type: Some("text/plain".to_string()),
+            retention: Some(RetentionPolicy::ImmutableSource),
+        });
+        store
+            .commit_tx(seed, BeatKind::Edit, true, None)
+            .expect("seed immutable sources");
+
+        // 2. Identical PutBlob / PutText must be idempotent.
+        let mut idem = WorkspaceTransaction::new("user", "user", "Idempotent rewrite");
+        idem.ops.push(DocOp::PutBlob {
+            path: "sources/ref.bin".to_string(),
+            bytes: vec![1, 2, 3, 4],
+            media_type: Some("application/octet-stream".to_string()),
+            retention: Some(RetentionPolicy::ImmutableSource),
+        });
+        idem.ops.push(DocOp::PutText {
+            path: "sources/notes.txt".to_string(),
+            content: "original immutable note".to_string(),
+            media_type: Some("text/plain".to_string()),
+            retention: Some(RetentionPolicy::ImmutableSource),
+        });
+        store
+            .commit_tx(idem, BeatKind::Edit, true, None)
+            .expect("identical overwrite must succeed idempotently");
+
+        // 3. Different content on ImmutableSource must fail closed.
+        let mut tamper_blob = WorkspaceTransaction::new("user", "user", "Tamper blob");
+        tamper_blob.ops.push(DocOp::PutBlob {
+            path: "sources/ref.bin".to_string(),
+            bytes: vec![9, 9, 9],
+            media_type: None,
+            retention: None,
+        });
+        assert!(
+            store.commit_tx(tamper_blob, BeatKind::Edit, true, None).is_err(),
+            "ImmutableSource blob must reject overwrite with different bytes"
+        );
+
+        let mut tamper_text = WorkspaceTransaction::new("user", "user", "Tamper text");
+        tamper_text.ops.push(DocOp::PutText {
+            path: "sources/notes.txt".to_string(),
+            content: "mutated!".to_string(),
+            media_type: None,
+            retention: None,
+        });
+        assert!(
+            store.commit_tx(tamper_text, BeatKind::Edit, true, None).is_err(),
+            "ImmutableSource text must reject overwrite with different content"
+        );
+        assert_eq!(
+            store.live_view().read_text("sources/notes.txt").as_deref(),
+            Some("original immutable note")
+        );
+
+        // 4. Unrecorded transaction (`record_history = false`) MUST still converge `refs["main"]`
+        //    with `live_docs` so `project_ref("main")` never drifts behind `live_view()`.
+        let mut unrecorded = WorkspaceTransaction::new("sys", "system", "System sync");
+        unrecorded.record_history = false;
+        unrecorded.ops.push(DocOp::PutText {
+            path: "pc/theme.pc".to_string(),
+            content: "target html\ntoken accent #ff5500\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        store
+            .commit_tx(unrecorded, BeatKind::Edit, true, None)
+            .expect("unrecorded commit");
+
+        let main_view = store.project_ref("main").expect("project main ref");
+        assert_eq!(
+            main_view.read_text("pc/theme.pc").as_deref(),
+            Some("target html\ntoken accent #ff5500\n"),
+            "project_ref(\"main\") must stay strictly converged with live_view even when record_history=false"
+        );
+        assert_eq!(
+            store.live_view().tree_snapshot().docs,
+            main_view.tree_snapshot().docs,
+            "live tree docs and main ref tree docs must match"
+        );
+    }
+
+    #[test]
+    fn graph_history_auto_compacts_above_threshold_preserving_live_and_refs() {
+        use crate::history_engine::{BeatKind, GraphHistoryStore};
+        use crate::workspace_store::{
+            DocOp, ProjectMetaState, RetentionPolicy, WorkspaceReader, WorkspaceTransaction,
+        };
+
+        let mut store = GraphHistoryStore::new(ProjectMetaState::default());
+        for i in 0..650usize {
+            let mut tx = WorkspaceTransaction::new("user", "user", format!("Edit {i}"));
+            tx.ops.push(DocOp::PutText {
+                path: "pc/page.pc".to_string(),
+                content: format!(
+                    "target html\npublic component Page {{\n  render div {{ text \"v{i}\" }}\n}}\n"
+                ),
+                media_type: None,
+                retention: Some(RetentionPolicy::Versioned),
+            });
+            store
+                .commit_tx(tx, BeatKind::Edit, true, None)
+                .expect("commit beat");
+        }
+
+        assert!(
+            store.beats().len() <= 500,
+            "automatic compaction must bound beats below trigger (got {})",
+            store.beats().len()
+        );
+        let live_text = store
+            .live_view()
+            .read_text("pc/page.pc")
+            .expect("live pc/page.pc");
+        assert!(live_text.contains("v649"), "live content must stay intact");
+        let main_view = store.project_ref("main").expect("project main");
+        assert_eq!(
+            main_view.read_text("pc/page.pc").as_deref(),
+            Some(live_text.as_str()),
+            "main ref must remain intact after auto-compaction"
+        );
+    }
+
+    #[test]
+    fn ingest_attachments_records_history_and_flushes_theme_pc_to_disk() {
+        use crate::workspace_store::WorkspaceReader;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let proj_dir = tmp.path().join("source-sync.dotproj");
+        let mut archive = crate::dotproj::DotprojArchive::new("source-sync", "SourceSync");
+        archive.manifest.engine = Some("html".to_string());
+        archive.pc_files.insert(
+            "app.pc".to_string(),
+            "target html\npublic component App { render div { text \"Hi\" } }\n".to_string(),
+        );
+        archive.write_dir(&proj_dir).expect("seed .dotproj dir");
+
+        let store = test_session_store();
+        store.set_allowed_roots(vec![tmp.path().to_path_buf()]);
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("SourceSync".into()),
+                engine: Some("html".into()),
+                source_path: Some(proj_dir.clone()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let imported_pc =
+            "target html\npublic component ImportedBadge {\n  render div { text \"OK\" }\n}\n";
+        let (items, _, _) = store
+            .ingest_attachments(
+                &sid,
+                vec![crate::ingest::AttachmentInput {
+                    filename: "imported.pc".to_string(),
+                    media_type: None,
+                    bytes: Some(imported_pc.as_bytes().to_vec()),
+                    disk_path: None,
+                    role: None,
+                    note: None,
+                }],
+                "designer",
+            )
+            .expect("ingest .pc attachment");
+        assert_eq!(items.len(), 1);
+
+        // History main ref must match live view (no history bypass).
+        {
+            let s = store.read_session(&sid).unwrap();
+            let live_docs = s.workspace.history().live_view().tree_snapshot().docs.clone();
+            let main_docs = s
+                .workspace
+                .history()
+                .project_ref("main")
+                .expect("project main")
+                .tree_snapshot()
+                .docs
+                .clone();
+            assert_eq!(
+                live_docs, main_docs,
+                "ingest must keep live_view and main ref converged"
+            );
+            assert!(s
+                .workspace
+                .history()
+                .live_view()
+                .read_text("pc/theme.pc")
+                .is_some());
+        }
+
+        // Disk mirror must contain both pc/theme.pc and pc/imported.pc.
+        let pc_dir = proj_dir.join("pc");
+        let disk_theme = std::fs::read_to_string(pc_dir.join("theme.pc"))
+            .expect("pc/theme.pc must be flushed to disk");
+        assert!(disk_theme.contains("SourceSync") || disk_theme.contains("token"));
+        let disk_imported = std::fs::read_to_string(pc_dir.join("imported.pc"))
+            .expect("pc/imported.pc must be flushed to disk");
+        assert_eq!(disk_imported, imported_pc);
+    }
+
+    #[test]
+    fn global_undo_invalidates_stale_reconciler_inverse_ops() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("UndoReconciler".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+        let initial_pc =
+            "target html\npublic component Card {\n  render div root {\n    text \"One\"\n  }\n}\n";
+        let edited_pc =
+            "target html\npublic component Card {\n  render div root {\n    text \"Two\"\n  }\n}\n";
+        store
+            .write_pc_file(&sid, "card.pc", initial_pc, "designer")
+            .expect("seed card.pc");
+
+        let hello = crate::channel::HelloRequest {
+            protocol_version: crate::channel::CHANNEL_PROTOCOL_VERSION,
+            workspace_id: sid.clone(),
+            resume_token: None,
+            profile: crate::channel::HelloProfile::default(),
+            topics: vec![crate::channel::FeedTopic::Docs],
+            cursors: std::collections::BTreeMap::new(),
+            stateless: false,
+        };
+        let principal = crate::channel::Principal::local_owner("p:undo-owner");
+        let welcome = store
+            .join_channel(&sid, principal, &hello)
+            .expect("join channel");
+        let ch_sid = welcome.session_id.clone();
+
+        let outcome = store
+            .reconcile_channel_batch(
+                &sid,
+                &ch_sid,
+                "edit card",
+                None,
+                vec![crate::reconciler::StateOp::PcReplace {
+                    path: "card.pc".to_string(),
+                    content: edited_pc.to_string(),
+                }],
+                Some("grp-undo-1".to_string()),
+                None,
+            )
+            .expect("channel batch");
+        assert!(matches!(
+            outcome,
+            crate::sessions::ChannelBatchOutcome::Committed { .. }
+        ));
+        assert!(
+            store
+                .read_session(&sid)
+                .unwrap()
+                .reconciler
+                .latest_undoable_for_actor("p:undo-owner")
+                .is_some(),
+            "reconciler must record undo entry after channel batch"
+        );
+
+        // Global undo rewinds workspace history; reconciler undo entries must be invalidated so
+        // stale inverse_ops can never clobber the restored timeline.
+        store.undo(&sid).expect("global undo");
+        assert!(
+            store
+                .read_session(&sid)
+                .unwrap()
+                .reconciler
+                .latest_undoable_for_actor("p:undo-owner")
+                .is_none(),
+            "global undo must invalidate stale per-actor reconciler undo entries"
+        );
+    }
+
+    #[test]
+    fn dotproj_and_room_persistence_are_atomic_and_recover_cleanly() {
+        use crate::room::{RoomEntryKind, RoomMessage, RoomState, ThreadAnchor};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let proj_dir = tmp.path().join("atomic.dotproj");
+
+        let mut archive = crate::dotproj::DotprojArchive::new("atomic-test", "AtomicTest");
+        archive.pc_files.insert(
+            "app.pc".to_string(),
+            "target html\npublic component App { render div { text \"Atomic\" } }\n".to_string(),
+        );
+        archive
+            .write_dir(&proj_dir)
+            .expect("write dotproj dir atomically");
+        assert!(proj_dir.join("project.json").is_file());
+        assert!(proj_dir.join("pc/app.pc").is_file());
+
+        // Persist RoomState atomically and verify O(M) thread projection + reload roundtrip.
+        let mut room = RoomState::new();
+        let actor = Actor::new("human-1", ParticipantKind::Human, "Craig");
+        room.create_thread(
+            Some("t-1".to_string()),
+            Some(ThreadAnchor::Html {
+                file: "app.pc".to_string(),
+                source_file: None,
+                component: "App".to_string(),
+                source_id_hint: None,
+                instance_path: None,
+                element_label: None,
+                local_uv: [0.5, 0.5],
+                world_fallback: [120.0, 80.0],
+                orphaned: false,
+            }),
+            actor.clone(),
+            1000,
+        );
+        room.append_message(
+            RoomMessage {
+                id: "m-1".to_string(),
+                thread_id: "t-1".to_string(),
+                actor,
+                kind: RoomEntryKind::Message,
+                text: "Tighten spacing".to_string(),
+                at_ms: 1001,
+                client_msg_id: None,
+                reply_to: None,
+                to: Vec::new(),
+                tx_id: None,
+                tx_group_id: None,
+                rev: Some(1),
+                step: None,
+                streaming: false,
+                refs: Vec::new(),
+                mentions: Vec::new(),
+                delegated_origin: false,
+                source_ids: Vec::new(),
+                pc_files_touched: Vec::new(),
+                quick_replies: Vec::new(),
+                attachments: Vec::new(),
+                blocks: Vec::new(),
+                author_session_id: None,
+                reactions: BTreeMap::new(),
+            },
+            1001,
+        );
+        room.persist_to_dotproj_dir(&proj_dir)
+            .expect("atomic room persist");
+
+        // Ensure zero leftover temp files in project dir or room dir.
+        for dir in [&proj_dir, &proj_dir.join("room")] {
+            for entry in std::fs::read_dir(dir).expect("read dir") {
+                let name = entry.unwrap().file_name().to_string_lossy().to_string();
+                assert!(
+                    !name.ends_with(".tmp"),
+                    "leftover temp file found in {}: {}",
+                    dir.display(),
+                    name
+                );
+            }
+        }
+
+        let mut reloaded = RoomState::new();
+        reloaded.load_from_dotproj_dir(&proj_dir);
+        let projected = reloaded.project_threads_with_roster(None, &[], None, 2000);
+        let t1 = projected
+            .iter()
+            .find(|t| t.id == "t-1")
+            .expect("reloaded t-1 thread");
+        assert_eq!(t1.entry_count, 1);
+        assert_eq!(
+            t1.last_entry_preview.as_ref().map(|p| p.text.as_str()),
+            Some("Tighten spacing")
+        );
+    }
+
+    #[test]
+    fn per_session_lock_isolation_allows_concurrent_writes_across_sessions() {
+        let store = test_session_store();
+        let (sid_a, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("SessionA".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session A");
+        let (sid_b, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("SessionB".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session B");
+
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+
+        let store_a = store.clone();
+        let sid_a_clone = sid_a.clone();
+        let holder = std::thread::spawn(move || {
+            // Hold exclusive write lock on Session A while Thread 2 mutates Session B.
+            let _guard_a = store_a.write_session(&sid_a_clone).expect("write lock A");
+            locked_tx.send(()).unwrap();
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("Session B must finish while Session A write lock is held");
+        });
+
+        locked_rx.recv().unwrap();
+
+        // Mutate & snapshot Session B while Session A's write lock is actively held!
+        let outcome = store
+            .write_pc_file(
+                &sid_b,
+                "b.pc",
+                "target html\npublic component B { render div { text \"Concurrent\" } }\n",
+                "designer",
+            )
+            .expect("write Session B while Session A is write-locked");
+        assert!(outcome.hot_reloaded);
+        let (rev_b, snap_b) = store
+            .snapshot(&sid_b)
+            .expect("snapshot Session B while Session A is write-locked");
+        assert!(rev_b > 0);
+        assert_eq!(snap_b["title"], json!("SessionB"));
+
+        done_tx.send(()).unwrap();
+        holder.join().expect("holder thread panicked");
     }
 }

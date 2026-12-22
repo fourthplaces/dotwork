@@ -190,8 +190,8 @@ fn verify_book_export_and_engine_parity(
     // Verify all 4 portable-gpu passes compiled cleanly into the exported bundle.
     let passes = packed_a
         .bundle
-        .unknown
-        .get("portableGpu")
+        .portable_gpu
+        .as_ref()
         .and_then(|pg| pg.get("passes"))
         .and_then(Value::as_array)
         .expect("exported bundle must carry compiled portableGpu.passes");

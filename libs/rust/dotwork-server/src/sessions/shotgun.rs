@@ -1069,9 +1069,7 @@ impl Drop for ShotgunStreamCleanupGuard<'_> {
             return;
         }
         let stale_ids: Vec<String> = {
-            let guard = self.store.sessions.read();
-            guard
-                .get(&self.session_id)
+            self.store.try_read_session(&self.session_id)
                 .map(|s| {
                     s.streaming_pc_buffers
                         .keys()
@@ -1325,9 +1323,7 @@ impl SessionStore {
             }
         }
         let rev = self
-            .sessions
-            .read()
-            .get(session_id)
+            .try_read_session(session_id)
             .map(|s| s.rev)
             .unwrap_or(0);
         for (rid, wid, name) in &cancelled_workers {
@@ -1436,7 +1432,7 @@ impl SessionStore {
             };
         }
 
-        let start_rev = self.sessions.read().get(&sid).map(|s| s.rev).unwrap_or(0);
+        let start_rev = self.try_read_session(&sid).map(|s| s.rev).unwrap_or(0);
         self.emit(
             &sid,
             "shotgun_worker_started",
@@ -1628,7 +1624,7 @@ impl SessionStore {
                     g.signal();
                 }
                 let err_msg = format!("worker LLM error: {e}");
-                let rev = self.sessions.read().get(&sid).map(|s| s.rev).unwrap_or(0);
+                let rev = self.try_read_session(&sid).map(|s| s.rev).unwrap_or(0);
                 self.emit(
                     &sid,
                     "shotgun_worker_failed",
@@ -1893,7 +1889,7 @@ impl SessionStore {
                 if streamed_any {
                     self.abort_ui_slice_preview(&sid, &t_file, worker_actor.clone(), &stream_id);
                 }
-                let rev = self.sessions.read().get(&sid).map(|s| s.rev).unwrap_or(0);
+                let rev = self.try_read_session(&sid).map(|s| s.rev).unwrap_or(0);
                 self.emit(
                     &sid,
                     "shotgun_worker_failed",
@@ -2025,7 +2021,7 @@ impl SessionStore {
                     );
                     st.foundation_applied = true;
                     if st.wave_rev.is_none() {
-                        st.wave_rev = self.sessions.read().get(st.session_id).map(|s| s.rev);
+                        st.wave_rev = self.try_read_session(st.session_id).map(|s| s.rev);
                     }
                     // Pre-populate primary target KV-cached worker prompt with merged tokens.
                     st.shared_sys_by_target.clear();
@@ -2095,7 +2091,7 @@ impl SessionStore {
                     );
                     st.foundation_applied = true;
                     if st.wave_rev.is_none() {
-                        st.wave_rev = self.sessions.read().get(st.session_id).map(|s| s.rev);
+                        st.wave_rev = self.try_read_session(st.session_id).map(|s| s.rev);
                     }
                 }
 
@@ -2249,9 +2245,7 @@ impl SessionStore {
             self.designer.prewarm_fast_workers(max_workers.min(4));
         }
         let engine_files = self
-            .sessions
-            .read()
-            .get(session_id)
+            .try_read_session(session_id)
             .map(|s| s.workspace.text_map_under("engines/"))
             .unwrap_or_default();
         let schema_summary = summarize_target_schema(&target_kw, &engine_files);
@@ -2669,9 +2663,7 @@ impl SessionStore {
                 .map(|s| s.name.clone())
                 .collect();
             let final_rev = self
-                .sessions
-                .read()
-                .get(session_id)
+                .try_read_session(session_id)
                 .map(|s| s.rev)
                 .unwrap_or(start_rev);
             self.emit(
@@ -2916,9 +2908,7 @@ impl SessionStore {
             .map(|s| s.name.clone())
             .collect();
         let final_rev = self
-            .sessions
-            .read()
-            .get(session_id)
+            .try_read_session(session_id)
             .map(|s| s.rev)
             .unwrap_or(start_rev);
 

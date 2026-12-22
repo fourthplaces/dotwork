@@ -741,9 +741,63 @@ struct ActiveShotgunRun {
     workers: HashMap<String, ActiveShotgunWorkerHandle>,
 }
 
+pub(super) type SessionReadGuard =
+    parking_lot::ArcRwLockReadGuard<parking_lot::RawRwLock, Session>;
+pub(super) type SessionWriteGuard =
+    parking_lot::ArcRwLockWriteGuard<parking_lot::RawRwLock, Session>;
+
+/// Two-level per-session lock table: the outer `map` lock is held ONLY for O(1) `Arc` lookup,
+/// insert, or removal and NEVER across compilation, disk persistence, or workspace reactors.
+/// Slow operations on Session A therefore never block unrelated Session B.
+struct SessionTable {
+    map: RwLock<HashMap<String, Arc<RwLock<Session>>>>,
+}
+
+impl SessionTable {
+    fn new() -> Self {
+        Self {
+            map: RwLock::new(HashMap::new()),
+        }
+    }
+
+    fn get_arc(&self, id: &str) -> Option<Arc<RwLock<Session>>> {
+        self.map.read().get(id).cloned()
+    }
+
+    fn insert(&self, id: String, session: Session) {
+        self.map
+            .write()
+            .insert(id, Arc::new(RwLock::new(session)));
+    }
+
+    fn remove(&self, id: &str) -> Option<Arc<RwLock<Session>>> {
+        self.map.write().remove(id)
+    }
+
+    fn contains_key(&self, id: &str) -> bool {
+        self.map.read().contains_key(id)
+    }
+
+    fn keys_set(&self) -> std::collections::HashSet<String> {
+        self.map.read().keys().cloned().collect()
+    }
+
+    fn all_arcs(&self) -> Vec<Arc<RwLock<Session>>> {
+        self.map.read().values().cloned().collect()
+    }
+
+    fn all_entries(&self) -> Vec<(String, Arc<RwLock<Session>>)> {
+        self.map
+            .read()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+}
+
 pub struct SessionStore {
     self_weak: std::sync::Weak<SessionStore>,
-    sessions: RwLock<HashMap<String, Session>>,
+    sessions: SessionTable,
     next_id: AtomicU64,
     next_seq: AtomicU64,
     events: broadcast::Sender<SessionEvent>,
@@ -802,7 +856,7 @@ impl SessionStore {
         let (volatile_events, _) = broadcast::channel(256);
         Arc::new_cyclic(|weak| Self {
             self_weak: weak.clone(),
-            sessions: RwLock::new(HashMap::new()),
+            sessions: SessionTable::new(),
             next_id: AtomicU64::new(1),
             next_seq: AtomicU64::new(1),
             events,
@@ -862,8 +916,7 @@ impl SessionStore {
     /// Compact `_meta.inbox` summary for MCP responses whenever a session has open Room threads
     /// whose latest human message has not yet received an agent reply.
     pub fn unread_room_inbox_summary(&self, session_id: &str) -> Option<Value> {
-        let guard = self.sessions.read();
-        let s = guard.get(session_id)?;
+        let s = self.try_read_session(session_id)?;
         let roster = s.roster.read();
         let open_threads = s.room.project_threads_with_roster(
             Some(ThreadStatus::Open),
@@ -913,11 +966,8 @@ impl SessionStore {
         principal: Principal,
         ttl_ms: Option<u64>,
     ) -> Result<ChannelGrant, String> {
-        {
-            let guard = self.sessions.read();
-            if !guard.contains_key(workspace_id) {
-                return Err(format!("Workspace \"{workspace_id}\" not found."));
-            }
+        if !self.sessions.contains_key(workspace_id) {
+            return Err(format!("Workspace \"{workspace_id}\" not found."));
         }
         Ok(self.grants.issue(
             workspace_id,
@@ -938,13 +988,10 @@ impl SessionStore {
     /// Return the workspace's backing directory (`.dotproj` dir) if present on disk and inside
     /// `allowed_roots`, for blob persistence.
     pub fn workspace_source_dir(&self, workspace_id: &str) -> Option<PathBuf> {
-        let dir = {
-            let guard = self.sessions.read();
-            guard
-                .get(workspace_id)
-                .and_then(|s| s.source_path.clone())
-                .filter(|p| p.is_dir())
-        }?;
+        let dir = self
+            .try_read_session(workspace_id)
+            .and_then(|s| s.source_path.clone())
+            .filter(|p| p.is_dir())?;
         self.check_path_allowed(&dir).ok()?;
         Some(dir)
     }
@@ -1050,7 +1097,7 @@ impl SessionStore {
         let mut bindings = self.surface_host_bindings.lock();
         if let Some(existing_sid) = bindings.get(&key) {
             if existing_sid != session_id {
-                let still_open = self.sessions.read().contains_key(existing_sid);
+                let still_open = self.sessions.contains_key(existing_sid);
                 if still_open {
                     return Err(
                         "Isolated surface origin is already bound to another active session."
@@ -1060,8 +1107,7 @@ impl SessionStore {
             }
         }
         if !bindings.contains_key(&key) && bindings.len() >= MAX_SURFACE_BINDINGS {
-            let sessions = self.sessions.read();
-            bindings.retain(|_, sid| sessions.contains_key(sid));
+            bindings.retain(|_, sid| self.sessions.contains_key(sid));
             if bindings.len() >= MAX_SURFACE_BINDINGS {
                 if let Some(evict) = bindings.keys().next().cloned() {
                     bindings.remove(&evict);
@@ -1179,8 +1225,8 @@ impl SessionStore {
     /// Find an already-open session matching `path` (by canonicalized path comparison).
     pub fn find_session_by_source_path(&self, path: &Path) -> Option<(String, u64, Value)> {
         let target = Self::canonical_or_absolute(path);
-        let guard = self.sessions.read();
-        for session in guard.values() {
+        for cell in self.sessions.all_arcs() {
+            let session = cell.read();
             if let Some(ref sp) = session.source_path {
                 if Self::canonical_or_absolute(sp) == target {
                     return Some((session.id.clone(), session.rev, session.snapshot_json()));
@@ -1315,10 +1361,33 @@ impl SessionStore {
         }
     }
 
+    pub(super) fn read_session(&self, session_id: &str) -> Result<SessionReadGuard, String> {
+        let cell = self
+            .sessions
+            .get_arc(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(cell.read_arc())
+    }
+
+    pub(super) fn write_session(&self, session_id: &str) -> Result<SessionWriteGuard, String> {
+        let cell = self
+            .sessions
+            .get_arc(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(cell.write_arc())
+    }
+
+    pub(super) fn try_read_session(&self, session_id: &str) -> Option<SessionReadGuard> {
+        self.sessions.get_arc(session_id).map(|c| c.read_arc())
+    }
+
+    pub(super) fn try_write_session(&self, session_id: &str) -> Option<SessionWriteGuard> {
+        self.sessions.get_arc(session_id).map(|c| c.write_arc())
+    }
+
     fn emit(&self, session_id: &str, event_type: &str, rev: u64, payload: Value) {
         let ev = {
-            let guard = self.sessions.read();
-            if let Some(s) = guard.get(session_id) {
+            if let Some(s) = self.try_read_session(session_id) {
                 let mut log = s.durable_log.lock();
                 let mut seq_guard = s.next_durable_seq.lock();
                 *seq_guard = seq_guard.saturating_add(1);
@@ -1382,36 +1451,42 @@ impl SessionStore {
     /// Fast allocation-light set of open session IDs (used by background watchers to avoid
     /// computing full `SessionSummaryInfo` room-thread scans on idle ticks).
     pub fn open_session_ids(&self) -> std::collections::HashSet<String> {
-        self.sessions.read().keys().cloned().collect()
+        self.sessions.keys_set()
     }
 
     pub fn list_sessions(&self) -> Vec<SessionSummaryInfo> {
-        let guard = self.sessions.read();
-        let mut out: Vec<_> = guard
-            .values()
-            .map(|s| SessionSummaryInfo {
-                session_id: s.id.clone(),
-                title: s.title.clone(),
-                rev: s.rev,
-                active_design_id: s.active_design_id.clone(),
-                design_count: s.designs.len(),
-                source_path: s
-                    .source_path
-                    .as_ref()
-                    .map(|p| p.to_string_lossy().to_string()),
-                unread_human_threads: s
-                    .room
-                    .threads
-                    .values()
-                    .filter(|t| {
-                        t.status == crate::room::ThreadStatus::Open
-                            && s.room
-                                .messages_for(Some(&t.id))
-                                .last()
-                                .is_some_and(|m| m.actor.kind == ParticipantKind::Human)
-                    })
-                    .count(),
-                runtime_error_count: s.runtime_errors.len(),
+        let arcs = self.sessions.all_arcs();
+        let mut out: Vec<_> = arcs
+            .into_iter()
+            .map(|cell| {
+                let s = cell.read();
+                let mut last_actor_by_thread: std::collections::HashMap<&str, ParticipantKind> =
+                    std::collections::HashMap::with_capacity(s.room.threads.len());
+                for m in &s.room.messages {
+                    last_actor_by_thread.insert(m.thread_id.as_str(), m.actor.kind);
+                }
+                SessionSummaryInfo {
+                    session_id: s.id.clone(),
+                    title: s.title.clone(),
+                    rev: s.rev,
+                    active_design_id: s.active_design_id.clone(),
+                    design_count: s.designs.len(),
+                    source_path: s
+                        .source_path
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().to_string()),
+                    unread_human_threads: s
+                        .room
+                        .threads
+                        .values()
+                        .filter(|t| {
+                            t.status == crate::room::ThreadStatus::Open
+                                && last_actor_by_thread.get(t.id.as_str())
+                                    == Some(&ParticipantKind::Human)
+                        })
+                        .count(),
+                    runtime_error_count: s.runtime_errors.len(),
+                }
             })
             .collect();
         out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
@@ -2121,7 +2196,7 @@ impl SessionStore {
         session.workspace.set_meta_silent(initial_meta);
         // Register the session BEFORE spawning a managed web stage so Vite's `configureServer`
         // can attach directly to `DOTWORK_SESSION_ID` instead of opening a duplicate session!
-        self.sessions.write().insert(id.clone(), session);
+        self.sessions.insert(id.clone(), session);
 
         let managed_web_stage_res: Result<Option<Arc<dotwork_env::ManagedWebStage>>, String> =
             if let Some(ref root) = stage_project_root {
@@ -2173,16 +2248,14 @@ impl SessionStore {
         let managed_web_stage = match managed_web_stage_res {
             Ok(stage) => stage,
             Err(err) => {
-                self.sessions.write().remove(&id);
+                self.sessions.remove(&id);
                 return Err(err);
             }
         };
 
         let snap = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(&id)
-                .ok_or_else(|| format!("Session \"{id}\" disappeared during initialization."))?;
+            let mut guard = self.write_session(&id)?;
+            let s = &mut *guard;
             s.managed_web_stage = managed_web_stage;
             s.snapshot_json()
         };
@@ -2191,7 +2264,7 @@ impl SessionStore {
     }
 
     pub fn close_session(&self, session_id: &str) -> Result<(), String> {
-        let removed = self.sessions.write().remove(session_id);
+        let removed = self.sessions.remove(session_id);
         if removed.is_none() {
             return Err(format!("Session \"{session_id}\" not found."));
         }
@@ -2210,10 +2283,8 @@ impl SessionStore {
     }
 
     pub fn snapshot(&self, session_id: &str) -> Result<(u64, Value), String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         Ok((s.rev, s.snapshot_json()))
     }
 
@@ -2255,10 +2326,8 @@ impl SessionStore {
             at_ms: now_epoch_ms(),
         };
         let rev = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             s.runtime_errors.push_back(entry.clone());
             while s.runtime_errors.len() > 20 {
                 s.runtime_errors.pop_front();
@@ -2276,8 +2345,7 @@ impl SessionStore {
 
     /// Return the most recent `limit` dev runtime errors for a session (newest last).
     pub fn recent_runtime_errors(&self, session_id: &str, limit: usize) -> Vec<RuntimeErrorEntry> {
-        let guard = self.sessions.read();
-        let Some(s) = guard.get(session_id) else {
+        let Some(s) = self.try_read_session(session_id) else {
             return Vec::new();
         };
         let n = limit.min(20);
@@ -2287,8 +2355,7 @@ impl SessionStore {
 
     /// Return the session's workspace root directory (for dynamic `engines/*/schema.json` discovery).
     pub fn session_workspace_root(&self, session_id: &str) -> Option<PathBuf> {
-        let guard = self.sessions.read();
-        let s = guard.get(session_id)?;
+        let s = self.try_read_session(session_id)?;
         s.project_root.clone().or_else(|| {
             s.source_path.as_ref().map(|p| {
                 if p.is_dir() {
@@ -2303,8 +2370,7 @@ impl SessionStore {
     /// Return all in-memory `engines/*/schema.json` contents stored inside the session's workspace
     /// (works even on filesystem-less `.dotproj` / remote sessions).
     pub fn session_engine_schema_jsons(&self, session_id: &str) -> Vec<String> {
-        let guard = self.sessions.read();
-        let Some(s) = guard.get(session_id) else {
+        let Some(s) = self.try_read_session(session_id) else {
             return Vec::new();
         };
         s.workspace
@@ -2317,20 +2383,16 @@ impl SessionStore {
 
     /// Clear recorded dev runtime errors (e.g. after a clean HMR reload).
     pub fn clear_runtime_errors(&self, session_id: &str) -> Result<usize, String> {
-        let mut guard = self.sessions.write();
-        let s = guard
-            .get_mut(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let mut guard = self.write_session(session_id)?;
+        let s = &mut *guard;
         let cleared = s.runtime_errors.len();
         s.runtime_errors.clear();
         Ok(cleared)
     }
 
     pub fn get_asset(&self, session_id: &str, key: &str) -> Result<Option<Vec<u8>>, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let clean = key.trim_start_matches('/');
         if clean.contains("..") || clean.contains('\\') {
             return Err("Invalid asset key.".to_string());

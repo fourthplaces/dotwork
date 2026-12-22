@@ -633,10 +633,8 @@ impl SessionStore {
             .unwrap_or(LIVE_BAR_DEFAULT_REF);
         let caps = self.designer.capabilities();
 
-        let mut guard = self.sessions.write();
-        let s = guard
-            .get_mut(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let mut guard = self.write_session(session_id)?;
+        let s = &mut *guard;
         self.hydrate_persisted_live_draft_if_present(s, ref_key);
 
         let h = s.workspace.history();
@@ -703,10 +701,8 @@ impl SessionStore {
         session_id: &str,
         ref_name: Option<&str>,
     ) -> Result<Value, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let h = s.workspace.history();
         let requested_ref = ref_name.map(str::trim).filter(|r| !r.is_empty());
         let (effective_ref, view) = match requested_ref {
@@ -740,10 +736,8 @@ impl SessionStore {
         emit_dev_provenance: bool,
         token_prefix: Option<&str>,
     ) -> Result<Value, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let h = s.workspace.history();
         let requested_ref = ref_name.map(str::trim).filter(|r| !r.is_empty());
         let (effective_ref, view) = match requested_ref {
@@ -793,10 +787,8 @@ impl SessionStore {
         ref_name: Option<&str>,
     ) -> Result<Option<(Vec<u8>, String, String)>, String> {
         let ws_path = normalize_ws_path_for_draft(raw_path)?;
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let h = s.workspace.history();
         let view = match ref_name.map(str::trim).filter(|r| !r.is_empty()) {
             Some(MAIN_REF) => h.live_view(),
@@ -867,10 +859,8 @@ impl SessionStore {
         }
 
         let (rev, response_val, event_payload) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             self.hydrate_persisted_live_draft_if_present(s, &ref_key);
 
             // 1. Pre-flight validate every touched `.pc` AND host `.tsx`/`.jsx`/`.ts`/`.js` file
@@ -1022,10 +1012,8 @@ impl SessionStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(LIVE_BAR_DEFAULT_REF);
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let h = s.workspace.history();
         let picks = build_draft_picks(h, ref_key, strategy)?;
         let locked_paths: Vec<_> = s
@@ -1105,10 +1093,8 @@ impl SessionStore {
         let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
 
         let (rev, out_val, events, restored_payload) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             self.hydrate_persisted_live_draft_if_present(s, &ref_key);
 
             let locked_paths: Vec<_> = s
@@ -1399,10 +1385,8 @@ impl SessionStore {
             .unwrap_or(LIVE_BAR_DEFAULT_REF)
             .to_string();
         let (rev, out_val) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let discarded_paths: Vec<String> = {
                 let h = s.workspace.history();
                 if let Some(draft_view) = h.project_ref(&ref_key) {
@@ -1450,10 +1434,8 @@ impl SessionStore {
         }
 
         let disk_path = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let allowed = self.allowed_roots.read().clone().unwrap_or_default();
             let base_opt = s
                 .source_path
@@ -1528,10 +1510,8 @@ impl SessionStore {
 
         // 1. Record pin thread + user message in `s.room` so Live Bar, Studio & MCP stay in sync.
         let (thread_id, target_ws_path, current_source, project_context, caps) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             self.hydrate_persisted_live_draft_if_present(s, &ref_key);
 
             let tid = next_room_id("pin");
@@ -1816,8 +1796,7 @@ impl SessionStore {
 
         // Mirror assistant reply into the pin thread.
         {
-            let mut guard = self.sessions.write();
-            if let Some(s) = guard.get_mut(session_id) {
+            if let Some(mut s) = self.try_write_session(session_id) {
                 let now = now_epoch_ms();
                 let legacy_msg = ConversationMessage {
                     id: next_room_id("msg"),

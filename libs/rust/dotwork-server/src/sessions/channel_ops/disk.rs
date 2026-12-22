@@ -356,10 +356,8 @@ impl SessionStore {
         let disk_actor = Actor::new("p:filesystem", ParticipantKind::Tool, "Disk");
 
         let (outcome, epoch_bumped, reactor_events) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let full = format!("pc/{clean}");
             let old_src = s.workspace.read_text(&full);
             let mut new_doc = paperclip::parse_document(content, clean)

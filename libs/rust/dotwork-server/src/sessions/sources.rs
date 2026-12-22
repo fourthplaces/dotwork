@@ -27,17 +27,19 @@ impl SessionStore {
             ingested.push(ingest::ingest_attachment(inp)?);
         }
 
+        let allowed_roots = self.allowed_roots();
         let (added_items, suggestions, rev, snap) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             if replace {
                 s.sources.clear();
                 s.workspace.clear_sources();
             }
             let mut added = Vec::new();
             let mut tx = WorkspaceTransaction::new(author, "user", "Attach sources");
+            // Keep `record_history = false` so dropping reference media never pollutes the user's
+            // artistic Undo cursor; `GraphHistoryStore::commit_tx` still converges `refs["main"]`
+            // with `live_view()` (protecting Take LCAs) and we flush changed `.pc` files to disk.
             tx.record_history = false;
             for item in ingested {
                 if let Some(existing) = s.sources.iter().find(|e| e.sha256 == item.item.sha256) {
@@ -114,6 +116,7 @@ impl SessionStore {
             tx.next_meta = Some(s.capture_meta());
             let commit = s.workspace.commit(tx)?;
             s.rev = commit.rev;
+            s.persist_changed_workspace_pc_to_disk(&commit.changed_paths, &allowed_roots)?;
 
             let suggestions = ingest::suggest_styles_for_sources(&s.sources);
 
@@ -164,10 +167,8 @@ impl SessionStore {
         role: SourceRole,
     ) -> Result<Value, String> {
         let (rev, snap) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let item = s
                 .sources
                 .iter_mut()
@@ -192,10 +193,8 @@ impl SessionStore {
         session_id: &str,
         rel_path: &str,
     ) -> Result<Option<Vec<u8>>, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let clean = rel_path.trim_start_matches('/').trim_start_matches("sources/");
         Ok(s.workspace
             .read_bytes(&format!("sources/{clean}"))
@@ -204,10 +203,8 @@ impl SessionStore {
 
     /// Return all ingested sources, style suggestions, and embedded/derived file bytes.
     pub fn list_sources(&self, session_id: &str) -> Result<ProjectSourcesListing, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let suggestions = ingest::suggest_styles_for_sources(&s.sources);
         Ok(ProjectSourcesListing {
             sources: s.sources.clone(),
@@ -218,10 +215,8 @@ impl SessionStore {
 
     /// List all documents currently stored in the session's unified [`WorkspaceDocumentStore`].
     pub fn list_workspace_docs(&self, session_id: &str) -> Result<Vec<WorkspaceDocListing>, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         Ok(s.workspace.list_all())
     }
 
@@ -231,10 +226,8 @@ impl SessionStore {
         session_id: &str,
         path: &str,
     ) -> Result<Option<(DocRef, Vec<u8>)>, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let Some(doc_ref) = s.workspace.doc_ref(path).cloned() else {
             return Ok(None);
         };
@@ -255,10 +248,8 @@ impl SessionStore {
         let label = tx.label.clone();
         let author = tx.author.clone();
         let (commit, report, snap) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let commit = s.workspace.commit(tx)?;
             s.rev = commit.rev;
             let report = s.run_reactors(
@@ -346,10 +337,8 @@ impl SessionStore {
         checkpoint_label: Option<String>,
     ) -> Result<(SynthesizedOutput, Value, String), String> {
         let (title, sources, sources_files, rev_now) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             (
                 s.title.clone(),
                 s.sources.clone(),
@@ -454,10 +443,8 @@ impl SessionStore {
         checkpoint_label: Option<String>,
     ) -> Result<(SynthesizedOutput, Value, String), String> {
         let (rev, snap, checkpoint_id, reactor_events) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
 
             let label = checkpoint_label.unwrap_or_else(|| friendly_style_label(&synth.style_id));
             let by = if author.eq_ignore_ascii_case("ai")
@@ -550,6 +537,7 @@ impl SessionStore {
             tx.next_meta = Some(s.capture_meta());
             let commit = s.workspace.commit(tx)?;
             s.rev = commit.rev;
+            s.persist_changed_workspace_pc_to_disk(&commit.changed_paths, &self.allowed_roots())?;
             let report = s.run_reactors(
                 &self.reactors,
                 &commit.changed_paths,
@@ -630,9 +618,7 @@ impl SessionStore {
         author: &str,
     ) -> Result<(Vec<ProjectSourceItem>, StyleSuggestionSet, Value), String> {
         let persist_dir = {
-            let guard = self.sessions.read();
-            guard
-                .get(workspace_id)
+            self.try_read_session(workspace_id)
                 .and_then(|s| s.source_path.clone())
         };
         let (mime, bytes) = self
@@ -678,10 +664,8 @@ impl SessionStore {
     ///   completely custom engines follow their own pipeline with zero Rust/Studio edits).
     pub fn describe_session_pipelines(&self, workspace_id: &str) -> Result<Value, String> {
         let (active_target, sources, engine_files, doodle_count) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let active_target = s
                 .pc_entries
                 .iter()
@@ -740,10 +724,8 @@ impl SessionStore {
     ) -> Result<crate::synthesis::SynthesisProgress, String> {
         let now_ms = now_epoch_ms();
         let (principal_id, rev) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -777,10 +759,8 @@ impl SessionStore {
     ) -> Result<Value, String> {
         let now_ms = now_epoch_ms();
         let (principal_id, persist_dir) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -858,10 +838,8 @@ impl SessionStore {
     ) -> Result<Value, String> {
         let now_ms = now_epoch_ms();
         let (principal_id, persist_dir) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -922,10 +900,8 @@ impl SessionStore {
         author: &str,
     ) -> Result<Value, String> {
         if let Some(sid) = session_id {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(sid)
                 .ok_or_else(|| format!("Unknown channel session \"{sid}\"."))?;

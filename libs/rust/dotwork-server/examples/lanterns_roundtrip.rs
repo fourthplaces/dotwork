@@ -402,7 +402,7 @@ fn export(store: &SessionStore, sid: &str, label: &str) -> Result<Export, String
     if packed.bundle.runtime_class != RuntimeClass::Brushwork {
         return Err(format!("{label}: runtime class is {:?}", packed.bundle.runtime_class));
     }
-    if !packed.bundle.unknown.get("portableGpu").is_some_and(|g| !g.is_null()) {
+    if !packed.bundle.portable_gpu.as_ref().is_some_and(|g| !g.is_null()) {
         return Err(format!("{label}: no portableGpu payload"));
     }
     let caps = packed.bundle.required_capabilities().map_err(|e| format!("{label}: capabilities: {e:?}"))?;

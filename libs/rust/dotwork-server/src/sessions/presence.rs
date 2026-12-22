@@ -19,10 +19,8 @@ impl SessionStore {
         window_id: Option<&str>,
     ) -> Result<SessionObservation, String> {
         let now = now_epoch_ms();
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let mut focus = s.focus.clone();
         let mut live_studio_attached = self.live_bridge.has_live_client(session_id);
         {
@@ -116,10 +114,8 @@ impl SessionStore {
         let needs_session_write = preview_png.is_some()
             || (presence.kind == ParticipantKind::Human && presence.focus.is_some());
         let (rev, upserted, roster_snapshot, list) = if needs_session_write {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             if presence.kind == ParticipantKind::Human {
                 if let Some(ref focus) = presence.focus {
                     s.focus = focus.clone();
@@ -138,10 +134,8 @@ impl SessionStore {
             let list = roster.to_participant_presences(now);
             (s.rev, upserted, roster_snapshot, list)
         } else {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let mut roster = s.roster.write();
             let upserted = roster.upsert_participant_presence(presence, now);
             let roster_snapshot = if upserted.joined {
@@ -160,8 +154,7 @@ impl SessionStore {
     pub fn remove_presence(&self, session_id: &str, participant_id: &str) {
         let now = now_epoch_ms();
         let changed = {
-            let mut guard = self.sessions.write();
-            if let Some(s) = guard.get_mut(session_id) {
+            if let Some(mut s) = self.try_write_session(session_id) {
                 let roster = s.roster.get_mut();
                 let removed = roster.remove_participant(participant_id);
                 let pruned = !roster.prune_expired(now).is_empty();
@@ -212,8 +205,7 @@ impl SessionStore {
     ) {
         let now = now_epoch_ms();
         let changed = {
-            let mut guard = self.sessions.write();
-            if let Some(s) = guard.get_mut(session_id) {
+            if let Some(mut s) = self.try_write_session(session_id) {
                 let roster = s.roster.get_mut();
                 let removed = roster.remove_participant_connection(participant_id, connection_id);
                 let pruned = !roster.prune_expired(now).is_empty();
@@ -280,8 +272,7 @@ impl SessionStore {
     ) {
         let now = now_epoch_ms();
         let emitted = {
-            let guard = self.sessions.read();
-            guard.get(session_id).map(|s| {
+            self.try_read_session(session_id).map(|s| {
                 let mut roster = s.roster.write();
                 let upserted = roster.patch_participant_activity(
                     agent_id,
@@ -355,8 +346,7 @@ impl SessionStore {
         if let Some(norm) = Self::normalize_pc_focus_path(tid) {
             return Some(norm);
         }
-        let guard = self.sessions.read();
-        let s = guard.get(session_id)?;
+        let s = self.try_read_session(session_id)?;
         let files = s.effective_pc_files();
         let needle_pub = format!("public component {tid}");
         let needle_priv = format!("component {tid}");
@@ -420,8 +410,7 @@ impl SessionStore {
         if tid.is_empty() {
             return None;
         }
-        let guard = self.sessions.read();
-        let s = guard.get(session_id)?;
+        let s = self.try_read_session(session_id)?;
 
         // 1. Live Studio `focus.rects` (exact rendered bounding box for entities, layers, artboards).
         let rect_lookup = s.focus.rects.get(tid).or_else(|| {
@@ -587,8 +576,7 @@ impl SessionStore {
                     return None;
                 }
                 let now = now_epoch_ms();
-                let guard = self.sessions.read();
-                guard.get(session_id).and_then(|s| {
+                self.try_read_session(session_id).and_then(|s| {
                     s.roster
                         .read()
                         .participant_focus(agent_id, now)
@@ -606,8 +594,7 @@ impl SessionStore {
             )
             .or_else(|| {
                 let now = now_epoch_ms();
-                let guard = self.sessions.read();
-                guard.get(session_id).and_then(|s| {
+                self.try_read_session(session_id).and_then(|s| {
                     s.roster
                         .read()
                         .participant_focus(agent_id, now)
@@ -667,10 +654,8 @@ impl SessionStore {
     /// Return the current active collaborator & agent presence list for a session.
     pub fn awareness(&self, session_id: &str) -> Result<Vec<ParticipantPresence>, String> {
         let now = now_epoch_ms();
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         Ok(s.unified_presence_list(now))
     }
 
@@ -693,9 +678,7 @@ impl SessionStore {
         plan: &CapturePlan,
     ) -> Result<CaptureOutput, String> {
         let (has_channel_ui, eligible_client_id) = {
-            let guard = self.sessions.read();
-            guard
-                .get(session_id)
+            self.try_read_session(session_id)
                 .map(|s| {
                     let roster = s.roster.read();
                     let has_ui = roster.has_any_live_ui_session();
@@ -739,8 +722,7 @@ impl SessionStore {
                         }
                     ) && !has_pc_overrides
                     {
-                        let mut guard = self.sessions.write();
-                        if let Some(s) = guard.get_mut(session_id) {
+                        if let Some(mut s) = self.try_write_session(session_id) {
                             s.set_preview_png_silent(&first.png_bytes);
                         }
                     }
@@ -771,10 +753,8 @@ impl SessionStore {
         }
         // Final fallback: return cached preview_png when available so offline/headless MCP calls still have eyes.
         let cached = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             s.preview_png()
         };
         if let Some(png) = cached {
@@ -802,8 +782,7 @@ impl SessionStore {
             return Ok(None);
         };
         let (entry_path, mut pc_files, session_root_dir) = {
-            let guard = self.sessions.read();
-            let Some(s) = guard.get(session_id) else {
+            let Some(s) = self.try_read_session(session_id) else {
                 return Ok(None);
             };
             let files = s.workspace.text_map_under("pc/");

@@ -20,10 +20,8 @@ impl SessionStore {
             msg.at_ms = now;
         }
         let (rev, inserted, legacy_out) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             if msg.rev.is_none() {
                 msg.rev = Some(s.rev);
             }
@@ -68,10 +66,8 @@ impl SessionStore {
         } else {
             thread.trim()
         };
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         Ok(s.room
             .messages_for(Some(thread_name))
             .iter()
@@ -87,10 +83,8 @@ impl SessionStore {
         status_filter: Option<ThreadStatus>,
     ) -> Result<Vec<RoomThread>, String> {
         let now = now_epoch_ms();
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let leases = s.reconciler.active_leases();
         let roster = s.roster.read();
         Ok(s.room
@@ -103,10 +97,8 @@ impl SessionStore {
         session_id: &str,
         thread_id: Option<&str>,
     ) -> Result<Vec<RoomMessage>, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         Ok(s.room.messages_for(thread_id))
     }
 
@@ -124,10 +116,8 @@ impl SessionStore {
     ) -> Result<(RoomThread, Option<RoomMessage>), String> {
         let now = now_epoch_ms();
         let (rev, thread, initial_msg, inserted_msg) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let thread = s.room.create_thread(thread_id, anchor, actor.clone(), now);
             let mut inserted_msg = false;
             let initial_msg = if let Some(text) = initial_text.filter(|t| !t.trim().is_empty()) {
@@ -238,10 +228,8 @@ impl SessionStore {
         };
         let now = now_epoch_ms();
         let (rev, stored, inserted) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let (stored, inserted) = s.room.append_message(
                 RoomMessage {
                     id: message_id
@@ -321,10 +309,8 @@ impl SessionStore {
         };
         let now = now_epoch_ms();
         let (rev, stored, inserted) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let (stored, inserted) = s.room.append_message(
                 RoomMessage {
                     id: message_id
@@ -392,10 +378,8 @@ impl SessionStore {
         let now = now_epoch_ms();
         let path = FieldPath::room_thread(thread_id);
         let (rev, lease) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             if !s.room.threads.contains_key(thread_id) {
                 return Err(format!("Thread \"{thread_id}\" not found."));
             }
@@ -428,10 +412,8 @@ impl SessionStore {
         let now = now_epoch_ms();
         let path = FieldPath::room_thread(thread_id);
         let (rev, updated, released_lease) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             if let Some(token) = lease_token {
                 s.reconciler
                     .verify_lease(&path, &actor.id, token, now)
@@ -572,10 +554,8 @@ impl SessionStore {
     }
 
     pub fn read_staging(&self, session_id: &str) -> Result<StagingSet, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         Ok(s.staging.clone())
     }
 
@@ -588,10 +568,8 @@ impl SessionStore {
         expected_rev: Option<u64>,
     ) -> Result<(u64, Value), String> {
         let (rev, snap, restored_payload, restored_events) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let reconciled_cmd = matches!(
                 command,
                 "doc.mutate"
@@ -1478,10 +1456,8 @@ impl SessionStore {
     }
 
     pub fn history(&self, session_id: &str) -> Result<Value, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         Ok(json!({
             "rev": s.rev,
             "cursor": s.workspace.history_cursor(),
@@ -1495,10 +1471,8 @@ impl SessionStore {
     pub fn undo(&self, session_id: &str) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
         let allowed_roots = self.allowed_roots();
         let (rev, cp, payload, events, snap) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let mut events = Vec::new();
             let cp = if let Some(res) = s.workspace.undo() {
                 s.apply_meta(&res.meta);
@@ -1512,6 +1486,7 @@ impl SessionStore {
                     }
                     return Err(format!("Undo failed to persist .pc files to disk: {err}"));
                 }
+                s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
                 let report =
                     s.run_reactors(&self.reactors, &res.changed_paths, WorkspaceChangeReason::Undo);
                 events = report.events;
@@ -1545,10 +1520,8 @@ impl SessionStore {
     pub fn redo(&self, session_id: &str) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
         let allowed_roots = self.allowed_roots();
         let (rev, cp, payload, events, snap) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let mut events = Vec::new();
             let cp = if let Some(res) = s.workspace.redo() {
                 s.apply_meta(&res.meta);
@@ -1562,6 +1535,7 @@ impl SessionStore {
                     }
                     return Err(format!("Redo failed to persist .pc files to disk: {err}"));
                 }
+                s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
                 let report =
                     s.run_reactors(&self.reactors, &res.changed_paths, WorkspaceChangeReason::Redo);
                 events = report.events;
@@ -1600,10 +1574,8 @@ impl SessionStore {
     ) -> Result<(ProjectCheckpointSummary, Value), String> {
         let allowed_roots = self.allowed_roots();
         let (rev, cp, payload, events, snap) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let prev_cursor = s.workspace.history_cursor();
             let res = s
                 .workspace
@@ -1620,6 +1592,7 @@ impl SessionStore {
                 }
                 return Err(format!("Restore failed to persist .pc files to disk: {err}"));
             }
+            s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
             let report =
                 s.run_reactors(&self.reactors, &res.changed_paths, WorkspaceChangeReason::Restore);
             let cp = res.checkpoint;

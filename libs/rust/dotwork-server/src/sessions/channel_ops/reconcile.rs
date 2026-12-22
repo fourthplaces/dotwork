@@ -74,10 +74,8 @@ impl SessionStore {
         }
         let now_ms = now_epoch_ms();
         let (sess_snapshot, actor) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?
@@ -98,10 +96,8 @@ impl SessionStore {
             minted_entries,
             reactor_events,
         ) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             s.roster.get_mut().touch(session_id, now_ms);
 
             if let Some(exp_epoch) = base_epoch {
@@ -384,10 +380,8 @@ impl SessionStore {
         session_id: &str,
     ) -> Result<Option<ChannelBatchOutcome>, String> {
         let (actor, group_entries, min_rev) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -431,10 +425,8 @@ impl SessionStore {
         session_id: &str,
     ) -> Result<Option<ChannelBatchOutcome>, String> {
         let (actor, group_entries, undo_rev) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -479,10 +471,8 @@ impl SessionStore {
         tx_group_id: &str,
     ) -> Result<ChannelBatchOutcome, String> {
         let (actor, group_entries, min_rev) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -524,10 +514,8 @@ impl SessionStore {
     ) -> Result<ChannelBatchOutcome, String> {
         let now_ms = now_epoch_ms();
         let (outcome, reactor_events) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
 
             let (ops, effective_base_rev) = match resolve_stale_pc_replace_ops(
                 s,

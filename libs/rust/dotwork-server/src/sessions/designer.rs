@@ -233,9 +233,8 @@ impl SessionStore {
             .unwrap_or_default();
 
         let registered_engines_compact: Vec<Value> = {
-            let guard = self.sessions.read();
-            let engine_files = guard
-                .get(session_id)
+            let engine_files = self
+                .try_read_session(session_id)
                 .map(|s| s.workspace.text_map_under("engines/"))
                 .unwrap_or_default();
             let reg = session_engine_registry(&engine_files);
@@ -674,10 +673,8 @@ impl SessionStore {
 
         let mut inserted_into_scene: Option<String> = None;
         let rev = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let mut tx = WorkspaceTransaction::new(
                 "agent",
                 "ai",
@@ -899,9 +896,7 @@ impl SessionStore {
         };
 
         let rev = self
-            .sessions
-            .read()
-            .get(session_id)
+            .try_read_session(session_id)
             .map(|s| s.rev)
             .unwrap_or(0);
         self.emit(
@@ -942,9 +937,7 @@ impl SessionStore {
         };
         let _ = self.cancel_shotgun(session_id, None, None);
         let rev = self
-            .sessions
-            .read()
-            .get(session_id)
+            .try_read_session(session_id)
             .map(|s| s.rev)
             .unwrap_or(0);
         if let Some(ref tid) = turn_id {
@@ -1031,10 +1024,8 @@ impl SessionStore {
             last_style,
             target_scope,
         ) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let scope = s
                 .focus
                 .selected_layer_name
@@ -1105,9 +1096,7 @@ impl SessionStore {
 
             // Persist user's prompt first so conversation order is always User -> AI
             let user_msg_rev = self
-                .sessions
-                .read()
-                .get(session_id)
+                .try_read_session(session_id)
                 .map(|s| s.rev);
             let _ = self.append_conversation(
                 session_id,
@@ -1208,10 +1197,8 @@ impl SessionStore {
         }
 
         let input = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let d = s.active_design().ok_or_else(|| {
                 "Drop media onto the canvas or attach a source file first so I can synthesize or re-render from it."
                     .to_string()
@@ -2664,9 +2651,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                                     last_chat_emit = Some(now);
                                     last_chat_delta_sent = fl.reply.clone();
                                     let cur_rev = self
-                                        .sessions
-                                        .read()
-                                        .get(session_id)
+                                        .try_read_session(session_id)
                                         .map(|s| s.rev)
                                         .unwrap_or(0);
                                     self.emit_ephemeral(
@@ -2730,9 +2715,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                                         last_chat_emit = Some(now);
                                         last_chat_delta_sent = clean_rep.to_string();
                                         let cur_rev = self
-                                            .sessions
-                                            .read()
-                                            .get(session_id)
+                                            .try_read_session(session_id)
                                             .map(|s| s.rev)
                                             .unwrap_or(0);
                                         self.emit_ephemeral(
@@ -2994,9 +2977,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                 });
                 agent_steps.push(step_record.clone());
                 let cur_rev = self
-                    .sessions
-                    .read()
-                    .get(session_id)
+                    .try_read_session(session_id)
                     .map(|s| s.rev)
                     .unwrap_or(0);
                 self.emit(session_id, "agent_step", cur_rev, step_record);
@@ -3352,9 +3333,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                     .unwrap_or("")
                     .to_string();
                 let cur_rev = self
-                    .sessions
-                    .read()
-                    .get(session_id)
+                    .try_read_session(session_id)
                     .map(|s| s.rev)
                     .unwrap_or(0);
                 self.emit(
@@ -3706,9 +3685,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
             agent_steps.push(step_record.clone());
 
             let cur_rev = self
-                .sessions
-                .read()
-                .get(session_id)
+                .try_read_session(session_id)
                 .map(|s| s.rev)
                 .unwrap_or(0);
             self.emit(session_id, "agent_step", cur_rev, step_record);
@@ -3806,10 +3783,8 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
         label: &str,
         author: &str,
     ) -> Result<(u64, Value, Option<String>), String> {
-        let mut guard = self.sessions.write();
-        let s = guard
-            .get_mut(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let mut guard = self.write_session(session_id)?;
+        let s = &mut *guard;
         let locked_params = s.focus.locked_params.clone();
         let filtered_params: Map<String, Value> = patch
             .set_params
@@ -3858,8 +3833,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
         let result = self.vision.run(op, image_bytes).await?;
 
         let rev = {
-            let mut guard = self.sessions.write();
-            if let Some(s) = guard.get_mut(session_id) {
+            if let Some(mut s) = self.try_write_session(session_id) {
                 let mut tx = WorkspaceTransaction::new("vision", "ai", "Vision lift");
                 tx.record_history = false;
                 if let Some(ref cutout) = result.cutout_png {

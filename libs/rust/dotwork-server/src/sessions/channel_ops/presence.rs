@@ -15,10 +15,8 @@ impl SessionStore {
     ) -> Result<VolatilePresenceFrame, String> {
         let now_ms = now_epoch_ms();
         let principal_id = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let roster = s.roster.read();
             let sess = roster
                 .session_by_id(session_id)
@@ -30,10 +28,8 @@ impl SessionStore {
             .check_and_record(&principal_id, RateBucketKind::VolatilePresence, now_ms)?;
 
         let (rev, stored, scoped_thread_id) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let current_epoch = s.epoch;
             let stored = s
                 .roster
@@ -79,10 +75,8 @@ impl SessionStore {
             thread_id.trim()
         };
         let (rev, stored, effective_ttl) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let (epoch, rev) = (s.epoch, s.rev);
             let (stored, effective_ttl) =
                 s.roster
@@ -109,10 +103,8 @@ impl SessionStore {
     ) -> Result<(VolatilePresenceFrame, u64), String> {
         let now_ms = now_epoch_ms();
         let (rev, stored, effective_ttl) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let (epoch, rev) = (s.epoch, s.rev);
             let (stored, effective_ttl) =
                 s.roster
@@ -143,10 +135,8 @@ impl SessionStore {
     ) -> Result<(VolatilePresenceFrame, u64), String> {
         let now_ms = now_epoch_ms();
         let (rev, stored, effective_ttl) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let (epoch, rev) = (s.epoch, s.rev);
             let (stored, effective_ttl) = s.roster.write().set_spotlight(
                 session_id, x, y, document, label, ttl_ms, epoch, rev, now_ms,
@@ -177,10 +167,8 @@ impl SessionStore {
     ) -> Result<PointResult, String> {
         let now_ms = now_epoch_ms();
         let principal_id = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let roster = s.roster.read();
             let sess = roster
                 .session_by_id(session_id)
@@ -196,10 +184,8 @@ impl SessionStore {
             false
         };
         let (rev, result) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let (epoch, rev) = (s.epoch, s.rev);
             let thread_asker = thread_id
                 .map(str::trim)
@@ -237,10 +223,8 @@ impl SessionStore {
     ) -> Result<VolatilePresenceFrame, String> {
         let now_ms = now_epoch_ms();
         let (rev, stored) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let (epoch, rev) = (s.epoch, s.rev);
             let stored =
                 s.roster
@@ -266,10 +250,8 @@ impl SessionStore {
     ) -> Result<usize, String> {
         let now_ms = now_ms_override.unwrap_or_else(now_epoch_ms);
         let (rev, changed) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let changed = s.roster.write().prune_expired_volatile_signals(now_ms);
             (s.rev, changed)
         };

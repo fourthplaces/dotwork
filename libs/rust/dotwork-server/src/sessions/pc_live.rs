@@ -167,9 +167,7 @@ impl SessionStore {
         // Fast path: parse ONLY the edited file's previous version first; 99%+ of edits (styles,
         // text, layout) have zero symbol-level `diff_documents` changes and skip parsing sibling files!
         let refactor_suggestions = {
-            let guard = self.sessions.read();
-            guard
-                .get(session_id)
+            self.try_read_session(session_id)
                 .map(|s| {
                     let old_src = s.workspace.read_text(&format!("pc/{clean}"));
                     let Some(old_src) = old_src else {
@@ -247,28 +245,28 @@ impl SessionStore {
     /// Performs all filesystem `stat` calls OUTSIDE the `sessions` read lock and avoids cloning
     /// file contents when listing single-file session paths.
     pub fn watched_pc_targets(&self) -> Vec<WatchedPcTarget> {
-        let snapshots: Vec<(String, PathBuf, Option<String>, Vec<String>)> = {
-            let guard = self.sessions.read();
-            guard
-                .iter()
-                .filter_map(|(session_id, s)| {
-                    let src_path = s.source_path.as_ref()?.clone();
-                    let active_rel = s
-                        .pc_entries
-                        .iter()
-                        .find(|e| e.active)
-                        .or_else(|| s.pc_entries.first())
-                        .map(|e| e.path.clone());
-                    let pc_paths: Vec<String> = s
-                        .workspace
-                        .list_all()
-                        .into_iter()
-                        .filter_map(|e| e.path.strip_prefix("pc/").map(str::to_string))
-                        .collect();
-                    Some((session_id.clone(), src_path, active_rel, pc_paths))
-                })
-                .collect()
-        };
+        let snapshots: Vec<(String, PathBuf, Option<String>, Vec<String>)> = self
+            .sessions
+            .all_entries()
+            .into_iter()
+            .filter_map(|(session_id, cell)| {
+                let s = cell.read();
+                let src_path = s.source_path.as_ref()?.clone();
+                let active_rel = s
+                    .pc_entries
+                    .iter()
+                    .find(|e| e.active)
+                    .or_else(|| s.pc_entries.first())
+                    .map(|e| e.path.clone());
+                let pc_paths: Vec<String> = s
+                    .workspace
+                    .list_all()
+                    .into_iter()
+                    .filter_map(|e| e.path.strip_prefix("pc/").map(str::to_string))
+                    .collect();
+                Some((session_id, src_path, active_rel, pc_paths))
+            })
+            .collect();
 
         let mut out = Vec::new();
         for (session_id, src_path, active_rel, pc_paths) in snapshots {
@@ -323,16 +321,16 @@ impl SessionStore {
     /// List all filesystem-backed `code/` and `engines/` directories owned by active sessions so
     /// `watch.rs` keeps `CodeBundlerReactor` and `CustomEngineReactor` warm on external disk edits.
     pub fn watched_code_targets(&self) -> Vec<WatchedCodeTarget> {
-        let snapshots: Vec<(String, PathBuf)> = {
-            let guard = self.sessions.read();
-            guard
-                .iter()
-                .filter_map(|(session_id, s)| {
-                    let src_path = s.source_path.as_ref()?.clone();
-                    Some((session_id.clone(), src_path))
-                })
-                .collect()
-        };
+        let snapshots: Vec<(String, PathBuf)> = self
+            .sessions
+            .all_entries()
+            .into_iter()
+            .filter_map(|(session_id, cell)| {
+                let s = cell.read();
+                let src_path = s.source_path.as_ref()?.clone();
+                Some((session_id, src_path))
+            })
+            .collect();
 
         let mut out = Vec::new();
         for (session_id, src_path) in snapshots {
@@ -395,10 +393,8 @@ impl SessionStore {
         let full_key = format!("{namespace}/{clean}");
         let incoming_hash = crate::dotproj::sha256_hex(content.as_bytes());
         {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             if s.workspace
                 .read_text(&full_key)
                 .is_some_and(|existing| {
@@ -522,10 +518,8 @@ impl SessionStore {
         }
         let incoming_hash = crate::dotproj::sha256_hex(content.as_bytes());
         let is_echo_or_stale = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let matches_current = s
                 .workspace
                 .read_text(&format!("pc/{clean}"))
@@ -562,8 +556,7 @@ impl SessionStore {
         // reactor compilation). Fall back to legacy raw write only when the file has a syntax error
         // so parse diagnostics still surface cleanly in Studio.
         if let Ok(disk_out) = self.ingest_disk_pc_change(session_id, clean, content, false) {
-            let guard = self.sessions.read();
-            if let Some(s) = guard.get(session_id) {
+            if let Some(s) = self.try_read_session(session_id) {
                 let html_output = s.html_cache.get(clean).cloned();
                 return Ok(Some(WritePcOutcome {
                     snapshot: s.snapshot_json(),
@@ -625,10 +618,8 @@ impl SessionStore {
         include_snapshot: bool,
     ) -> Result<Value, String> {
         let (mut graph, current_rev, current_snap) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let pc_files = s.workspace.text_map_under("pc/");
             let mut docs = BTreeMap::new();
             for (rel, src) in &pc_files {
@@ -706,10 +697,9 @@ impl SessionStore {
 
         if state_ops.is_empty() {
             let (rev, snap) = {
-                let guard = self.sessions.read();
-                let s = guard.get(session_id);
+                let s = self.try_read_session(session_id);
                 (
-                    s.map(|x| x.rev).unwrap_or(0),
+                    s.as_ref().map(|x| x.rev).unwrap_or(0),
                     if include_snapshot {
                         s.map(|x| x.snapshot_json())
                     } else {
@@ -740,8 +730,7 @@ impl SessionStore {
             ReconcileStatus::Committed { .. } => {
                 // Rewrite Room comment anchors atomically so pins survive file/component renames
                 if !graph_outcome.anchor_rewrites.is_empty() {
-                    let mut guard = self.sessions.write();
-                    if let Some(s) = guard.get_mut(session_id) {
+                    if let Some(mut s) = self.try_write_session(session_id) {
                         for rw in &graph_outcome.anchor_rewrites {
                             for thread in s.room.threads.values_mut() {
                                 if let Some(ThreadAnchor::Html {
@@ -864,10 +853,8 @@ impl SessionStore {
     /// - `embeddableWidgets` (public components mountable inside engines with `supportsChildMounts`)
     /// - `allTokens` (merged map of universal token values across all Token Files)
     pub fn project_pc_index(&self, session_id: &str) -> Result<Value, String> {
-        let sessions = self.sessions.read();
-        let s = sessions
-            .get(session_id)
-            .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
 
         let pc_files = s.effective_pc_files();
         let engine_files = s.workspace.text_map_under("engines/");
@@ -1046,10 +1033,8 @@ impl SessionStore {
         author: &str,
     ) -> Result<(String, WritePcOutcome), String> {
         let (title, sources, existing_files) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             (
                 s.title.clone(),
                 s.sources.clone(),
@@ -1196,8 +1181,7 @@ public component {comp_name} {{\n\
     /// or `AppController.kt`) changed on disk so active live surface runners hot-reload cleanly.
     pub fn notify_companion_source_changed(&self, session_id: &str, rel_path: &str) -> bool {
         let info = {
-            let mut guard = self.sessions.write();
-            let Some(s) = guard.get_mut(session_id) else {
+            let Some(mut s) = self.try_write_session(session_id) else {
                 return false;
             };
             let active_pc = s
@@ -1260,8 +1244,7 @@ public component {comp_name} {{\n\
             allowed_canon.is_empty() || allowed_canon.iter().any(|root| canon.starts_with(root))
         };
 
-        let sessions = self.sessions.read();
-        let s = sessions.get(session_id)?;
+        let s = self.try_read_session(session_id)?;
 
         if let Some(ref root) = s.project_root {
             if let Ok(root_canon) = std::fs::canonicalize(root) {
@@ -1364,10 +1347,8 @@ public component {comp_name} {{\n\
             has_streaming,
             cached_diags,
         ) = {
-            let sessions = self.sessions.read();
-            let s = sessions
-                .get(session_id)
-                .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let has_streaming = !s.streaming_pc_buffers.is_empty();
             if !has_streaming {
                 if let Some((cached_rev, cached_val)) = s.compile_cache.get(clean) {
@@ -1438,8 +1419,7 @@ public component {comp_name} {{\n\
             None => {
                 let computed = Arc::new(paperclip::validate_graph(&graph, &reg.schema_registry()));
                 if !has_streaming {
-                    let sessions = self.sessions.read();
-                    if let Some(s) = sessions.get(session_id) {
+                    if let Some(s) = self.try_read_session(session_id) {
                         if s.rev == snap_rev {
                             s.diagnostics_cache
                                 .lock()
@@ -1479,10 +1459,8 @@ public component {comp_name} {{\n\
 
         // Phase 3 (short write lock): apply session companion/asset hydration and commit caches.
         let out = {
-            let mut sessions = self.sessions.write();
-            let s = sessions
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let pc_files = s.effective_pc_files();
             let live_view = s.workspace.history().live_view();
             super::history::attach_view_companions_and_assets(
@@ -1648,10 +1626,8 @@ public component {comp_name} {{\n\
     }
 
     pub fn read_pc_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
         Ok(s.workspace.read_text(&format!("pc/{clean}")))
     }
@@ -1665,10 +1641,8 @@ public component {comp_name} {{\n\
         rel_path: &str,
         lens_base_hash: &str,
     ) -> Result<Option<String>, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
         if let Some(hist) = s.pc_rev_history.get(clean) {
             for (_, src) in hist.iter().rev() {
@@ -1694,10 +1668,8 @@ public component {comp_name} {{\n\
         &self,
         session_id: &str,
     ) -> Result<(Vec<PcEntrypoint>, BTreeMap<String, String>), String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let raw_files = s.workspace.text_map_under("pc/");
         let pc_only: BTreeMap<String, String> = raw_files
             .into_iter()
@@ -1741,10 +1713,8 @@ public component {comp_name} {{\n\
         opts: &paperclip::OutlineOptions,
     ) -> Result<paperclip::AstOutline, String> {
         let graph = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let files = s.workspace.text_map_under("pc/");
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
             let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
@@ -1764,10 +1734,8 @@ public component {comp_name} {{\n\
         entry_path: Option<&str>,
     ) -> Result<paperclip::GraphInterface, String> {
         let (graph, workspace_docs, mountable_targets) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let files = s.effective_pc_files();
             let engine_files = s.workspace.text_map_under("engines/");
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
@@ -1853,10 +1821,8 @@ public component {comp_name} {{\n\
         entry_path: Option<&str>,
     ) -> Result<paperclip::PcSemanticIndex, String> {
         let (entry, parsed_docs) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let files = s.effective_pc_files();
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)
                 .unwrap_or_else(|_| files.keys().next().cloned().unwrap_or_default());
@@ -1886,10 +1852,8 @@ public component {comp_name} {{\n\
         package: Option<&str>,
     ) -> Result<Value, String> {
         let (entry, graph, rev, engine_files) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let files = s.effective_pc_files();
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
             let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
@@ -2110,10 +2074,8 @@ public component {comp_name} {{\n\
             .trim_start_matches("./")
             .to_string();
         let (src, doc, idx, token_values) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let files = s.effective_pc_files();
             let matched_key = files
                 .keys()
@@ -2150,10 +2112,8 @@ public component {comp_name} {{\n\
         entry_path: Option<&str>,
     ) -> Result<paperclip::PcLayerTree, String> {
         let (entry, rev, graph_opt) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let rev = s.rev;
             let files = s.effective_pc_files();
             if files.is_empty() {
@@ -2241,8 +2201,7 @@ public component {comp_name} {{\n\
     /// so the immediately following `run_reactors` bridges connected clients smoothly from
     /// `live_html_cache -> new committed (+ any remaining sibling streams)` before dropping it.
     pub fn clear_streaming_preview(&self, session_id: &str, stream_id: &str) {
-        let mut guard = self.sessions.write();
-        if let Some(s) = guard.get_mut(session_id) {
+        if let Some(mut s) = self.try_write_session(session_id) {
             s.streaming_pc_buffers.remove(stream_id);
         }
     }
@@ -2297,10 +2256,8 @@ public component {comp_name} {{\n\
 
         if mode == "commit" {
             let (final_content, effective_base_rev) = {
-                let mut guard = self.sessions.write();
-                let s = guard
-                    .get_mut(session_id)
-                    .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+                let mut guard = self.write_session(session_id)?;
+                let s = &mut *guard;
                 let buffered = s.streaming_pc_buffers.remove(&sid_key);
                 let buffered_base = buffered.as_ref().and_then(|b| b.base_rev);
                 let content = if chunk.is_empty() {
@@ -2355,10 +2312,8 @@ public component {comp_name} {{\n\
 
         if mode == "abort" {
             let (rev, payload) = {
-                let mut guard = self.sessions.write();
-                let s = guard
-                    .get_mut(session_id)
-                    .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+                let mut guard = self.write_session(session_id)?;
+                let s = &mut *guard;
                 let now = now_epoch_ms();
                 s.streaming_pc_buffers.remove(&sid_key);
                 s.streaming_pc_buffers
@@ -2446,10 +2401,8 @@ public component {comp_name} {{\n\
 
         // Streaming ephemeral update ("replace" or "append")
         let (rev, applied, recovered, patch_count, hot_reloaded, diagnostics, emit_payload) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let now = now_epoch_ms();
             s.evict_expired_streams(now);
             let buf = match mode {
@@ -2738,10 +2691,8 @@ public component {comp_name} {{\n\
         environment: paperclip::EnvironmentContext,
     ) -> Result<paperclip::InspectedNode, String> {
         let (entry, rev, has_streaming, graph, engine_files, cached_diags) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let rev = s.rev;
             let has_streaming = !s.streaming_pc_buffers.is_empty();
             let files = s.effective_pc_files();
@@ -2771,8 +2722,7 @@ public component {comp_name} {{\n\
             None => {
                 let computed = Arc::new(paperclip::validate_graph(&graph, &schemas));
                 if !has_streaming {
-                    let guard = self.sessions.read();
-                    if let Some(s) = guard.get(session_id) {
+                    if let Some(s) = self.try_read_session(session_id) {
                         if s.rev == rev {
                             s.diagnostics_cache
                                 .lock()
@@ -2809,10 +2759,8 @@ public component {comp_name} {{\n\
         active_variants: &[String],
     ) -> Result<(u64, String, usize, paperclip::InspectedStyleMixin), String> {
         let (rev, graph, all_files) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let rev = s.rev;
             let files = s.effective_pc_files();
             let target_entry = if files.contains_key(file) {
@@ -2860,10 +2808,8 @@ public component {comp_name} {{\n\
         author: &str,
     ) -> Result<(u64, WritePcOutcome, BTreeMap<String, String>), String> {
         let (entry, old_tree, fallback_children) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let files = s.effective_pc_files();
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
             let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
@@ -2919,19 +2865,15 @@ public component {comp_name} {{\n\
     }
 
     pub fn list_code_files(&self, session_id: &str) -> Result<BTreeMap<String, String>, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         Ok(s.workspace.text_map_under("code/"))
     }
 
     pub fn read_code_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
         let clean = crate::code_bundler::normalize_code_path(rel_path)?;
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         Ok(s.workspace.read_text(&format!("code/{clean}")))
     }
 
@@ -2968,10 +2910,8 @@ public component {comp_name} {{\n\
     ) -> Result<crate::code_bundler::BundleOutput, String> {
         let clean = crate::code_bundler::normalize_code_path(rel_path)?;
         let code_files = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             s.workspace.text_map_under("code/")
         };
         Ok(crate::code_bundler::bundle_code_entry(&code_files, &clean, target))
@@ -2981,10 +2921,8 @@ public component {comp_name} {{\n\
     /// fallback `code/behavior.ts` / `code/behavior.js`) into a portable ES2020 `behavior.js`.
     pub fn bundle_session_behavior_js(&self, session_id: &str) -> Result<Option<String>, String> {
         let (pc_files, code_files) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             (
                 s.workspace.text_map_under("pc/"),
                 s.workspace.text_map_under("code/"),
@@ -3073,10 +3011,8 @@ public component {comp_name} {{\n\
         check_code: bool,
     ) -> Result<Value, String> {
         let (pc_files, code_files, engine_files, project_root) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             (
                 s.workspace.text_map_under("pc/"),
                 s.workspace.text_map_under("code/"),
@@ -3219,10 +3155,8 @@ pub(super) fn custom_engines_summary(engine_files: &BTreeMap<String, String>) ->
 impl SessionStore {
     pub fn list_engine_files(&self, session_id: &str) -> Result<Value, String> {
         let engine_files = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             s.workspace.text_map_under("engines/")
         };
         let reg = session_engine_registry(&engine_files);
@@ -3236,10 +3170,8 @@ impl SessionStore {
 
     pub fn read_engine_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
         let clean = normalize_engine_path(rel_path)?;
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         Ok(s.workspace.read_text(&format!("engines/{clean}")))
     }
 
@@ -3278,10 +3210,8 @@ impl SessionStore {
     ) -> Result<crate::code_bundler::BundleOutput, String> {
         let clean = normalize_engine_path(rel_path)?;
         let engine_files = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             s.workspace.text_map_under("engines/")
         };
         let mut out = crate::code_bundler::bundle_code_entry(

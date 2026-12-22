@@ -63,10 +63,8 @@ impl SessionStore {
         }
         let now_ms = now_epoch_ms();
         let (rev, status, snap, reactor_events, write_outcome) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
 
             let (ops, effective_base_rev) =
                 match resolve_stale_pc_replace_ops(s, base_rev, ops, policy) {
@@ -248,10 +246,8 @@ impl SessionStore {
         // Drain and replay any deferred batches rescued from expired/stolen/evicted leases so
         // accepted deferred work always reaches an explicit committed or blocked outcome.
         let expired_deferred = {
-            let mut guard = self.sessions.write();
-            guard
-                .get_mut(session_id)
-                .map(|s| s.reconciler.take_pending_deferred(now_epoch_ms()))
+            self.try_write_session(session_id)
+                .map(|mut s| s.reconciler.take_pending_deferred(now_epoch_ms()))
                 .unwrap_or_default()
         };
         if !expired_deferred.is_empty() {
@@ -312,10 +308,8 @@ impl SessionStore {
     ) -> Result<FieldLease, String> {
         let now_ms = now_epoch_ms();
         let (rev, lease, expired_deferred) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let lease = s
                 .reconciler
                 .acquire_lease(actor.id.clone(), path, ttl_ms, now_ms)
@@ -338,10 +332,8 @@ impl SessionStore {
     ) -> Result<Vec<ReconcileOutcome>, String> {
         let now_ms = now_epoch_ms();
         let (rev, lease, mut deferred) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let (lease, mut deferred) = s
                 .reconciler
                 .release_lease(lease_id)
@@ -367,10 +359,8 @@ impl SessionStore {
         locked: bool,
     ) -> Result<(u64, Value), String> {
         let (rev, snap) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             if locked {
                 s.reconciler.set_lock(path.clone(), owner.clone());
             } else {
@@ -395,10 +385,8 @@ impl SessionStore {
         actor: Actor,
     ) -> Result<Option<ReconcileOutcome>, String> {
         let target = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             s.reconciler.latest_undoable_for_actor(&actor.id).cloned()
         };
         let Some(entry) = target else {
@@ -426,10 +414,8 @@ impl SessionStore {
         actor: Actor,
     ) -> Result<Option<ReconcileOutcome>, String> {
         let target = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             s.reconciler.latest_redoable_for_actor(&actor.id).cloned()
         };
         let Some(entry) = target else {
@@ -459,10 +445,8 @@ impl SessionStore {
         by_actor: Actor,
     ) -> Result<ReconcileOutcome, String> {
         let entry = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             s.reconciler
                 .entry_by_id(tx_id)
                 .cloned()

@@ -65,10 +65,8 @@ impl SessionStore {
     ) -> Result<RoomMessage, String> {
         let now_ms = now_epoch_ms();
         let (sess, actor) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?
@@ -96,10 +94,8 @@ impl SessionStore {
             thread_id.trim()
         };
         let (rev, stored, inserted, cleared_typing) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             if sess.principal.is_delegated() && kind == RoomEntryKind::Message {
                 s.room
                     .check_delegated_loop_breaker(tid, MAX_CONSECUTIVE_DELEGATED_REPLIES)?;
@@ -180,10 +176,8 @@ impl SessionStore {
     ) -> Result<(RoomMessage, Option<RoomMessage>), String> {
         let now_ms = now_epoch_ms();
         let (sess, actor) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?
@@ -195,10 +189,8 @@ impl SessionStore {
             (sess.clone(), actor_from_session(&sess))
         };
         let (rev, updated, reply_msg) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let (updated, summary) = s.room.answer_prompt(
                 entry_id,
                 prompt_id,
@@ -282,10 +274,8 @@ impl SessionStore {
     ) -> Result<RoomMessage, String> {
         let now_ms = now_epoch_ms();
         {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -295,10 +285,8 @@ impl SessionStore {
             )?;
         }
         let (rev, updated) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let updated = s
                 .room
                 .select_gallery_item(entry_id, gallery_id, item_id, now_ms)?;
@@ -327,10 +315,8 @@ impl SessionStore {
     ) -> Result<RoomMessage, String> {
         let now_ms = now_epoch_ms();
         let principal_id = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -341,10 +327,8 @@ impl SessionStore {
             sess.principal.id.clone()
         };
         let (rev, updated) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let updated =
                 s.room
                     .toggle_reaction(entry_id, emoji, &principal_id, remove_only, now_ms)?;
@@ -372,20 +356,16 @@ impl SessionStore {
     ) -> Result<BTreeMap<String, String>, String> {
         let now_ms = now_epoch_ms();
         let principal_id = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             sess.principal.id.clone()
         };
         let (rev, cursors) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let cursors = s
                 .room
                 .mark_read(thread_id, &principal_id, last_entry_id, now_ms)?;
@@ -412,10 +392,8 @@ impl SessionStore {
     ) -> Result<RoomMessage, String> {
         let now_ms = now_epoch_ms();
         let (rev, updated) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?
@@ -449,10 +427,8 @@ impl SessionStore {
         let now_ms = now_epoch_ms();
         let path = FieldPath::room_thread(thread_id);
         let (rev, lease) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?
@@ -501,10 +477,8 @@ impl SessionStore {
     ) -> Result<FieldLease, String> {
         let now_ms = now_epoch_ms();
         let (rev, lease) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?
@@ -535,10 +509,8 @@ impl SessionStore {
         path: &FieldPath,
     ) -> Result<Vec<FieldLease>, String> {
         let (rev, stolen) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -565,10 +537,8 @@ impl SessionStore {
         thread_id: &str,
     ) -> Result<u64, String> {
         let rev = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             if let Some(sid) = session_id {
                 let sess = s
                     .roster_session(sid)

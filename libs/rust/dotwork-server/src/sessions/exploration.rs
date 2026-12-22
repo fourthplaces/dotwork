@@ -85,12 +85,10 @@ impl HostCapabilities for SessionCapabilitiesHost {
             return Ok((art.media_type, art.bytes));
         }
         // Fallback read-only lookup from workspace content-addressed BlobStore (without mutating `sources/*`).
-        let persist_dir = {
-            let guard = self.store.sessions.read();
-            guard
-                .get(&self.workspace_id)
-                .and_then(|s| s.source_path.clone())
-        };
+        let persist_dir = self
+            .store
+            .try_read_session(&self.workspace_id)
+            .and_then(|s| s.source_path.clone());
         if let Some((mime, bytes)) =
             self.store
                 .blobs
@@ -268,10 +266,11 @@ impl HostCapabilities for SessionCapabilitiesHost {
             }
         }
 
-        let rev = {
-            let guard = self.store.sessions.read();
-            guard.get(&self.workspace_id).map(|s| s.rev).unwrap_or(0)
-        };
+        let rev = self
+            .store
+            .try_read_session(&self.workspace_id)
+            .map(|s| s.rev)
+            .unwrap_or(0);
         if let Ok(payload) = serde_json::to_value(&envelope) {
             self.store
                 .emit(&self.workspace_id, "exploration_event", rev, payload);
@@ -303,9 +302,7 @@ impl SessionStore {
     /// [`SchemaAgentCreativeEngine`] into the registry if not already registered.
     fn sync_workspace_custom_creative_engines(&self, workspace_id: &str) {
         let engine_files = {
-            let guard = self.sessions.read();
-            guard
-                .get(workspace_id)
+            self.try_read_session(workspace_id)
                 .map(|s| s.workspace.text_map_under("engines/"))
                 .unwrap_or_default()
         };
@@ -330,10 +327,8 @@ impl SessionStore {
     ) -> Result<Value, String> {
         self.sync_workspace_custom_creative_engines(workspace_id);
         let (rev, active_target) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let active = s
                 .pc_entries
                 .iter()
@@ -358,10 +353,8 @@ impl SessionStore {
     }
 
     fn workspace_base_snapshot(&self, workspace_id: &str) -> Result<WorkspaceBaseSnapshot, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(workspace_id)
-            .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+        let guard = self.read_session(workspace_id)?;
+        let s = &*guard;
         let mut pc_files = BTreeMap::new();
         for (rel, content) in s.workspace.text_map_under("pc/") {
             let clean = rel.strip_prefix("pc/").unwrap_or(&rel).to_string();
@@ -431,8 +424,7 @@ impl SessionStore {
         }
 
         let take_ref = format!("{EXPLORATION_TAKE_PREFIX}{exploration_id}/{candidate_id}-r{revision}");
-        let mut guard = self.sessions.write();
-        let s = guard.get_mut(workspace_id)?;
+        let mut s = self.try_write_session(workspace_id)?;
         let history = s.workspace.history_mut();
         if history.create_take(&take_ref, None).is_err() {
             return None;
@@ -525,11 +517,8 @@ impl SessionStore {
         slot: usize,
     ) -> Result<StartExplorationAck, String> {
         // Verify workspace exists
-        {
-            let guard = self.sessions.read();
-            if !guard.contains_key(workspace_id) {
-                return Err(format!("Workspace \"{workspace_id}\" not found."));
-            }
+        if !self.sessions.contains_key(workspace_id) {
+            return Err(format!("Workspace \"{workspace_id}\" not found."));
         }
         let prepared = self.exploration.prepare_retry(
             workspace_id,
@@ -584,7 +573,7 @@ impl SessionStore {
     }
 
     pub fn exploration_get_taste(&self, workspace_id: &str) -> Result<TasteSnapshot, String> {
-        if !self.sessions.read().contains_key(workspace_id) {
+        if !self.sessions.contains_key(workspace_id) {
             return Err(format!("Workspace \"{workspace_id}\" not found."));
         }
         Ok(self.exploration.taste_snapshot(workspace_id))
@@ -596,10 +585,8 @@ impl SessionStore {
         delta: &TasteDelta,
     ) -> Result<TasteSnapshot, String> {
         let rev = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             s.rev
         };
         let next = self.exploration.approve_taste_delta(workspace_id, delta);
@@ -632,10 +619,8 @@ impl SessionStore {
         req: PromoteCandidateRequest,
     ) -> Result<PromoteReceipt, String> {
         let (current_rev, current_tree) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             (s.rev, s.workspace.history().live_tree_sha256().to_string())
         };
 
@@ -670,10 +655,8 @@ impl SessionStore {
             .unwrap_or_else(|| format!("Promote {} ({})", candidate.label, candidate.target_id));
 
         let (committed_rev, committed_tree, reactor_events) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
 
             // Re-check optimistic concurrency under write lock so concurrent commits never slip through.
             if !req.force_reconcile {

@@ -12,10 +12,8 @@ impl SessionStore {
         workspace_id: &str,
         document: Option<&str>,
     ) -> Result<Vec<DoodleStroke>, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(workspace_id)
-            .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+        let guard = self.read_session(workspace_id)?;
+        let s = &*guard;
         Ok(s.doodle.list(document))
     }
 
@@ -39,10 +37,8 @@ impl SessionStore {
     ) -> Result<DoodleStroke, String> {
         let now_ms = now_epoch_ms();
         let (sess_color, author_id, author_name, is_delegated) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -58,10 +54,8 @@ impl SessionStore {
             )
         };
         let (rev, stored) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             if !is_delegated {
                 s.room.note_human_input(now_ms);
             }
@@ -120,10 +114,8 @@ impl SessionStore {
         stroke_id: &str,
     ) -> Result<bool, String> {
         {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -133,10 +125,8 @@ impl SessionStore {
             )?;
         }
         let (rev, removed) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let removed = s.doodle.erase(stroke_id).is_some();
             if removed {
                 if let Some(ref sp) = s.source_path {
@@ -164,10 +154,8 @@ impl SessionStore {
         document: Option<&str>,
     ) -> Result<usize, String> {
         {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -177,10 +165,8 @@ impl SessionStore {
             )?;
         }
         let (rev, cleared) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let cleared = s.doodle.clear(document);
             if cleared > 0 {
                 if let Some(ref sp) = s.source_path {

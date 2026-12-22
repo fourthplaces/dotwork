@@ -1247,6 +1247,19 @@ impl RoomState {
         roster: Option<&SessionRoster>,
         now_ms: u64,
     ) -> Vec<RoomThread> {
+        // Single O(M) pre-pass over `self.messages` instead of O(T * M) nested scanning.
+        let mut msg_stats: std::collections::HashMap<&str, (usize, &RoomMessage)> =
+            std::collections::HashMap::with_capacity(self.threads.len());
+        for m in &self.messages {
+            msg_stats
+                .entry(m.thread_id.as_str())
+                .and_modify(|(count, last)| {
+                    *count += 1;
+                    *last = m;
+                })
+                .or_insert((1, m));
+        }
+
         let mut out: Vec<RoomThread> = self
             .threads
             .values()
@@ -1269,14 +1282,10 @@ impl RoomState {
                 cloned.active_participants = roster
                     .map(|r| r.active_for_thread(&t.id))
                     .unwrap_or_default();
-                let mut count = 0usize;
-                let mut last: Option<&RoomMessage> = None;
-                for m in &self.messages {
-                    if m.thread_id == t.id {
-                        count += 1;
-                        last = Some(m);
-                    }
-                }
+                let (count, last) = msg_stats
+                    .get(t.id.as_str())
+                    .map(|&(c, m)| (c, Some(m)))
+                    .unwrap_or((0, None));
                 cloned.entry_count = count;
                 cloned.last_entry_preview = last.map(|m| ThreadEntryPreview {
                     id: m.id.clone(),
@@ -1349,25 +1358,45 @@ impl RoomState {
     pub fn hydrate_from_encoded(&mut self, threads_json: Option<&str>, messages_jsonl: Option<&str>) {
         let now = now_epoch_ms();
         if let Some(raw) = threads_json {
-            if let Ok(list) = serde_json::from_str::<Vec<RoomThread>>(raw) {
-                for mut t in list {
-                    t.active_claim = None;
-                    self.threads.insert(t.id.clone(), t);
+            match serde_json::from_str::<Vec<RoomThread>>(raw) {
+                Ok(list) => {
+                    for mut t in list {
+                        t.active_claim = None;
+                        self.threads.insert(t.id.clone(), t);
+                    }
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[dotwork-server] Warning: failed to parse room/threads.json (reconstructing from messages): {err}"
+                    );
                 }
             }
         }
         if let Some(raw) = messages_jsonl {
-            for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-                if let Ok(msg) = serde_json::from_str::<RoomMessage>(line) {
-                    self.append_message(msg, now);
+            for (line_no, line) in raw.lines().enumerate() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<RoomMessage>(line) {
+                    Ok(msg) => {
+                        self.append_message(msg, now);
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[dotwork-server] Warning: skipped corrupt room/messages.jsonl line {}: {err}",
+                            line_no + 1
+                        );
+                    }
                 }
             }
         }
         self.ensure_main_thread(now);
     }
 
-    /// Persist `room/threads.json` and `room/messages.jsonl` durably inside an exploded `.dotproj` folder.
+    /// Persist `room/threads.json` and `room/messages.jsonl` atomically (temp-file + rename)
+    /// inside an exploded `.dotproj` folder so crashes never tear room logs.
     pub fn persist_to_dotproj_dir(&self, project_dir: &Path) -> Result<(), String> {
+        static ROOM_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
         if !project_dir.is_dir() || !project_dir.join("project.json").is_file() {
             return Ok(());
         }
@@ -1375,8 +1404,23 @@ impl RoomState {
         fs::create_dir_all(&room_dir).map_err(|e| e.to_string())?;
         let threads_bytes = self.encode_threads_json()?;
         let messages_bytes = self.encode_messages_jsonl()?;
-        fs::write(room_dir.join("threads.json"), threads_bytes).map_err(|e| e.to_string())?;
-        fs::write(room_dir.join("messages.jsonl"), messages_bytes).map_err(|e| e.to_string())?;
+        let write_atomic = |name: &str, bytes: &[u8]| -> Result<(), String> {
+            let dst = room_dir.join(name);
+            let seq = ROOM_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = room_dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+            if let Err(e) = fs::write(&tmp, bytes) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("write {}: {e}", tmp.display()));
+            }
+            if let Err(e) = fs::rename(&tmp, &dst) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("rename {} -> {}: {e}", tmp.display(), dst.display()));
+            }
+            Ok(())
+        };
+        // Write messages before threads metadata so threads never reference absent messages.
+        write_atomic("messages.jsonl", &messages_bytes)?;
+        write_atomic("threads.json", &threads_bytes)?;
         Ok(())
     }
 

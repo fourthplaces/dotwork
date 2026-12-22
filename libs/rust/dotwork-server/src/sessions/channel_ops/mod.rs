@@ -280,10 +280,8 @@ impl SessionStore {
         }
         let now_ms = now_epoch_ms();
         let (welcome, evicted_leases, rev, joined_session) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let evicted = s.roster.get_mut().prune_expired(now_ms);
             let mut revoked_leases = Vec::new();
             for ev in &evicted {
@@ -389,10 +387,8 @@ impl SessionStore {
         let now_ms = now_epoch_ms();
         let grace = grace_ms.unwrap_or(DEFAULT_SUSPEND_GRACE_MS);
         let (rev, suspended, roster) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let mut roster = s.roster.write();
             let susp = roster.suspend_channel(channel_id, grace, now_ms);
             (s.rev, susp, roster.list())
@@ -415,10 +411,8 @@ impl SessionStore {
         session_id: &str,
     ) -> Result<Option<(ParticipantSession, Vec<FieldLease>)>, String> {
         let (rev, out, roster) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let evicted = s.roster.get_mut().evict_session(session_id);
             let released = s.reconciler.release_leases_for_session(session_id);
             let roster = s.roster.read().list();
@@ -451,10 +445,8 @@ impl SessionStore {
     ) -> Result<Vec<(ParticipantSession, Vec<FieldLease>)>, String> {
         let now_ms = now_ms_override.unwrap_or_else(now_epoch_ms);
         let (rev, evicted_pairs, roster) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let evicted = s.roster.get_mut().prune_expired(now_ms);
             let mut pairs = Vec::with_capacity(evicted.len());
             for sess in evicted {
@@ -490,10 +482,8 @@ impl SessionStore {
         on_behalf_of_principal_id: &str,
     ) -> Result<Vec<ParticipantSession>, String> {
         let (rev, revoked, released_leases, roster) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let revoked = s.roster.get_mut().revoke_delegated_for(on_behalf_of_principal_id);
             let mut leases = Vec::new();
             for r in &revoked {
@@ -522,19 +512,15 @@ impl SessionStore {
     }
 
     pub fn list_channel_roster(&self, workspace_id: &str) -> Result<Vec<ParticipantSession>, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(workspace_id)
-            .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+        let guard = self.read_session(workspace_id)?;
+        let s = &*guard;
         let roster = s.roster.read().list();
         Ok(roster)
     }
 
     pub fn workspace_epoch_rev(&self, workspace_id: &str) -> Result<(u64, u64), String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(workspace_id)
-            .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+        let guard = self.read_session(workspace_id)?;
+        let s = &*guard;
         Ok((s.epoch, s.rev))
     }
 
@@ -610,8 +596,7 @@ impl SessionStore {
             .cloned()
         {
             let alive = {
-                let guard = self.sessions.read();
-                if let Some(s) = guard.get(workspace_id) {
+                if let Some(s) = self.try_read_session(workspace_id) {
                     let mut roster = s.roster.write();
                     if roster.session_by_id(&existing).is_some() {
                         roster.touch(&existing, now_epoch_ms());

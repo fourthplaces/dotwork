@@ -14,10 +14,8 @@ impl SessionStore {
         let mut design = design_from_dotwork_bytes(bytes, Some(stem), None)?;
 
         let (rev, snap, design_id) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             // Ensure unique id inside this session if importing another copy.
             if s.designs.iter().any(|d| d.id == design.id) {
                 let mut idx = 2usize;
@@ -62,10 +60,8 @@ impl SessionStore {
         // bytes it names under the lock; the canonical compiler runs after it is released.
         // If the caller asked for a specific existing `design_id`, export that design instead.
         let brushwork_export = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let explicit_design = design_id
                 .filter(|id| !id.is_empty())
                 .is_some_and(|id| s.designs.iter().any(|d| d.id == id));
@@ -89,10 +85,8 @@ impl SessionStore {
         }
 
         let design = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let target_id = design_id
                 .filter(|id| !id.is_empty())
                 .unwrap_or(s.active_design_id.as_str());
@@ -190,10 +184,8 @@ impl SessionStore {
         session_id: &str,
         design_id: Option<&str>,
     ) -> Result<String, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let d = match design_id.filter(|id| !id.is_empty()) {
             Some(id) => s
                 .designs
@@ -236,10 +228,8 @@ impl SessionStore {
         session_id: &str,
         format: ExportFormat,
     ) -> Result<String, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let stem = s
             .active_design()
             .map(|d| d.id.clone())
@@ -287,9 +277,7 @@ impl SessionStore {
     /// Broadcast an [`ExportProgress`] update over the session event stream (WS + SSE).
     pub fn emit_export_progress(&self, prog: ExportProgress) {
         let rev = self
-            .sessions
-            .read()
-            .get(&prog.session_id)
+            .try_read_session(&prog.session_id)
             .map(|s| s.rev)
             .unwrap_or(0);
         let payload = serde_json::to_value(&prog).unwrap_or_else(|_| json!({}));
@@ -315,10 +303,8 @@ impl SessionStore {
         export_id: Option<&str>,
     ) -> Result<ExportArtifact, String> {
         let (title, stem, bundle_json, cached_preview) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let design = req
                 .design_id
                 .as_deref()
@@ -689,11 +675,7 @@ impl SessionStore {
         preview_png: Option<Vec<u8>>,
     ) -> Result<DotprojArchive, String> {
         let session = {
-            let guard = self.sessions.read();
-            guard
-                .get(session_id)
-                .cloned()
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?
+            self.read_session(session_id)?.clone()
         };
         let mut archive = DotprojArchive::new(&session.id, &session.title);
         archive.manifest.engine = session.engine.clone();

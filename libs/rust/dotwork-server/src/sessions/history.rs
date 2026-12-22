@@ -21,10 +21,8 @@ use super::SessionStore;
 impl SessionStore {
     /// Full DAG history state: beats, named Takes (`refs`), live beat ID, tree SHA-256, and undo cursor.
     pub fn history_beats(&self, session_id: &str) -> Result<Value, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let h = s.workspace.history();
         let public_refs: std::collections::BTreeMap<_, _> = h
             .refs()
@@ -53,10 +51,8 @@ impl SessionStore {
         beat_id: &str,
         key: &str,
     ) -> Result<Option<Vec<u8>>, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let h = s.workspace.history();
         let view = h
             .project_beat(beat_id)
@@ -80,10 +76,8 @@ impl SessionStore {
     ) -> Result<crate::code_bundler::BundleOutput, String> {
         let clean = crate::code_bundler::normalize_code_path(rel_path)?;
         let code_files = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let h = s.workspace.history();
             let view = match beat_id.map(str::trim).filter(|b| !b.is_empty()) {
                 Some(bid) => h
@@ -105,10 +99,8 @@ impl SessionStore {
     ) -> Result<crate::code_bundler::BundleOutput, String> {
         let clean = crate::code_bundler::normalize_code_path(rel_path)?;
         let engine_files = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let h = s.workspace.history();
             let view = match beat_id.map(str::trim).filter(|b| !b.is_empty()) {
                 Some(bid) => h
@@ -127,10 +119,8 @@ impl SessionStore {
 
     /// Content-addressed blob lookup across ALL historical beats and Takes (zero 404s on deleted assets!).
     pub fn history_blob(&self, session_id: &str, sha256: &str) -> Result<Option<(Vec<u8>, String)>, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let h = s.workspace.history();
         let Some(bytes) = h.blob_store().get(sha256) else {
             return Ok(None);
@@ -156,10 +146,8 @@ impl SessionStore {
         // Snapshot the Arc-backed history DAG under the read lock, then drop the lock before
         // running multi-beat HTML compilation and diffing.
         let (history_snapshot, ids) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let h = s.workspace.history();
             let ids = beat_ids.unwrap_or_else(|| h.beats().iter().map(|b| b.id.clone()).collect());
             (h.clone(), ids)
@@ -193,10 +181,8 @@ impl SessionStore {
         ref_name: Option<&str>,
     ) -> Result<Value, String> {
         let history_snapshot = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             s.workspace.history().clone()
         };
         let beats = filter_beats_for_element_on_ref(&history_snapshot, file, element_id, ref_name)?;
@@ -237,10 +223,8 @@ impl SessionStore {
             project_root,
             project_fonts,
         ) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let h = s.workspace.history();
             let live_view = h.live_view();
             let target = live_view
@@ -371,10 +355,8 @@ impl SessionStore {
         from_beat_id: Option<&str>,
     ) -> Result<Value, String> {
         let (rev, out, takes_payload) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let base_beat = s
                 .workspace
                 .history_mut()
@@ -400,10 +382,8 @@ impl SessionStore {
     /// Dismiss an ephemeral DAG Take ref (never touches `"main"`).
     pub fn history_delete_take(&self, session_id: &str, ref_name: &str) -> Result<Value, String> {
         let (rev, out, takes_payload) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let deleted = s.workspace.history_mut().delete_take(ref_name)?;
             let refs = s.workspace.history().refs().clone();
             let active_takes = summarize_active_takes(s.workspace.history());
@@ -436,10 +416,8 @@ impl SessionStore {
         }
         let label = tx.label.clone();
         let (rev, out, takes_payload) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let kind = if tx.by == "ai" {
                 BeatKind::AiTurn
             } else {
@@ -482,10 +460,8 @@ impl SessionStore {
         ref_a: &str,
         ref_b: &str,
     ) -> Result<Value, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let report = check_take_overlap(s.workspace.history(), ref_a, ref_b)?;
         serde_json::to_value(&report).map_err(|e| format!("Serialize overlap report: {e}"))
     }
@@ -501,10 +477,8 @@ impl SessionStore {
         requested_scope: Option<&RequestedScope>,
         include_html_gallery: bool,
     ) -> Result<Value, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let h = s.workspace.history();
         let locked_paths: Vec<_> = s
             .reconciler
@@ -556,10 +530,8 @@ impl SessionStore {
     ) -> Result<Value, String> {
         let tgt = target_ref.unwrap_or(MAIN_REF);
         let (rev, outcome_json, events, restored_payload, snap) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let locked_paths: Vec<_> = s
                 .reconciler
                 .active_locks()
@@ -659,10 +631,8 @@ impl SessionStore {
         bookmarked: bool,
         note: Option<String>,
     ) -> Result<bool, String> {
-        let mut guard = self.sessions.write();
-        let s = guard
-            .get_mut(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let mut guard = self.write_session(session_id)?;
+        let s = &mut *guard;
         Ok(s.workspace
             .history_mut()
             .bookmark_beat(beat_id, bookmarked, note))
@@ -674,10 +644,8 @@ impl SessionStore {
         beat_id: &str,
         note: BeatNote,
     ) -> Result<bool, String> {
-        let mut guard = self.sessions.write();
-        let s = guard
-            .get_mut(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let mut guard = self.write_session(session_id)?;
+        let s = &mut *guard;
         Ok(s.workspace.history_mut().add_beat_note(beat_id, note))
     }
 
@@ -692,10 +660,8 @@ impl SessionStore {
         pc_path: Option<&str>,
     ) -> Result<Value, String> {
         let (owned_view, resolved_rel, project_root, project_fonts) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let h = s.workspace.history();
             let view = h
                 .project_beat(beat_id)
@@ -744,10 +710,8 @@ impl SessionStore {
         pc_path: Option<&str>,
     ) -> Result<Value, String> {
         let (owned_view, resolved_rel, project_root, project_fonts) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             let h = s.workspace.history();
             let view = splice_element_time_machine_view(h, beat_id, file, element_id, true)?;
             let resolved_rel = pc_path
@@ -917,10 +881,8 @@ impl SessionStore {
         opts: &crate::history_engine::GitHistoryOptions,
     ) -> Result<Value, String> {
         let (rev, report, dag_val) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let target_dir = dir_override
                 .map(std::path::Path::to_path_buf)
                 .or_else(|| s.project_root.clone())
@@ -941,8 +903,8 @@ impl SessionStore {
         };
         if let Some(ref rep) = report {
             if !rep.branches_imported.is_empty() {
-                let guard = self.sessions.read();
-                if let Some(s) = guard.get(session_id) {
+                if let Some(guard) = self.try_read_session(session_id) {
+                    let s = &*guard;
                     let h = s.workspace.history();
                     let ev = json!({
                         "refs": h.refs(),
@@ -963,8 +925,7 @@ impl SessionStore {
     /// Compact History & Takes briefing embedded into `session_brief` so every connected AI
     /// agent immediately sees active Takes (`ai/*`), bookmarked beats, and user historical comments!
     pub fn history_brief_summary(&self, session_id: &str) -> Option<Value> {
-        let guard = self.sessions.read();
-        let s = guard.get(session_id)?;
+        let s = self.try_read_session(session_id)?;
         let h = s.workspace.history();
         let active_takes = summarize_active_takes(h);
         let annotated_beats: Vec<Value> = h

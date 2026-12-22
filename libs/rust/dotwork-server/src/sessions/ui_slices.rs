@@ -188,10 +188,8 @@ impl SessionStore {
         req_file: Option<&str>,
         req_tokens_file: Option<&str>,
     ) -> Result<(String, String, String, u64, BTreeMap<String, String>), String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(session_id)
-            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
         let pc_files = s.workspace.text_map_under("pc/");
         let is_token_entry = |e: &PcEntrypoint| {
             e.target.eq_ignore_ascii_case("any")
@@ -248,10 +246,8 @@ impl SessionStore {
         actor: Actor,
     ) -> Result<(bool, bool), String> {
         let pc_files = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             s.workspace.text_map_under("pc/")
         };
 
@@ -340,10 +336,8 @@ impl SessionStore {
 
         // Refresh live workspace snapshot after foundation/imports so slices snap against new tokens.
         let (workspace_files, effective_base_rev) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             (s.workspace.text_map_under("pc/"), req.base_rev.unwrap_or(s.rev))
         };
 
@@ -456,9 +450,7 @@ impl SessionStore {
             );
             if only_import_conflicts {
                 let live_imports: Vec<(String, String)> = {
-                    let guard = self.sessions.read();
-                    guard
-                        .get(session_id)
+                    self.try_read_session(session_id)
                         .and_then(|s| s.workspace.text_map_under("pc/").get(&target_file).cloned())
                         .and_then(|src| paperclip::parse_document(&src, &target_file).ok())
                         .map(|doc| {
@@ -530,9 +522,7 @@ impl SessionStore {
         }
 
         let final_rev = self
-            .sessions
-            .read()
-            .get(session_id)
+            .try_read_session(session_id)
             .map(|s| s.rev)
             .unwrap_or(last_rev);
 
@@ -570,10 +560,8 @@ impl SessionStore {
         }
 
         let workspace_files = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let guard = self.read_session(session_id)?;
+            let s = &*guard;
             s.workspace.text_map_under("pc/")
         };
 
@@ -588,10 +576,8 @@ impl SessionStore {
 
         const PREVIEW_OVERLAY_MIN_INTERVAL_MS: u64 = 33;
         let (rev, should_emit, emit_payload) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
             let now = now_epoch_ms();
             let first_live_frame = s.live_html_cache.is_none();
             s.evict_expired_streams(now);
@@ -744,9 +730,7 @@ impl SessionStore {
         agent_name: &str,
     ) {
         let rev = self
-            .sessions
-            .read()
-            .get(session_id)
+            .try_read_session(session_id)
             .map(|s| s.rev)
             .unwrap_or(0);
         self.emit_ephemeral(

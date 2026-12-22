@@ -641,6 +641,17 @@ impl SessionReconciler {
         revoked
     }
 
+    /// Invalidate stale per-session undo/redo `inverse_ops` after a global workspace history
+    /// jump (`undo` / `redo` / `restore_history`) while preserving active locks & leases.
+    pub fn invalidate_undo_entries_after_global_restore(&mut self, restored_rev: u64) {
+        self.retained_floor_rev = self.retained_floor_rev.max(restored_rev);
+        for entry in &mut self.entries {
+            entry.undone = true;
+            entry.forward_ops.clear();
+            entry.inverse_ops.clear();
+        }
+    }
+
     /// Remap element `source_id` segments on active leases and locks when structural `idRemap` occurs.
     pub fn remap_paths_for_file(&mut self, rel_file: &str, id_remap: &BTreeMap<String, String>) {
         if id_remap.is_empty() {

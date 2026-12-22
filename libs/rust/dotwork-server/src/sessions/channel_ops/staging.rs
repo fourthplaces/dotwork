@@ -193,10 +193,8 @@ impl SessionStore {
         session_id: &str,
         include_private: bool,
     ) -> Result<StagingSet, String> {
-        let guard = self.sessions.read();
-        let s = guard
-            .get(workspace_id)
-            .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+        let guard = self.read_session(workspace_id)?;
+        let s = &*guard;
         let sess = s
             .roster_session(session_id)
             .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -232,10 +230,8 @@ impl SessionStore {
     ) -> Result<(u64, VariationProposal), String> {
         let now_ms = now_epoch_ms();
         let (principal_id, policy) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -255,10 +251,8 @@ impl SessionStore {
         }
 
         let (rev, stored, emit_public) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             if proposal.id.trim().is_empty() {
                 proposal.id = format!("draft-{now_ms}-{}", s.staging.proposals.len() + 1);
             }
@@ -336,10 +330,8 @@ impl SessionStore {
         if staged_files.is_empty() {
             return Err("staged_files must not be empty.".to_string());
         }
-        let guard = self.sessions.read();
-        let s = guard
-            .get(workspace_id)
-            .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+        let guard = self.read_session(workspace_id)?;
+        let s = &*guard;
         let engine_files = s.workspace.text_map_under("engines/");
         let reg = session_engine_registry(&engine_files);
         let schemas = reg.schema_registry();
@@ -448,10 +440,8 @@ impl SessionStore {
         variation_id: &str,
     ) -> Result<Value, String> {
         let now_ms = now_epoch_ms();
-        let guard = self.sessions.read();
-        let s = guard
-            .get(workspace_id)
-            .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+        let guard = self.read_session(workspace_id)?;
+        let s = &*guard;
         let sess = s
             .roster_session(session_id)
             .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -635,10 +625,8 @@ impl SessionStore {
     ) -> Result<ChannelBatchOutcome, String> {
         let now_ms = now_epoch_ms();
         let (proposal, ops, effective_base_rev, effective_thread, effective_tx_group, is_private) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -692,8 +680,7 @@ impl SessionStore {
         // ONLY remove from staging on Committed — preserve other participants' concurrent private drafts!
         if let ChannelBatchOutcome::Committed { rev, .. } = &outcome {
             {
-                let mut guard = self.sessions.write();
-                if let Some(s) = guard.get_mut(workspace_id) {
+                if let Some(mut s) = self.try_write_session(workspace_id) {
                     if is_private {
                         s.staging.proposals.retain(|p| p.id != variation_id);
                     } else {
@@ -729,10 +716,8 @@ impl SessionStore {
         variation_id: Option<&str>,
     ) -> Result<(u64, usize), String> {
         let (principal_id, policy) = {
-            let guard = self.sessions.read();
-            let s = guard
-                .get(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let guard = self.read_session(workspace_id)?;
+            let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
@@ -740,10 +725,8 @@ impl SessionStore {
             (sess.principal.id.clone(), sess.principal.policy)
         };
         let (rev, removed) = {
-            let mut guard = self.sessions.write();
-            let s = guard
-                .get_mut(workspace_id)
-                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
             let before = s.staging.proposals.len();
             if let Some(vid) = variation_id {
                 if let Some(existing) = s.staging.proposals.iter().find(|p| p.id == vid) {

@@ -231,6 +231,7 @@ fn fixed_time() -> DateTime {
 }
 
 fn write_file_if_changed(dst: &Path, bytes: &[u8]) -> Result<(), String> {
+    static ATOMIC_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     if let Ok(meta) = std::fs::metadata(dst) {
         if meta.len() == bytes.len() as u64 {
             if let Ok(existing) = std::fs::read(dst) {
@@ -243,7 +244,20 @@ fn write_file_if_changed(dst: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(p) = dst.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
-    std::fs::write(dst, bytes).map_err(|e| e.to_string())
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = match dst.file_name().and_then(|n| n.to_str()) {
+        Some(name) => dst.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id())),
+        None => dst.with_extension(format!("dotwork.{}.{seq}.tmp", std::process::id())),
+    };
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    if let Err(e) = std::fs::rename(&tmp, dst) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 fn sanitize_rel_subpath(raw: &str, expected_prefix: &str) -> Result<String, String> {
@@ -618,21 +632,8 @@ impl DotprojArchive {
                 }
             }
         }
-        static DIR_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let manifest_json = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
-        let manifest_dst = dir.join("project.json");
-        if std::fs::read(&manifest_dst).ok().as_deref() != Some(manifest_json.as_slice()) {
-            let seq = DIR_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let manifest_tmp = dir.join(format!("project.json.{}.{seq}.tmp", std::process::id()));
-            if let Err(e) = std::fs::write(&manifest_tmp, &manifest_json) {
-                let _ = std::fs::remove_file(&manifest_tmp);
-                return Err(e.to_string());
-            }
-            if let Err(e) = std::fs::rename(&manifest_tmp, &manifest_dst) {
-                let _ = std::fs::remove_file(&manifest_tmp);
-                return Err(e.to_string());
-            }
-        }
+        // Write all referenced content files FIRST so `project.json` never points at missing files
+        // if a write fails or the process crashes mid-save.
         if let Some(ref png) = self.preview_png {
             write_file_if_changed(&dir.join("preview.png"), png)?;
         }
@@ -691,6 +692,9 @@ impl DotprojArchive {
             };
             write_file_if_changed(&dir.join("assets").join(clean), bytes)?;
         }
+        // Publish `project.json` LAST via atomic rename as the single crash-safe commit barrier.
+        let manifest_json = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+        write_file_if_changed(&dir.join("project.json"), &manifest_json)?;
         Ok(())
     }
 

@@ -1257,6 +1257,11 @@ impl GraphHistoryStore {
                         bytes_len,
                         retention: retention.unwrap_or_else(|| default_retention_for_path(&norm)),
                     };
+                    if let Some(ref b) = before {
+                        if b.retention == RetentionPolicy::ImmutableSource && b.sha256 != after.sha256 {
+                            return Err(format!("Immutable source `{norm}` cannot be overwritten"));
+                        }
+                    }
                     if before.as_ref() != Some(&after) {
                         staged_docs.insert(norm.clone(), after.clone());
                         changed_paths_set.insert(norm.clone());
@@ -1343,6 +1348,11 @@ impl GraphHistoryStore {
                         bytes_len,
                         retention: retention.unwrap_or_else(|| default_retention_for_path(&norm)),
                     };
+                    if let Some(ref b) = before {
+                        if b.retention == RetentionPolicy::ImmutableSource && b.sha256 != after.sha256 {
+                            return Err(format!("Immutable source `{norm}` cannot be overwritten"));
+                        }
+                    }
                     if before.as_ref() != Some(&after) {
                         staged_docs.insert(norm.clone(), after.clone());
                         changed_paths_set.insert(norm.clone());
@@ -1429,6 +1439,58 @@ impl GraphHistoryStore {
         }
 
         if (!tx.record_history || (recorded_ops.is_empty() && !meta_changed)) && is_main {
+            // Keep `project_ref("main")` strictly converged with `live_view()` even for
+            // non-undoable commits (e.g. attaching immutable sources or silent metadata sync).
+            let live_is_shared_by_other_ref = self
+                .refs
+                .iter()
+                .any(|(r, bid)| r != MAIN_REF && bid == &self.live_beat_id);
+            let live_has_children = self
+                .beats
+                .iter()
+                .any(|b| b.parent_id.as_deref() == Some(self.live_beat_id.as_str()));
+            if !live_is_shared_by_other_ref && !live_has_children {
+                if let Some(&idx) = self.beat_index.get(&self.live_beat_id) {
+                    if let Some(live_beat) = self.beats.get_mut(idx) {
+                        live_beat.tree_sha256 = next_tree_sha.clone();
+                        live_beat.meta_after = meta_after;
+                        live_beat.rev = self.rev;
+                    }
+                }
+            } else {
+                // Another Take/child references the previous beat: advance `main` to a new beat
+                // without pushing onto `undo_stack` so `project_ref("main")` matches `live_view()`
+                // while preserving the Take's LCA intact.
+                self.next_seq += 1;
+                let beat_id = format!("b-{}", self.next_seq);
+                let beat = HistoryBeat {
+                    id: beat_id.clone(),
+                    parent_id: Some(base_beat_id),
+                    merge_parents: Vec::new(),
+                    external_ref: None,
+                    rev: self.rev,
+                    at_ms: now_epoch_ms(),
+                    author: tx.author,
+                    by: tx.by,
+                    kind,
+                    label: tx.label,
+                    style_id: tx.style_id,
+                    bookmarked: false,
+                    bookmark_note: None,
+                    notes: Vec::new(),
+                    render_ok,
+                    ops: recorded_ops,
+                    meta_before,
+                    meta_after,
+                    tree_sha256: next_tree_sha.clone(),
+                    surface_snaps: Vec::new(),
+                };
+                let idx = self.beats.len();
+                self.beats.push(beat);
+                self.beat_index.insert(beat_id.clone(), idx);
+                self.refs.insert(MAIN_REF.to_string(), beat_id.clone());
+                self.live_beat_id = beat_id;
+            }
             return Ok(HistoryCommitOutcome {
                 rev: self.rev,
                 beat_id: None,
@@ -1515,6 +1577,14 @@ impl GraphHistoryStore {
             }
             self.undo_stack.push(beat_id.clone());
             self.undo_cursor = self.undo_stack.len().saturating_sub(1);
+        }
+
+        // Automatically compact unbounded unprotected history in long-running sessions while
+        // preserving all named refs, bookmarks, notes, active undo window, and LCA anchors.
+        const AUTO_COMPACT_TRIGGER_BEATS: usize = 640;
+        const AUTO_COMPACT_KEEP_UNPROTECTED: usize = 384;
+        if self.beats.len() > AUTO_COMPACT_TRIGGER_BEATS {
+            let _ = self.compact(AUTO_COMPACT_KEEP_UNPROTECTED);
         }
 
         Ok(HistoryCommitOutcome {

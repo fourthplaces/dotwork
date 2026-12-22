@@ -142,7 +142,7 @@ fn edited_brushwork_session_exports_canonical_playable_dotwork_with_original_ass
     assert_eq!(packed.bundle.runtime_class, RuntimeClass::Brushwork);
     assert_eq!(packed.bundle.skin_hash, exported.skin_hash);
     assert!(
-        packed.bundle.unknown.get("portableGpu").is_some_and(|gpu| !gpu.is_null()),
+        packed.bundle.portable_gpu.as_ref().is_some_and(|gpu| !gpu.is_null()),
         "GPU payload travels"
     );
     let caps = packed.bundle.required_capabilities().expect("capabilities");
