@@ -3926,3 +3926,429 @@ async fn m11_mcp_take_commit_rejects_malformed_strategy_and_forwards_include_sha
 
     let _ = fs::remove_dir_all(&project_dir);
 }
+
+#[test]
+fn m12_history_apply_to_main_blocks_dirty_disk_edit_and_undo_restores_multifile() {
+    let project_dir = make_temp_project("m12_apply_guard_and_undo");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    // Test plain Vite folder mode (no `project.json`) so `code/src/App.tsx` maps strictly to `src/App.tsx`.
+    let _ = fs::remove_file(project_dir.join("project.json"));
+    let app_path = project_dir.join("src/App.tsx");
+    fs::create_dir_all(app_path.parent().unwrap()).unwrap();
+    let app_v1 = "export const app = 'V1';\n";
+    fs::write(&app_path, app_v1).unwrap();
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // 1. Keep a multi-file Take touching BOTH `pc/button.pc` AND `code/src/App.tsx` (V1 -> V2).
+    let beat_before_keep = store.resolve_ref_to_beat(&sid, "main").unwrap().unwrap();
+    let button_v2 = button_v1.replace("#2563eb", "#059669");
+    let app_v2 = "export const app = 'V2';\n";
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![
+                ("pc/button.pc".to_string(), button_v2.clone()),
+                ("code/src/App.tsx".to_string(), app_v2.to_string()),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Multi-file Keep",
+            None,
+        )
+        .expect("stage multi-file");
+    store
+        .live_draft_save_checked(&sid, None, None, false, false, false, None, "user", "Keep V2")
+        .expect("keep V2");
+    assert_eq!(fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(), button_v2);
+    assert_eq!(fs::read_to_string(&app_path).unwrap(), app_v2);
+
+    // 2. Undo MUST restore BOTH `pc/button.pc` AND `src/App.tsx` on disk (not half-reverted)!
+    //    Redo MUST re-apply BOTH!
+    let (cp_undo, _) = store.undo(&sid).expect("undo multi-file");
+    assert!(cp_undo.is_some());
+    assert_eq!(fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(), button_v1);
+    assert!(
+        !app_path.exists() || fs::read_to_string(&app_path).unwrap() == app_v1,
+        "Undo must revert code/src/App.tsx alongside pc/button.pc"
+    );
+    let (cp_redo, _) = store.redo(&sid).expect("redo multi-file");
+    assert!(cp_redo.is_some());
+    assert_eq!(fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(), button_v2);
+    assert_eq!(fs::read_to_string(&app_path).unwrap(), app_v2);
+
+    // 3. Make an uncommitted external IDE edit to `src/App.tsx` (V3) directly on disk.
+    //    Applying older `beat_before_keep` onto `main` via `history_apply` MUST fail closed
+    //    and leave V3 untouched!
+    let app_v3_dirty = "export const app = 'UNCOMMITTED_DIRTY_V3';\n";
+    fs::write(&app_path, app_v3_dirty).unwrap();
+    let err = store
+        .history_apply(
+            &sid,
+            Some("main"),
+            &[dotwork_server::history_engine::DraftPick {
+                beat_id: beat_before_keep,
+                scope: dotwork_server::history_engine::CommitScope::FullGraph,
+            }],
+            "studio",
+            "Restore older beat",
+            false,
+        )
+        .expect_err("history_apply to main MUST refuse to overwrite dirty uncommitted disk edit");
+    assert!(
+        err.contains("Optimistic concurrency conflict"),
+        "expected concurrency conflict, got: {err}"
+    );
+    assert_eq!(
+        fs::read_to_string(&app_path).unwrap(),
+        app_v3_dirty,
+        "Uncommitted dirty disk edit must survive rejected history_apply!"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn m12_fork_point_baseline_and_generic_take_block_scoped_collaborator_overwrite() {
+    let project_dir = make_temp_project("m12_fork_point_baseline");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let tokens_v1 = "target html\npublic token accent #2563eb\n".to_string();
+    fs::write(project_dir.join("pc/tokens.pc"), &tokens_v1).unwrap();
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // 1. Create Take A via generic `history_create_take` + `history_commit_on_take`
+    //    AND Take B via `live_draft_stage_files` touching ONLY `pc/tokens.pc` (before collab edit).
+    store
+        .history_create_take(&sid, "take/generic", None)
+        .expect("create generic take");
+    let mut tx = dotwork_server::workspace_store::WorkspaceTransaction::new(
+        "agent",
+        "ai",
+        "Generic take button color",
+    );
+    tx.ops.push(dotwork_server::workspace_store::DocOp::PutText {
+        path: "pc/button.pc".to_string(),
+        content: button_v1.replace("#2563eb", "#0284c7"),
+        media_type: None,
+        retention: None,
+    });
+    store
+        .history_commit_on_take(&sid, "take/generic", tx, None)
+        .expect("commit on generic take");
+
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/late_touch"),
+            vec![("pc/tokens.pc".to_string(), tokens_v1.replace("#2563eb", "#14b8a6"))],
+            Vec::new(),
+            "live-bar",
+            "Touch tokens first",
+            None,
+        )
+        .expect("stage tokens on take/late_touch");
+
+    // 2. Collaborator commits a label change to `pc/button.pc` on `main` (flushed to disk).
+    let actor = dotwork_server::reconciler::Actor::new(
+        "u:collab",
+        dotwork_server::observe::ParticipantKind::Human,
+        "Collab",
+    );
+    let collab_button = button_v1.replace("Buy", "Collab Label");
+    assert_ne!(collab_button, button_v1);
+    store
+        .reconcile_batch(
+            &sid,
+            actor,
+            "Collab label edit",
+            None,
+            vec![dotwork_server::reconciler::StateOp::PcReplace {
+                path: "button.pc".to_string(),
+                content: collab_button.clone(),
+            }],
+            dotwork_server::reconciler::ConflictPolicy::RejectOnConflict,
+        )
+        .expect("collab commit");
+
+    // 3. Now `take/late_touch` stages an older `pc/button.pc` (based on its fork point!).
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/late_touch"),
+            vec![("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#a855f7"))],
+            Vec::new(),
+            "live-bar",
+            "Late touch button from fork copy",
+            None,
+        )
+        .expect("late touch button");
+
+    let sm = store
+        .live_draft_source_map(&sid, Some("take/generic"))
+        .expect("source map");
+    let elem_id = sm["sourceMap"]["nodes"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .find(|k| k.starts_with("button.pc#"))
+        .and_then(|k| k.split_once('#').map(|(_, id)| id.to_string()))
+        .expect("button.pc element id");
+
+    let scoped_strat = dotwork_server::sessions::LiveDraftStrategyInput {
+        kind: "upstream".to_string(),
+        file: Some("button.pc".to_string()),
+        element_id: Some(elem_id),
+        preserve_head_props: None,
+        component_name: None,
+        include_shared_tokens: Some(false),
+    };
+
+    // 4. BOTH `take/generic` AND `take/late_touch` MUST refuse scoped Keep (never drop Collab Label)!
+    let err_generic = store
+        .live_draft_save_checked(
+            &sid,
+            Some("take/generic"),
+            Some(&scoped_strat),
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Scoped generic",
+        )
+        .expect_err("generic take scoped upstream must reject newer collaborator edit");
+    assert!(err_generic.contains("Optimistic concurrency conflict"), "got: {err_generic}");
+
+    let err_late = store
+        .live_draft_save_checked(
+            &sid,
+            Some("take/late_touch"),
+            Some(&scoped_strat),
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Scoped late touch",
+        )
+        .expect_err("late-touch take scoped upstream must anchor baseline on fork-point LCA");
+    assert!(err_late.contains("Optimistic concurrency conflict"), "got: {err_late}");
+    assert!(
+        fs::read_to_string(project_dir.join("pc/button.pc"))
+            .unwrap()
+            .contains("Collab Label")
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[tokio::test]
+async fn m12_history_pick_tree_guard_non_utf8_pc_malformed_target_ref_and_blob_hydration() {
+    let project_dir = make_temp_project("m12_pick_guard_and_utf8");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store1 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid1, _, _) = store1
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 1");
+
+    // 1. Stage v2 on `take/a`, prepare via `history_prepare`, capture `pickTrees` + `targetTreeSha256`.
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/a"),
+            vec![("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#0ea5e9"))],
+            Vec::new(),
+            "live-bar",
+            "v2",
+            None,
+        )
+        .expect("stage v2");
+    let beat_v2 = store1.resolve_ref_to_beat(&sid1, "take/a").unwrap().unwrap();
+    let pick_v2 = dotwork_server::history_engine::DraftPick {
+        beat_id: beat_v2.clone(),
+        scope: dotwork_server::history_engine::CommitScope::FullGraph,
+    };
+    let prep = store1
+        .history_prepare(&sid1, Some("main"), &[pick_v2.clone()], None, false)
+        .expect("history_prepare");
+    let expected_pick_sha = prep["pickTrees"][&beat_v2]
+        .as_str()
+        .expect("pickTrees must include source beat treeSha256")
+        .to_string();
+
+    // 2. Also stage a UTF-8 SVG blob with explicit `image/svg+xml` media type on `take/a`, advancing it.
+    let svg_bytes = b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec();
+    let mut svg_tx = dotwork_server::workspace_store::WorkspaceTransaction::new(
+        "agent",
+        "ai",
+        "Add SVG blob",
+    );
+    svg_tx.ops.push(dotwork_server::workspace_store::DocOp::PutBlob {
+        path: "assets/icon.svg".to_string(),
+        bytes: svg_bytes.clone(),
+        media_type: Some("image/svg+xml".to_string()),
+        retention: None,
+    });
+    store1
+        .history_commit_on_take(&sid1, "take/a", svg_tx, None)
+        .expect("commit svg blob");
+
+    // 3. Stage a non-UTF-8 blob at `pc/button.pc` on `take/bad_pc` -> MUST NOT delete disk `button.pc`!
+    store1
+        .history_create_take(&sid1, "take/bad_pc", None)
+        .expect("create take/bad_pc");
+    let mut bad_tx = dotwork_server::workspace_store::WorkspaceTransaction::new(
+        "agent",
+        "ai",
+        "Non-UTF8 pc blob",
+    );
+    bad_tx.ops.push(dotwork_server::workspace_store::DocOp::PutBlob {
+        path: "pc/button.pc".to_string(),
+        bytes: vec![0xff, 0xfe, 0xfd],
+        media_type: Some("application/octet-stream".to_string()),
+        retention: None,
+    });
+    let bad_commit = store1
+        .history_commit_on_take(&sid1, "take/bad_pc", bad_tx, None)
+        .expect("commit bad pc blob");
+    let bad_beat = bad_commit["beatId"].as_str().unwrap().to_string();
+    let bad_err = store1
+        .history_apply(
+            &sid1,
+            Some("main"),
+            &[dotwork_server::history_engine::DraftPick {
+                beat_id: bad_beat,
+                scope: dotwork_server::history_engine::CommitScope::FullGraph,
+            }],
+            "agent",
+            "Apply bad binary pc",
+            true,
+        )
+        .expect_err("non-UTF-8 .pc document must be rejected, NEVER treated as deletion");
+    assert!(bad_err.contains("non-UTF-8"), "got: {bad_err}");
+    assert_eq!(
+        fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(),
+        button_v1,
+        "Disk pc/button.pc must NOT be deleted when a Take writes binary bytes!"
+    );
+
+    // 4. MCP `dotwork_history_apply` with non-string `targetRef` MUST fail closed!
+    let bad_ref_res = dotwork_server::mcp::handle_rpc_with_context(
+        store1.clone(),
+        dotwork_server::room::CallContext::mcp_agent(
+            "claude",
+            "Claude",
+            "conn-m12",
+            dotwork_server::room::ToolPolicy::Owner,
+        ),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "dotwork_history_apply",
+                "arguments": {
+                    "sessionId": sid1,
+                    "targetRef": { "oops": true },
+                    "picks": [{ "beatId": beat_v2, "scope": { "kind": "fullGraph" } }]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(bad_ref_res["result"]["isError"], true, "{bad_ref_res}");
+    assert!(
+        bad_ref_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("`targetRef` must be a string"),
+        "{bad_ref_res}"
+    );
+    drop(store1);
+
+    // 5. Restart server: `history_apply_with_guards` with original `pickTrees` MUST catch reused beat ID!
+    //    And calling `history_blob` FIRST after restart MUST hydrate the SVG blob!
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 2");
+    let svg_sha = {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(&svg_bytes))
+    };
+    let (found_bytes, _) = store2
+        .history_blob(&sid2, &svg_sha)
+        .expect("history_blob first")
+        .expect("first-request history_blob must hydrate persisted Takes");
+    assert_eq!(found_bytes, svg_bytes);
+
+    let reused_beat = store2.resolve_ref_to_beat(&sid2, "take/a").unwrap().unwrap();
+    let mut pick_trees = std::collections::BTreeMap::new();
+    pick_trees.insert(reused_beat.clone(), expected_pick_sha);
+    let tree_err = store2
+        .history_apply_with_guards(
+            &sid2,
+            Some("main"),
+            &[dotwork_server::history_engine::DraftPick {
+                beat_id: reused_beat,
+                scope: dotwork_server::history_engine::CommitScope::FullGraph,
+            }],
+            "studio",
+            "Stale pick after restart",
+            false,
+            false,
+            Some(&pick_trees),
+            None,
+        )
+        .expect_err("reused sequential beat ID with different tree hash must fail closed");
+    assert!(
+        tree_err.contains("contents changed since prepare"),
+        "got: {tree_err}"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}

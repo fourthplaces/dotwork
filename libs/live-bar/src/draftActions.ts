@@ -161,14 +161,11 @@ export async function prepareLiveDraftSave(
       error: 'Prepare save returned an invalid or missing compatibility status.',
     };
   }
-  if (
-    data.draftTreeSha256 !== undefined &&
-    (typeof data.draftTreeSha256 !== 'string' || !data.draftTreeSha256.trim())
-  ) {
+  if (typeof data.draftTreeSha256 !== 'string' || !data.draftTreeSha256.trim()) {
     return {
       ok: false,
       needsReview: false,
-      error: 'Prepare save returned an invalid draftTreeSha256.',
+      error: 'Prepare save returned a missing or invalid draftTreeSha256.',
     };
   }
   const needsReview =

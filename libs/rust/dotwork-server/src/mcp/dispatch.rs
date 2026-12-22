@@ -1884,7 +1884,11 @@ pub async fn dispatch_session_tool(
         "dotwork_take_create" => {
             let sid = str_arg("sessionId")?;
             let ref_name = str_arg("refName")?;
-            let from_beat_id = args.get("fromBeatId").and_then(Value::as_str);
+            let from_beat_id = match args.get("fromBeatId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(_) => return Err("`fromBeatId` must be a string.".to_string()),
+            };
             let take = store.history_create_take(&sid, &ref_name, from_beat_id)?;
             Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "take": take })))
         }
@@ -1922,7 +1926,11 @@ pub async fn dispatch_session_tool(
         }
         "dotwork_inspect_impact" => {
             let sid = str_arg("sessionId")?;
-            let target_ref = args.get("targetRef").and_then(Value::as_str);
+            let target_ref = match args.get("targetRef") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(_) => return Err("`targetRef` must be a string.".to_string()),
+            };
             let picks: Vec<crate::history_engine::DraftPick> = args
                 .get("picks")
                 .cloned()
@@ -1952,12 +1960,39 @@ pub async fn dispatch_session_tool(
         }
         "dotwork_history_apply" => {
             let sid = str_arg("sessionId")?;
-            let target_ref = args.get("targetRef").and_then(Value::as_str);
-            let picks: Vec<crate::history_engine::DraftPick> = args
+            let target_ref = match args.get("targetRef") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(_) => return Err("`targetRef` must be a string.".to_string()),
+            };
+            let raw_picks_val = args
                 .get("picks")
-                .cloned()
-                .ok_or_else(|| "Missing `picks` array.".to_string())
-                .and_then(|v| serde_json::from_value(v).map_err(|e| format!("Invalid `picks`: {e}")))?;
+                .ok_or_else(|| "Missing `picks` array.".to_string())?;
+            let picks: Vec<crate::history_engine::DraftPick> =
+                serde_json::from_value(raw_picks_val.clone())
+                    .map_err(|e| format!("Invalid `picks`: {e}"))?;
+            let mut expected_pick_trees: std::collections::BTreeMap<String, String> =
+                std::collections::BTreeMap::new();
+            if let Some(arr) = raw_picks_val.as_array() {
+                for (item, pick) in arr.iter().zip(picks.iter()) {
+                    match item.get("expectedTreeSha256") {
+                        None | Some(Value::Null) => {}
+                        Some(Value::String(s)) => {
+                            expected_pick_trees.insert(pick.beat_id.clone(), s.clone());
+                        }
+                        Some(_) => {
+                            return Err(
+                                "`expectedTreeSha256` on a pick must be a string.".to_string()
+                            )
+                        }
+                    }
+                }
+            }
+            let expected_target_tree = match args.get("expectedTargetTreeSha256") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(_) => return Err("`expectedTargetTreeSha256` must be a string.".to_string()),
+            };
             let label = args
                 .get("label")
                 .and_then(Value::as_str)
@@ -1966,13 +2001,25 @@ pub async fn dispatch_session_tool(
                 .get("allowWarnings")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let applied = store.history_apply(
+            let allow_disk_overwrite = match args.get("allowDiskOverwrite") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err("`allowDiskOverwrite` must be a boolean.".to_string()),
+            };
+            let applied = store.history_apply_with_guards(
                 &sid,
                 target_ref,
                 &picks,
                 &mcp_client_name,
                 label,
                 allow_warnings,
+                allow_disk_overwrite,
+                if expected_pick_trees.is_empty() {
+                    None
+                } else {
+                    Some(&expected_pick_trees)
+                },
+                expected_target_tree,
             )?;
             Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "applied": applied })))
         }

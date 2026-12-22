@@ -2719,46 +2719,98 @@ impl Session {
         }
     }
 
-    /// Persist any `pc/*` paths touched by a history undo/redo/restore back to disk,
-    /// keeping `pc_rev_history`, `recent_studio_pc_hashes` (echo suppression), and
-    /// `last_flushed_disk_pc` in sync with disk.
+    /// Persist any `pc/*`, `code/*`, and `engines/*` paths touched by a history undo/redo/restore
+    /// back to disk in ONE atomic batch, keeping `pc_rev_history`, `recent_studio_pc_hashes`
+    /// (echo suppression), and `last_flushed_disk_pc` in sync with disk.
     pub(crate) fn persist_changed_workspace_pc_to_disk(
         &mut self,
         changed_paths: &[String],
         allowed_roots: &[PathBuf],
     ) -> Result<Vec<String>, String> {
+        if self.is_archive_session() {
+            return Ok(Vec::new());
+        }
         let mut written: Vec<(String, String)> = Vec::new();
         let mut removed: Vec<String> = Vec::new();
         let mut touched_clean: Vec<String> = Vec::new();
+        let mut non_pc_writes: Vec<(String, PathBuf, Option<Vec<u8>>)> = Vec::new();
+        let live_view = self.workspace.history().live_view();
+        let canon_root = self
+            .project_root
+            .as_ref()
+            .map(|r| SessionStore::canonical_or_absolute(r));
+
         for full in changed_paths {
-            let Some(clean) = full.strip_prefix("pc/") else {
-                continue;
-            };
-            let clean = clean.to_string();
-            touched_clean.push(clean.clone());
-            if let Some(text) = self.workspace.read_text(full) {
-                written.push((clean, text));
-            } else {
-                removed.push(clean);
+            if let Some(clean) = full.strip_prefix("pc/") {
+                let clean = clean.to_string();
+                touched_clean.push(clean.clone());
+                if live_view.effective_doc_ref(full).is_none() {
+                    removed.push(clean);
+                } else if let Some(text) = live_view.read_text(full) {
+                    written.push((clean, text));
+                } else {
+                    return Err(format!(
+                        "Refusing to persist non-UTF-8 Paperclip document `{full}`."
+                    ));
+                }
+            } else if full.starts_with("code/") || full.starts_with("engines/") {
+                let Some(dst) = live_draft::resolve_ws_path_on_disk_checked_pub(self, full)? else {
+                    continue;
+                };
+                let canon_dst = SessionStore::canonical_or_absolute(&dst);
+                let inside_root = canon_root
+                    .as_ref()
+                    .is_some_and(|cr| canon_dst.starts_with(cr))
+                    || (full.starts_with("engines/")
+                        && self.engines_root_dir.as_ref().is_some_and(|er| {
+                            canon_dst.starts_with(&SessionStore::canonical_or_absolute(er))
+                        }));
+                let allowed = inside_root
+                    && (allowed_roots.is_empty()
+                        || allowed_roots.iter().any(|r| {
+                            canon_dst.starts_with(&SessionStore::canonical_or_absolute(r))
+                        }));
+                if !allowed {
+                    return Err(format!(
+                        "Refusing to persist `{full}` outside project/allowed roots."
+                    ));
+                }
+                if let Some(bytes) = live_view.read_bytes(full) {
+                    non_pc_writes.push((full.clone(), dst, Some(bytes.as_ref().to_vec())));
+                } else if dst.is_file() {
+                    non_pc_writes.push((full.clone(), dst, None));
+                }
             }
         }
-        if written.is_empty() && removed.is_empty() {
+        if written.is_empty() && removed.is_empty() && non_pc_writes.is_empty() {
             return Ok(Vec::new());
         }
+        let (mut batch_ops, persisted_written, persisted_removed, persisted_pc) =
+            self.prepare_pc_disk_ops(&written, &removed, allowed_roots)?;
+        for (_, dst, maybe_bytes) in &non_pc_writes {
+            match maybe_bytes {
+                Some(bytes) => batch_ops.push(DiskBatchOp::Write {
+                    dst: dst.clone(),
+                    bytes: bytes.clone(),
+                }),
+                None => batch_ops.push(DiskBatchOp::Remove { dst: dst.clone() }),
+            }
+        }
+        apply_disk_batch_atomic(&batch_ops)?;
+        self.record_persisted_pc_flush(&persisted_written, &persisted_removed);
         let hashes: Vec<(String, String)> = written
             .iter()
             .map(|(clean, text)| (clean.clone(), sha256_hex(text.as_bytes())))
             .collect();
         channel_ops::record_studio_pc_hashes(self, hashes, &removed);
         self.snapshot_pc_files_at_current_rev(&touched_clean);
-        let persisted = self.persist_pc_changes_to_disk(&written, &removed, allowed_roots)?;
-        for clean in &persisted {
+        for clean in &persisted_pc {
             if let Some(snap) = self.last_flushed_disk_pc.get_mut(clean) {
                 snap.prev_source = None;
                 snap.flushed_at_ms = 0;
             }
         }
-        Ok(persisted)
+        Ok(persisted_pc)
     }
 
     /// Evict abandoned live-streaming buffers past `STREAM_IDLE_TTL_MS` and drop `live_html_cache`

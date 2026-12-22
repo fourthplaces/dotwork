@@ -743,6 +743,21 @@ fn validate_cross_boundary_scripts(view: &TreeView<'_>, diagnostics: &mut Vec<Di
     for rel in view.list_pc_rel_paths() {
         let ws_path = format!("pc/{rel}");
         let Some(src) = view.read_text(&ws_path) else {
+            if view.effective_doc_ref(&ws_path).is_some() {
+                diagnostics.push(Diagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    altitude: paperclip::DiagnosticAltitude::default(),
+                    file: rel.clone(),
+                    line: 1,
+                    col: 1,
+                    code: "history.pc_non_utf8".to_string(),
+                    message: format!(
+                        "Paperclip document `{ws_path}` contains invalid UTF-8 bytes and cannot be published."
+                    ),
+                    hint: Some("Replace with valid UTF-8 `.pc` text or remove the file explicitly.".to_string()),
+                    fix: None,
+                });
+            }
             continue;
         };
         let Ok(doc) = paperclip::parse_document(&src, &rel) else {

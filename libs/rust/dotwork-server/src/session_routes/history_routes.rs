@@ -281,7 +281,11 @@ pub(super) async fn post_history_prepare(
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
     };
-    let target_ref = val.get("targetRef").and_then(Value::as_str);
+    let target_ref = match val.get("targetRef") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => return err_json(StatusCode::BAD_REQUEST, "`targetRef` must be a string."),
+    };
     let picks: Vec<crate::history_engine::DraftPick> = match val
         .get("picks")
         .cloned()
@@ -326,16 +330,46 @@ pub(super) async fn post_history_apply(
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
     };
-    let target_ref = val.get("targetRef").and_then(Value::as_str);
-    let picks: Vec<crate::history_engine::DraftPick> = match val
-        .get("picks")
-        .cloned()
-        .map(serde_json::from_value)
-        .transpose()
-    {
-        Ok(Some(p)) => p,
-        Ok(None) => return err_json(StatusCode::BAD_REQUEST, "Missing `picks` array."),
+    let target_ref = match val.get("targetRef") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => return err_json(StatusCode::BAD_REQUEST, "`targetRef` must be a string."),
+    };
+    let raw_picks_val = match val.get("picks") {
+        Some(v) => v,
+        None => return err_json(StatusCode::BAD_REQUEST, "Missing `picks` array."),
+    };
+    let picks: Vec<crate::history_engine::DraftPick> = match serde_json::from_value(raw_picks_val.clone()) {
+        Ok(p) => p,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid `picks`: {e}")),
+    };
+    let mut expected_pick_trees: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    if let Some(arr) = raw_picks_val.as_array() {
+        for (item, pick) in arr.iter().zip(picks.iter()) {
+            match item.get("expectedTreeSha256") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(s)) => {
+                    expected_pick_trees.insert(pick.beat_id.clone(), s.clone());
+                }
+                Some(_) => {
+                    return err_json(
+                        StatusCode::BAD_REQUEST,
+                        "`expectedTreeSha256` on a pick must be a string.",
+                    )
+                }
+            }
+        }
+    }
+    let expected_target_tree = match val.get("expectedTargetTreeSha256") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => {
+            return err_json(
+                StatusCode::BAD_REQUEST,
+                "`expectedTargetTreeSha256` must be a string.",
+            )
+        }
     };
     let author = val
         .get("author")
@@ -349,7 +383,31 @@ pub(super) async fn post_history_apply(
         .get("allowWarnings")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    match store.history_apply(&id, target_ref, &picks, author, label, allow_warnings) {
+    let allow_disk_overwrite = match val.get("allowDiskOverwrite") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return err_json(
+                StatusCode::BAD_REQUEST,
+                "`allowDiskOverwrite` must be a boolean.",
+            )
+        }
+    };
+    match store.history_apply_with_guards(
+        &id,
+        target_ref,
+        &picks,
+        author,
+        label,
+        allow_warnings,
+        allow_disk_overwrite,
+        if expected_pick_trees.is_empty() {
+            None
+        } else {
+            Some(&expected_pick_trees)
+        },
+        expected_target_tree,
+    ) {
         Ok(res) => ok_json(json!({ "ok": true, "applied": res })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }

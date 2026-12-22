@@ -100,6 +100,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       async json() {
         return {
           beatId: 'b-10',
+          draftTreeSha256: 'sha256_clean_b10',
           compatibility: 'clean',
           changedPaths: ['pc/button.pc'],
           affectedComponentCount: 1,
@@ -129,6 +130,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
     async json() {
       return {
         beatId: 'b-11',
+        draftTreeSha256: 'sha256_review_b11',
         compatibility: 'clean',
         changedPaths: ['pc/tokens.pc'],
         affectedComponentCount: 4,
@@ -163,6 +165,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       async json() {
         return {
           beatId: 'b-12',
+          draftTreeSha256: 'sha256_empty_b12',
           compatibility: 'clean',
           changedPaths: ['pc/tokens.pc'],
           gateVerdict: { status: 'requireReview', surpriseReason: 'Shared token modified.' },
@@ -196,13 +199,35 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       ok: true,
       status: 200,
       async json() {
-        return { compatibility: 'clean', gateVerdict: { status: 'autoPass' } };
+        return {
+          draftTreeSha256: 'sha256_no_beat',
+          compatibility: 'clean',
+          gateVerdict: { status: 'autoPass' },
+        };
       },
     }),
     's1',
     'take/live-bar/default',
   );
   assert.equal(missingBeat.ok, false);
+
+  // Missing `draftTreeSha256` MUST fail closed so browser Keep never downgrades to beat-only!
+  const missingTreeSha = await prepareLiveDraftSave(
+    async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          beatId: 'b-14',
+          compatibility: 'clean',
+          gateVerdict: { status: 'autoPass' },
+        };
+      },
+    }),
+    's1',
+    'take/live-bar/default',
+  );
+  assert.equal(missingTreeSha.ok, false);
 
   // HTTP 200 with malformed JSON MUST fail closed for compare, discard, AND commitSave!
   const badJsonFetch: FetchLike = async () => ({

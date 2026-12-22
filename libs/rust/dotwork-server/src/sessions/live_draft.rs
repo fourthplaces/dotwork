@@ -97,7 +97,7 @@ pub struct LiveDraftStrategyInput {
     pub include_shared_tokens: Option<bool>,
 }
 
-fn live_draft_persist_dir(project_root: &Path) -> PathBuf {
+pub(super) fn live_draft_persist_dir(project_root: &Path) -> PathBuf {
     let base = std::env::var_os("DOTWORK_HISTORY_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -714,6 +714,111 @@ fn resolve_ws_path_on_disk(s: &super::Session, ws_path: &str) -> Option<PathBuf>
 
 const MISSING_BASELINE_SENTINEL: &str = "__MISSING__";
 
+/// Verify that every disk-mapped path in `changed_paths` still matches `main`'s current tree
+/// fingerprint (so an uningested or dirty uncommitted disk edit is NEVER silently overwritten by
+/// `history_apply(..., "main", ...)` unless `allow_disk_overwrite` is explicitly authorized).
+pub(super) fn verify_main_disk_freshness_against_head(
+    s: &super::Session,
+    changed_paths: &[String],
+) -> Result<(), String> {
+    let main_view = s.workspace.history().live_view();
+    for ws_path in changed_paths {
+        let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? else {
+            continue;
+        };
+        let actual_fp = disk_baseline_fingerprint(&dst).map_err(|e| {
+            format!("Optimistic concurrency check failed for `{ws_path}`: {e}")
+        })?;
+        let expected_fp = match main_view.read_bytes(ws_path) {
+            Some(b) => super::sha256_hex(b.as_ref()),
+            None => MISSING_BASELINE_SENTINEL.to_string(),
+        };
+        if actual_fp != expected_fp {
+            let rel_label = ws_path
+                .strip_prefix("code/")
+                .unwrap_or(ws_path.as_str());
+            return Err(format!(
+                "Optimistic concurrency conflict: `{rel_label}` has uncommitted or newer edits on disk (expected {}, found {}). Pass allowDiskOverwrite: true to overwrite.",
+                &expected_fp[..12.min(expected_fp.len())],
+                &actual_fp[..12.min(actual_fp.len())]
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Record per-Take first-touch baseline fingerprints (`Missing` or `sha256`) for any workspace
+/// paths touched by either Live Bar staging (`live_draft_stage_files`) or generic history Take
+/// commits (`history_commit_on_take`):
+/// - When `ref_key` already exists and has diverged from `main` via an earlier LCA, `.pc` (and
+///   fallback non-`.pc`) first-touch baselines anchor on the Take's **fork-point LCA** rather
+///   than newer `main`, so scoped grafts cannot bypass a collaborator's newer edit on `main`!
+/// - When `ref_key` is brand-new or still at `main`, `.pc` anchors on `main_view` and non-`.pc`
+///   prefers `expected_disk_fps` -> live disk fingerprint.
+pub(super) fn record_take_first_touch_baselines(
+    s: &mut super::Session,
+    ref_key: &str,
+    touched_paths: &[String],
+    expected_disk_fps: Option<&BTreeMap<String, String>>,
+) -> Result<(), String> {
+    let mut disk_fps: Vec<(String, String)> = Vec::new();
+    {
+        let h = s.workspace.history();
+        let main_view = h.live_view();
+        let lca_view = h
+            .resolve_ref(ref_key)
+            .and_then(|draft_beat| {
+                h.lca_beat(h.live_beat_id(), draft_beat)
+                    .filter(|lca| lca != h.live_beat_id())
+            })
+            .and_then(|lca| h.project_beat(&lca));
+        for ws_path in touched_paths {
+            let already = s
+                .draft_disk_baselines
+                .get(ref_key)
+                .is_some_and(|m| m.contains_key(ws_path));
+            if already {
+                continue;
+            }
+            if ws_path.starts_with("pc/") {
+                let anchor_view = lca_view.as_ref().unwrap_or(&main_view);
+                let fp = match anchor_view.read_bytes(ws_path) {
+                    Some(b) => super::sha256_hex(b.as_ref()),
+                    None => MISSING_BASELINE_SENTINEL.to_string(),
+                };
+                disk_fps.push((ws_path.clone(), fp));
+            } else if let Some(orig_fp) = expected_disk_fps.and_then(|m| m.get(ws_path)) {
+                disk_fps.push((ws_path.clone(), orig_fp.clone()));
+            } else if let Some(ref lv) = lca_view {
+                let fp = match lv.read_bytes(ws_path) {
+                    Some(b) => super::sha256_hex(b.as_ref()),
+                    None => MISSING_BASELINE_SENTINEL.to_string(),
+                };
+                disk_fps.push((ws_path.clone(), fp));
+            } else if let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? {
+                if let Ok(fp) = disk_baseline_fingerprint(&dst) {
+                    disk_fps.push((ws_path.clone(), fp));
+                }
+            }
+        }
+    }
+    if !disk_fps.is_empty() {
+        let entry = s.draft_disk_baselines.entry(ref_key.to_string()).or_default();
+        for (ws_path, fp) in disk_fps {
+            entry.entry(ws_path).or_insert(fp);
+        }
+    }
+    Ok(())
+}
+
+/// Expose checked workspace-to-disk path resolution to sibling session modules (Undo/Redo/Restore).
+pub(super) fn resolve_ws_path_on_disk_checked_pub(
+    s: &super::Session,
+    ws_path: &str,
+) -> Result<Option<PathBuf>, String> {
+    resolve_ws_path_on_disk_checked(s, ws_path)
+}
+
 /// Pre-validate every destination path (root containment, allowed roots, and duplicate canonical
 /// disk target collisions across logical keys) BEFORE `apply_prepared_commit` mutates `main`.
 pub(super) fn prevalidate_main_disk_destinations(
@@ -790,10 +895,14 @@ pub(super) fn flush_main_commit_to_disk(
         let live_view = s.workspace.history().live_view();
         for ws_path in changed_paths {
             if let Some(rel) = ws_path.strip_prefix("pc/") {
-                if let Some(text) = live_view.read_text(ws_path) {
+                if live_view.effective_doc_ref(ws_path).is_none() {
+                    removed_pc.push(rel.to_string());
+                } else if let Some(text) = live_view.read_text(ws_path) {
                     written_pc.push((rel.to_string(), text));
                 } else {
-                    removed_pc.push(rel.to_string());
+                    return Err(format!(
+                        "Refusing to persist non-UTF-8 Paperclip document `{ws_path}`."
+                    ));
                 }
             } else if let Some(dst) = validated_non_pc_dsts.get(ws_path).cloned() {
                 if let Some(bytes) = live_view.read_bytes(ws_path) {
@@ -1130,24 +1239,26 @@ impl SessionStore {
                     ops.push(DocOp::Delete {
                         path: path.to_string(),
                     });
-                } else if let Some(text) = persisted_draft_view.read_text(path) {
-                    ops.push(DocOp::PutText {
-                        path: path.to_string(),
-                        content: text,
-                        media_type: None,
-                        retention: None,
-                    });
-                } else if let Some(bytes) = persisted_draft_view.read_bytes(path) {
-                    let media = item
-                        .get("mediaType")
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    ops.push(DocOp::PutBlob {
-                        path: path.to_string(),
-                        media_type: media,
-                        bytes: bytes.to_vec(),
-                        retention: None,
-                    });
+                } else if let Some(doc_ref) = persisted_draft_view.effective_doc_ref(path) {
+                    let media = Some(doc_ref.media_type.clone());
+                    let retention = Some(doc_ref.retention);
+                    if doc_ref.kind == crate::workspace_store::DocKind::Text {
+                        if let Some(text) = persisted_draft_view.read_text(path) {
+                            ops.push(DocOp::PutText {
+                                path: path.to_string(),
+                                content: text,
+                                media_type: media,
+                                retention,
+                            });
+                        }
+                    } else if let Some(bytes) = persisted_draft_view.read_bytes(path) {
+                        ops.push(DocOp::PutBlob {
+                            path: path.to_string(),
+                            media_type: media,
+                            bytes: bytes.to_vec(),
+                            retention,
+                        });
+                    }
                 }
             }
             if ops.is_empty() {
@@ -1594,47 +1705,14 @@ impl SessionStore {
             let prev_baselines = s.draft_disk_baselines.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
 
-            // Record per-Take first-touch baseline fingerprints (`Missing` or `sha256`):
-            // - `.pc` paths ALWAYS anchor to `main_view` (independent of inference-time
-            //   `expected_disk_fps`) so uningested IDE edits are never blessed as baseline.
-            // - Non-`.pc` host paths prefer the inference-time `expected_disk_fps` snapshot,
-            //   falling back to the current disk file via `resolve_ws_path_on_disk_checked`.
-            {
-                let main_view = s.workspace.history().live_view();
-                let mut disk_fps: Vec<(String, String)> = Vec::new();
-                let touched_paths = normalized_writes
-                    .iter()
-                    .map(|(p, _)| p.as_str())
-                    .chain(normalized_deletes.iter().map(String::as_str));
-                for ws_path in touched_paths {
-                    let already = s
-                        .draft_disk_baselines
-                        .get(&ref_key)
-                        .is_some_and(|m| m.contains_key(ws_path));
-                    if already {
-                        continue;
-                    }
-                    if ws_path.starts_with("pc/") {
-                        let fp = match main_view.read_bytes(ws_path) {
-                            Some(b) => super::sha256_hex(b.as_ref()),
-                            None => MISSING_BASELINE_SENTINEL.to_string(),
-                        };
-                        disk_fps.push((ws_path.to_string(), fp));
-                    } else if let Some(orig_fp) = expected_disk_fps.and_then(|m| m.get(ws_path)) {
-                        disk_fps.push((ws_path.to_string(), orig_fp.clone()));
-                    } else if let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? {
-                        if let Ok(fp) = disk_baseline_fingerprint(&dst) {
-                            disk_fps.push((ws_path.to_string(), fp));
-                        }
-                    }
-                }
-                if !disk_fps.is_empty() {
-                    let entry = s.draft_disk_baselines.entry(ref_key.clone()).or_default();
-                    for (ws_path, fp) in disk_fps {
-                        entry.entry(ws_path).or_insert(fp);
-                    }
-                }
-            }
+            // Record per-Take first-touch baseline fingerprints (`Missing` or `sha256`), anchoring
+            // on the Take's fork-point LCA if already diverged from `main`!
+            let touched_paths: Vec<String> = normalized_writes
+                .iter()
+                .map(|(p, _)| p.clone())
+                .chain(normalized_deletes.iter().cloned())
+                .collect();
+            record_take_first_touch_baselines(s, &ref_key, &touched_paths, expected_disk_fps)?;
             if let Some(scope) = requested_scope {
                 s.draft_requested_scopes
                     .insert(ref_key.clone(), scope.clone());
@@ -2149,10 +2227,12 @@ impl SessionStore {
                         Some(fp) => fp.as_str(),
                         None => {
                             // If a Take was created via generic history API without a recorded disk
-                            // baseline, anchor against `main`'s tree fingerprint so uningested disk
-                            // edits still fail closed!
-                            main_head_fps
+                            // baseline, anchor against the Take's diverged fork-point LCA first
+                            // (so scoped grafts cannot bypass a collaborator's newer edit on
+                            // `main`), falling back to `main`'s tree fingerprint when undiverged!
+                            diverged_lca_fps
                                 .get(ws_path)
+                                .or_else(|| main_head_fps.get(ws_path))
                                 .map(String::as_str)
                                 .unwrap_or(MISSING_BASELINE_SENTINEL)
                         }

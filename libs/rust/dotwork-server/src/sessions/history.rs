@@ -120,6 +120,7 @@ impl SessionStore {
 
     /// Content-addressed blob lookup across ALL historical beats and Takes (zero 404s on deleted assets!).
     pub fn history_blob(&self, session_id: &str, sha256: &str) -> Result<Option<(Vec<u8>, String)>, String> {
+        self.ensure_persisted_drafts_hydrated_for_ref(session_id, None)?;
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         let h = s.workspace.history();
@@ -144,6 +145,7 @@ impl SessionStore {
         canvas_path: &str,
         beat_ids: Option<Vec<String>>,
     ) -> Result<Value, String> {
+        self.ensure_persisted_drafts_hydrated_for_ref(session_id, None)?;
         // Snapshot the Arc-backed history DAG under the read lock, then drop the lock before
         // running multi-beat HTML compilation and diffing.
         let (history_snapshot, ids) = {
@@ -571,12 +573,29 @@ impl SessionStore {
                 .history()
                 .resolve_ref(ref_key)
                 .map(str::to_string);
+            let prev_baselines = s.draft_disk_baselines.clone();
+            let mut touched_paths: Vec<String> = Vec::new();
+            for op in &tx.ops {
+                match op {
+                    crate::workspace_store::DocOp::PutText { path, .. }
+                    | crate::workspace_store::DocOp::PutBlob { path, .. }
+                    | crate::workspace_store::DocOp::PatchText { path, .. }
+                    | crate::workspace_store::DocOp::Delete { path } => {
+                        touched_paths.push(path.clone());
+                    }
+                    crate::workspace_store::DocOp::Move { from, to } => {
+                        touched_paths.push(from.clone());
+                        touched_paths.push(to.clone());
+                    }
+                }
+            }
+            super::live_draft::record_take_first_touch_baselines(s, ref_key, &touched_paths, None)?;
             let kind = if tx.by == "ai" {
                 BeatKind::AiTurn
             } else {
                 BeatKind::Edit
             };
-            let outcome = s.workspace.history_mut().commit_tx_on(
+            let outcome = match s.workspace.history_mut().commit_tx_on(
                 ref_key,
                 tx,
                 kind,
@@ -584,8 +603,15 @@ impl SessionStore {
                 None,
                 Vec::new(),
                 external_ref,
-            )?;
+            ) {
+                Ok(out) => out,
+                Err(err) => {
+                    s.draft_disk_baselines = prev_baselines;
+                    return Err(err);
+                }
+            };
             if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
+                s.draft_disk_baselines = prev_baselines;
                 match prev_ref_head {
                     Some(old_beat) => {
                         let _ = s.workspace.history_mut().create_take(ref_key, Some(&old_beat));
@@ -685,9 +711,23 @@ impl SessionStore {
             Vec::new()
         };
 
+        let target_tree_sha = h
+            .resolve_ref(tgt)
+            .and_then(|bid| h.get_beat(bid))
+            .map(|b| b.tree_sha256.clone());
+        let mut pick_trees: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        for pick in picks {
+            if let Some(beat) = h.get_beat(&pick.beat_id) {
+                pick_trees.insert(pick.beat_id.clone(), beat.tree_sha256.clone());
+            }
+        }
+
         Ok(json!({
             "beatId": prepared.beat_id,
             "targetRef": prepared.target_ref,
+            "targetTreeSha256": target_tree_sha,
+            "pickTrees": pick_trees,
             "mergeParents": prepared.merge_parents,
             "baseRev": prepared.base_rev,
             "compatibility": prepared.compatibility,
@@ -717,6 +757,35 @@ impl SessionStore {
         label: &str,
         allow_warnings: bool,
     ) -> Result<Value, String> {
+        self.history_apply_with_guards(
+            session_id,
+            target_ref,
+            picks,
+            author,
+            label,
+            allow_warnings,
+            false,
+            None,
+            None,
+        )
+    }
+
+    /// Guarded Phase 2 of Two-Phase Commit with explicit `allow_disk_overwrite` and optional
+    /// content-addressed `expected_pick_trees` + `expected_target_tree_sha256` review identity
+    /// binding (survives process restart where sequential beat IDs reset!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn history_apply_with_guards(
+        &self,
+        session_id: &str,
+        target_ref: Option<&str>,
+        picks: &[DraftPick],
+        author: &str,
+        label: &str,
+        allow_warnings: bool,
+        allow_disk_overwrite: bool,
+        expected_pick_trees: Option<&std::collections::BTreeMap<String, String>>,
+        expected_target_tree_sha256: Option<&str>,
+    ) -> Result<Value, String> {
         let tgt = target_ref.unwrap_or(MAIN_REF).trim();
         if tgt.is_empty() {
             return Err("`targetRef` must not be empty or whitespace.".to_string());
@@ -726,10 +795,75 @@ impl SessionStore {
                 "Imported git branch ref `{tgt}` is read-only; fork a new `take/...` ref first."
             ));
         }
+        if let Some(raw_tgt_tree) = expected_target_tree_sha256 {
+            if raw_tgt_tree.trim().is_empty() {
+                return Err("`expectedTargetTreeSha256` must not be blank.".to_string());
+            }
+        }
+        if let Some(pick_trees) = expected_pick_trees {
+            for (bid, sha) in pick_trees {
+                if sha.trim().is_empty() {
+                    return Err(format!(
+                        "`expectedTreeSha256` for pick `{bid}` must not be blank."
+                    ));
+                }
+            }
+        }
         let (rev, outcome_json, events, restored_payload, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
             self.hydrate_persisted_live_draft_if_present(s, tgt)?;
+
+            // Hold the project-level OS persistence lock across `main` freshness checks & disk
+            // publication so concurrent sessions cannot race this write!
+            let _held_persist_lock = if tgt == MAIN_REF {
+                if let Some(root) = s.draft_persist_anchor().map(std::path::Path::to_path_buf) {
+                    let dir = super::live_draft::live_draft_persist_dir(&root);
+                    Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some(raw_tgt_tree) = expected_target_tree_sha256 {
+                let want = raw_tgt_tree.trim();
+                let current = s
+                    .workspace
+                    .history()
+                    .resolve_ref(tgt)
+                    .and_then(|bid| s.workspace.history().get_beat(bid))
+                    .map(|b| b.tree_sha256.as_str());
+                if current != Some(want) {
+                    return Err(format!(
+                        "Target ref `{tgt}` changed since prepare (expected tree `{}`, found `{}`). Please review again before applying.",
+                        &want[..12.min(want.len())],
+                        current.map(|h| &h[..12.min(h.len())]).unwrap_or("none")
+                    ));
+                }
+            }
+            if let Some(pick_trees) = expected_pick_trees {
+                for pick in picks {
+                    if let Some(want_raw) = pick_trees.get(&pick.beat_id) {
+                        let want = want_raw.trim();
+                        let actual = s
+                            .workspace
+                            .history()
+                            .get_beat(&pick.beat_id)
+                            .map(|b| b.tree_sha256.as_str());
+                        if actual != Some(want) {
+                            return Err(format!(
+                                "Pick beat `{}` contents changed since prepare (expected tree `{}`, found `{}`). Please review again before applying.",
+                                pick.beat_id,
+                                &want[..12.min(want.len())],
+                                actual.map(|h| &h[..12.min(h.len())]).unwrap_or("none")
+                            ));
+                        }
+                    }
+                }
+            }
+
             let locked_paths: Vec<_> = s
                 .reconciler
                 .active_locks()
@@ -780,6 +914,12 @@ impl SessionStore {
             }
             let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
             let validated_non_pc_dsts = if tgt == MAIN_REF {
+                if !allow_disk_overwrite {
+                    super::live_draft::verify_main_disk_freshness_against_head(
+                        s,
+                        &prepared.changed_paths,
+                    )?;
+                }
                 super::live_draft::prevalidate_main_disk_destinations(
                     s,
                     &prepared.changed_paths,
@@ -914,6 +1054,7 @@ impl SessionStore {
         beat_id: &str,
         pc_path: Option<&str>,
     ) -> Result<Value, String> {
+        self.ensure_persisted_drafts_hydrated_for_ref(session_id, None)?;
         let (owned_view, resolved_rel, project_root, project_fonts) = {
             let guard = self.read_session(session_id)?;
             let s = &*guard;
