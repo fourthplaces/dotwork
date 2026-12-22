@@ -197,6 +197,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             "/api/dotwork/sessions/{id}/draft/pin-turn",
             post(post_live_draft_pin_turn),
         )
+        .route(
+            "/api/dotwork/sessions/{id}/draft/sync-disk",
+            post(post_live_draft_sync_disk),
+        )
         .route("/api/dotwork/sessions/{id}/docs", get(list_workspace_docs))
         .route("/api/dotwork/sessions/{id}/docs/{*path}", get(read_workspace_doc))
         .route("/api/dotwork/sessions/{id}/tx", post(apply_workspace_tx))

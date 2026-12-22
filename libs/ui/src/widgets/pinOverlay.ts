@@ -58,6 +58,8 @@ export function createPinOverlayWidget(initial: PinOverlayWidgetOptions) {
   let draftMount: {
     card: PcDomHandle;
     chips: PcDomHandle[];
+    chipUnsubs: Array<() => void>;
+    chipsSig: string;
     unsubs: Array<() => void>;
   } | null = null;
   let activeThreadMount: {
@@ -77,6 +79,7 @@ export function createPinOverlayWidget(initial: PinOverlayWidgetOptions) {
 
   const teardownDraft = () => {
     if (!draftMount) return;
+    for (const u of draftMount.chipUnsubs) u();
     for (const u of draftMount.unsubs) u();
     for (const c of draftMount.chips) c.destroy();
     draftMount.card.destroy();
@@ -162,81 +165,124 @@ export function createPinOverlayWidget(initial: PinOverlayWidgetOptions) {
     if (!data.draftPin) {
       draftText = '';
       teardownDraft();
-    } else if (!draftMount) {
+    } else {
       const dp = data.draftPin;
       const pos = pinScreenPos(dp, data);
       const leftPx = Math.max(12, Math.min(pos.left + 12, Math.max(12, data.stageSize.width - 280)));
       const topPx = Math.max(12, Math.min(pos.top - 12, Math.max(12, data.stageSize.height - 180)));
-
-      const chips: PcDomHandle[] = [];
-      const unsubs: Array<() => void> = [];
-      if (dp.breadcrumbs && dp.breadcrumbs.length > 0) {
-        dp.breadcrumbs.forEach((bc, idx) => {
-          if (idx > 0) chips.push(createPinContextSep());
-          const chip = createPinContextChip({ label: bc.label });
-          const u = chip.onSignal?.('clicked', () => bc.onSelect());
-          if (u) unsubs.push(u);
-          chips.push(chip);
-        });
-      } else if (dp.entityName) {
-        chips.push(createPinEntityBadge({ label: dp.entityName }));
-      }
-      if ((data.activeSketchCount ?? 0) > 0) {
-        chips.push(createPinSketchBadge({ label: `${data.activeSketchCount} sketch` }));
-      }
-
-      const card = createPinDraftCard({
-        leftPx,
-        topPx,
-        submitLabel: dp.submitLabel || 'Pin',
-        hasChips: chips.length > 0,
+      const chipsSig = JSON.stringify({
+        breadcrumbs: (dp.breadcrumbs ?? []).map((b) => b.label),
+        entityName: dp.entityName ?? '',
+        sketchCount: data.activeSketchCount ?? 0,
+        headerActionLabel: dp.headerActionLabel ?? '',
       });
-      const onPointerDown = (e: Event) => e.stopPropagation();
-      card.root.addEventListener('pointerdown', onPointerDown);
-      unsubs.push(() => card.root.removeEventListener('pointerdown', onPointerDown));
 
-      const chipsHost = card.nodes.chips;
-      if (chipsHost) {
-        for (const c of chips) chipsHost.appendChild(c.root);
-      }
-
-      const ta = card.nodes.input as HTMLTextAreaElement | undefined;
-      const submit = () => {
-        const clean = draftText.trim();
-        if (!clean) return;
-        draftText = '';
-        opts.data.onDraftPinSubmit(clean, false);
+      const buildDraftChips = () => {
+        const chips: PcDomHandle[] = [];
+        const chipUnsubs: Array<() => void> = [];
+        if (dp.breadcrumbs && dp.breadcrumbs.length > 0) {
+          dp.breadcrumbs.forEach((bc, idx) => {
+            if (idx > 0) chips.push(createPinContextSep());
+            const chip = createPinContextChip({ label: bc.label });
+            const u = chip.onSignal?.('clicked', () => bc.onSelect());
+            if (u) chipUnsubs.push(u);
+            chips.push(chip);
+          });
+        } else if (dp.entityName) {
+          chips.push(createPinEntityBadge({ label: dp.entityName }));
+        }
+        if ((data.activeSketchCount ?? 0) > 0) {
+          chips.push(createPinSketchBadge({ label: `${data.activeSketchCount} sketch` }));
+        }
+        if (dp.headerActionLabel && dp.onHeaderAction) {
+          const actionChip = createPinContextChip({ label: `${dp.headerActionLabel} ↗` });
+          const u = actionChip.onSignal?.('clicked', () => dp.onHeaderAction?.());
+          if (u) chipUnsubs.push(u);
+          chips.push(actionChip);
+        }
+        return { chips, chipUnsubs };
       };
-      if (ta) {
-        ta.value = draftText;
-        const onInput = () => {
-          draftText = ta.value;
+
+      if (!draftMount) {
+        const { chips, chipUnsubs } = buildDraftChips();
+        const unsubs: Array<() => void> = [];
+
+        const card = createPinDraftCard({
+          leftPx,
+          topPx,
+          submitLabel: dp.submitLabel || 'Pin',
+          hasChips: chips.length > 0,
+        });
+        const onPointerDown = (e: Event) => e.stopPropagation();
+        card.root.addEventListener('pointerdown', onPointerDown);
+        unsubs.push(() => card.root.removeEventListener('pointerdown', onPointerDown));
+
+        const chipsHost = card.nodes.chips;
+        if (chipsHost) {
+          for (const c of chips) chipsHost.appendChild(c.root);
+        }
+
+        const ta = card.nodes.input as HTMLTextAreaElement | undefined;
+        const submit = () => {
+          const clean = draftText.trim();
+          if (!clean) return;
+          draftText = '';
+          opts.data.onDraftPinSubmit(clean, false);
         };
-        const onKeyDown = (e: KeyboardEvent) => {
-          if (e.key === 'Escape') {
-            e.stopPropagation();
-            opts.data.onDraftPinDismiss();
-          } else if (e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault();
-            submit();
+        if (ta) {
+          ta.value = draftText;
+          const onInput = () => {
+            draftText = ta.value;
+          };
+          const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              opts.data.onDraftPinDismiss();
+            } else if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              submit();
+            }
+          };
+          ta.addEventListener('input', onInput);
+          ta.addEventListener('keydown', onKeyDown);
+          unsubs.push(() => {
+            ta.removeEventListener('input', onInput);
+            ta.removeEventListener('keydown', onKeyDown);
+          });
+        }
+
+        const unsubCancel = card.onSignal?.('cancelClicked', () => opts.data.onDraftPinDismiss());
+        const unsubSubmit = card.onSignal?.('submitClicked', submit);
+        if (unsubCancel) unsubs.push(unsubCancel);
+        if (unsubSubmit) unsubs.push(unsubSubmit);
+
+        draftLayer.replaceChildren(card.root);
+        draftMount = { card, chips, chipUnsubs, chipsSig, unsubs };
+        if (ta) queueMicrotask(() => ta.focus());
+      } else {
+        // Update position and target chips in-place without losing user's typed draft text or focus.
+        let hasChips = draftMount.chips.length > 0;
+        if (draftMount.chipsSig !== chipsSig) {
+          for (const u of draftMount.chipUnsubs) u();
+          for (const c of draftMount.chips) c.destroy();
+          const { chips, chipUnsubs } = buildDraftChips();
+          const chipsHost = draftMount.card.nodes.chips;
+          if (chipsHost) {
+            chipsHost.replaceChildren();
+            for (const c of chips) chipsHost.appendChild(c.root);
           }
-        };
-        ta.addEventListener('input', onInput);
-        ta.addEventListener('keydown', onKeyDown);
-        unsubs.push(() => {
-          ta.removeEventListener('input', onInput);
-          ta.removeEventListener('keydown', onKeyDown);
+          draftMount.chips = chips;
+          draftMount.chipUnsubs = chipUnsubs;
+          draftMount.chipsSig = chipsSig;
+          hasChips = chips.length > 0;
+        }
+        draftMount.card.update({
+          leftPx,
+          topPx,
+          submitLabel: dp.submitLabel || 'Pin',
+          hasChips,
         });
       }
-
-      const unsubCancel = card.onSignal?.('cancelClicked', () => opts.data.onDraftPinDismiss());
-      const unsubSubmit = card.onSignal?.('submitClicked', submit);
-      if (unsubCancel) unsubs.push(unsubCancel);
-      if (unsubSubmit) unsubs.push(unsubSubmit);
-
-      draftLayer.replaceChildren(card.root);
-      draftMount = { card, chips, unsubs };
-      if (ta) queueMicrotask(() => ta.focus());
     }
 
     // 3. Open pin thread popover (reuses mounted ThreadView across updates)

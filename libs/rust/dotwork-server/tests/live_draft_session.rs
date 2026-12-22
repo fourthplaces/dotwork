@@ -223,6 +223,31 @@ fn live_draft_lifecycle_zero_disk_mutation_restart_recovery_and_atomic_save() {
     let manifest_after = store2.live_draft_manifest(&sid2, None).unwrap();
     assert_eq!(manifest_after["hasDraft"], false);
 
+    // 6b. Immediate external disk edit on the exact same text property right after `live_draft_save`
+    // MUST NOT be clobbered back to the saved value by the 15s S1 burst 3-way merge!
+    let disk_edited = fs::read_to_string(project_dir.join("pc/button.pc"))
+        .unwrap()
+        .replace("Upgrade", "DiskEditAfterSave");
+    fs::write(project_dir.join("pc/button.pc"), &disk_edited).unwrap();
+    let sync_res = store2
+        .live_draft_sync_disk_pc(&sid2, "button.pc")
+        .expect("live_draft_sync_disk_pc succeeds");
+    assert_eq!(sync_res["ok"], true);
+    assert_eq!(sync_res["ingested"], true);
+    let compiled_after_disk = store2
+        .live_draft_compile_pc(&sid2, "button.pc", Some("main"), None, true, None)
+        .expect("compile after disk sync");
+    assert!(
+        compiled_after_disk["tsx"]
+            .as_str()
+            .unwrap_or("")
+            .contains("DiskEditAfterSave"),
+        "post-save disk edit must take effect in main instead of reverting to saved value: {compiled_after_disk}"
+    );
+    // Restore `#ea580c` / `Upgrade` for subsequent discard assertion below
+    fs::write(project_dir.join("pc/button.pc"), &updated_pc).unwrap();
+    store2.live_draft_sync_disk_pc(&sid2, "button.pc").unwrap();
+
     // 7. Discard drops a new draft cleanly with zero disk writes.
     let draft2 = updated_pc.replace("#ea580c", "#16a34a");
     store2

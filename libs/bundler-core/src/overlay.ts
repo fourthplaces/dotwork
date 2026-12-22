@@ -50,6 +50,27 @@ export interface OverlayUpdateEvent {
   liveCssPatch?: Record<string, string>;
 }
 
+function realpathSafe(p: string): string {
+  const resolved = path.resolve(p);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    const tail: string[] = [];
+    let cur = resolved;
+    while (true) {
+      const parent = path.dirname(cur);
+      if (parent === cur) return resolved;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        return path.join(fs.realpathSync(cur), ...tail);
+      } catch {
+        // continue walking upward to nearest existing ancestor
+      }
+    }
+  }
+}
+
 /**
  * Virtual-filesystem Draft Take overlay controller shared by Vite, Webpack, and Next.js plugins.
  *
@@ -63,6 +84,7 @@ export class DraftOverlayController {
   readonly refName: string;
   readonly tokenPrefix?: string;
 
+  private readonly projectRootCanon: string;
   private mode: OverlayViewMode = 'draft';
   private manifest: LiveDraftManifest | null = null;
   private compileCache = new Map<string, CompiledPcModule>();
@@ -77,11 +99,12 @@ export class DraftOverlayController {
     this.daemon = options.daemon;
     this.refName = options.refName ?? 'take/live-bar/default';
     this.tokenPrefix = options.tokenPrefix;
-    const candidatePcDir = path.join(options.daemon.projectRoot, 'pc');
+    this.projectRootCanon = realpathSafe(options.daemon.projectRoot);
+    const candidatePcDir = path.join(this.projectRootCanon, 'pc');
     this.pcDir =
       fs.existsSync(candidatePcDir) && fs.statSync(candidatePcDir).isDirectory()
-        ? candidatePcDir
-        : options.daemon.projectRoot;
+        ? realpathSafe(candidatePcDir)
+        : this.projectRootCanon;
   }
 
   getMode(): OverlayViewMode {
@@ -136,8 +159,41 @@ export class DraftOverlayController {
     return next;
   }
 
+  clearCache(): void {
+    this.compileCache.clear();
+  }
+
+  /**
+   * Synchronously notify `dotwork-serve` that a `.pc` file changed on disk so it ingests
+   * immediately (~1ms) instead of waiting for the background polling watcher.
+   * Returns `true` when the server supports `/draft/sync-disk`, `false` on older servers (404).
+   */
+  async syncDiskPcFile(pcRel: string): Promise<{ supported: boolean; ingested: boolean }> {
+    const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/sync-disk`;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify({ pcPath: pcRel }),
+      });
+      if (res.status === 404 || res.status === 405) {
+        return { supported: false, ingested: false };
+      }
+      if (!res.ok) {
+        return { supported: true, ingested: false };
+      }
+      const data = (await res.json()) as { ingested?: boolean };
+      this.compileCache.clear();
+      await this.refreshManifest().catch(() => {});
+      return { supported: true, ingested: Boolean(data.ingested) };
+    } catch {
+      return { supported: false, ingested: false };
+    }
+  }
+
   async setCompareMode(mode: OverlayViewMode): Promise<OverlayUpdateEvent> {
     this.mode = mode;
+    this.compileCache.clear();
     if (!this.manifest) {
       await this.refreshManifest();
     }
@@ -160,8 +216,8 @@ export class DraftOverlayController {
     absFilePath: string,
   ): { pcRel: string; kind: 'tsx' | 'css' } | null {
     const clean = absFilePath.split('?')[0]!;
-    const resolved = path.resolve(clean);
-    const pcBase = path.resolve(this.pcDir);
+    const resolved = realpathSafe(clean);
+    const pcBase = this.pcDir;
     if (!resolved.startsWith(pcBase + path.sep)) {
       return null;
     }
@@ -183,16 +239,16 @@ export class DraftOverlayController {
    */
   resolveOverlaidHostPath(absFilePath: string): string | null {
     if (this.mode === 'disk' || !this.manifest?.hasDraft) return null;
-    const clean = path.resolve(absFilePath.split('?')[0]!);
-    const root = path.resolve(this.daemon.projectRoot);
+    const clean = realpathSafe(absFilePath.split('?')[0]!);
+    const root = this.projectRootCanon;
     const repoRoot = path.dirname(root);
     for (const item of this.manifest.changedPaths) {
       if (item.path.startsWith('pc/')) continue;
       const stripped = item.path.startsWith('code/') ? item.path.slice(5) : item.path;
       if (
-        clean === path.resolve(root, stripped) ||
-        clean === path.resolve(repoRoot, stripped) ||
-        clean === path.resolve(root, item.path)
+        clean === realpathSafe(path.resolve(root, stripped)) ||
+        clean === realpathSafe(path.resolve(repoRoot, stripped)) ||
+        clean === realpathSafe(path.resolve(root, item.path))
       ) {
         return item.path;
       }
@@ -354,6 +410,7 @@ export class DraftOverlayController {
               ) {
                 const payload = (parsed.payload as Record<string, unknown> | undefined) ?? parsed;
                 const prevPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
+                this.compileCache.clear();
                 await this.refreshManifest().catch(() => {});
                 if (evType === 'live_draft_updated') {
                   this.mode = 'draft';

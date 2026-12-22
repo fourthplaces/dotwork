@@ -1229,6 +1229,15 @@ impl SessionStore {
 
                 // Flush `.pc` files to disk cleanly.
                 s.persist_pc_changes_to_disk(&written_pc, &removed_pc, &allowed_roots);
+                // Explicit Save (`Keep`) establishes a new clean disk baseline: clear the S1
+                // burst ancestor so subsequent editor saves on the same property within 15s are
+                // never mistaken for stale-base writes and clobbered back to the saved value.
+                for (rel, _) in &written_pc {
+                    if let Some(snap) = s.last_flushed_disk_pc.get_mut(rel) {
+                        snap.prev_source = None;
+                        snap.flushed_at_ms = 0;
+                    }
+                }
 
                 // If paired `.pc.tsx` / `.pc.css` files exist alongside saved `.pc` files (e.g.
                 // Mothership), regenerate them with `emit_dev_provenance = false` (0 dev tags!).
@@ -1365,6 +1374,77 @@ impl SessionStore {
         };
         self.emit(session_id, "live_draft_discarded", rev, out_val.clone());
         Ok(out_val)
+    }
+
+    /// Synchronously ingest an external disk `.pc` edit into the live session so Vite's
+    /// `handleHotUpdate` never races the background polling watcher.
+    pub fn live_draft_sync_disk_pc(
+        &self,
+        session_id: &str,
+        pc_path: &str,
+    ) -> Result<Value, String> {
+        let rel = normalize_pc_rel(pc_path);
+        let rel_path = Path::new(&rel);
+        if rel.is_empty()
+            || rel_path.is_absolute()
+            || rel_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(format!("Invalid .pc path \"{pc_path}\"."));
+        }
+
+        let disk_path = {
+            let guard = self.sessions.read();
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let allowed = self.allowed_roots.read().clone().unwrap_or_default();
+            let base_opt = s
+                .source_path
+                .as_ref()
+                .or(s.project_root.as_ref())
+                .map(|sp| {
+                    if sp.is_dir() && (sp.join("project.json").is_file() || sp.join("pc").is_dir()) {
+                        sp.join("pc")
+                    } else if sp.is_dir() {
+                        sp.clone()
+                    } else {
+                        sp.parent().unwrap_or(sp).to_path_buf()
+                    }
+                });
+            let Some(pc_base) = base_opt else {
+                return Ok(json!({ "ok": true, "pcPath": rel, "ingested": false }));
+            };
+            let full = pc_base.join(&rel);
+            let canon_base = SessionStore::canonical_or_absolute(&pc_base);
+            let canon_full = SessionStore::canonical_or_absolute(&full);
+            if !canon_full.starts_with(&canon_base) {
+                return Err(format!("Path \"{pc_path}\" escapes project pc directory."));
+            }
+            if !allowed.is_empty()
+                && !allowed
+                    .iter()
+                    .any(|r| canon_full.starts_with(&SessionStore::canonical_or_absolute(r)))
+            {
+                return Err(format!("Path \"{pc_path}\" is outside allowed workspace roots."));
+            }
+            canon_full
+        };
+
+        if !disk_path.is_file() {
+            return Ok(json!({ "ok": true, "pcPath": rel, "ingested": false }));
+        }
+        let content = std::fs::read_to_string(&disk_path)
+            .map_err(|e| format!("Failed to read {}: {e}", disk_path.display()))?;
+        let ingested = self
+            .ingest_external_pc_change(session_id, &rel, &content)?
+            .is_some();
+        Ok(json!({
+            "ok": true,
+            "pcPath": rel,
+            "ingested": ingested,
+        }))
     }
 
     /// Star Button / Spatial Pin AI Turn: records the pin in `RoomState` and executes a focused

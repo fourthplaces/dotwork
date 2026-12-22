@@ -5,7 +5,13 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { dotwork, dotworkBuild, dotworkServe, validateLocalProxyRequest } from '../src/index.ts';
+import {
+  dotwork,
+  dotworkBuild,
+  dotworkServe,
+  validateLocalProxyRequest,
+  VIRTUAL_DEV_BRIDGE_ID,
+} from '../src/index.ts';
 
 function makeFixtureProject(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dw_vite_e2e_'));
@@ -60,8 +66,11 @@ test('@dotwork/vite is strictly apply: serve, injects bar, serves virtual Draft 
   const htmlTags = plugin.transformIndexHtml?.() ?? [];
   assert.equal(htmlTags.length, 2, 'injects dev bridge + Live Design Bar');
   assert.equal(htmlTags[0]?.attrs?.['data-dotwork-dev-bridge'], '1');
-  assert.ok(htmlTags[0]?.children?.includes("import.meta.hot.on('dotwork:hmr-settled'"));
-  assert.ok(htmlTags[0]?.children?.includes("import.meta.hot.on('vite:error'"));
+  assert.equal(htmlTags[0]?.attrs?.src, VIRTUAL_DEV_BRIDGE_ID);
+  assert.equal(plugin.resolveId?.(VIRTUAL_DEV_BRIDGE_ID), VIRTUAL_DEV_BRIDGE_ID);
+  const devBridgeMod = await plugin.load?.(VIRTUAL_DEV_BRIDGE_ID);
+  assert.ok(typeof devBridgeMod === 'string' && devBridgeMod.includes("import.meta.hot.on('dotwork:hmr-settled'"));
+  assert.ok(devBridgeMod.includes("import.meta.hot.on('vite:error'"));
   assert.equal(htmlTags[1]?.attrs?.src, '/__dotwork/bar.js');
 
   const stamped = plugin.transform?.(
@@ -346,5 +355,172 @@ public component ActionButton {
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('dotworkServe real Vite 7 HMR: canonical paths, virtual dev-bridge with import.meta.hot, style-only CSS HMR, boundary propagation & full-reload fallback', async () => {
+  const pnpmStore = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../../node_modules/.pnpm');
+  const viteEntry = fs.existsSync(pnpmStore)
+    ? fs.readdirSync(pnpmStore).find((e) => e.startsWith('vite@'))
+    : undefined;
+  if (!viteEntry) return;
+
+  const viteMod = (await import(path.join(pnpmStore, viteEntry, 'node_modules/vite/dist/node/index.js'))) as {
+    createServer: (cfg: Record<string, unknown>) => Promise<{
+      listen(): Promise<void>;
+      close(): Promise<void>;
+      httpServer: { address(): { port: number } };
+      ws: { send: (payload: Record<string, unknown>) => void };
+    }>;
+  };
+
+  // Intentionally use un-canonicalized tmpdir path (on macOS `/var/folders` -> `/private/var/folders`).
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dw_vite_hmr_e2e_'));
+  const prevHistDir = process.env.DOTWORK_HISTORY_DIR;
+  process.env.DOTWORK_HISTORY_DIR = path.join(work, '_history');
+
+  const nmDir = path.join(work, 'node_modules');
+  fs.mkdirSync(nmDir, { recursive: true });
+  const reactEntry = fs.readdirSync(pnpmStore).find((e) => e.startsWith('react@'));
+  if (!reactEntry) return;
+  fs.symlinkSync(path.join(pnpmStore, reactEntry, 'node_modules/react'), path.join(nmDir, 'react'));
+
+  const pcDir = path.join(work, 'pc');
+  fs.mkdirSync(pcDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(work, 'project.json'),
+    JSON.stringify({ format: 'dotwork.project', version: 1, id: 'hmr-e2e', title: 'HMR E2E', engine: 'html', designs: [] }),
+  );
+  fs.writeFileSync(path.join(pcDir, 'tokens.pc'), 'target any\npublic token accent = #2563eb\n');
+  fs.writeFileSync(
+    path.join(pcDir, 'button.pc'),
+    `target html
+import "./tokens.pc" as t
+
+public component ActionButton {
+  render button root {
+    style {
+      background: t.accent
+      color: #ffffff
+    }
+    span label {
+      text "Deploy"
+    }
+  }
+}
+`,
+  );
+  fs.writeFileSync(
+    path.join(work, 'index.html'),
+    '<!doctype html><html><head></head><body><script type="module" src="/main.ts"></script></body></html>\n',
+  );
+  fs.writeFileSync(
+    path.join(work, 'main.ts'),
+    'import { ActionButton } from "./pc/button.pc";\nconsole.log(ActionButton);\n',
+  );
+
+  const server = await viteMod.createServer({
+    configFile: false,
+    root: work,
+    logLevel: 'silent',
+    server: { port: 0, host: '127.0.0.1' },
+    plugins: [dotwork({ project: work, importGitHistory: false })],
+  });
+
+  const wsEvents: Array<Record<string, unknown>> = [];
+  const origSend = server.ws.send.bind(server.ws);
+  server.ws.send = (payload) => {
+    wsEvents.push(payload);
+    origSend(payload);
+  };
+
+  try {
+    await server.listen();
+    const baseUrl = `http://127.0.0.1:${server.httpServer.address().port}`;
+
+    // 1. Fetch `/` so Vite initializes HTML transform & injects virtual `/@dotwork/dev-bridge.js` + `/__dotwork/bar.js`.
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    assert.ok(html.includes(VIRTUAL_DEV_BRIDGE_ID), 'index.html injects virtual dev-bridge module');
+    assert.ok(html.includes('/__dotwork/bar.js'), 'index.html injects Live Design Bar');
+
+    // Virtual `/@dotwork/dev-bridge.js` gets Vite's real `createHotContext` (`import.meta.hot`).
+    const bridgeCode = await (await fetch(`${baseUrl}${VIRTUAL_DEV_BRIDGE_ID}`)).text();
+    assert.ok(bridgeCode.includes('createHotContext'), 'dev-bridge must receive real import.meta.hot from Vite');
+    assert.ok(bridgeCode.includes('dotwork:hmr-settled'));
+
+    // 2. Load main.ts -> button.pc -> button.pc?dotwork-pc.css through Vite!
+    const mainRes = await fetch(`${baseUrl}/main.ts`);
+    const mainJs = await mainRes.text();
+    assert.equal(mainRes.status, 200, `main.ts status ${mainRes.status}: ${mainJs.slice(0, 300)}`);
+    const btnUrl = mainJs.match(/from\s+["'](\/[^"']*button\.pc[^"']*)["']/)?.[1];
+    assert.ok(btnUrl, `main.ts imports button.pc: ${mainJs}`);
+    const btnRes = await fetch(`${baseUrl}${btnUrl}`);
+    assert.equal(btnRes.status, 200);
+    const btnJs = await btnRes.text();
+    assert.ok(btnJs.includes('export const ActionButton'), 'direct .pc compiled cleanly despite symlinked tmpdir');
+    const cssUrl = btnJs.match(/import\s+["']([^"']*dotwork-pc\.css[^"']*)["']/)?.[1];
+    assert.ok(cssUrl, `button.pc imports virtual CSS: ${btnJs}`);
+    const cssRes = await fetch(`${baseUrl}${cssUrl}`);
+    assert.equal(cssRes.status, 200);
+    assert.ok((await cssRes.text()).includes('#2563eb'));
+
+    const cfg = (await (await fetch(`${baseUrl}/__dotwork/config`)).json()) as { sessionId: string };
+    const origPc = fs.readFileSync(path.join(pcDir, 'button.pc'), 'utf8');
+    // Allow macOS FSEvents from initial fixture writes (`index.html`, `main.ts`) to flush before recording HMR frames.
+    await new Promise((r) => setTimeout(r, 200));
+
+    // 3. Style-only Draft Take edit emits CSS-only `js-update` with ZERO `full-reload`!
+    wsEvents.length = 0;
+    await fetch(`${baseUrl}/__dotwork/api/sessions/${encodeURIComponent(cfg.sessionId)}/draft/stage`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        writes: [{ path: 'pc/button.pc', content: origPc.replace('#ffffff', '#f8fafc') }],
+        label: 'Style tweak',
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    const dotworkReloads = wsEvents.filter(
+      (e) =>
+        e.type === 'full-reload' &&
+        e.path === '*' &&
+        !String(e.triggeredBy ?? '').endsWith('main.ts'),
+    );
+    assert.equal(
+      dotworkReloads.length,
+      0,
+      `style-only edit must NOT full-reload: ${JSON.stringify(wsEvents)}`,
+    );
+    const styleUpdate = wsEvents.find((e) => e.type === 'update') as
+      | { updates?: Array<{ path: string }> }
+      | undefined;
+    assert.ok(
+      styleUpdate?.updates?.some((u) => u.path.includes('dotwork-pc.css')),
+      `style-only edit updates CSS module: ${JSON.stringify(wsEvents)}`,
+    );
+    assert.ok(wsEvents.some((e) => e.type === 'custom' && e.event === 'dotwork:hmr-settled'));
+
+    // 4. Structural Draft Take edit without an HMR boundary falls back cleanly to `full-reload`
+    // (never sending a dead non-self-accepting `js-update`!).
+    wsEvents.length = 0;
+    await fetch(`${baseUrl}/__dotwork/api/sessions/${encodeURIComponent(cfg.sessionId)}/draft/stage`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        writes: [{ path: 'pc/button.pc', content: origPc.replace('Deploy', 'Ship Now') }],
+        label: 'Text change',
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(
+      wsEvents.some((e) => e.type === 'full-reload'),
+      true,
+      `structural edit with no HMR boundary must trigger full-reload: ${JSON.stringify(wsEvents)}`,
+    );
+  } finally {
+    await server.close();
+    if (prevHistDir === undefined) delete process.env.DOTWORK_HISTORY_DIR;
+    else process.env.DOTWORK_HISTORY_DIR = prevHistDir;
+    fs.rmSync(work, { recursive: true, force: true });
   }
 });

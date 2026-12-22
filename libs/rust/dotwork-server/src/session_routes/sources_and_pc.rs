@@ -839,6 +839,23 @@ pub(super) async fn post_live_draft_stage(
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LiveDraftSyncDiskRequest {
+    pub(super) pc_path: String,
+}
+
+pub(super) async fn post_live_draft_sync_disk(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Json(body): Json<LiveDraftSyncDiskRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    store
+        .live_draft_sync_disk_pc(&id, &body.pc_path)
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
+}
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct LiveDraftPrepareRequest {

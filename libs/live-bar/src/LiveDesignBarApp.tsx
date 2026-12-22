@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
 import {
   IconArrowUpRight,
   IconClose,
@@ -1067,14 +1068,180 @@ function LiveBarAttentionMount(props: { halo: AttentionHaloSpec }) {
       },
     };
   }
-  const onSync = useCallback(() => {
+  useEffect(() => {
     for (const fn of listenersRef.current) fn();
-  }, []);
+  });
   const mountFn = useCallback(
     (rootEl: Element, rt: typeof rtRef.current) => mountAttentionOverlayView(rootEl, rt as never),
     [],
   );
-  return <MetalMount ctx={rtRef.current} mount={mountFn} onSync={onSync} />;
+  return <MetalMount ctx={rtRef.current} mount={mountFn} />;
+}
+
+function LiveBarPinThreadCard(props: {
+  pin: StagePinItem;
+  onReply?: (text: string) => void;
+  onToggleResolve?: (nextResolved: boolean) => void;
+  onClose?: () => void;
+}) {
+  const [replyText, setReplyText] = useState('');
+  const { pin } = props;
+  const submitReply = () => {
+    const clean = replyText.trim();
+    if (!clean) return;
+    setReplyText('');
+    props.onReply?.(clean);
+  };
+  return (
+    <div
+      data-testid="live-bar-pin-thread"
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+        padding: 11,
+        borderRadius: 'var(--dw-radiusMd, 12px)',
+        background: 'var(--dw-bgPanel, #151920)',
+        border: '1px solid var(--dw-borderStrong, rgba(255,255,255,0.16))',
+        boxShadow: '0 14px 36px var(--dw-shadowOverlay, rgba(0,0,0,0.58))',
+        color: 'var(--dw-inkPrimary, #eef2f6)',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <KitText role="caption" tone="primary" weight="semibold">
+            Comment #{pin.index}
+          </KitText>
+          {pin.entityName ? (
+            <span
+              style={{
+                padding: '1px 6px',
+                borderRadius: 4,
+                background: 'var(--dw-bgWell, rgba(255,255,255,0.06))',
+                color: 'var(--dw-inkMuted, #84909e)',
+                fontSize: 10,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {pin.entityName}
+            </span>
+          ) : null}
+        </div>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          {props.onToggleResolve ? (
+            <KitButton
+              tone={pin.resolved ? 'accent' : 'ghost'}
+              size="bar"
+              root={{
+                title: pin.resolved ? 'Reopen comment' : 'Resolve comment',
+                onClick: (e) => {
+                  e.stopPropagation();
+                  props.onToggleResolve?.(!pin.resolved);
+                },
+              }}
+            >
+              {pin.resolved ? 'Reopen' : 'Resolve'}
+            </KitButton>
+          ) : null}
+          {props.onClose ? (
+            <KitIconButton
+              size="pill"
+              tone="ghost"
+              root={{
+                'aria-label': 'Close comment thread',
+                title: 'Close (Esc)',
+                onClick: (e) => {
+                  e.stopPropagation();
+                  props.onClose?.();
+                },
+              }}
+            >
+              <IconClose size="xs" />
+            </KitIconButton>
+          ) : null}
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 200, overflowY: 'auto' }}>
+        {(pin.entries ?? []).map((entry) => (
+          <div
+            key={entry.id}
+            style={{
+              padding: '6px 8px',
+              borderRadius: 'var(--dw-radiusSm, 6px)',
+              background:
+                entry.author === 'designer'
+                  ? 'var(--dw-accentSoft, rgba(133,174,209,0.14))'
+                  : 'var(--dw-bgWell, rgba(255,255,255,0.045))',
+              fontSize: 12,
+              lineHeight: 1.4,
+            }}
+          >
+            <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--dw-inkMuted, #84909e)', marginBottom: 2 }}>
+              {entry.author === 'designer' ? 'Dotwork' : 'You'}
+            </div>
+            <div>{entry.text}</div>
+          </div>
+        ))}
+        {pin.activityLabel ? (
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--dw-accent, #85aed1)' }}>
+            <KitDot tone="prop" />
+            <span>{pin.activityLabel}</span>
+          </div>
+        ) : null}
+      </div>
+
+      {props.onReply ? (
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <input
+            type="text"
+            value={replyText}
+            placeholder="Follow up…"
+            onChange={(e) => setReplyText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                submitReply();
+              } else if (e.key === 'Escape') {
+                e.stopPropagation();
+                props.onClose?.();
+              }
+            }}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: 28,
+              padding: '0 8px',
+              borderRadius: 'var(--dw-radiusSm, 6px)',
+              border: '1px solid var(--dw-border, rgba(255,255,255,0.1))',
+              background: 'var(--dw-bgWell, rgba(255,255,255,0.045))',
+              color: 'var(--dw-inkPrimary, #eef2f6)',
+              fontFamily: 'inherit',
+              fontSize: 12,
+              outline: 'none',
+            }}
+          />
+          <KitButton
+            tone="solid"
+            size="bar"
+            root={{
+              disabled: !replyText.trim(),
+              onClick: (e) => {
+                e.stopPropagation();
+                submitReply();
+              },
+            }}
+          >
+            Send
+          </KitButton>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function LiveBarPinOverlayMount(props: { data: PinOverlayData }) {
@@ -1083,22 +1250,52 @@ function LiveBarPinOverlayMount(props: { data: PinOverlayData }) {
   const listenersRef = useRef(new Set<() => void>());
   const ctxRef = useRef<PinOverlayStandaloneCtx | null>(null);
   if (!ctxRef.current) {
+    const mountPinThread = (hostEl: Element, initialPin: StagePinItem) => {
+      const mountNode = document.createElement('div');
+      hostEl.appendChild(mountNode);
+      const root = createRoot(mountNode);
+      const renderThread = (pin: StagePinItem) => {
+        const d = dataRef.current;
+        root.render(
+          <LiveBarPinThreadCard
+            pin={pin}
+            onReply={d.onPinReply ? (text) => d.onPinReply?.(pin.id, text) : undefined}
+            onToggleResolve={
+              d.onPinToggleResolve
+                ? (next) => d.onPinToggleResolve?.(pin.id, next)
+                : undefined
+            }
+            onClose={d.onPinClose}
+          />,
+        );
+      };
+      renderThread(initialPin);
+      return {
+        update(nextPin: StagePinItem) {
+          renderThread(nextPin);
+        },
+        destroy() {
+          root.unmount();
+          mountNode.remove();
+        },
+      };
+    };
     ctxRef.current = {
-      getOptions: () => ({ data: dataRef.current }),
+      getOptions: () => ({ data: dataRef.current, mountPinThread }),
       subscribe: (fn) => {
         listenersRef.current.add(fn);
         return () => listenersRef.current.delete(fn);
       },
     };
   }
-  const onSync = useCallback(() => {
+  useEffect(() => {
     for (const fn of listenersRef.current) fn();
-  }, []);
+  });
   const mountFn = useCallback(
     (rootEl: Element, ctx: PinOverlayStandaloneCtx) => mountPinOverlayStandalone(rootEl, ctx),
     [],
   );
-  return <MetalMount ctx={ctxRef.current} mount={mountFn} onSync={onSync} />;
+  return <MetalMount ctx={ctxRef.current} mount={mountFn} />;
 }
 
 function LiveBarImpactGalleryMount(props: {

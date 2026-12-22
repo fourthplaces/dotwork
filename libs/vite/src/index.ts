@@ -169,6 +169,8 @@ interface ViteModuleNodeLike {
   url: string;
   file: string | null;
   type: 'js' | 'css';
+  isSelfAccepting?: boolean;
+  acceptedHmrDeps?: Set<ViteModuleNodeLike>;
   importers: Set<ViteModuleNodeLike>;
 }
 
@@ -181,9 +183,18 @@ interface ViteDevServerLike {
     ): void;
   };
   moduleGraph: {
+    idToModuleMap?: Map<string, ViteModuleNodeLike>;
     getModulesByFile(file: string): Set<ViteModuleNodeLike> | undefined;
     getModuleById(id: string): ViteModuleNodeLike | undefined;
-    invalidateModule(mod: ViteModuleNodeLike): void;
+    invalidateModule(
+      mod: ViteModuleNodeLike,
+      seen?: Set<ViteModuleNodeLike>,
+      timestamp?: number,
+      isHmr?: boolean,
+    ): void;
+  };
+  watcher?: {
+    add(paths: string | string[]): void;
   };
   ws: {
     send(payload: Record<string, unknown>): void;
@@ -200,6 +211,11 @@ export interface DotworkVitePlugin {
   enforce?: 'pre' | 'post';
   configResolved?(config: { root: string }): void;
   configureServer?(server: ViteDevServerLike): Promise<void> | void;
+  handleHotUpdate?(ctx: {
+    file: string;
+    server: ViteDevServerLike;
+    modules: ViteModuleNodeLike[];
+  }): Promise<ViteModuleNodeLike[] | void> | ViteModuleNodeLike[] | void;
   resolveId?(
     source: string,
     importer?: string,
@@ -218,6 +234,122 @@ export interface DotworkVitePlugin {
 }
 
 const VIRTUAL_PC_CSS_SUFFIX = '?dotwork-pc.css';
+export const VIRTUAL_DEV_BRIDGE_ID = '/@dotwork/dev-bridge.js';
+
+function realpathSafe(p: string): string {
+  const resolved = path.resolve(p);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    const tail: string[] = [];
+    let cur = resolved;
+    while (true) {
+      const parent = path.dirname(cur);
+      if (parent === cur) return resolved;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        return path.join(fs.realpathSync(cur), ...tail);
+      } catch {
+        // continue walking upward to nearest existing ancestor
+      }
+    }
+  }
+}
+
+function hashText(text: string): string {
+  return crypto.createHash('sha256').update(text).digest('hex');
+}
+
+function renderDevBridgeModule(): string {
+  return `
+if (!window.__dwDevBridgeInstalled) {
+  window.__dwDevBridgeInstalled = true;
+  let sessionIdPromise = null;
+  const getSessionId = () => {
+    if (!sessionIdPromise) {
+      sessionIdPromise = fetch('/__dotwork/config')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => (d && typeof d.sessionId === 'string' ? d.sessionId : null))
+        .catch(() => null);
+    }
+    return sessionIdPromise;
+  };
+  let sentCount = 0;
+  const reportError = (payload) => {
+    if (!payload || !payload.message || sentCount >= 40) return;
+    sentCount += 1;
+    try {
+      window.dispatchEvent(new CustomEvent('dotwork:runtime-error', { detail: payload }));
+    } catch {}
+    void getSessionId().then((sid) => {
+      if (!sid) return;
+      void fetch('/__dotwork/api/sessions/' + encodeURIComponent(sid) + '/runtime-errors', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    });
+  };
+  window.addEventListener('error', (ev) => {
+    reportError({
+      kind: 'window.onerror',
+      message: ev.message || String(ev.error || 'Uncaught error'),
+      source: ev.filename || undefined,
+      line: ev.lineno || undefined,
+      col: ev.colno || undefined,
+      stack: ev.error && ev.error.stack ? String(ev.error.stack) : undefined,
+    });
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    const r = ev.reason;
+    reportError({
+      kind: 'unhandledrejection',
+      message: r && r.message ? String(r.message) : String(r || 'Unhandled promise rejection'),
+      stack: r && r.stack ? String(r.stack) : undefined,
+    });
+  });
+  const origConsoleError = console.error.bind(console);
+  console.error = (...args) => {
+    origConsoleError(...args);
+    const msg = args
+      .map((a) => {
+        if (a instanceof Error) return a.message;
+        if (typeof a === 'string') return a;
+        try {
+          return JSON.stringify(a);
+        } catch {
+          return String(a);
+        }
+      })
+      .join(' ');
+    if (msg && !msg.includes('/__dotwork/')) {
+      reportError({ kind: 'console.error', message: msg.slice(0, 1000) });
+    }
+  };
+  window.addEventListener('webglcontextcreationerror', (ev) => {
+    reportError({ kind: 'webgl', message: (ev && ev.statusMessage) || 'WebGL context creation failed' });
+  }, true);
+  if (import.meta.hot) {
+    import.meta.hot.on('dotwork:hmr-settled', (detail) => {
+      sentCount = 0;
+      window.dispatchEvent(new CustomEvent('dotwork:hmr-settled', { detail }));
+    });
+    import.meta.hot.on('vite:error', (payload) => {
+      const err = payload && payload.err ? payload.err : {};
+      reportError({
+        kind: 'vite:error',
+        message: err.message || 'Vite HMR transform error',
+        source: err.id || (err.loc && err.loc.file) || undefined,
+        line: err.loc && err.loc.line ? Number(err.loc.line) : undefined,
+        col: err.loc && err.loc.column ? Number(err.loc.column) : undefined,
+        stack: err.frame || err.stack || undefined,
+      });
+    });
+  }
+}
+`;
+}
 
 interface StatelessPcCompileResult {
   ok: boolean;
@@ -439,6 +571,45 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
   let daemon: DaemonHandle | null = null;
   let overlay: DraftOverlayController | null = null;
   let initPromise: Promise<DraftOverlayController> | null = null;
+  const lastServedJs = new Map<string, { hash: string; cssImportPath: string; isDirectPc: boolean }>();
+  const pcDepEdges = new Map<string, Set<string>>();
+
+  const recordPcDeps = (pcRel: string, sourceText: string) => {
+    const deps = new Set<string>();
+    const re = /import\s+["']([^"']+\.pc(?:\.css)?)["']/g;
+    const baseDir = path.posix.dirname(pcRel);
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(sourceText)) !== null) {
+      let spec = m[1]!;
+      if (spec.endsWith('.pc.css')) spec = spec.slice(0, -4);
+      if (spec.startsWith('.')) {
+        const joined = path.posix.normalize(path.posix.join(baseDir, spec));
+        if (joined && joined !== pcRel && !joined.startsWith('..')) {
+          deps.add(joined);
+        }
+      }
+    }
+    pcDepEdges.set(pcRel, deps);
+  };
+
+  const expandTransitivePcDependents = (initialRels: Set<string>): Set<string> => {
+    const expanded = new Set(initialRels);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const [importerRel, deps] of pcDepEdges.entries()) {
+        if (expanded.has(importerRel)) continue;
+        for (const dep of deps) {
+          if (expanded.has(dep)) {
+            expanded.add(importerRel);
+            added = true;
+            break;
+          }
+        }
+      }
+    }
+    return expanded;
+  };
 
   const ensureOverlay = async (): Promise<DraftOverlayController> => {
     if (overlay) return overlay;
@@ -472,7 +643,53 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     return initPromise;
   };
 
-  const pushSurgicalHmr = (server: ViteDevServerLike, ev: OverlayUpdateEvent): void => {
+  const isCssLikeModule = (mod: ViteModuleNodeLike): boolean => {
+    if (mod.type === 'css') return true;
+    if (mod.url.includes('dotwork-pc.css')) return true;
+    const cleanUrl = mod.url.split('?')[0] ?? '';
+    return cleanUrl.endsWith('.css');
+  };
+
+  const collectModulesForAbsPaths = (
+    server: ViteDevServerLike,
+    absPaths: string[],
+  ): Set<ViteModuleNodeLike> => {
+    const result = new Set<ViteModuleNodeLike>();
+    const canonTargets = new Set<string>();
+    for (const p of absPaths) {
+      const resolved = path.resolve(p);
+      const canon = realpathSafe(resolved);
+      canonTargets.add(resolved);
+      canonTargets.add(canon);
+      for (const candidate of [resolved, canon]) {
+        const mods = server.moduleGraph.getModulesByFile(candidate);
+        if (mods) {
+          for (const m of mods) result.add(m);
+        }
+        const byId = server.moduleGraph.getModuleById(candidate);
+        if (byId) result.add(byId);
+      }
+    }
+    const idMap = server.moduleGraph.idToModuleMap;
+    if (idMap) {
+      for (const [id, mod] of idMap.entries()) {
+        const cleanId = id.split('?')[0] ?? '';
+        const cleanCanon = cleanId ? realpathSafe(cleanId) : '';
+        const fileCanon = mod.file ? realpathSafe(mod.file) : '';
+        if (
+          (cleanId && canonTargets.has(cleanId)) ||
+          (cleanCanon && canonTargets.has(cleanCanon)) ||
+          (mod.file && canonTargets.has(mod.file)) ||
+          (fileCanon && canonTargets.has(fileCanon))
+        ) {
+          result.add(mod);
+        }
+      }
+    }
+    return result;
+  };
+
+  const pushSurgicalHmr = async (server: ViteDevServerLike, ev: OverlayUpdateEvent): Promise<void> => {
     if (!overlay) return;
     const timestamp = Date.now();
     const updates: Array<{
@@ -481,55 +698,133 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       acceptedPath: string;
       timestamp: number;
     }> = [];
-    const seen = new Set<string>();
+    const seenUpdates = new Set<string>();
+    const invalidatedModules = new Set<ViteModuleNodeLike>();
+    let needFullReload = false;
 
-    const collectForFile = (absPath: string) => {
-      const mods = server.moduleGraph.getModulesByFile(absPath);
-      if (!mods) return;
-      for (const mod of mods) {
-        server.moduleGraph.invalidateModule(mod);
-        if (seen.has(mod.url)) continue;
-        seen.add(mod.url);
-        updates.push({
-          type: mod.type === 'css' ? 'css-update' : 'js-update',
-          path: mod.url,
-          acceptedPath: mod.url,
-          timestamp,
-        });
-      }
-    };
-
-    const collectById = (modId: string) => {
-      const mod = server.moduleGraph.getModuleById(modId);
-      if (!mod) return;
-      server.moduleGraph.invalidateModule(mod);
-      if (seen.has(mod.url)) return;
-      seen.add(mod.url);
+    const addUpdate = (type: 'js-update' | 'css-update', modUrl: string, acceptedUrl: string) => {
+      const key = `${type}|${modUrl}|${acceptedUrl}`;
+      if (seenUpdates.has(key)) return;
+      seenUpdates.add(key);
       updates.push({
-        type: mod.type === 'css' ? 'css-update' : 'js-update',
-        path: mod.url,
-        acceptedPath: mod.url,
+        type,
+        path: modUrl,
+        acceptedPath: acceptedUrl,
         timestamp,
       });
     };
 
+    const propagateHmr = (
+      mod: ViteModuleNodeLike,
+      traversed: Set<ViteModuleNodeLike>,
+    ): boolean => {
+      if (traversed.has(mod)) return false;
+      traversed.add(mod);
+      server.moduleGraph.invalidateModule(mod, invalidatedModules, timestamp, true);
+
+      if (mod.isSelfAccepting === true) {
+        addUpdate(mod.type === 'css' ? 'css-update' : 'js-update', mod.url, mod.url);
+        return false;
+      }
+      if (mod.isSelfAccepting === undefined && isCssLikeModule(mod)) {
+        addUpdate(mod.type === 'css' ? 'css-update' : 'js-update', mod.url, mod.url);
+        return false;
+      }
+      if (mod.importers.size === 0) {
+        return true;
+      }
+      for (const importer of mod.importers) {
+        if (importer.acceptedHmrDeps?.has(mod)) {
+          addUpdate(importer.type === 'css' ? 'css-update' : 'js-update', importer.url, mod.url);
+          continue;
+        }
+        if (propagateHmr(importer, traversed)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const changedPcRels = new Set<string>();
+    const changedHostPaths: string[] = [];
     for (const wsPath of ev.changedPaths) {
       if (wsPath.startsWith('pc/')) {
-        const rel = wsPath.slice(3);
-        const pcAbs = path.join(overlay.pcDir, rel);
-        collectForFile(pcAbs);
-        collectForFile(`${pcAbs}.tsx`);
-        collectForFile(`${pcAbs}.css`);
-        collectById(`${pcAbs}${VIRTUAL_PC_CSS_SUFFIX}`);
+        changedPcRels.add(wsPath.slice(3));
       } else {
-        const stripped = wsPath.startsWith('code/') ? wsPath.slice(5) : wsPath;
-        collectForFile(path.join(overlay.daemon.projectRoot, stripped));
-        collectForFile(path.join(path.dirname(overlay.daemon.projectRoot), stripped));
-        collectForFile(path.join(rootDir, stripped));
+        changedHostPaths.push(wsPath);
+      }
+    }
+    const allAffectedPcRels = expandTransitivePcDependents(changedPcRels);
+
+    for (const rel of allAffectedPcRels) {
+      const pcAbs = path.join(overlay.pcDir, rel);
+      const matchedMods = collectModulesForAbsPaths(server, [
+        pcAbs,
+        `${pcAbs}.tsx`,
+        `${pcAbs}.css`,
+        `${pcAbs}${VIRTUAL_PC_CSS_SUFFIX}`,
+      ]);
+      const directCssById = server.moduleGraph.getModuleById(`${pcAbs}${VIRTUAL_PC_CSS_SUFFIX}`);
+      if (directCssById) matchedMods.add(directCssById);
+
+      const cssMods: ViteModuleNodeLike[] = [];
+      const jsMods: ViteModuleNodeLike[] = [];
+      for (const m of matchedMods) {
+        if (isCssLikeModule(m)) cssMods.push(m);
+        else jsMods.push(m);
+      }
+
+      // Style-only fast path: if compiled JS/TSX is byte-identical, hot-swap CSS modules only
+      // for zero-reload CSS HMR even when the host does not use React Fast Refresh.
+      let jsChanged = true;
+      const prevJs = lastServedJs.get(rel);
+      if (jsMods.length > 0 && prevJs) {
+        try {
+          const recompiled = await overlay.compilePc(rel, prevJs.cssImportPath, true);
+          if (recompiled.ok) {
+            const nextCode = prevJs.isDirectPc
+              ? (recompiled.js ?? recompiled.tsx ?? '')
+              : (recompiled.tsx ?? '');
+            if (hashText(nextCode) === prevJs.hash) {
+              jsChanged = false;
+            }
+          }
+        } catch {
+          jsChanged = true;
+        }
+      }
+
+      for (const cssMod of cssMods) {
+        server.moduleGraph.invalidateModule(cssMod, invalidatedModules, timestamp, true);
+        addUpdate(cssMod.type === 'css' ? 'css-update' : 'js-update', cssMod.url, cssMod.url);
+      }
+
+      if (jsChanged) {
+        for (const jsMod of jsMods) {
+          if (propagateHmr(jsMod, new Set())) {
+            needFullReload = true;
+          }
+        }
       }
     }
 
-    if (updates.length > 0) {
+    for (const wsPath of changedHostPaths) {
+      const stripped = wsPath.startsWith('code/') ? wsPath.slice(5) : wsPath;
+      const hostMods = collectModulesForAbsPaths(server, [
+        path.join(overlay.daemon.projectRoot, stripped),
+        path.join(path.dirname(overlay.daemon.projectRoot), stripped),
+        path.join(rootDir, stripped),
+      ]);
+      for (const m of hostMods) {
+        if (propagateHmr(m, new Set())) {
+          needFullReload = true;
+        }
+      }
+    }
+
+    if (needFullReload) {
+      server.ws.send({ type: 'full-reload', path: '*' });
+    } else if (updates.length > 0) {
       server.ws.send({ type: 'update', updates });
     }
     server.ws.send({
@@ -557,7 +852,10 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     async configureServer(server) {
       rootDir = server.config.root;
       const ctrl = await ensureOverlay();
-      const unsub = ctrl.onUpdate((ev) => pushSurgicalHmr(server, ev));
+      server.watcher?.add?.(ctrl.pcDir);
+      const unsub = ctrl.onUpdate((ev) => {
+        void pushSurgicalHmr(server, ev);
+      });
 
       server.httpServer?.once('close', () => {
         unsub();
@@ -815,7 +1113,32 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       });
     },
 
+    async handleHotUpdate(ctx) {
+      const activeOverlay = overlay;
+      if (!activeOverlay) return;
+      const target = activeOverlay.resolvePcTarget(ctx.file);
+      if (!target) return;
+      // Suppress Vite's premature reload before dotwork-serve has ingested the disk edit.
+      activeOverlay.clearCache();
+      const sync = await activeOverlay.syncDiskPcFile(target.pcRel);
+      if (!sync.supported) {
+        return [];
+      }
+      if (!sync.ingested) {
+        await pushSurgicalHmr(ctx.server, {
+          kind: 'draft_updated',
+          treeSha256: activeOverlay.effectiveTreeSha(),
+          mode: activeOverlay.getMode(),
+          changedPaths: [`pc/${target.pcRel}`],
+        });
+      }
+      return [];
+    },
+
     resolveId(source, importer) {
+      if (source === VIRTUAL_DEV_BRIDGE_ID) {
+        return source;
+      }
       if (options.stage !== false) {
         if (source === VIRTUAL_STAGE_ENTRY_ID || source === VIRTUAL_STAGE_BRIDGE_ID) {
           return source;
@@ -841,7 +1164,11 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
           resolved = path.resolve(importerDir, sourceClean!);
         }
         if (resolved) {
-          return sourceQuery ? `${resolved}?${sourceQuery}` : resolved;
+          // Strip Vite's internal HMR/import query params (`t`, `import`) so HMR re-fetches
+          // reuse the same ModuleNode in Vite's moduleGraph instead of creating orphan duplicates.
+          const params = sourceQuery ? new URLSearchParams(sourceQuery) : null;
+          const takeParam = params?.get('take')?.trim();
+          return takeParam ? `${resolved}?take=${encodeURIComponent(takeParam)}` : resolved;
         }
       }
       if (importer) {
@@ -888,6 +1215,9 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     },
 
     async load(id) {
+      if (id === VIRTUAL_DEV_BRIDGE_ID) {
+        return renderDevBridgeModule();
+      }
       if (options.stage !== false) {
         if (id === VIRTUAL_STAGE_BRIDGE_ID) {
           return "export { attachDomCanvasBridge, computeRevealOverrides } from '@dotwork/code-runtime';\n";
@@ -955,11 +1285,21 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
           // Red-screen immunity: fall back cleanly to disk if draft failed pre-flight.
           return null;
         }
-        return pcTarget.kind === 'css'
-          ? (compiled.css ?? '')
-          : isDirectPc
-            ? (compiled.js ?? compiled.tsx ?? '')
-            : (compiled.tsx ?? '');
+        if (pcTarget.kind === 'css') {
+          return compiled.css ?? '';
+        }
+        const outCode = isDirectPc
+          ? (compiled.js ?? compiled.tsx ?? '')
+          : (compiled.tsx ?? '');
+        if (!takeOverride) {
+          lastServedJs.set(pcTarget.pcRel, {
+            hash: hashText(outCode),
+            cssImportPath,
+            isDirectPc,
+          });
+        }
+        recordPcDeps(pcTarget.pcRel, outCode);
+        return outCode;
       }
 
       // 3. Virtual Draft Take overlay for hand-written host files (zero disk write until Save!).
@@ -982,7 +1322,7 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       ) {
         return null;
       }
-      const rel = path.relative(rootDir, cleanId).replace(/\\/g, '/');
+      const rel = path.relative(realpathSafe(rootDir), realpathSafe(cleanId)).replace(/\\/g, '/');
       const stamped = stampJsxSourceAttributes(code, rel);
       if (stamped === code) return null;
       return { code: stamped, map: null };
@@ -996,102 +1336,14 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       if (reqPath.startsWith(configuredStagePath)) {
         return [];
       }
-      const devBridgeJs = `
-(function () {
-  if (window.__dwDevBridgeInstalled) return;
-  window.__dwDevBridgeInstalled = true;
-  let sessionIdPromise = null;
-  const getSessionId = () => {
-    if (!sessionIdPromise) {
-      sessionIdPromise = fetch('/__dotwork/config')
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => (d && typeof d.sessionId === 'string' ? d.sessionId : null))
-        .catch(() => null);
-    }
-    return sessionIdPromise;
-  };
-  let sentCount = 0;
-  const reportError = (payload) => {
-    if (!payload || !payload.message || sentCount >= 40) return;
-    sentCount += 1;
-    try {
-      window.dispatchEvent(new CustomEvent('dotwork:runtime-error', { detail: payload }));
-    } catch {}
-    void getSessionId().then((sid) => {
-      if (!sid) return;
-      void fetch('/__dotwork/api/sessions/' + encodeURIComponent(sid) + '/runtime-errors', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).catch(() => {});
-    });
-  };
-  window.addEventListener('error', (ev) => {
-    reportError({
-      kind: 'window.onerror',
-      message: ev.message || String(ev.error || 'Uncaught error'),
-      source: ev.filename || undefined,
-      line: ev.lineno || undefined,
-      col: ev.colno || undefined,
-      stack: ev.error && ev.error.stack ? String(ev.error.stack) : undefined,
-    });
-  });
-  window.addEventListener('unhandledrejection', (ev) => {
-    const r = ev.reason;
-    reportError({
-      kind: 'unhandledrejection',
-      message: r && r.message ? String(r.message) : String(r || 'Unhandled promise rejection'),
-      stack: r && r.stack ? String(r.stack) : undefined,
-    });
-  });
-  const origConsoleError = console.error.bind(console);
-  console.error = (...args) => {
-    origConsoleError(...args);
-    const msg = args
-      .map((a) => {
-        if (a instanceof Error) return a.message;
-        if (typeof a === 'string') return a;
-        try {
-          return JSON.stringify(a);
-        } catch {
-          return String(a);
-        }
-      })
-      .join(' ');
-    if (msg && !msg.includes('/__dotwork/')) {
-      reportError({ kind: 'console.error', message: msg.slice(0, 1000) });
-    }
-  };
-  window.addEventListener('webglcontextcreationerror', (ev) => {
-    reportError({ kind: 'webgl', message: (ev && ev.statusMessage) || 'WebGL context creation failed' });
-  }, true);
-  if (import.meta.hot) {
-    import.meta.hot.on('dotwork:hmr-settled', (detail) => {
-      sentCount = 0;
-      window.dispatchEvent(new CustomEvent('dotwork:hmr-settled', { detail }));
-    });
-    import.meta.hot.on('vite:error', (payload) => {
-      const err = payload && payload.err ? payload.err : {};
-      reportError({
-        kind: 'vite:error',
-        message: err.message || 'Vite HMR transform error',
-        source: err.id || (err.loc && err.loc.file) || undefined,
-        line: err.loc && err.loc.line ? Number(err.loc.line) : undefined,
-        col: err.loc && err.loc.column ? Number(err.loc.column) : undefined,
-        stack: err.frame || err.stack || undefined,
-      });
-    });
-  }
-})();
-`;
       return [
         {
           tag: 'script',
           attrs: {
             type: 'module',
+            src: VIRTUAL_DEV_BRIDGE_ID,
             'data-dotwork-dev-bridge': '1',
           } as Record<string, string | boolean>,
-          children: devBridgeJs,
           injectTo: 'head' as const,
         },
         {
