@@ -580,14 +580,47 @@ fn resolve_ws_path_on_disk(s: &super::Session, ws_path: &str) -> Option<PathBuf>
     }
 }
 
+const MISSING_BASELINE_SENTINEL: &str = "__MISSING__";
+
+fn disk_baseline_fingerprint(dst: &Path) -> Result<String, String> {
+    match std::fs::read(dst) {
+        Ok(bytes) => Ok(super::sha256_hex(&bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(MISSING_BASELINE_SENTINEL.to_string())
+        }
+        Err(e) => Err(format!("read {}: {e}", dst.display())),
+    }
+}
+
 impl SessionStore {
+    /// Read a `.pc` file from an active Take ref if present, falling back to canonical `main`.
+    pub fn read_pc_file_on_ref(
+        &self,
+        session_id: &str,
+        ref_name: Option<&str>,
+        rel_path: &str,
+    ) -> Result<Option<String>, String> {
+        let rel = normalize_pc_rel(rel_path);
+        let ws_path = format!("pc/{rel}");
+        if let Some(ref_key) = ref_name.map(str::trim).filter(|s| !s.is_empty()) {
+            let guard = self.read_session(session_id)?;
+            if let Some(view) = guard.workspace.history().project_ref(ref_key) {
+                if let Some(text) = view.read_text(&ws_path) {
+                    return Ok(Some(text));
+                }
+            }
+        }
+        self.read_pc_file(session_id, &rel)
+    }
+
     fn persist_live_draft_store_if_disk_backed(&self, s: &super::Session) -> Result<(), String> {
         let Some(ref root) = s.project_root.as_ref().or(s.source_path.as_ref()) else {
             return Ok(());
         };
         let dir = live_draft_persist_dir(root);
-        s.workspace.history().append_latest_beat_to_dir(&dir)?;
+        // Write baselines BEFORE publishing `head.json` so `head.json` is the single atomic commit point.
         write_draft_baselines_atomic(&dir, &s.draft_disk_baselines)?;
+        s.workspace.history().append_latest_beat_to_dir(&dir)?;
         Ok(())
     }
 
@@ -596,8 +629,8 @@ impl SessionStore {
             return Ok(());
         };
         let dir = live_draft_persist_dir(root);
-        s.workspace.history().save_to_dir(&dir)?;
         write_draft_baselines_atomic(&dir, &s.draft_disk_baselines)?;
+        s.workspace.history().save_to_dir(&dir)?;
         Ok(())
     }
 
@@ -655,10 +688,11 @@ impl SessionStore {
                 continue;
             };
             if !s.draft_disk_baselines.contains_key(path) {
-                if let Some(base_bytes) = persisted_base_view.read_bytes(path) {
-                    s.draft_disk_baselines
-                        .insert(path.to_string(), super::sha256_hex(base_bytes.as_ref()));
-                }
+                let fp = match persisted_base_view.read_bytes(path) {
+                    Some(base_bytes) => super::sha256_hex(base_bytes.as_ref()),
+                    None => MISSING_BASELINE_SENTINEL.to_string(),
+                };
+                s.draft_disk_baselines.insert(path.to_string(), fp);
             }
             let kind = item
                 .get("changeKind")
@@ -997,15 +1031,14 @@ impl SessionStore {
             let prev_ref_head = s.workspace.history().resolve_ref(&ref_key).map(str::to_string);
             let prev_baselines = s.draft_disk_baselines.clone();
 
-            // Record baseline disk SHA-256 for ALL touched files (both `.pc` and host files) on
-            // first touch in this draft so `live_draft_save` enforces optimistic concurrency even
-            // across dev-server restarts and never clobbers concurrent IDE edits.
+            // Record baseline disk state (`Missing` or `sha256`) for ALL touched files (both `.pc`
+            // and host files) on first touch in this draft so `live_draft_save` enforces optimistic
+            // concurrency even for newly created or externally deleted files and across restarts.
             for (ws_path, _) in &normalized_writes {
                 if !s.draft_disk_baselines.contains_key(ws_path) {
                     if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
-                        if let Ok(disk_bytes) = std::fs::read(&dst) {
-                            s.draft_disk_baselines
-                                .insert(ws_path.clone(), super::sha256_hex(&disk_bytes));
+                        if let Ok(fp) = disk_baseline_fingerprint(&dst) {
+                            s.draft_disk_baselines.insert(ws_path.clone(), fp);
                         }
                     }
                 }
@@ -1013,9 +1046,8 @@ impl SessionStore {
             for ws_path in &normalized_deletes {
                 if !s.draft_disk_baselines.contains_key(ws_path) {
                     if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
-                        if let Ok(disk_bytes) = std::fs::read(&dst) {
-                            s.draft_disk_baselines
-                                .insert(ws_path.clone(), super::sha256_hex(&disk_bytes));
+                        if let Ok(fp) = disk_baseline_fingerprint(&dst) {
+                            s.draft_disk_baselines.insert(ws_path.clone(), fp);
                         }
                     }
                 }
@@ -1198,6 +1230,31 @@ impl SessionStore {
         author: &str,
         label: &str,
     ) -> Result<Value, String> {
+        self.live_draft_save_checked(
+            session_id,
+            ref_name,
+            strategy,
+            allow_warnings,
+            regenerate_compiled,
+            None,
+            author,
+            label,
+        )
+    }
+
+    /// Phase 2 Explicit Save with optional `expected_beat_id` binding from `draft/prepare`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn live_draft_save_checked(
+        &self,
+        session_id: &str,
+        ref_name: Option<&str>,
+        strategy: Option<&LiveDraftStrategyInput>,
+        allow_warnings: bool,
+        regenerate_compiled: bool,
+        expected_beat_id: Option<&str>,
+        author: &str,
+        label: &str,
+    ) -> Result<Value, String> {
         let ref_key = ref_name
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1210,6 +1267,16 @@ impl SessionStore {
             let s = &mut *guard;
             self.hydrate_persisted_live_draft_if_present(s, &ref_key);
 
+            if let Some(expected) = expected_beat_id.map(str::trim).filter(|b| !b.is_empty()) {
+                let current_beat = s.workspace.history().resolve_ref(&ref_key);
+                if current_beat != Some(expected) {
+                    return Err(format!(
+                        "Draft changed since prepare (expected beat `{expected}`, found `{}`). Please review again before saving.",
+                        current_beat.unwrap_or("none")
+                    ));
+                }
+            }
+
             let locked_paths: Vec<_> = s
                 .reconciler
                 .active_locks()
@@ -1217,6 +1284,9 @@ impl SessionStore {
                 .map(|l| l.path)
                 .collect();
             let picks = build_draft_picks(s.workspace.history(), &ref_key, strategy)?;
+            let is_full_graph_save = picks
+                .iter()
+                .all(|p| matches!(p.scope, CommitScope::FullGraph));
             let prepared =
                 prepare_composition(s.workspace.history(), MAIN_REF, &picks, &locked_paths, None)?;
 
@@ -1254,42 +1324,61 @@ impl SessionStore {
                 _ => {}
             }
 
-            // Optimistic concurrency guard: verify no staged file was concurrently modified on disk
-            // since this draft started (for non-`.pc` host files always, and for `.pc` files when
-            // the Take is fast-forwarded / restored without live DAG divergence where 3-way merge
-            // did not already reconcile disk changes).
-            let is_fast_forward_take = {
+            // Optimistic concurrency guard: verify no staged file changed on disk since this draft
+            // started (`Missing` vs `sha256`). Skip a `.pc` path ONLY when a real diverged DAG LCA
+            // exists whose exact document fingerprint matches the recorded baseline (proving the
+            // 3-way AST merge genuinely reconciled the disk advance rather than losing ancestry on
+            // restart).
+            let diverged_lca_fps: BTreeMap<String, String> = {
                 let h = s.workspace.history();
-                h.resolve_ref(&ref_key).is_some_and(|draft_beat| {
-                    h.lca_beat(h.live_beat_id(), draft_beat)
-                        .is_some_and(|lca| lca == h.live_beat_id())
-                })
+                let mut map = BTreeMap::new();
+                if let Some(draft_beat) = h.resolve_ref(&ref_key) {
+                    if let Some(lca) = h
+                        .lca_beat(h.live_beat_id(), draft_beat)
+                        .filter(|lca| lca != h.live_beat_id() && lca != draft_beat)
+                    {
+                        if let Some(lca_view) = h.project_beat(&lca) {
+                            for ws_path in &prepared.changed_paths {
+                                let fp = match lca_view.read_bytes(ws_path) {
+                                    Some(b) => super::sha256_hex(b.as_ref()),
+                                    None => MISSING_BASELINE_SENTINEL.to_string(),
+                                };
+                                map.insert(ws_path.clone(), fp);
+                            }
+                        }
+                    }
+                }
+                map
             };
             if !allow_warnings {
                 for ws_path in &prepared.changed_paths {
-                    if ws_path.starts_with("pc/") && !is_fast_forward_take {
-                        continue;
-                    }
-                    if let Some(expected_sha) = s.draft_disk_baselines.get(ws_path) {
+                    if let Some(expected_fp) = s.draft_disk_baselines.get(ws_path) {
+                        if ws_path.starts_with("pc/")
+                            && diverged_lca_fps.get(ws_path).map(String::as_str)
+                                == Some(expected_fp.as_str())
+                        {
+                            continue;
+                        }
                         if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
-                            if let Ok(cur_bytes) = std::fs::read(&dst) {
-                                let actual_sha = super::sha256_hex(&cur_bytes);
-                                if actual_sha != *expected_sha {
-                                    let rel_label = ws_path
-                                        .strip_prefix("code/")
-                                        .unwrap_or(ws_path.as_str());
-                                    return Err(format!(
-                                        "Optimistic concurrency conflict: `{rel_label}` changed on disk since draft started (expected sha256 {}, found {}). Re-stage or pass allowWarnings: true to overwrite.",
-                                        &expected_sha[..12.min(expected_sha.len())],
-                                        &actual_sha[..12.min(actual_sha.len())]
-                                    ));
-                                }
+                            let actual_fp = disk_baseline_fingerprint(&dst).map_err(|e| {
+                                format!("Optimistic concurrency check failed for `{ws_path}`: {e}")
+                            })?;
+                            if actual_fp != *expected_fp {
+                                let rel_label = ws_path
+                                    .strip_prefix("code/")
+                                    .unwrap_or(ws_path.as_str());
+                                return Err(format!(
+                                    "Optimistic concurrency conflict: `{rel_label}` changed on disk since draft started (expected {}, found {}). Re-stage or pass allowWarnings: true to overwrite.",
+                                    &expected_fp[..12.min(expected_fp.len())],
+                                    &actual_fp[..12.min(actual_fp.len())]
+                                ));
                             }
                         }
                     }
                 }
             }
 
+            let prev_rev = s.workspace.history().rev();
             let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
             let mut written_pc: Vec<(String, String)> = Vec::new();
             let mut removed_pc: Vec<String> = Vec::new();
@@ -1351,7 +1440,7 @@ impl SessionStore {
                     match s.prepare_pc_disk_ops(&written_pc, &removed_pc, &allowed_roots) {
                         Ok(prepared_pc) => prepared_pc,
                         Err(err) => {
-                            let _ = s.workspace.history_mut().undo();
+                            let _ = s.workspace.history_mut().rollback_failed_commit(prev_rev);
                             return Err(format!(
                                 "Failed to prepare saved draft .pc files for disk: {err}"
                             ));
@@ -1367,7 +1456,7 @@ impl SessionStore {
                     }
                 }
                 if let Err(err) = super::apply_disk_batch_atomic(&batch_ops) {
-                    let _ = s.workspace.history_mut().undo();
+                    let _ = s.workspace.history_mut().rollback_failed_commit(prev_rev);
                     return Err(format!("Failed to persist saved draft files to disk: {err}"));
                 }
                 s.record_persisted_pc_flush(&persisted_pc_written, &persisted_pc_removed);
@@ -1459,8 +1548,33 @@ impl SessionStore {
                 }
 
                 // Clear baselines & draft Take ref ONLY AFTER disk persistence succeeded!
-                s.draft_disk_baselines.clear();
-                let _ = s.workspace.history_mut().delete_take(&ref_key);
+                // On scoped (`Detach`/`Fork`) commits that leave other staged files unsaved,
+                // preserve the Take ref and remaining baselines so zero staged work is dropped.
+                let mut remaining_unsaved_paths: Vec<String> = Vec::new();
+                if is_full_graph_save {
+                    s.draft_disk_baselines.clear();
+                    let _ = s.workspace.history_mut().delete_take(&ref_key);
+                } else {
+                    for p in &res.changed_paths {
+                        s.draft_disk_baselines.remove(p);
+                    }
+                    let saved_set: std::collections::BTreeSet<&str> =
+                        res.changed_paths.iter().map(String::as_str).collect();
+                    if let Some(draft_view) = s.workspace.history().project_ref(&ref_key) {
+                        for item in diff_tree_paths(&s.workspace.history().live_view(), &draft_view)
+                        {
+                            if let Some(p) = item.get("path").and_then(Value::as_str) {
+                                if !saved_set.contains(p) {
+                                    remaining_unsaved_paths.push(p.to_string());
+                                }
+                            }
+                        }
+                    }
+                    if remaining_unsaved_paths.is_empty() {
+                        s.draft_disk_baselines.clear();
+                        let _ = s.workspace.history_mut().delete_take(&ref_key);
+                    }
+                }
                 let persistence_warning = self.persist_live_draft_store_full(s).err();
 
                 let next_meta = s.workspace.meta().clone();
@@ -1486,6 +1600,7 @@ impl SessionStore {
                     "treeSha256": res.tree_sha256,
                     "changedPaths": res.changed_paths,
                     "diskWrittenPaths": disk_written_paths,
+                    "remainingUnsavedPaths": remaining_unsaved_paths,
                     "mutated": res.mutated,
                     "regenerationWarnings": regeneration_warnings,
                     "persistenceWarning": persistence_warning,
@@ -1939,6 +2054,34 @@ impl SessionStore {
             }),
             _ => Some(RequestedScope::SystemWide),
         };
+
+        // Guard against overlapping AI pin turns or mid-flight IDE edits: verify the base file
+        // hash read before the model call still matches current draft/main before staging!
+        let read_base_sha = super::sha256_hex(file_content.as_bytes());
+        {
+            let guard = self.read_session(session_id)?;
+            let h = guard.workspace.history();
+            let cur_view = h.project_ref(&ref_key).unwrap_or_else(|| h.live_view());
+            let cur_text = cur_view.read_text(&ws_path).or_else(|| {
+                if ws_path.starts_with("pc/") {
+                    None
+                } else {
+                    resolve_ws_path_on_disk(&guard, &ws_path)
+                        .and_then(|dst| std::fs::read_to_string(dst).ok())
+                }
+            });
+            if let Some(cur_src) = cur_text {
+                if super::sha256_hex(cur_src.as_bytes()) != read_base_sha {
+                    return Ok(json!({
+                        "ok": false,
+                        "mode": "error",
+                        "threadId": thread_id,
+                        "refName": ref_key,
+                        "error": format!("Draft or disk file `{ws_path}` changed while this AI turn was in flight. Please retry on the latest draft."),
+                    }));
+                }
+            }
+        }
 
         let staged = self.live_draft_stage_files(
             session_id,

@@ -42,7 +42,8 @@ impl GraphHistoryStore {
             let p = blobs_dir.join(&sha);
             if !p.exists() {
                 if let Some(bytes) = self.blobs.get(&sha) {
-                    fs::write(&p, bytes.as_ref()).map_err(|e| format!("write blob {sha}: {e}"))?;
+                    write_file_atomic(&p, bytes.as_ref())
+                        .map_err(|e| format!("write blob {sha}: {e}"))?;
                 }
             }
         }
@@ -51,7 +52,7 @@ impl GraphHistoryStore {
             if !p.exists() {
                 let raw = serde_json::to_vec(tree.as_ref())
                     .map_err(|e| format!("serialize tree {sha}: {e}"))?;
-                fs::write(&p, raw).map_err(|e| format!("write tree {sha}: {e}"))?;
+                write_file_atomic(&p, &raw).map_err(|e| format!("write tree {sha}: {e}"))?;
             }
         }
         let mut journal = String::new();
@@ -61,7 +62,8 @@ impl GraphHistoryStore {
             journal.push_str(&line);
             journal.push('\n');
         }
-        fs::write(dir.join("journal.jsonl"), journal).map_err(|e| format!("write journal: {e}"))?;
+        write_file_atomic(&dir.join("journal.jsonl"), journal.as_bytes())
+            .map_err(|e| format!("write journal: {e}"))?;
 
         #[derive(Serialize)]
         struct HeadMeta<'a> {
@@ -103,13 +105,18 @@ impl GraphHistoryStore {
         #[derive(Deserialize)]
         struct PrevHeadCheck {
             live_beat_id: String,
+            live_tree_sha256: String,
             next_seq: u64,
         }
         let needs_full_sync = match fs::read(dir.join("head.json"))
             .ok()
             .and_then(|raw| serde_json::from_slice::<PrevHeadCheck>(&raw).ok())
         {
-            Some(prev) => prev.live_beat_id != self.live_beat_id || prev.next_seq + 1 != self.next_seq,
+            Some(prev) => {
+                prev.live_beat_id != self.live_beat_id
+                    || prev.live_tree_sha256 != self.live_tree_sha256
+                    || prev.next_seq + 1 != self.next_seq
+            }
             None => true,
         };
         if needs_full_sync {

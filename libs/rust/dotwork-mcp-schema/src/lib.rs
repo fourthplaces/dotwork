@@ -271,7 +271,10 @@ pub fn coding_tools_list() -> Vec<Value> {
                     "refName": { "type": "string" },
                     "fromRef": { "type": "string" },
                     "message": { "type": "string" },
-                    "strategy": { "type": "string", "enum": ["upstream", "detach", "fork"] }
+                    "strategy": { "type": "string", "enum": ["upstream", "detach", "fork"] },
+                    "file": { "type": "string" },
+                    "elementId": { "type": "string" },
+                    "allowWarnings": { "type": "boolean" }
                 },
                 "required": ["sessionId", "action"]
             }

@@ -722,32 +722,24 @@ try {
   assert.ok(keepRect, 'Keep button must be visible');
   await clickAt(keepRect.x + keepRect.width / 2, keepRect.y + keepRect.height / 2);
 
-  // If Impact Review modal opened (shared token edit under instance scope), confirm Commit to Live.
-  const reviewOrFlushed = await waitFor(async () => {
-    if (fs.readFileSync(path.join(pcDir, 'button.pc'), 'utf8').includes('Ship Now')) {
-      return { kind: 'flushed' };
-    }
-    const commitBtn = await evalJs(`(() => {
-      const sr = document.querySelector('dotwork-design-bar')?.shadowRoot;
-      const btns = Array.from(sr?.querySelectorAll('button') ?? []);
-      const b = btns.find((el) => {
-        const t = el.textContent?.trim() ?? '';
-        return t === 'Commit to Live' || t === 'Commit with Warnings';
-      });
-      if (!b || b.disabled) return null;
-      const r = b.getBoundingClientRect();
-      return r.width > 0 ? { x: r.x, y: r.y, width: r.width, height: r.height, text: b.textContent?.trim() } : null;
-    })()`);
-    return commitBtn ? { kind: 'review', btn: commitBtn } : null;
-  }, 'Keep -> Impact Review modal or direct disk flush');
-
-  if (reviewOrFlushed.kind === 'review') {
-    console.log('   Step 10 Impact Review modal opened via /draft/prepare:', reviewOrFlushed.btn.text);
-    await clickAt(
-      reviewOrFlushed.btn.x + reviewOrFlushed.btn.width / 2,
-      reviewOrFlushed.btn.y + reviewOrFlushed.btn.height / 2,
-    );
-  }
+  // Shared-token edit under instance scope MUST open the Impact Review modal (mandatory review).
+  const commitBtn = await waitFor(
+    () =>
+      evalJs(`(() => {
+        const sr = document.querySelector('dotwork-design-bar')?.shadowRoot;
+        const btns = Array.from(sr?.querySelectorAll('button') ?? []);
+        const b = btns.find((el) => {
+          const t = el.textContent?.trim() ?? '';
+          return t === 'Commit to Live' || t === 'Commit with Warnings';
+        });
+        if (!b || b.disabled) return null;
+        const r = b.getBoundingClientRect();
+        return r.width > 0 ? { x: r.x, y: r.y, width: r.width, height: r.height, text: b.textContent?.trim() } : null;
+      })()`),
+    'Keep -> mandatory Impact Review modal on shared token edit',
+  );
+  console.log('   Step 10 Impact Review modal opened via /draft/prepare:', commitBtn.text);
+  await clickAt(commitBtn.x + commitBtn.width / 2, commitBtn.y + commitBtn.height / 2);
   await waitFor(
     () => fs.readFileSync(path.join(pcDir, 'button.pc'), 'utf8').includes('Ship Now'),
     'Keep flushed button.pc to disk',

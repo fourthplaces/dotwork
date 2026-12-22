@@ -132,8 +132,16 @@ export async function prepareLiveDraftSave(
           : `Prepare save failed (HTTP ${res.status})`,
     };
   }
+  const verdictStatus = data.gateVerdict?.status;
+  if (verdictStatus !== 'autoPass' && verdictStatus !== 'requireReview') {
+    return {
+      ok: false,
+      needsReview: false,
+      error: 'Prepare save returned an invalid or missing gate verdict.',
+    };
+  }
   const needsReview =
-    (data.gateVerdict?.status === 'requireReview' && (data.impactGallery?.length ?? 0) > 0) ||
+    verdictStatus === 'requireReview' ||
     (data.lockedConflicts?.length ?? 0) > 0 ||
     (data.compositionConflicts?.length ?? 0) > 0 ||
     (data.missingDependencyPaths?.length ?? 0) > 0 ||

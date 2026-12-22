@@ -102,6 +102,7 @@ interface PreparedSaveState {
   elementScopeLabel?: string | null;
   scopeFile?: string;
   scopeElementId?: string;
+  preparedBeatId?: string;
 }
 
 export interface LiveDesignBarHandle {
@@ -763,7 +764,16 @@ export function mountLiveDesignBarApp(
       },
       commitClicked: () => {
         if (!saveState) return;
-        void commitSaveToDisk(saveState.strategy, saveState.scopeFile, saveState.scopeElementId);
+        const allowWarnings =
+          saveState.compatibility === 'needsDependencies' ||
+          saveState.compatibility === 'hasDiagnostics';
+        void commitSaveToDisk(
+          saveState.strategy,
+          saveState.scopeFile,
+          saveState.scopeElementId,
+          saveState.preparedBeatId,
+          allowWarnings,
+        );
       },
     },
     subscribe: (fn: () => void) => {
@@ -1203,9 +1213,21 @@ export function mountLiveDesignBarApp(
           elementScopeLabel: latestPin?.hit?.badge ?? null,
           scopeFile: latestPin?.hit?.file,
           scopeElementId: latestPin?.hit?.nodeId,
+          preparedBeatId: prep.payload.beatId,
         };
         return;
       }
+      const autoBeatId = prep.payload.beatId;
+      saving = false;
+      render();
+      await commitSaveToDisk(
+        { kind: 'upstream', includeSharedTokens: true },
+        undefined,
+        undefined,
+        autoBeatId,
+        false,
+      );
+      return;
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to prepare save', 'error');
       return;
@@ -1213,13 +1235,14 @@ export function mountLiveDesignBarApp(
       saving = false;
       render();
     }
-    await commitSaveToDisk({ kind: 'upstream', includeSharedTokens: true });
   }
 
   async function commitSaveToDisk(
     strategy?: ImpactGraftStrategy,
     scopeFile?: string,
     scopeElementId?: string,
+    expectedBeatId?: string,
+    allowWarnings = false,
   ) {
     if (!config?.sessionId) return;
     saving = true;
@@ -1233,6 +1256,8 @@ export function mountLiveDesignBarApp(
           body: JSON.stringify({
             refName: config.refName,
             regenerateCompiled: true,
+            allowWarnings,
+            expectedBeatId,
             strategy:
               strategy && scopeFile && scopeElementId
                 ? {
@@ -1253,6 +1278,8 @@ export function mountLiveDesignBarApp(
         ok?: boolean;
         error?: string;
         diskWrittenPaths?: string[];
+        regenerationWarnings?: string[];
+        persistenceWarning?: string | null;
       };
       if (!res.ok || data.ok === false) {
         showToast(data.error ?? 'Save failed', 'error');
@@ -1263,7 +1290,18 @@ export function mountLiveDesignBarApp(
       compareMode = 'draft';
       await refreshConfig();
       const count = data.diskWrittenPaths?.length ?? 1;
-      showToast(`Saved ${count} file${count === 1 ? '' : 's'}`, 'ok');
+      const warnings = [
+        ...(data.regenerationWarnings ?? []),
+        ...(data.persistenceWarning ? [data.persistenceWarning] : []),
+      ];
+      if (warnings.length > 0) {
+        showToast(
+          `Saved ${count} file${count === 1 ? '' : 's'} with warning: ${warnings[0]}`,
+          'info',
+        );
+      } else {
+        showToast(`Saved ${count} file${count === 1 ? '' : 's'}`, 'ok');
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Save failed', 'error');
     } finally {

@@ -895,6 +895,8 @@ pub(super) struct LiveDraftSaveRequest {
     #[serde(default = "default_true")]
     pub(super) regenerate_compiled: bool,
     #[serde(default)]
+    pub(super) expected_beat_id: Option<String>,
+    #[serde(default)]
     pub(super) author: Option<String>,
     #[serde(default)]
     pub(super) label: Option<String>,
@@ -906,12 +908,13 @@ pub(super) async fn post_live_draft_save(
     Json(body): Json<LiveDraftSaveRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     store
-        .live_draft_save(
+        .live_draft_save_checked(
             &id,
             body.ref_name.as_deref(),
             body.strategy.as_ref(),
             body.allow_warnings,
             body.regenerate_compiled,
+            body.expected_beat_id.as_deref(),
             body.author.as_deref().unwrap_or("live-bar"),
             body.label.as_deref().unwrap_or("Save live design bar draft"),
         )

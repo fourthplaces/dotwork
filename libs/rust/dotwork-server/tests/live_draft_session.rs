@@ -786,3 +786,282 @@ fn p1_5_draft_stage_fails_closed_when_cas_persistence_fails() {
 
     let _ = fs::remove_dir_all(&project_dir);
 }
+
+#[test]
+fn m3_restart_plus_sibling_main_advance_still_blocks_same_file_clobber() {
+    let project_dir = make_temp_project("m3_restart_sibling_advance");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let page_v1 = "target html\npublic component Page { render div root { text \"v1\" } }\n";
+    fs::write(project_dir.join("pc/page.pc"), page_v1).unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // 1. Stage draft editing button.pc.
+    let button_draft = button_v1.replace("#2563eb", "#ea580c");
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![("pc/button.pc".to_string(), button_draft)],
+            Vec::new(),
+            "live-bar",
+            "Draft button",
+            None,
+        )
+        .expect("stage draft");
+
+    // 2. While stopped, edit button.pc on disk.
+    let button_ide = button_v1.replace("Buy", "IDE Edit While Down");
+    fs::write(project_dir.join("pc/button.pc"), &button_ide).unwrap();
+
+    // 3. Restart and hydrate draft, then advance `main` on an UNRELATED file (`page.pc`) so the
+    //    Take is no longer fast-forward!
+    let store_restarted = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store_restarted
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("reopen");
+    let _ = store_restarted
+        .live_draft_manifest(&sid2, None)
+        .expect("hydrate");
+
+    let collab_actor = dotwork_server::reconciler::Actor::new(
+        "u:collab",
+        dotwork_server::observe::ParticipantKind::Human,
+        "Collaborator",
+    );
+    store_restarted
+        .reconcile_batch(
+            &sid2,
+            collab_actor,
+            "Advance sibling page.pc",
+            None,
+            vec![dotwork_server::reconciler::StateOp::PcReplace {
+                path: "page.pc".to_string(),
+                content: page_v1.replace("v1", "v2"),
+            }],
+            dotwork_server::reconciler::ConflictPolicy::RejectOnConflict,
+        )
+        .expect("sibling commit on main");
+
+    // 4. Keep MUST STILL refuse to clobber `button.pc` because LCA != recorded baseline!
+    let err = store_restarted
+        .live_draft_save(&sid2, None, None, false, true, "user", "Should fail")
+        .expect_err("Keep must still reject same-file clobber even after sibling main advance");
+    assert!(err.contains("Optimistic concurrency conflict"), "got: {err}");
+    assert_eq!(
+        fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(),
+        button_ide
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn m3_missing_file_baseline_blocks_overwriting_newly_created_disk_file() {
+    let project_dir = make_temp_project("m3_missing_baseline");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // Stage a brand-new host file that does not yet exist on disk.
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![(
+                "code/src/fresh.ts".to_string(),
+                "export const fromDraft = true;\n".to_string(),
+            )],
+            Vec::new(),
+            "live-bar",
+            "Create fresh.ts in draft",
+            None,
+        )
+        .expect("stage new file");
+
+    // Independently create `src/fresh.ts` on disk before Keep!
+    fs::create_dir_all(project_dir.join("src")).unwrap();
+    fs::write(
+        project_dir.join("src/fresh.ts"),
+        "export const fromIde = true;\n",
+    )
+    .unwrap();
+
+    let err = store
+        .live_draft_save(&sid, None, None, false, true, "user", "Should fail")
+        .expect_err("Keep must reject overwriting a file that was Missing when draft started");
+    assert!(err.contains("Optimistic concurrency conflict"), "got: {err}");
+    assert_eq!(
+        fs::read_to_string(project_dir.join("src/fresh.ts")).unwrap(),
+        "export const fromIde = true;\n"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn m3_failed_keep_does_not_leave_rejected_commit_on_redo_stack() {
+    let project_dir = make_temp_project("m3_failed_keep_no_redo");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    fs::create_dir_all(project_dir.join("src/blocked.tsx")).unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![
+                (
+                    "pc/button.pc".to_string(),
+                    button_v1.replace("#2563eb", "#10b981"),
+                ),
+                (
+                    "code/src/blocked.tsx".to_string(),
+                    "export const x = 1;\n".to_string(),
+                ),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Rejected two-file save",
+            None,
+        )
+        .expect("stage");
+
+    let _ = store
+        .live_draft_save(&sid, None, None, false, true, "user", "Fail on write 2")
+        .expect_err("must fail on blocked.tsx directory");
+
+    // Crucially, Studio Redo must NOT be able to resurrect the rejected commit!
+    let (cp_redo, _) = store.redo(&sid).expect("redo call");
+    assert!(
+        cp_redo.is_none(),
+        "Rejected Keep commit must be popped off redo stack; got: {cp_redo:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(),
+        button_v1
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn m3_expected_beat_id_rejects_stale_prepare_and_read_on_ref_sees_take() {
+    let project_dir = make_temp_project("m3_beat_binding_and_take_read");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    let draft_1 = button_v1.replace("#2563eb", "#ea580c");
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/agent/s1"),
+            vec![("pc/button.pc".to_string(), draft_1.clone())],
+            Vec::new(),
+            "agent",
+            "Slice 1",
+            None,
+        )
+        .expect("stage 1");
+
+    // read_pc_file_on_ref MUST see the take's edit (not stale `main`).
+    let on_take = store
+        .read_pc_file_on_ref(&sid, Some("take/agent/s1"), "button.pc")
+        .expect("read on take")
+        .expect("present");
+    assert!(on_take.contains("#ea580c"), "expected take content, got: {on_take}");
+
+    // Prepare returns beatId for Slice 1.
+    let prep = store
+        .live_draft_prepare(&sid, Some("take/agent/s1"), None, None)
+        .expect("prepare");
+    let stale_beat = prep["beatId"].as_str().expect("beatId").to_string();
+
+    // Advance the take with Slice 2 while review modal is open.
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/agent/s1"),
+            vec![("pc/button.pc".to_string(), draft_1.replace("Buy", "Ship"))],
+            Vec::new(),
+            "agent",
+            "Slice 2",
+            None,
+        )
+        .expect("stage 2");
+
+    // Saving with the stale expectedBeatId MUST fail closed!
+    let err = store
+        .live_draft_save_checked(
+            &sid,
+            Some("take/agent/s1"),
+            None,
+            false,
+            true,
+            Some(&stale_beat),
+            "user",
+            "Stale save",
+        )
+        .expect_err("Save with stale expectedBeatId must fail closed");
+    assert!(err.contains("Draft changed since prepare"), "got: {err}");
+
+    let _ = fs::remove_dir_all(&project_dir);
+}

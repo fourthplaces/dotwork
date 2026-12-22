@@ -151,4 +151,39 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
   assert.equal(review.ok, true);
   assert.equal(review.needsReview, true);
   assert.equal(review.payload?.gateVerdict?.status, 'requireReview');
+
+  // Empty gallery + requireReview MUST STILL require review (never auto-approve!)
+  const emptyGalleryReview = await prepareLiveDraftSave(
+    async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          compatibility: 'clean',
+          changedPaths: ['pc/tokens.pc'],
+          gateVerdict: { status: 'requireReview', surpriseReason: 'Shared token modified.' },
+          impactGallery: [],
+        };
+      },
+    }),
+    's1',
+    'take/live-bar/default',
+  );
+  assert.equal(emptyGalleryReview.ok, true);
+  assert.equal(emptyGalleryReview.needsReview, true);
+
+  // Missing/malformed gateVerdict MUST fail closed instead of auto-approving!
+  const malformed = await prepareLiveDraftSave(
+    async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return { compatibility: 'clean', changedPaths: ['pc/button.pc'] };
+      },
+    }),
+    's1',
+    'take/live-bar/default',
+  );
+  assert.equal(malformed.ok, false);
+  assert.equal(malformed.needsReview, false);
 });

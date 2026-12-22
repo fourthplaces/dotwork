@@ -2721,7 +2721,7 @@ pub async fn dispatch_session_tool(
                         .trim_start_matches("pc/")
                         .to_string();
                     let mut doc_src = store
-                        .read_pc_file(&sid, &rel_clean)
+                        .read_pc_file_on_ref(&sid, Some(ref_name), &rel_clean)
                         .ok()
                         .flatten()
                         .unwrap_or_else(|| {
@@ -2962,11 +2962,20 @@ pub async fn dispatch_session_tool(
                         .get("message")
                         .and_then(Value::as_str)
                         .unwrap_or("Commit take");
+                    let allow_warnings = args
+                        .get("allowWarnings")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let strategy_file = args.get("file").and_then(Value::as_str).map(str::to_string);
+                    let strategy_elem = args
+                        .get("elementId")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
                     let strategy = args.get("strategy").and_then(Value::as_str).map(|s| {
                         crate::sessions::LiveDraftStrategyInput {
                             kind: s.to_string(),
-                            file: None,
-                            element_id: None,
+                            file: strategy_file.clone(),
+                            element_id: strategy_elem.clone(),
                             preserve_head_props: None,
                             component_name: None,
                             include_shared_tokens: None,
@@ -2976,7 +2985,7 @@ pub async fn dispatch_session_tool(
                         &sid,
                         Some(ref_name),
                         strategy.as_ref(),
-                        true,
+                        allow_warnings,
                         true,
                         &ctx.actor.name,
                         message,

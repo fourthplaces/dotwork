@@ -1610,6 +1610,21 @@ impl GraphHistoryStore {
         self.undo_with_changes().map(|(id, _, _)| id)
     }
 
+    /// Roll back the most recent `main` commit after a downstream disk-persistence failure:
+    /// restores `live_beat_id` to the prior beat, pops the rejected beat off `undo_stack` so
+    /// a subsequent `Redo` can NEVER resurrect a failed write, and restores `self.rev`.
+    pub fn rollback_failed_commit(&mut self, prev_rev: u64) -> Option<String> {
+        if self.undo_cursor == 0 || self.undo_cursor + 1 != self.undo_stack.len() {
+            return None;
+        }
+        self.undo_stack.pop();
+        self.undo_cursor -= 1;
+        let target_id = self.undo_stack[self.undo_cursor].clone();
+        let _ = self.switch_live_to_existing_beat(&target_id)?;
+        self.rev = prev_rev;
+        Some(target_id)
+    }
+
     pub fn undo_with_changes(&mut self) -> Option<(String, usize, Vec<String>)> {
         if !self.can_undo() {
             return None;

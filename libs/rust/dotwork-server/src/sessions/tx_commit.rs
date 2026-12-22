@@ -551,9 +551,10 @@ pub(super) fn commit_validated_state_ops(
         if let Err(err) =
             s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed, allowed_roots)
         {
-            if let Some(reverted) = s.workspace.undo() {
-                s.apply_meta(&reverted.meta);
-                s.rev = reverted.rev;
+            if s.workspace.history_mut().rollback_failed_commit(prev_rev).is_some() {
+                let next_meta = s.workspace.meta().clone();
+                s.apply_meta(&next_meta);
+                s.rev = prev_rev;
             } else {
                 s.rev = prev_rev;
             }
