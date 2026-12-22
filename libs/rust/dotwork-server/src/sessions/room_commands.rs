@@ -578,8 +578,8 @@ impl SessionStore {
                 }
             }
 
-            let mut restored_cp: Option<ProjectCheckpointSummary> = None;
-            let mut restored_events: Vec<crate::workspace_reactors::ReactorEvent> = Vec::new();
+            let restored_cp: Option<ProjectCheckpointSummary> = None;
+            let restored_events: Vec<crate::workspace_reactors::ReactorEvent> = Vec::new();
             let mut post_checkpoint: Option<(String, &str)> = None;
 
             match command {
@@ -732,48 +732,30 @@ impl SessionStore {
                     post_checkpoint = Some(("Reset parameters".to_string(), by));
                 }
                 "undo" => {
-                    if let Some(res) = s.workspace.undo() {
-                        s.apply_meta(&res.meta);
-                        s.rev = res.rev;
-                        let report = s.run_reactors(
-                            &self.reactors,
-                            &res.changed_paths,
-                            WorkspaceChangeReason::Undo,
-                        );
-                        restored_events = report.events;
-                        restored_cp = Some(res.checkpoint);
-                    }
+                    drop(guard);
+                    let (_, snap) = self.undo(session_id)?;
+                    let rev = self.read_session(session_id)?.rev;
+                    return Ok((rev, snap));
                 }
                 "redo" => {
-                    if let Some(res) = s.workspace.redo() {
-                        s.apply_meta(&res.meta);
-                        s.rev = res.rev;
-                        let report = s.run_reactors(
-                            &self.reactors,
-                            &res.changed_paths,
-                            WorkspaceChangeReason::Redo,
-                        );
-                        restored_events = report.events;
-                        restored_cp = Some(res.checkpoint);
-                    }
+                    drop(guard);
+                    let (_, snap) = self.redo(session_id)?;
+                    let rev = self.read_session(session_id)?.rev;
+                    return Ok((rev, snap));
                 }
                 "history.restore" => {
-                    let cp_id = params.get("checkpointId").and_then(Value::as_str);
+                    let cp_id = params
+                        .get("checkpointId")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
                     let cursor = params
                         .get("cursor")
                         .and_then(Value::as_u64)
                         .map(|n| n as usize);
-                    if let Some(res) = s.workspace.restore(cp_id, cursor) {
-                        s.apply_meta(&res.meta);
-                        s.rev = res.rev;
-                        let report = s.run_reactors(
-                            &self.reactors,
-                            &res.changed_paths,
-                            WorkspaceChangeReason::Restore,
-                        );
-                        restored_events = report.events;
-                        restored_cp = Some(res.checkpoint);
-                    }
+                    drop(guard);
+                    let (_, snap) = self.restore_history(session_id, cp_id.as_deref(), cursor)?;
+                    let rev = self.read_session(session_id)?.rev;
+                    return Ok((rev, snap));
                 }
                 "preview.set" => {
                     if let Some(b64) = params.get("pngBase64").and_then(Value::as_str) {
@@ -1457,18 +1439,58 @@ impl SessionStore {
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            let _held_persist_lock = if let Some(root) =
+                s.draft_persist_anchor().map(std::path::Path::to_path_buf)
+            {
+                let dir = super::live_draft::live_draft_persist_dir(&root);
+                Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+            } else {
+                None
+            };
+            let prev_rev = s.workspace.history().rev();
+            let prev_undo = s.workspace.history().undo_snapshot();
+            let pre_fps: BTreeMap<String, String> = {
+                let lv = s.workspace.history().live_view();
+                lv.tree_snapshot()
+                    .docs
+                    .keys()
+                    .filter_map(|p| {
+                        lv.read_bytes(p)
+                            .map(|b| (p.clone(), super::sha256_hex(b.as_ref())))
+                    })
+                    .collect()
+            };
             let mut events = Vec::new();
             let cp = if let Some(res) = s.workspace.undo() {
+                if !s.is_archive_session() {
+                    if let Err(err) = super::live_draft::verify_disk_matches_snapshot_fps(
+                        s,
+                        &res.changed_paths,
+                        &pre_fps,
+                    ) {
+                        let _ = s
+                            .workspace
+                            .history_mut()
+                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                        let next_meta = s.workspace.meta().clone();
+                        s.apply_meta(&next_meta);
+                        s.rev = prev_rev;
+                        return Err(format!("Undo blocked by newer disk edits: {err}"));
+                    }
+                }
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
                 if let Err(err) =
                     s.persist_changed_workspace_pc_to_disk(&res.changed_paths, &allowed_roots)
                 {
-                    if let Some(reverted) = s.workspace.redo() {
-                        s.apply_meta(&reverted.meta);
-                        s.rev = reverted.rev;
-                    }
-                    return Err(format!("Undo failed to persist .pc files to disk: {err}"));
+                    let _ = s
+                        .workspace
+                        .history_mut()
+                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    let next_meta = s.workspace.meta().clone();
+                    s.apply_meta(&next_meta);
+                    s.rev = prev_rev;
+                    return Err(format!("Undo failed to persist files to disk: {err}"));
                 }
                 s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
                 let report =
@@ -1506,18 +1528,58 @@ impl SessionStore {
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            let _held_persist_lock = if let Some(root) =
+                s.draft_persist_anchor().map(std::path::Path::to_path_buf)
+            {
+                let dir = super::live_draft::live_draft_persist_dir(&root);
+                Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+            } else {
+                None
+            };
+            let prev_rev = s.workspace.history().rev();
+            let prev_undo = s.workspace.history().undo_snapshot();
+            let pre_fps: BTreeMap<String, String> = {
+                let lv = s.workspace.history().live_view();
+                lv.tree_snapshot()
+                    .docs
+                    .keys()
+                    .filter_map(|p| {
+                        lv.read_bytes(p)
+                            .map(|b| (p.clone(), super::sha256_hex(b.as_ref())))
+                    })
+                    .collect()
+            };
             let mut events = Vec::new();
             let cp = if let Some(res) = s.workspace.redo() {
+                if !s.is_archive_session() {
+                    if let Err(err) = super::live_draft::verify_disk_matches_snapshot_fps(
+                        s,
+                        &res.changed_paths,
+                        &pre_fps,
+                    ) {
+                        let _ = s
+                            .workspace
+                            .history_mut()
+                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                        let next_meta = s.workspace.meta().clone();
+                        s.apply_meta(&next_meta);
+                        s.rev = prev_rev;
+                        return Err(format!("Redo blocked by newer disk edits: {err}"));
+                    }
+                }
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
                 if let Err(err) =
                     s.persist_changed_workspace_pc_to_disk(&res.changed_paths, &allowed_roots)
                 {
-                    if let Some(reverted) = s.workspace.undo() {
-                        s.apply_meta(&reverted.meta);
-                        s.rev = reverted.rev;
-                    }
-                    return Err(format!("Redo failed to persist .pc files to disk: {err}"));
+                    let _ = s
+                        .workspace
+                        .history_mut()
+                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    let next_meta = s.workspace.meta().clone();
+                    s.apply_meta(&next_meta);
+                    s.rev = prev_rev;
+                    return Err(format!("Redo failed to persist files to disk: {err}"));
                 }
                 s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
                 let report =
@@ -1560,21 +1622,60 @@ impl SessionStore {
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            let prev_cursor = s.workspace.history_cursor();
+            let _held_persist_lock = if let Some(root) =
+                s.draft_persist_anchor().map(std::path::Path::to_path_buf)
+            {
+                let dir = super::live_draft::live_draft_persist_dir(&root);
+                Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+            } else {
+                None
+            };
+            let prev_rev = s.workspace.history().rev();
+            let prev_undo = s.workspace.history().undo_snapshot();
+            let pre_fps: BTreeMap<String, String> = {
+                let lv = s.workspace.history().live_view();
+                lv.tree_snapshot()
+                    .docs
+                    .keys()
+                    .filter_map(|p| {
+                        lv.read_bytes(p)
+                            .map(|b| (p.clone(), super::sha256_hex(b.as_ref())))
+                    })
+                    .collect()
+            };
             let res = s
                 .workspace
                 .restore(checkpoint_id, cursor)
                 .ok_or_else(|| "Requested history checkpoint not found.".to_string())?;
+            if !s.is_archive_session() {
+                if let Err(err) = super::live_draft::verify_disk_matches_snapshot_fps(
+                    s,
+                    &res.changed_paths,
+                    &pre_fps,
+                ) {
+                    let _ = s
+                        .workspace
+                        .history_mut()
+                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    let next_meta = s.workspace.meta().clone();
+                    s.apply_meta(&next_meta);
+                    s.rev = prev_rev;
+                    return Err(format!("Restore blocked by newer disk edits: {err}"));
+                }
+            }
             s.apply_meta(&res.meta);
             s.rev = res.rev;
             if let Err(err) =
                 s.persist_changed_workspace_pc_to_disk(&res.changed_paths, &allowed_roots)
             {
-                if let Some(reverted) = s.workspace.restore(None, Some(prev_cursor)) {
-                    s.apply_meta(&reverted.meta);
-                    s.rev = reverted.rev;
-                }
-                return Err(format!("Restore failed to persist .pc files to disk: {err}"));
+                let _ = s
+                    .workspace
+                    .history_mut()
+                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                let next_meta = s.workspace.meta().clone();
+                s.apply_meta(&next_meta);
+                s.rev = prev_rev;
+                return Err(format!("Restore failed to persist files to disk: {err}"));
             }
             s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
             let report =

@@ -1593,8 +1593,12 @@ impl SessionStore {
                 p
             }
         });
-        let session_source_path = normalized_source_path.clone();
-        let is_inline_archive = session_source_path.is_none() && has_inline_bytes;
+        let session_source_path = if has_inline_bytes {
+            None
+        } else {
+            normalized_source_path.clone()
+        };
+        let is_inline_archive = has_inline_bytes;
 
         let loaded_proj: Option<DotprojArchive> = if let Some(proj_bytes) =
             input.dotproj_bytes.filter(|b| !b.is_empty())
@@ -2571,6 +2575,9 @@ impl Session {
     /// own `source_path` so sibling files inside one folder/repo NEVER share a draft store; folder
     /// projects key on `project_root`.
     pub(crate) fn draft_persist_anchor(&self) -> Option<&Path> {
+        if self.is_inline_archive {
+            return None;
+        }
         if self.pc_root_dir.is_some()
             || self
                 .source_path
@@ -2719,9 +2726,9 @@ impl Session {
         }
     }
 
-    /// Persist any `pc/*`, `code/*`, and `engines/*` paths touched by a history undo/redo/restore
-    /// back to disk in ONE atomic batch, keeping `pc_rev_history`, `recent_studio_pc_hashes`
-    /// (echo suppression), and `last_flushed_disk_pc` in sync with disk.
+    /// Persist any `pc/*`, `code/*`, `engines/*`, `assets/*`, and `shaders/*` paths touched by a
+    /// history undo/redo/restore back to disk in ONE atomic batch, keeping `pc_rev_history`,
+    /// `recent_studio_pc_hashes` (echo suppression), and `last_flushed_disk_pc` in sync with disk.
     pub(crate) fn persist_changed_workspace_pc_to_disk(
         &mut self,
         changed_paths: &[String],
@@ -2753,7 +2760,11 @@ impl Session {
                         "Refusing to persist non-UTF-8 Paperclip document `{full}`."
                     ));
                 }
-            } else if full.starts_with("code/") || full.starts_with("engines/") {
+            } else if full.starts_with("code/")
+                || full.starts_with("engines/")
+                || full.starts_with("assets/")
+                || full.starts_with("shaders/")
+            {
                 let Some(dst) = live_draft::resolve_ws_path_on_disk_checked_pub(self, full)? else {
                     continue;
                 };

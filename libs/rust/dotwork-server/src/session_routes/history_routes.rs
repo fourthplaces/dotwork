@@ -345,11 +345,34 @@ pub(super) async fn post_history_apply(
     };
     let mut expected_pick_trees: std::collections::BTreeMap<String, String> =
         std::collections::BTreeMap::new();
+    let mut has_expected_pick_trees = false;
+    match val.get("expectedPickTrees") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(map)) => {
+            has_expected_pick_trees = true;
+            for (k, v) in map {
+                let Some(sha) = v.as_str() else {
+                    return err_json(
+                        StatusCode::BAD_REQUEST,
+                        "`expectedPickTrees` values must be strings.",
+                    );
+                };
+                expected_pick_trees.insert(k.clone(), sha.to_string());
+            }
+        }
+        Some(_) => {
+            return err_json(
+                StatusCode::BAD_REQUEST,
+                "`expectedPickTrees` must be an object mapping beatId to treeSha256.",
+            )
+        }
+    }
     if let Some(arr) = raw_picks_val.as_array() {
         for (item, pick) in arr.iter().zip(picks.iter()) {
             match item.get("expectedTreeSha256") {
                 None | Some(Value::Null) => {}
                 Some(Value::String(s)) => {
+                    has_expected_pick_trees = true;
                     expected_pick_trees.insert(pick.beat_id.clone(), s.clone());
                 }
                 Some(_) => {
@@ -401,10 +424,10 @@ pub(super) async fn post_history_apply(
         label,
         allow_warnings,
         allow_disk_overwrite,
-        if expected_pick_trees.is_empty() {
-            None
-        } else {
+        if has_expected_pick_trees {
             Some(&expected_pick_trees)
+        } else {
+            None
         },
         expected_target_tree,
     ) {

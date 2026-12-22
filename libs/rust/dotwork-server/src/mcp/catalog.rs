@@ -1003,7 +1003,10 @@ pub fn tools_list_for_profile(profile: dotwork_mcp_schema::ToolProfile) -> Value
                         "items": { "type": "object" }
                     },
                     "label": { "type": "string" },
-                    "allowWarnings": { "type": "boolean" }
+                    "allowWarnings": { "type": "boolean" },
+                    "allowDiskOverwrite": { "type": "boolean" },
+                    "expectedPickTrees": { "type": "object", "description": "Optional map of `beatId -> treeSha256` returned by `dotwork_inspect_impact`." },
+                    "expectedTargetTreeSha256": { "type": "string", "description": "Optional expected target ref tree SHA-256 returned by `dotwork_inspect_impact`." }
                 },
                 "required": ["sessionId", "picks"]
             }

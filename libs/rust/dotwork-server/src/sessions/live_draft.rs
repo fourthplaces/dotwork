@@ -181,7 +181,7 @@ fn diff_tree_paths(base: &TreeView<'_>, draft: &TreeView<'_>) -> Vec<Value> {
                 "sha256": before.sha256,
                 "mediaType": before.media_type,
             })),
-            (Some(before), Some(after)) if before.sha256 != after.sha256 => out.push(json!({
+            (Some(before), Some(after)) if before != after => out.push(json!({
                 "path": path,
                 "changeKind": "modified",
                 "sha256": after.sha256,
@@ -714,14 +714,38 @@ fn resolve_ws_path_on_disk(s: &super::Session, ws_path: &str) -> Option<PathBuf>
 
 const MISSING_BASELINE_SENTINEL: &str = "__MISSING__";
 
-/// Verify that every disk-mapped path in `changed_paths` still matches `main`'s current tree
-/// fingerprint (so an uningested or dirty uncommitted disk edit is NEVER silently overwritten by
-/// `history_apply(..., "main", ...)` unless `allow_disk_overwrite` is explicitly authorized).
-pub(super) fn verify_main_disk_freshness_against_head(
+/// Verify disk freshness for `history_apply(..., "main", ...)` using the SAME safety contract as
+/// Keep:
+/// 1. Every disk file in `changed_paths` must still match `main`'s current tree (blocks dirty
+///    uncommitted IDE edits), EXCEPT unloaded Vite host files not in `main` whose disk fingerprint
+///    matches a recorded Take first-touch baseline!
+/// 2. If any pick corresponds to a Take with recorded first-touch baselines (including restarted
+///    Takes reconstructed on newer `main`), disk must still match that recorded baseline — UNLESS
+///    all picks are `FullGraph` `.pc` merges with a real diverged DAG LCA whose fingerprint equals
+///    the baseline AND disk matches `main`!
+/// 3. If any pick is element-scoped (`!FullGraph`) and has diverged from `main` via an LCA, disk
+///    must still match the fork-point LCA (never silently overwrite a collaborator's newer element!).
+pub(super) fn verify_history_apply_main_freshness(
     s: &super::Session,
+    picks: &[DraftPick],
     changed_paths: &[String],
 ) -> Result<(), String> {
-    let main_view = s.workspace.history().live_view();
+    let h = s.workspace.history();
+    let main_view = h.live_view();
+    let all_full_graph = picks
+        .iter()
+        .all(|p| matches!(p.scope, CommitScope::FullGraph));
+
+    // Find all Take refs whose current tip matches any picked beat ID.
+    let picked_take_refs: Vec<String> = h
+        .refs()
+        .iter()
+        .filter(|(k, bid)| {
+            k.as_str() != MAIN_REF && picks.iter().any(|p| p.beat_id == bid.as_str())
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+
     for ws_path in changed_paths {
         let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? else {
             continue;
@@ -729,22 +753,196 @@ pub(super) fn verify_main_disk_freshness_against_head(
         let actual_fp = disk_baseline_fingerprint(&dst).map_err(|e| {
             format!("Optimistic concurrency check failed for `{ws_path}`: {e}")
         })?;
-        let expected_fp = match main_view.read_bytes(ws_path) {
+        let main_fp = match main_view.read_bytes(ws_path) {
             Some(b) => super::sha256_hex(b.as_ref()),
             None => MISSING_BASELINE_SENTINEL.to_string(),
         };
+        let rel_label = ws_path
+            .strip_prefix("code/")
+            .unwrap_or(ws_path.as_str());
+
+        // Check recorded Take baseline(s) for any Take referenced by the picks.
+        let mut matched_recorded_baseline = false;
+        for take_ref in &picked_take_refs {
+            if let Some(expected_fp) = s
+                .draft_disk_baselines
+                .get(take_ref)
+                .and_then(|m| m.get(ws_path))
+            {
+                if actual_fp == *expected_fp {
+                    matched_recorded_baseline = true;
+                } else {
+                    // Only allow a diverged-`main` FullGraph 3-way `.pc` merge against exact disk!
+                    let take_beat = h.resolve_ref(take_ref);
+                    let lca_matches = all_full_graph
+                        && ws_path.starts_with("pc/")
+                        && actual_fp == main_fp
+                        && take_beat
+                            .and_then(|tb| {
+                                h.lca_beat(h.live_beat_id(), tb)
+                                    .filter(|lca| lca != h.live_beat_id() && lca != tb)
+                            })
+                            .and_then(|lca| h.project_beat(&lca))
+                            .map(|lv| match lv.read_bytes(ws_path) {
+                                Some(b) => super::sha256_hex(b.as_ref()),
+                                None => MISSING_BASELINE_SENTINEL.to_string(),
+                            })
+                            .as_deref()
+                            == Some(expected_fp.as_str());
+                    if !lca_matches {
+                        return Err(format!(
+                            "Optimistic concurrency conflict: `{rel_label}` changed on disk since Take `{take_ref}` started (expected {}, found {}). Pass allowDiskOverwrite: true to overwrite.",
+                            &expected_fp[..12.min(expected_fp.len())],
+                            &actual_fp[..12.min(actual_fp.len())]
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Check uncommitted / uningested disk edits relative to current `main` (allowing unloaded
+        // host files whose disk state matches a recorded Take baseline).
+        let unloaded_host_with_matching_baseline =
+            !ws_path.starts_with("pc/") && main_fp == MISSING_BASELINE_SENTINEL && matched_recorded_baseline;
+        if actual_fp != main_fp && !unloaded_host_with_matching_baseline {
+            return Err(format!(
+                "Optimistic concurrency conflict: `{rel_label}` has uncommitted or newer edits on disk (expected {}, found {}). Pass allowDiskOverwrite: true to overwrite.",
+                &main_fp[..12.min(main_fp.len())],
+                &actual_fp[..12.min(actual_fp.len())]
+            ));
+        }
+
+        // For any element-scoped pick diverged from `main`, compare the fork-point LCA against
+        // disk so scoped `history_apply` never overwrites a collaborator's newer element!
+        for pick in picks {
+            if matches!(pick.scope, CommitScope::FullGraph) {
+                continue;
+            }
+            if let Some(lca) = h
+                .lca_beat(h.live_beat_id(), &pick.beat_id)
+                .filter(|lca| lca != h.live_beat_id() && lca != &pick.beat_id)
+            {
+                if let Some(lca_view) = h.project_beat(&lca) {
+                    let lca_fp = match lca_view.read_bytes(ws_path) {
+                        Some(b) => super::sha256_hex(b.as_ref()),
+                        None => MISSING_BASELINE_SENTINEL.to_string(),
+                    };
+                    if actual_fp != lca_fp {
+                        return Err(format!(
+                            "Optimistic concurrency conflict: `{rel_label}` changed on `main`/disk since fork point `{lca}` (expected {}, found {}). Pass allowDiskOverwrite: true to overwrite.",
+                            &lca_fp[..12.min(lca_fp.len())],
+                            &actual_fp[..12.min(actual_fp.len())]
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verify that every disk-mapped path in `changed_paths` still matches `expected_fps` (used by
+/// Undo/Redo/Restore so an uningested post-Keep IDE edit is NEVER overwritten by navigation!).
+pub(super) fn verify_disk_matches_snapshot_fps(
+    s: &super::Session,
+    changed_paths: &[String],
+    expected_fps: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    for ws_path in changed_paths {
+        if !(ws_path.starts_with("pc/")
+            || ws_path.starts_with("code/")
+            || ws_path.starts_with("engines/")
+            || ws_path.starts_with("assets/")
+            || ws_path.starts_with("shaders/"))
+        {
+            continue;
+        }
+        let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? else {
+            continue;
+        };
+        let actual_fp = disk_baseline_fingerprint(&dst).map_err(|e| {
+            format!("Optimistic concurrency check failed for `{ws_path}`: {e}")
+        })?;
+        let expected_fp = expected_fps
+            .get(ws_path)
+            .map(String::as_str)
+            .unwrap_or(MISSING_BASELINE_SENTINEL);
         if actual_fp != expected_fp {
             let rel_label = ws_path
                 .strip_prefix("code/")
                 .unwrap_or(ws_path.as_str());
             return Err(format!(
-                "Optimistic concurrency conflict: `{rel_label}` has uncommitted or newer edits on disk (expected {}, found {}). Pass allowDiskOverwrite: true to overwrite.",
+                "Optimistic concurrency conflict: `{rel_label}` has newer uningested edits on disk (expected {}, found {}). Save or revert disk changes first.",
                 &expected_fp[..12.min(expected_fp.len())],
                 &actual_fp[..12.min(actual_fp.len())]
             ));
         }
     }
     Ok(())
+}
+
+/// Before Keep or `history_apply(main)` commits a beat onto `main`, capture the real pre-publish
+/// disk bytes of any previously unloaded (or `allowDiskOverwrite`-overridden) non-`.pc` host file
+/// onto `main`'s current undo cursor slot so `1× Undo` restores the EXACT pre-Keep disk bytes
+/// instead of deleting an existing Vite source file!
+pub(super) fn materialize_pre_publish_disk_baselines_on_main(
+    s: &mut super::Session,
+    changed_paths: &[String],
+) -> Result<bool, String> {
+    if s.is_archive_session() {
+        return Ok(false);
+    }
+    let mut baseline_ops: Vec<DocOp> = Vec::new();
+    {
+        let live_view = s.workspace.history().live_view();
+        for ws_path in changed_paths {
+            if ws_path.starts_with("pc/") {
+                continue;
+            }
+            let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? else {
+                continue;
+            };
+            if !dst.is_file() {
+                continue;
+            }
+            let disk_bytes = std::fs::read(&dst)
+                .map_err(|e| format!("read pre-publish baseline {}: {e}", dst.display()))?;
+            let matches_main = live_view
+                .read_bytes(ws_path)
+                .is_some_and(|b| b.as_ref() == disk_bytes.as_slice());
+            if !matches_main {
+                if let Ok(text) = String::from_utf8(disk_bytes.clone()) {
+                    baseline_ops.push(DocOp::PutText {
+                        path: ws_path.clone(),
+                        content: text,
+                        media_type: None,
+                        retention: None,
+                    });
+                } else {
+                    baseline_ops.push(DocOp::PutBlob {
+                        path: ws_path.clone(),
+                        bytes: disk_bytes,
+                        media_type: None,
+                        retention: None,
+                    });
+                }
+            }
+        }
+    }
+    if baseline_ops.is_empty() {
+        return Ok(false);
+    }
+    let mut tx = WorkspaceTransaction::new("system", "system", "Capture pre-publish disk baseline");
+    tx.record_history = false;
+    tx.ops = baseline_ops;
+    s.workspace.history_mut().commit_tx(
+        tx,
+        crate::history_engine::BeatKind::Edit,
+        true,
+        None,
+    )?;
+    s.workspace.history_mut().pin_current_live_as_undo_cursor();
+    Ok(true)
 }
 
 /// Record per-Take first-touch baseline fingerprints (`Missing` or `sha256`) for any workspace
@@ -2263,15 +2461,65 @@ impl SessionStore {
             }
 
             // Pre-validate every destination path (and detect duplicate canonical disk targets
-            // across logical keys like `code/x.ts` vs `code/code/x.ts` or `pc/a.pc` vs
-            // `code/pc/a.pc`) BEFORE `apply_prepared_commit` so a rejected destination NEVER
-            // mutates `main` or truncates the user's redo stack!
+            // across logical keys like `code/x.ts` vs `code/code/x.ts`, `pc/a.pc` vs `code/pc/a.pc`,
+            // or explicitly staged companion files colliding with `.pc.tsx`/`.pc.css` regeneration)
+            // BEFORE `apply_prepared_commit` so a rejected destination NEVER mutates `main` or
+            // truncates the user's redo stack!
             let validated_non_pc_dsts =
                 prevalidate_main_disk_destinations(s, &prepared.changed_paths, &allowed_roots)?;
+            if regenerate_compiled {
+                if let Some(pc_base) = s.pc_disk_base_dir() {
+                    let mut generated_companions: BTreeMap<PathBuf, String> = BTreeMap::new();
+                    for ws_path in &prepared.changed_paths {
+                        if let Some(rel) = ws_path.strip_prefix("pc/") {
+                            let pc_abs = pc_base.join(rel);
+                            for ext in ["tsx", "css"] {
+                                let comp = PathBuf::from(format!("{}.{ext}", pc_abs.display()));
+                                if comp.is_file() {
+                                    generated_companions.insert(
+                                        SessionStore::canonical_or_absolute(&comp),
+                                        ws_path.clone(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    for (ws_path, dst) in &validated_non_pc_dsts {
+                        let canon_dst = SessionStore::canonical_or_absolute(dst);
+                        if let Some(pc_owner) = generated_companions.get(&canon_dst) {
+                            return Err(format!(
+                                "Duplicate disk destination `{}`: `{ws_path}` collides with regenerated compiled companion of `{pc_owner}`.",
+                                canon_dst.display()
+                            ));
+                        }
+                    }
+                }
+            }
 
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
-            let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
+            let mut prepared = prepared;
+            if let Err(err) =
+                materialize_pre_publish_disk_baselines_on_main(s, &prepared.changed_paths)
+            {
+                let _ = s
+                    .workspace
+                    .history_mut()
+                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                return Err(err);
+            }
+            prepared.base_rev = s.workspace.history().rev();
+            let res = match apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    let _ = s
+                        .workspace
+                        .history_mut()
+                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    return Err(err);
+                }
+            };
             let mut disk_written_paths: Vec<String> = Vec::new();
 
             if res.mutated {

@@ -3977,25 +3977,43 @@ fn m12_history_apply_to_main_blocks_dirty_disk_edit_and_undo_restores_multifile(
     assert_eq!(fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(), button_v2);
     assert_eq!(fs::read_to_string(&app_path).unwrap(), app_v2);
 
-    // 2. Undo MUST restore BOTH `pc/button.pc` AND `src/App.tsx` on disk (not half-reverted)!
+    // 2. Undo MUST restore BOTH `pc/button.pc` (V1) AND `src/App.tsx` (EXACT V1, NEVER deleted!)
     //    Redo MUST re-apply BOTH!
     let (cp_undo, _) = store.undo(&sid).expect("undo multi-file");
     assert!(cp_undo.is_some());
     assert_eq!(fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(), button_v1);
-    assert!(
-        !app_path.exists() || fs::read_to_string(&app_path).unwrap() == app_v1,
-        "Undo must revert code/src/App.tsx alongside pc/button.pc"
+    assert_eq!(
+        fs::read_to_string(&app_path).expect("pre-existing src/App.tsx must NOT be deleted on Undo!"),
+        app_v1,
+        "Undo must restore exact pre-Keep V1 bytes of previously unloaded src/App.tsx!"
     );
     let (cp_redo, _) = store.redo(&sid).expect("redo multi-file");
     assert!(cp_redo.is_some());
     assert_eq!(fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(), button_v2);
     assert_eq!(fs::read_to_string(&app_path).unwrap(), app_v2);
 
+    // 2b. Command-channel / MCP `undo` MUST also persist to disk (not memory-only)!
+    store
+        .dispatch_command(&sid, "undo", &serde_json::json!({}), "mcp", None)
+        .expect("dispatch_command undo");
+    assert_eq!(fs::read_to_string(&app_path).unwrap(), app_v1);
+    store
+        .dispatch_command(&sid, "redo", &serde_json::json!({}), "mcp", None)
+        .expect("dispatch_command redo");
+    assert_eq!(fs::read_to_string(&app_path).unwrap(), app_v2);
+
     // 3. Make an uncommitted external IDE edit to `src/App.tsx` (V3) directly on disk.
-    //    Applying older `beat_before_keep` onto `main` via `history_apply` MUST fail closed
-    //    and leave V3 untouched!
+    //    BOTH Undo AND applying older `beat_before_keep` onto `main` MUST fail closed and leave V3 untouched!
     let app_v3_dirty = "export const app = 'UNCOMMITTED_DIRTY_V3';\n";
     fs::write(&app_path, app_v3_dirty).unwrap();
+    let undo_dirty_err = store
+        .undo(&sid)
+        .expect_err("Undo MUST refuse to clobber newer uningested IDE edit V3 on disk");
+    assert!(
+        undo_dirty_err.contains("Optimistic concurrency conflict"),
+        "expected concurrency conflict on dirty Undo, got: {undo_dirty_err}"
+    );
+    assert_eq!(fs::read_to_string(&app_path).unwrap(), app_v3_dirty);
     let err = store
         .history_apply(
             &sid,
@@ -4349,6 +4367,232 @@ async fn m12_history_pick_tree_guard_non_utf8_pc_malformed_target_ref_and_blob_h
         tree_err.contains("contents changed since prepare"),
         "got: {tree_err}"
     );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[tokio::test]
+async fn m13_restarted_and_scoped_history_apply_inline_dir_archive_metadata_diff_and_companion_collision() {
+    let project_dir = make_temp_project("m13_unified_apply_and_edges");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store1 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid1, _, _) = store1
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 1");
+
+    // 1. Stage color edit on `take/restarted`, AND a same-bytes metadata-only edit on `take/meta`.
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/restarted"),
+            vec![("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#10b981"))],
+            Vec::new(),
+            "live-bar",
+            "Green color",
+            None,
+        )
+        .expect("stage take/restarted");
+
+    // Seed an asset on `main` with media_type `text/plain`, then change ONLY its media_type on `take/meta`!
+    store1
+        .history_create_take(&sid1, "take/meta", None)
+        .expect("create take/meta");
+    let mut meta_tx1 = dotwork_server::workspace_store::WorkspaceTransaction::new("agent", "ai", "Blob v1");
+    meta_tx1.ops.push(dotwork_server::workspace_store::DocOp::PutBlob {
+        path: "assets/badge.svg".to_string(),
+        bytes: b"<svg/>".to_vec(),
+        media_type: Some("text/plain".to_string()),
+        retention: None,
+    });
+    store1
+        .history_commit_on_take(&sid1, "take/meta", meta_tx1, None)
+        .expect("commit meta v1");
+    let beat_meta_v1 = store1.resolve_ref_to_beat(&sid1, "take/meta").unwrap().unwrap();
+    store1
+        .history_apply(
+            &sid1,
+            Some("main"),
+            &[dotwork_server::history_engine::DraftPick {
+                beat_id: beat_meta_v1,
+                scope: dotwork_server::history_engine::CommitScope::FullGraph,
+            }],
+            "agent",
+            "Land badge v1",
+            false,
+        )
+        .expect("apply badge v1");
+    let mut meta_tx2 = dotwork_server::workspace_store::WorkspaceTransaction::new("agent", "ai", "MediaType only");
+    meta_tx2.ops.push(dotwork_server::workspace_store::DocOp::PutBlob {
+        path: "assets/badge.svg".to_string(),
+        bytes: b"<svg/>".to_vec(),
+        media_type: Some("image/svg+xml".to_string()),
+        retention: None,
+    });
+    store1
+        .history_commit_on_take(&sid1, "take/meta", meta_tx2, None)
+        .expect("commit media-type-only edit");
+    let meta_manifest = store1
+        .live_draft_manifest(&sid1, Some("take/meta"))
+        .expect("manifest take/meta");
+    assert_eq!(
+        meta_manifest["hasDraft"], true,
+        "Metadata-only same-bytes edit must be detected by diff_tree_paths: {meta_manifest}"
+    );
+    drop(store1);
+
+    // 2. While server is down, IDE edits `pc/button.pc` label to produce C on disk!
+    let button_c = button_v1.replace("Buy", "Newer Disk Label C");
+    fs::write(project_dir.join("pc/button.pc"), &button_c).unwrap();
+
+    // Reopen in fresh SessionStore: BOTH Keep AND `history_apply(main)` on reconstructed `take/restarted`
+    // MUST refuse to overwrite C!
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 2");
+    let restarted_beat = store2
+        .resolve_ref_to_beat(&sid2, "take/restarted")
+        .unwrap()
+        .unwrap();
+    let apply_restarted_err = store2
+        .history_apply(
+            &sid2,
+            Some("main"),
+            &[dotwork_server::history_engine::DraftPick {
+                beat_id: restarted_beat.clone(),
+                scope: dotwork_server::history_engine::CommitScope::FullGraph,
+            }],
+            "agent",
+            "Apply restarted take",
+            false,
+        )
+        .expect_err("restarted history_apply(main) MUST reject overwriting newer disk C!");
+    assert!(
+        apply_restarted_err.contains("Optimistic concurrency conflict"),
+        "got: {apply_restarted_err}"
+    );
+    assert_eq!(
+        fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(),
+        button_c
+    );
+
+    // 2b. Verify metadata-only Take survived restart with `image/svg+xml` preserved!
+    let (_, meta_mt, _) = store2
+        .live_draft_read_file(&sid2, "assets/badge.svg", Some("take/meta"))
+        .expect("read badge")
+        .expect("badge present");
+    assert_eq!(meta_mt, "image/svg+xml", "Restart must preserve metadata-only Take edit!");
+
+    // 3. Wire `expectedPickTrees` map on MCP `dotwork_history_apply` MUST enforce exact & complete coverage!
+    let bad_map_res = dotwork_server::mcp::handle_rpc_with_context(
+        store2.clone(),
+        dotwork_server::room::CallContext::mcp_agent(
+            "claude",
+            "Claude",
+            "conn-m13",
+            dotwork_server::room::ToolPolicy::Owner,
+        ),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "dotwork_history_apply",
+                "arguments": {
+                    "sessionId": sid2,
+                    "targetRef": "main",
+                    "picks": [{ "beatId": restarted_beat, "scope": { "kind": "fullGraph" } }],
+                    "expectedPickTrees": { "b-999": "deadbeef" }
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(bad_map_res["result"]["isError"], true, "{bad_map_res}");
+    assert!(
+        bad_map_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Incomplete `expectedPickTrees`"),
+        "{bad_map_res}"
+    );
+
+    // 4. Inline `.dotproj` bytes ALSO given a directory `source_path` MUST still refuse Keep & write 0 files!
+    let archive = dotwork_server::dotproj::DotprojArchive::from_dir(&project_dir).unwrap();
+    let archive_bytes = archive.to_bytes().unwrap();
+    let (sid_mixed, _, _) = store2
+        .open_session(OpenSessionInput {
+            dotproj_bytes: Some(archive_bytes),
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open mixed inline+dir");
+    store2
+        .live_draft_stage_files(
+            &sid_mixed,
+            None,
+            vec![("code/should_not_exist.ts".to_string(), "export const x = 1;\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Mixed archive edit",
+            None,
+        )
+        .expect("stage mixed");
+    let mixed_err = store2
+        .live_draft_save_checked(&sid_mixed, None, None, false, false, false, None, "user", "Keep")
+        .expect_err("inline archive with dir sourcePath must still refuse Keep");
+    assert!(mixed_err.contains("packed archive"), "got: {mixed_err}");
+    assert!(!project_dir.join("code/should_not_exist.ts").exists());
+    assert!(!project_dir.join("should_not_exist.ts").exists());
+
+    // 5. Explicitly staging `code/pc/button.pc.tsx` when paired `pc/button.pc.tsx` exists + regenerate=true
+    //    MUST fail closed BEFORE committing!
+    let plain_dir = project_dir.join("_plain_companion");
+    fs::create_dir_all(plain_dir.join("pc")).unwrap();
+    fs::write(plain_dir.join("pc/button.pc"), &button_v1).unwrap();
+    let comp_tsx = plain_dir.join("pc/button.pc.tsx");
+    fs::write(&comp_tsx, "// existing compiled companion\n").unwrap();
+    let (sid_comp, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(plain_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open plain companion");
+    store2
+        .live_draft_stage_files(
+            &sid_comp,
+            None,
+            vec![
+                ("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#f59e0b")),
+                ("code/pc/button.pc.tsx".to_string(), "// hand-staged tsx\n".to_string()),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Companion collision",
+            None,
+        )
+        .expect("stage companion collision");
+    let comp_err = store2
+        .live_draft_save_checked(&sid_comp, None, None, false, true, true, None, "user", "Keep")
+        .expect_err("explicitly staged file colliding with regenerated .pc.tsx must fail closed");
+    assert!(comp_err.contains("collides with regenerated compiled companion"), "got: {comp_err}");
 
     let _ = fs::remove_dir_all(&project_dir);
 }

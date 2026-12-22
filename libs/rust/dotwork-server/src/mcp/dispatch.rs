@@ -1973,11 +1973,31 @@ pub async fn dispatch_session_tool(
                     .map_err(|e| format!("Invalid `picks`: {e}"))?;
             let mut expected_pick_trees: std::collections::BTreeMap<String, String> =
                 std::collections::BTreeMap::new();
+            let mut has_expected_pick_trees = false;
+            match args.get("expectedPickTrees") {
+                None | Some(Value::Null) => {}
+                Some(Value::Object(map)) => {
+                    has_expected_pick_trees = true;
+                    for (k, v) in map {
+                        let Some(sha) = v.as_str() else {
+                            return Err("`expectedPickTrees` values must be strings.".to_string());
+                        };
+                        expected_pick_trees.insert(k.clone(), sha.to_string());
+                    }
+                }
+                Some(_) => {
+                    return Err(
+                        "`expectedPickTrees` must be an object mapping beatId to treeSha256."
+                            .to_string(),
+                    )
+                }
+            }
             if let Some(arr) = raw_picks_val.as_array() {
                 for (item, pick) in arr.iter().zip(picks.iter()) {
                     match item.get("expectedTreeSha256") {
                         None | Some(Value::Null) => {}
                         Some(Value::String(s)) => {
+                            has_expected_pick_trees = true;
                             expected_pick_trees.insert(pick.beat_id.clone(), s.clone());
                         }
                         Some(_) => {
@@ -2014,10 +2034,10 @@ pub async fn dispatch_session_tool(
                 label,
                 allow_warnings,
                 allow_disk_overwrite,
-                if expected_pick_trees.is_empty() {
-                    None
-                } else {
+                if has_expected_pick_trees {
                     Some(&expected_pick_trees)
+                } else {
+                    None
                 },
                 expected_target_tree,
             )?;

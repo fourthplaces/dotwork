@@ -845,21 +845,25 @@ impl SessionStore {
             }
             if let Some(pick_trees) = expected_pick_trees {
                 for pick in picks {
-                    if let Some(want_raw) = pick_trees.get(&pick.beat_id) {
-                        let want = want_raw.trim();
-                        let actual = s
-                            .workspace
-                            .history()
-                            .get_beat(&pick.beat_id)
-                            .map(|b| b.tree_sha256.as_str());
-                        if actual != Some(want) {
-                            return Err(format!(
-                                "Pick beat `{}` contents changed since prepare (expected tree `{}`, found `{}`). Please review again before applying.",
-                                pick.beat_id,
-                                &want[..12.min(want.len())],
-                                actual.map(|h| &h[..12.min(h.len())]).unwrap_or("none")
-                            ));
-                        }
+                    let Some(want_raw) = pick_trees.get(&pick.beat_id) else {
+                        return Err(format!(
+                            "Incomplete `expectedPickTrees`: missing expected tree hash for pick `{}`.",
+                            pick.beat_id
+                        ));
+                    };
+                    let want = want_raw.trim();
+                    let actual = s
+                        .workspace
+                        .history()
+                        .get_beat(&pick.beat_id)
+                        .map(|b| b.tree_sha256.as_str());
+                    if actual != Some(want) {
+                        return Err(format!(
+                            "Pick beat `{}` contents changed since prepare (expected tree `{}`, found `{}`). Please review again before applying.",
+                            pick.beat_id,
+                            &want[..12.min(want.len())],
+                            actual.map(|h| &h[..12.min(h.len())]).unwrap_or("none")
+                        ));
                     }
                 }
             }
@@ -915,8 +919,9 @@ impl SessionStore {
             let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
             let validated_non_pc_dsts = if tgt == MAIN_REF {
                 if !allow_disk_overwrite {
-                    super::live_draft::verify_main_disk_freshness_against_head(
+                    super::live_draft::verify_history_apply_main_freshness(
                         s,
+                        picks,
                         &prepared.changed_paths,
                     )?;
                 }
@@ -932,7 +937,33 @@ impl SessionStore {
             let prev_tgt_head = s.workspace.history().resolve_ref(tgt).map(str::to_string);
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
-            let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
+            let mut prepared = prepared;
+            if tgt == MAIN_REF {
+                if let Err(err) = super::live_draft::materialize_pre_publish_disk_baselines_on_main(
+                    s,
+                    &prepared.changed_paths,
+                ) {
+                    let _ = s
+                        .workspace
+                        .history_mut()
+                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    return Err(err);
+                }
+                prepared.base_rev = s.workspace.history().rev();
+            }
+            let res = match apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    if tgt == MAIN_REF {
+                        let _ = s
+                            .workspace
+                            .history_mut()
+                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    }
+                    return Err(err);
+                }
+            };
             let mut events = Vec::new();
             let mut restored_payload = None;
             let mut disk_written_paths: Vec<String> = Vec::new();
