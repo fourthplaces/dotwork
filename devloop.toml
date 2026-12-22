@@ -1,0 +1,32 @@
+base_branch = "main"
+max_open_prs = 5
+max_fix_passes = 2
+pr_label = "devloop"
+
+protected_paths = [
+  "scripts/check-walls.mjs",
+  "libs/stage-protocol/",
+]
+
+verify = [
+  "node scripts/check-walls.mjs",
+  "pnpm --filter @dotwork/desktop exec tsc --noEmit",
+  "pnpm --filter @dotwork/desktop run build",
+]
+
+skills = ["fractal"]
+
+[routing]
+default = ["agy:gemini-4-neon-high", "claude:opus"]
+ui      = ["claude:opus", "agy:gemini-4-neon-high"]
+review  = ["agy:gemini-4-neon-high", "claude:opus"]
+triage  = ["agy:gemini-4-neon-high", "claude:opus"]
+
+[triage]
+charter = ".fractal/PROJECT.md"
+use_cases = ".fractal/USE-CASES.md"
+
+[runtime]
+start = "pnpm --filter @dotwork/desktop exec vite --port {port} --strictPort"
+url = "http://127.0.0.1:{port}/"
+ready_timeout_secs = 25

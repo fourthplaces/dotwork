@@ -47,6 +47,9 @@ importers:
       '@fourthplaces/live-view':
         specifier: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-live-view-0.1.0.tgz
         version: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-live-view-0.1.0.tgz
+      '@fourthplaces/paraglide':
+        specifier: file:../../../paraglide/packages/overlay
+        version: file:../paraglide/packages/overlay(react@19.3.1)
       '@fourthplaces/surface-port':
         specifier: https://github.com/fourthplaces/shared/releases/download/ts-v0.5.1/fourthplaces-surface-port-0.1.0.tgz
         version: https://github.com/fourthplaces/shared/releases/download/ts-v0.5.1/fourthplaces-surface-port-0.1.0.tgz
@@ -275,6 +278,9 @@ importers:
 
 packages:
 
+  '@dotwork/pc-dom@file:libs/pc-dom':
+    resolution: {directory: libs/pc-dom, type: directory}
+
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
     engines: {node: '>=18'}
@@ -434,6 +440,17 @@ packages:
   '@fourthplaces/live-view@https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-live-view-0.1.0.tgz':
     resolution: {integrity: sha512-RWfsENq7kQvDIFaWbRtpXYLhOKJMq9n8kqlVwCjhuG63E3JAohuDEa5trrA5GXgNqy4n0WUL1V5FKbyTUrcwTA==, tarball: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-live-view-0.1.0.tgz}
     version: 0.1.0
+
+  '@fourthplaces/machine-runtime@file:../tinkertank/libs/runtime':
+    resolution: {directory: ../tinkertank/libs/runtime, type: directory}
+    peerDependencies:
+      react: ^19.0.0
+    peerDependenciesMeta:
+      react:
+        optional: true
+
+  '@fourthplaces/paraglide@file:../paraglide/packages/overlay':
+    resolution: {directory: ../paraglide/packages/overlay, type: directory}
 
   '@fourthplaces/surface-port@https://github.com/fourthplaces/shared/releases/download/ts-v0.5.1/fourthplaces-surface-port-0.1.0.tgz':
     resolution: {tarball: https://github.com/fourthplaces/shared/releases/download/ts-v0.5.1/fourthplaces-surface-port-0.1.0.tgz}
@@ -715,6 +732,8 @@ packages:
 
 snapshots:
 
+  '@dotwork/pc-dom@file:libs/pc-dom': {}
+
   '@esbuild/aix-ppc64@0.28.2':
     optional: true
 
@@ -794,6 +813,17 @@ snapshots:
     optional: true
 
   '@fourthplaces/live-view@https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-live-view-0.1.0.tgz': {}
+
+  '@fourthplaces/machine-runtime@file:../tinkertank/libs/runtime(react@19.3.1)':
+    optionalDependencies:
+      react: 19.3.1
+
+  '@fourthplaces/paraglide@file:../paraglide/packages/overlay(react@19.3.1)':
+    dependencies:
+      '@dotwork/pc-dom': file:libs/pc-dom
+      '@fourthplaces/machine-runtime': file:../tinkertank/libs/runtime(react@19.3.1)
+    transitivePeerDependencies:
+      - react
 
   '@fourthplaces/surface-port@https://github.com/fourthplaces/shared/releases/download/ts-v0.5.1/fourthplaces-surface-port-0.1.0.tgz': {}
 

@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 import { paperclipHmrPlugin } from '../../scripts/vite-paperclip-hmr.mjs';
+import { paraglideVite } from '@fourthplaces/paraglide/vite';
 import { stripMachineSchemasPlugin } from '../../scripts/vite-strip-machine-schemas.mjs';
 import { studioManualChunks } from '../../scripts/vite-studio-chunks.mjs';
 
@@ -11,6 +12,7 @@ export default defineConfig({
   plugins: [
     paperclipHmrPlugin({ repoRoot: REPO_ROOT }),
     stripMachineSchemasPlugin(),
+    paraglideVite({ repo: 'fourthplaces/dotwork' }),
   ],
   clearScreen: false,
   server: {
