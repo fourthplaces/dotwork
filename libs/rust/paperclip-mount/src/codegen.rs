@@ -21,8 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::resolve::{
     ResolvedEach, ResolvedEachBody, ResolvedExternSlot, ResolvedMatchMount, ResolvedMount,
-    ResolvedPayloadField, ResolvedPayloadValue, ResolvedPropBind, ResolvedSignalBind,
-    ResolvedWhenMount,
+    ResolvedPayloadField, ResolvedPayloadValue, ResolvedPropBind, ResolvedScrollBind,
+    ResolvedSignalBind, ResolvedWhenMount,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -572,6 +572,7 @@ fn walk_contract_subtree(
                 match_mounts,
                 nested_each,
                 extern_slots,
+                ..
             } => {
                 let target = component.as_deref().unwrap_or(&each.slot);
                 walk_contract_subtree(
@@ -1262,6 +1263,7 @@ fn emit_react_each_expr(
             match_mounts,
             nested_each,
             extern_slots,
+            ..
         } => {
             let comp_name = component.as_deref().unwrap_or(&each.slot);
             let child_props = emit_react_props_object(
@@ -1359,6 +1361,7 @@ fn collect_mount_views(m: &ResolvedMount, out: &mut BTreeSet<String>) {
         match_mounts: &[ResolvedMatchMount],
         each_blocks: &[ResolvedEach],
         extern_slots: &[ResolvedExternSlot],
+        scroll_binds: &[ResolvedScrollBind],
         record: &dyn Fn(&str, &mut BTreeSet<String>),
         out: &mut BTreeSet<String>,
     ) {
@@ -1396,6 +1399,7 @@ fn collect_mount_views(m: &ResolvedMount, out: &mut BTreeSet<String>) {
                     match_mounts,
                     nested_each,
                     extern_slots,
+                    scroll_binds,
                     ..
                 } => walk_items(
                     props,
@@ -1405,6 +1409,7 @@ fn collect_mount_views(m: &ResolvedMount, out: &mut BTreeSet<String>) {
                     match_mounts,
                     nested_each,
                     extern_slots,
+                    scroll_binds,
                     record,
                     out,
                 ),
@@ -1418,6 +1423,7 @@ fn collect_mount_views(m: &ResolvedMount, out: &mut BTreeSet<String>) {
                             &arm.match_mounts,
                             &arm.nested_each,
                             &arm.extern_slots,
+                            &arm.scroll_binds,
                             record,
                             out,
                         );
@@ -1430,6 +1436,23 @@ fn collect_mount_views(m: &ResolvedMount, out: &mut BTreeSet<String>) {
                 record(f, out);
             }
         }
+        for sb in scroll_binds {
+            if let Some(ref p) = sb.scope {
+                record(p, out);
+            }
+            if let Some(ref p) = sb.snap {
+                record(p, out);
+            }
+            if let Some(ref p) = sb.smooth {
+                record(p, out);
+            }
+            if let Some(ref p) = sb.anchor {
+                record(p, out);
+            }
+            if let Some(ref p) = sb.reset {
+                record(p, out);
+            }
+        }
     }
     walk_items(
         &m.props,
@@ -1439,6 +1462,7 @@ fn collect_mount_views(m: &ResolvedMount, out: &mut BTreeSet<String>) {
         &m.match_mounts,
         &m.each_blocks,
         &m.extern_slots,
+        &m.scroll_binds,
         &record_path,
         out,
     );
@@ -1479,6 +1503,7 @@ pub fn emit_dom_mounts_with_runtime(
   pcmCommitSlotList as _commitSlotList,\n\
   pcmClearSlot as _clearSlot,\n\
   pcmCreateVirtualList as _createVirtualList,\n\
+  pcmCreateScrollport as _createScrollport,\n\
   type PcmTransformFn,\n\
   type PcmTransformRegistry,\n\
   type PcmDomSlot,\n\
@@ -1490,6 +1515,7 @@ pub fn emit_dom_mounts_with_runtime(
   type PcmDomExternFactory,\n\
   type PcmDomRuntime,\n\
   type PcmDomVirtualList,\n\
+  type PcmDomScrollport,\n\
 }} from {spec_lit};\n\
 export type {{\n\
   PcmTransformFn,\n\
@@ -1503,6 +1529,7 @@ export type {{\n\
   PcmDomExternFactory,\n\
   PcmDomRuntime,\n\
   PcmDomVirtualList,\n\
+  PcmDomScrollport,\n\
 }};\n\n"
         ));
         if mounts_have_dom_children(mounts) {
@@ -1531,7 +1558,8 @@ void _isSelected;\n\
 void _commitSlot;\n\
 void _commitSlotList;\n\
 void _clearSlot;\n\
-void _createVirtualList;\n\n",
+void _createVirtualList;\n\
+void _createScrollport;\n\n",
         );
     } else {
         emit_shared_helpers(&mut out);
@@ -1712,6 +1740,18 @@ function _clearSlot(handle: PcmDomHandle, slot: string): void {\n\
   const sh = handle.slots?.[slot];\n\
   if (sh) sh.clear();\n\
 }\n\n\
+export interface PcmDomScrollport {\n\
+  sync(input: Readonly<Record<string, unknown>>): void;\n\
+  destroy(): void;\n\
+}\n\n\
+function _createScrollport(\n\
+  _handle: PcmDomHandle,\n\
+  _slot: string,\n\
+  _rt: PcmDomRuntime,\n\
+  _opts: Readonly<Record<string, unknown>>,\n\
+): PcmDomScrollport {\n\
+  return { sync() {}, destroy() {} };\n\
+}\n\n\
 function _createVirtualList(\n\
   handle: PcmDomHandle,\n\
   slot: string,\n\
@@ -1795,7 +1835,8 @@ void _isSelected;\n\
 void _commitSlot;\n\
 void _commitSlotList;\n\
 void _clearSlot;\n\
-void _createVirtualList;\n\n",
+void _createVirtualList;\n\
+void _createScrollport;\n\n",
         );
     }
 
@@ -1817,6 +1858,7 @@ fn emit_dom_binder_fn(
     match_mounts: &[ResolvedMatchMount],
     each_blocks: &[ResolvedEach],
     extern_slots: &[ResolvedExternSlot],
+    scroll_binds: &[ResolvedScrollBind],
     is_row_scoped: bool,
     next_id: &mut usize,
 ) {
@@ -1835,6 +1877,7 @@ fn emit_dom_binder_fn(
             &sm.match_mounts,
             &sm.each_blocks,
             &sm.extern_slots,
+            &sm.scroll_binds,
             is_row_scoped,
             next_id,
         );
@@ -1855,6 +1898,7 @@ fn emit_dom_binder_fn(
             &wm.mount.match_mounts,
             &wm.mount.each_blocks,
             &wm.mount.extern_slots,
+            &wm.mount.scroll_binds,
             is_row_scoped,
             next_id,
         );
@@ -1877,6 +1921,7 @@ fn emit_dom_binder_fn(
                 &arm.mount.match_mounts,
                 &arm.mount.each_blocks,
                 &arm.mount.extern_slots,
+                &arm.mount.scroll_binds,
                 is_row_scoped,
                 next_id,
             );
@@ -1898,13 +1943,14 @@ fn emit_dom_binder_fn(
                 match_mounts: rmatches,
                 nested_each: rnested,
                 extern_slots: rexterns,
+                scroll_binds: rscrolls,
             } => {
                 let comp = component.as_deref().unwrap_or(&each.slot).to_string();
                 *next_id += 1;
                 let child_fn = format!("_bind_{}_{}", comp, *next_id);
                 emit_dom_binder_fn(
                     out, &child_fn, rprops, rsignals, rsubs, rwhens, rmatches, rnested, rexterns,
-                    true, next_id,
+                    rscrolls, true, next_id,
                 );
                 arm_fns.push(("*".to_string(), comp, child_fn));
             }
@@ -1922,6 +1968,7 @@ fn emit_dom_binder_fn(
                         &arm.match_mounts,
                         &arm.nested_each,
                         &arm.extern_slots,
+                        &arm.scroll_binds,
                         true,
                         next_id,
                     );
@@ -2110,6 +2157,40 @@ fn emit_dom_binder_fn(
     _clearSlot(handle, {});\n\
   }});\n",
             js_str(&ex.slot)
+        ));
+    }
+
+    for (si, sb) in scroll_binds.iter().enumerate() {
+        let mut opts_parts = Vec::new();
+        if let Some(ref p) = sb.pin {
+            opts_parts.push(format!("pin: {}", js_str(p)));
+        }
+        if let Some(ref r) = sb.reveal {
+            opts_parts.push(format!("reveal: {}", js_str(r)));
+        }
+        if let Some(ref away_fact) = sb.on_away {
+            opts_parts.push(format!(
+                "onAway: (away: boolean) => rt.send({}, {{ away }})",
+                js_str(away_fact)
+            ));
+        }
+        let opts_obj = format!("{{ {} }}", opts_parts.join(", "));
+        out.push_str(&format!(
+            "  let _scroll_{si}: PcmDomScrollport | null = null;\n\
+  let _scroll_{si}_col: unknown = undefined;\n\
+  const _ensure_scroll_{si} = (): PcmDomScrollport => {{\n\
+    if (!_scroll_{si}) {{\n\
+      _scroll_{si} = _createScrollport(handle, {}, rt, {opts_obj});\n\
+      cleanups.push(() => {{\n\
+        if (_scroll_{si}) {{\n\
+          _scroll_{si}.destroy();\n\
+          _scroll_{si} = null;\n\
+        }}\n\
+      }});\n\
+    }}\n\
+    return _scroll_{si};\n\
+  }};\n",
+            js_str(&sb.slot),
         ));
     }
 
@@ -2493,9 +2574,45 @@ fn emit_dom_binder_fn(
         ));
     }
 
+    out.push_str("    handle.update(patch);\n");
+    for (si, sb) in scroll_binds.iter().enumerate() {
+        let mut sync_parts = Vec::new();
+        if let Some(ref p) = sb.scope {
+            sync_parts.push(format!("scope: {}", view_path_expr(p, scope_var)));
+        }
+        if let Some(ref p) = sb.snap {
+            sync_parts.push(format!("snap: {}", view_path_expr(p, scope_var)));
+        }
+        if let Some(ref p) = sb.smooth {
+            sync_parts.push(format!("smooth: {}", view_path_expr(p, scope_var)));
+        }
+        if let Some(ref p) = sb.anchor {
+            sync_parts.push(format!("anchor: Boolean({})", view_path_expr(p, scope_var)));
+        }
+        if let Some(ref p) = sb.reset {
+            sync_parts.push(format!("reset: {}", view_path_expr(p, scope_var)));
+        }
+        if let Some(each) = each_blocks.iter().find(|e| e.slot == sb.slot) {
+            let col_expr = view_path_expr(&each.from, scope_var);
+            sync_parts.push("changed: _schanged".to_string());
+            out.push_str(&format!(
+                "    {{\n\
+      const _scol = {col_expr};\n\
+      const _schanged = _scol !== _scroll_{si}_col;\n\
+      _scroll_{si}_col = _scol;\n\
+      _ensure_scroll_{si}().sync({{ {} }});\n\
+    }}\n",
+                sync_parts.join(", "),
+            ));
+        } else {
+            out.push_str(&format!(
+                "    _ensure_scroll_{si}().sync({{ {} }});\n",
+                sync_parts.join(", "),
+            ));
+        }
+    }
     out.push_str(
-        "    handle.update(patch);\n\
-  };\n\
+        "  };\n\
   return { sync, teardown, dispose };\n\
 }\n\n",
     );
@@ -2517,6 +2634,7 @@ fn emit_dom_mount_fn(out: &mut String, m: &ResolvedMount, next_id: &mut usize) {
         &m.match_mounts,
         &m.each_blocks,
         &m.extern_slots,
+        &m.scroll_binds,
         false,
         next_id,
     );

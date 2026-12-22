@@ -629,6 +629,8 @@ impl Parser {
                 items.push(self.parse_each_item()?);
             } else if self.is_kw("slot") && self.peek_next_is_extern() {
                 items.push(self.parse_extern_slot()?);
+            } else if self.is_kw("scroll") {
+                items.push(self.parse_scroll_item()?);
             } else {
                 // Explicit prop binding: `<prop> <- <path> [| <transform>]*`
                 // Policy decisions (such as declassification) are strictly forbidden in `.pcm`!
@@ -656,6 +658,114 @@ impl Parser {
             }
         }
         Ok(items)
+    }
+
+    fn parse_scroll_item(&mut self) -> Result<MountItem, ParseError> {
+        let span = self.expect_kw("scroll")?;
+        let (slot, _) = self.expect_ident("slot name")?;
+        self.expect_tok(TokKind::LBrace, "'{'")?;
+        let mut pin = None;
+        let mut reveal = None;
+        let mut scope = None;
+        let mut snap = None;
+        let mut smooth = None;
+        let mut anchor = None;
+        let mut reset = None;
+        let mut on_away = None;
+        while self.peek().kind != TokKind::RBrace && self.peek().kind != TokKind::Eof {
+            if self.is_kw("on") {
+                let on_span = self.bump().span;
+                let (ev, ev_span) = self.expect_ident("scroll event name ('away')")?;
+                if ev != "away" {
+                    return Err(ParseError {
+                        message: format!("unknown scroll event '{ev}' (expected 'away')"),
+                        span: ev_span,
+                    });
+                }
+                self.expect_tok(TokKind::RightArrow, "'->'")?;
+                let (fact, _) = self.parse_dotted_path()?;
+                if on_away.is_some() {
+                    return Err(ParseError {
+                        message: "duplicate 'on away' handler in scroll block".into(),
+                        span: on_span,
+                    });
+                }
+                on_away = Some(fact);
+            } else {
+                let (key, kspan) = self.expect_ident("scroll option name")?;
+                self.expect_tok(TokKind::Colon, "':'")?;
+                match key.as_str() {
+                    "pin" => {
+                        let tok = self.bump();
+                        match tok.kind {
+                            TokKind::Str(s) => pin = Some(s),
+                            _ => {
+                                return Err(ParseError {
+                                    message: "expected string literal for scroll `pin` (e.g. \"bottom\")".into(),
+                                    span: tok.span,
+                                });
+                            }
+                        }
+                    }
+                    "reveal" => {
+                        let tok = self.bump();
+                        match tok.kind {
+                            TokKind::Str(s) => reveal = Some(s),
+                            _ => {
+                                return Err(ParseError {
+                                    message: "expected string literal for scroll `reveal` (e.g. \"selected\")".into(),
+                                    span: tok.span,
+                                });
+                            }
+                        }
+                    }
+                    "scope" => {
+                        let (path, _) = self.parse_dotted_path()?;
+                        scope = Some(path);
+                    }
+                    "snap" => {
+                        let (path, _) = self.parse_dotted_path()?;
+                        snap = Some(path);
+                    }
+                    "smooth" => {
+                        let (path, _) = self.parse_dotted_path()?;
+                        smooth = Some(path);
+                    }
+                    "anchor" => {
+                        let (path, _) = self.parse_dotted_path()?;
+                        anchor = Some(path);
+                    }
+                    "reset" => {
+                        let (path, _) = self.parse_dotted_path()?;
+                        reset = Some(path);
+                    }
+                    _ => {
+                        return Err(ParseError {
+                            message: format!(
+                                "unknown scroll option '{key}' (expected pin, reveal, scope, snap, smooth, anchor, reset, or `on away -> ...`)"
+                            ),
+                            span: kspan,
+                        });
+                    }
+                }
+            }
+            if self.peek().kind == TokKind::Comma {
+                self.bump();
+            }
+        }
+        self.expect_tok(TokKind::RBrace, "'}'")?;
+        Ok(MountItem::ScrollBind {
+            slot,
+            pin,
+            reveal,
+            scope,
+            snap,
+            smooth,
+            anchor,
+            reset,
+            on_away,
+            span,
+        })
     }
 
     fn parse_match_mount(&mut self) -> Result<MountItem, ParseError> {

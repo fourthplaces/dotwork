@@ -403,6 +403,7 @@ pub enum ResolvedEachBody {
         match_mounts: Vec<ResolvedMatchMount>,
         nested_each: Vec<ResolvedEach>,
         extern_slots: Vec<ResolvedExternSlot>,
+        scroll_binds: Vec<ResolvedScrollBind>,
     },
     Match {
         discriminant: String,
@@ -421,6 +422,7 @@ pub struct ResolvedMatchArm {
     pub match_mounts: Vec<ResolvedMatchMount>,
     pub nested_each: Vec<ResolvedEach>,
     pub extern_slots: Vec<ResolvedExternSlot>,
+    pub scroll_binds: Vec<ResolvedScrollBind>,
 }
 
 #[derive(Debug, Clone)]
@@ -442,6 +444,19 @@ pub struct ResolvedExternSlot {
 }
 
 #[derive(Debug, Clone)]
+pub struct ResolvedScrollBind {
+    pub slot: String,
+    pub pin: Option<String>,
+    pub reveal: Option<String>,
+    pub scope: Option<String>,
+    pub snap: Option<String>,
+    pub smooth: Option<String>,
+    pub anchor: Option<String>,
+    pub reset: Option<String>,
+    pub on_away: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct ResolvedMount {
     pub component: String,
     pub machines: Vec<String>,
@@ -457,6 +472,7 @@ pub struct ResolvedMount {
     pub match_mounts: Vec<ResolvedMatchMount>,
     pub each_blocks: Vec<ResolvedEach>,
     pub extern_slots: Vec<ResolvedExternSlot>,
+    pub scroll_binds: Vec<ResolvedScrollBind>,
     /// Every mounted component instance in this subtree (root + nested `when` / `each` / `match`).
     pub mounted_instances: Vec<MountedInstanceEvidence>,
     /// Complete flattened list of EVERY dataflow and signal edge in this mount subtree.
@@ -2032,6 +2048,7 @@ fn resolve_mount(
                     match_mounts: Vec::new(),
                     each_blocks: Vec::new(),
                     extern_slots: Vec::new(),
+                    scroll_binds: Vec::new(),
                     mounted_instances: Vec::new(),
                     edges: Vec::new(),
                     expanded_wildcards: Vec::new(),
@@ -2105,6 +2122,7 @@ fn resolve_mount(
                 match_mounts: resolved.match_mounts,
                 each_blocks: resolved.each_blocks,
                 extern_slots: resolved.extern_slots,
+                scroll_binds: resolved.scroll_binds,
                 mounted_instances,
                 edges,
                 expanded_wildcards,
@@ -2174,6 +2192,7 @@ fn resolve_mount(
         match_mounts: resolved.match_mounts,
         each_blocks: resolved.each_blocks,
         extern_slots: resolved.extern_slots,
+        scroll_binds: resolved.scroll_binds,
         mounted_instances,
         edges,
         expanded_wildcards,
@@ -2190,6 +2209,7 @@ struct ResolvedItems {
     match_mounts: Vec<ResolvedMatchMount>,
     each_blocks: Vec<ResolvedEach>,
     extern_slots: Vec<ResolvedExternSlot>,
+    scroll_binds: Vec<ResolvedScrollBind>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2393,6 +2413,8 @@ fn resolve_items(
     let mut match_mounts = Vec::new();
     let mut each_blocks = Vec::new();
     let mut extern_slots = Vec::new();
+    let mut scroll_binds = Vec::new();
+    let mut bound_scroll_slots = BTreeSet::new();
 
     let mounted_ctxs = mounted_contexts(eff_machines);
 
@@ -3441,6 +3463,7 @@ fn resolve_items(
                                     match_mounts: r.match_mounts,
                                     nested_each: r.each_blocks,
                                     extern_slots: r.extern_slots,
+                                    scroll_binds: r.scroll_binds,
                                 }
                             } else {
                                 let target_comp = rc.clone();
@@ -3486,6 +3509,7 @@ fn resolve_items(
                                     match_mounts: r.match_mounts,
                                     nested_each: r.each_blocks,
                                     extern_slots: r.extern_slots,
+                                    scroll_binds: r.scroll_binds,
                                 }
                             }
                         } else {
@@ -3527,6 +3551,7 @@ fn resolve_items(
                                 match_mounts: r.match_mounts,
                                 nested_each: r.each_blocks,
                                 extern_slots: r.extern_slots,
+                                scroll_binds: r.scroll_binds,
                             }
                         }
                     }
@@ -3603,6 +3628,7 @@ fn resolve_items(
                                     match_mounts: r.match_mounts,
                                     nested_each: r.each_blocks,
                                     extern_slots: r.extern_slots,
+                                    scroll_binds: r.scroll_binds,
                                 });
                             } else {
                                 let arm_info = index.components.get(&arm.component);
@@ -3652,6 +3678,7 @@ fn resolve_items(
                                     match_mounts: r.match_mounts,
                                     nested_each: r.each_blocks,
                                     extern_slots: r.extern_slots,
+                                    scroll_binds: r.scroll_binds,
                                 });
                             }
                         }
@@ -3765,6 +3792,140 @@ fn resolve_items(
                     sink,
                 });
             }
+            MountItem::ScrollBind {
+                slot,
+                pin,
+                reveal,
+                scope,
+                snap,
+                smooth,
+                anchor,
+                reset,
+                on_away,
+                span,
+            } => {
+                validate_slot_port(comp_info, component, slot, *span, diags);
+                if !bound_scroll_slots.insert(slot.clone()) {
+                    diags.push(ResolveDiagnostic {
+                        code: "PCM-DUPLICATE-SCROLL",
+                        message: format!("duplicate `scroll {slot}` binding on '{component}'"),
+                        span: *span,
+                    });
+                }
+                if let Some(p) = pin {
+                    if p != "bottom" {
+                        diags.push(ResolveDiagnostic {
+                            code: "PCM-INVALID-SCROLL-OPTION",
+                            message: format!("unsupported scroll `pin: \"{p}\"` on '{component}.{slot}' (expected \"bottom\")"),
+                            span: *span,
+                        });
+                    }
+                }
+                if let Some(r) = reveal {
+                    if r != "selected" {
+                        diags.push(ResolveDiagnostic {
+                            code: "PCM-INVALID-SCROLL-OPTION",
+                            message: format!("unsupported scroll `reveal: \"{r}\"` on '{component}.{slot}' (expected \"selected\")"),
+                            span: *span,
+                        });
+                    }
+                }
+                let mut resolve_opt = |opt: &Option<String>, field_name: &str| -> Option<String> {
+                    opt.as_ref().map(|raw| {
+                        let rs = resolve_source_path(
+                            raw,
+                            primary_ctx,
+                            &mounted_ctxs,
+                            qualify_runtime,
+                            row_scope,
+                            index,
+                            *span,
+                            diags,
+                        );
+                        edges.push(ResolvedEdge {
+                            instance: instance_path.to_string(),
+                            from: rs.canonical_path,
+                            to: format!("{component}.{slot}.scroll.{field_name}"),
+                            kind: "prop".into(),
+                            transforms: Vec::new(),
+                            extern_adapter: None,
+                            wildcard: false,
+                            wildcard_pattern: None,
+                            privileged: false,
+                            sink: None,
+                        });
+                        rs.runtime_path
+                    })
+                };
+                let r_scope = resolve_opt(scope, "scope");
+                let r_snap = resolve_opt(snap, "snap");
+                let r_smooth = resolve_opt(smooth, "smooth");
+                let r_anchor = resolve_opt(anchor, "anchor");
+                let r_reset = resolve_opt(reset, "reset");
+                let r_on_away = on_away.as_ref().map(|send| {
+                    let (fact_ctx, fact_name_canonical) = if index.has_machine_manifests {
+                        match lookup_fact(send, &mounted_ctxs, index) {
+                            FactLookup::Found(fc, fnm, _fi) => (fc, fnm),
+                            FactLookup::Ambiguous(ctxs) => {
+                                diags.push(ResolveDiagnostic {
+                                    code: "PCM-AMBIGUOUS-FACT",
+                                    message: format!(
+                                        "fact '{send}' is declared in multiple mounted contexts {:?}; qualify as `<ctx>.{send}`",
+                                        ctxs
+                                    ),
+                                    span: *span,
+                                });
+                                (primary_ctx.to_string(), send.clone())
+                            }
+                            FactLookup::NotFound => {
+                                diags.push(ResolveDiagnostic {
+                                    code: "PCM-UNKNOWN-FACT",
+                                    message: format!(
+                                        "fact '{send}' not declared in mounted contexts {:?}",
+                                        mounted_ctxs
+                                    ),
+                                    span: *span,
+                                });
+                                (primary_ctx.to_string(), send.clone())
+                            }
+                        }
+                    } else if let Some((ctx, fname)) = send.split_once('.') {
+                        (ctx.to_string(), fname.to_string())
+                    } else {
+                        (primary_ctx.to_string(), send.clone())
+                    };
+                    let qualified_send = format!("{fact_ctx}.{fact_name_canonical}");
+                    let runtime_send = if qualify_runtime && !fact_ctx.is_empty() {
+                        qualified_send.clone()
+                    } else {
+                        fact_name_canonical.clone()
+                    };
+                    edges.push(ResolvedEdge {
+                        instance: instance_path.to_string(),
+                        from: format!("{component}.{slot}.scroll.away"),
+                        to: qualified_send,
+                        kind: "signal".into(),
+                        transforms: Vec::new(),
+                        extern_adapter: None,
+                        wildcard: false,
+                        wildcard_pattern: None,
+                        privileged: false,
+                        sink: None,
+                    });
+                    runtime_send
+                });
+                scroll_binds.push(ResolvedScrollBind {
+                    slot: slot.clone(),
+                    pin: pin.clone(),
+                    reveal: reveal.clone(),
+                    scope: r_scope,
+                    snap: r_snap,
+                    smooth: r_smooth,
+                    anchor: r_anchor,
+                    reset: r_reset,
+                    on_away: r_on_away,
+                });
+            }
         }
     }
 
@@ -3776,5 +3937,6 @@ fn resolve_items(
         match_mounts,
         each_blocks,
         extern_slots,
+        scroll_binds,
     }
 }

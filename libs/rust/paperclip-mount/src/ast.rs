@@ -117,6 +117,20 @@ pub enum MountItem {
         transforms: Vec<String>,
         span: Span,
     },
+    /// Declarative Craft #5 scrollport binding on a compiled `.pc` slot container:
+    /// `scroll timelineSlot { pin: "bottom" scope: ui.transcriptKey snap: ui.scrollSnapSeq on away -> ui.transcriptScrolled }`
+    ScrollBind {
+        slot: String,
+        pin: Option<String>,
+        reveal: Option<String>,
+        scope: Option<String>,
+        snap: Option<String>,
+        smooth: Option<String>,
+        anchor: Option<String>,
+        reset: Option<String>,
+        on_away: Option<String>,
+        span: Span,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

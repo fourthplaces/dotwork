@@ -10,6 +10,7 @@ import {
   createTargetRegistry,
   createWasmContextBridge,
   mountTarget,
+  pcmCreateScrollport,
   pcmCreateVirtualList,
   pcmSafeUrl,
   pushTopLayer,
@@ -2157,4 +2158,191 @@ test("createWasmContextBridge supports >32 views (bigint u64 & view-name arrays)
   assert.equal(bridge.canAccept("bumpBoth"), false);
   bridge.send("bumpBoth");
   assert.equal(aCalls, 1);
+});
+
+test("createScheduler batches Phase 1 preFlush -> Phase 2 writes -> Phase 3 reads then writes across M panes", () => {
+  const sched = createScheduler();
+  const order: string[] = [];
+
+  sched.schedule({
+    depth: 0,
+    alive: true,
+    preFlush() {
+      order.push("pre:0");
+    },
+    flush() {
+      order.push("write:0");
+      sched.schedulePost({
+        read() {
+          order.push("postRead:paneA");
+        },
+        write() {
+          order.push("postWrite:paneA");
+        },
+      });
+      sched.schedulePost({
+        read() {
+          order.push("postRead:paneB");
+        },
+        write() {
+          order.push("postWrite:paneB");
+        },
+      });
+    },
+  });
+  sched.schedule({
+    depth: 1,
+    alive: true,
+    preFlush() {
+      order.push("pre:1");
+    },
+    flush() {
+      order.push("write:1");
+    },
+  });
+
+  sched.flushSync();
+  assert.deepEqual(order, [
+    "pre:0",
+    "pre:1",
+    "write:0",
+    "write:1",
+    "postRead:paneA",
+    "postRead:paneB",
+    "postWrite:paneA",
+    "postWrite:paneB",
+  ]);
+});
+
+test("scrollIntoViewNearest adjusts only the nearest scrollable ancestor without invoking native scrollIntoView", () => {
+  const outer = new FakeElement("div") as any;
+  outer.style.overflowY = "auto";
+  outer.clientHeight = 400;
+  outer.scrollHeight = 1000;
+  outer.scrollTop = 100;
+
+  const strip = new FakeElement("div") as any;
+  strip.setAttribute("role", "tablist");
+  strip.style.overflowX = "auto";
+  strip.clientWidth = 200;
+  strip.scrollWidth = 600;
+  strip.scrollLeft = 0;
+  strip.getBoundingClientRect = () => ({ top: 0, bottom: 40, left: 0, right: 200, width: 200, height: 40 });
+  outer.appendChild(strip);
+
+  let nativeCalls = 0;
+  const tab = new FakeElement("button") as any;
+  tab.isConnected = true;
+  tab.getBoundingClientRect = () => ({ top: 0, bottom: 40, left: 260, right: 340, width: 80, height: 40 });
+  tab.scrollIntoView = () => {
+    nativeCalls += 1;
+  };
+  strip.appendChild(tab);
+
+  scrollIntoViewNearest(tab);
+  assert.equal(nativeCalls, 0, "must not call native scrollIntoView when nearest container handles scrolling");
+  assert.equal(strip.scrollLeft, 140, "scrolls horizontal strip to reveal tab");
+  assert.equal(outer.scrollTop, 100, "leaves outer split pane untouched");
+});
+
+test("pcmCreateScrollport pins to bottom on new content, resists rubber-band/layout clamps, respects upward wheel, and restores prepend anchor", () => {
+  const sched = createScheduler();
+  let scrollTop = 600;
+  let scrollHeight = 1000;
+  const clientHeight = 400;
+
+  const viewport = new FakeElement("div") as any;
+  viewport.style.overflowY = "auto";
+  Object.defineProperty(viewport, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => {
+      scrollTop = Math.max(0, Math.min(v, Math.max(0, scrollHeight - clientHeight)));
+    },
+  });
+  Object.defineProperty(viewport, "scrollHeight", { get: () => scrollHeight });
+  Object.defineProperty(viewport, "clientHeight", { get: () => clientHeight });
+  viewport.scrollTo = ({ top }: { top: number }) => {
+    viewport.scrollTop = top;
+  };
+  viewport.getBoundingClientRect = () => ({ top: 0, bottom: clientHeight, left: 0, right: 400, width: 400, height: clientHeight });
+
+  const content = new FakeElement("div") as any;
+  viewport.appendChild(content);
+  const rows: any[] = [0, 1, 2, 3].map((i) => {
+    const r = new FakeElement("article") as any;
+    r.isConnected = true;
+    r.topOffset = i * 250;
+    r.getBoundingClientRect = () => ({ top: r.topOffset - scrollTop, bottom: r.topOffset + 250 - scrollTop, left: 0, right: 400, width: 400, height: 250 });
+    content.appendChild(r);
+    return r;
+  });
+  Object.defineProperty(content, "children", { get: () => content.childNodes });
+
+  const awayEvents: boolean[] = [];
+  const handle: any = {
+    root: viewport,
+    slots: { timelineSlot: { parent: content, set() {}, clear() {} } },
+    update() {},
+    destroy() {},
+  };
+  const rt: any = {
+    getViews: () => ({}),
+    send() {},
+    canAccept: () => true,
+    subscribe: () => () => {},
+    scheduler: sched,
+  };
+
+  const sp = pcmCreateScrollport(handle, "timelineSlot", rt, {
+    pin: "bottom",
+    onAway: (away) => awayEvents.push(away),
+  });
+
+  // Initial mount snaps to bottom via Phase 3
+  sp.sync({ scope: "c1", snap: 0, smooth: 0, anchor: false, changed: true });
+  sched.flushSync();
+  assert.equal(scrollTop, 600);
+
+  // New message arrives while pinned -> snaps to new bottom in Phase 3
+  scrollHeight = 1200;
+  sp.sync({ scope: "c1", snap: 0, smooth: 0, anchor: false, changed: true });
+  sched.flushSync();
+  assert.equal(scrollTop, 800);
+
+  // Status collapse clamps scrollTop downward before ResizeObserver while reply grows -> stays pinned
+  scrollTop = 700;
+  scrollHeight = 1150;
+  viewport.dispatchEvent({ type: "scroll" });
+  sp.sync({ scope: "c1", snap: 0, smooth: 0, anchor: false, changed: true });
+  sched.flushSync();
+  assert.equal(scrollTop, 750, "layout clamp does not unpin");
+
+  // User wheels up and reads history -> unpins and emits away=true, new message never steals scroll
+  viewport.dispatchEvent({ type: "wheel", deltaY: -60, deltaX: 0, target: viewport });
+  scrollTop = 250;
+  viewport.dispatchEvent({ type: "scroll" });
+  assert.equal(awayEvents.at(-1), true);
+
+  scrollHeight = 1400;
+  sp.sync({ scope: "c1", snap: 0, smooth: 0, anchor: false, changed: true });
+  sched.flushSync();
+  assert.equal(scrollTop, 250, "never steals scroll when reading history");
+
+  // Prepend earlier rows with anchor=true -> false preserves exact anchor row offset
+  sp.sync({ scope: "c1", snap: 0, smooth: 0, anchor: true, changed: false });
+  sched.flushSync();
+  // Simulate 300px prepended above existing rows
+  for (const r of rows) r.topOffset += 300;
+  scrollHeight = 1700;
+  sp.sync({ scope: "c1", snap: 0, smooth: 0, anchor: false, changed: true });
+  sched.flushSync();
+  assert.equal(scrollTop, 550, "restores exact reading offset after prepend");
+
+  // Smooth Jump-to-Latest re-pins and scrolls to bottom
+  sp.sync({ scope: "c1", snap: 0, smooth: 1, anchor: false, changed: false });
+  sched.flushSync();
+  assert.equal(scrollTop, 1300);
+  assert.equal(awayEvents.at(-1), false);
+
+  sp.destroy();
 });
