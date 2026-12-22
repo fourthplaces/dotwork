@@ -98,6 +98,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       status: 200,
       async json() {
         return {
+          beatId: 'b-10',
           compatibility: 'clean',
           changedPaths: ['pc/button.pc'],
           affectedComponentCount: 1,
@@ -126,6 +127,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
     status: 200,
     async json() {
       return {
+        beatId: 'b-11',
         compatibility: 'clean',
         changedPaths: ['pc/tokens.pc'],
         affectedComponentCount: 4,
@@ -159,6 +161,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       status: 200,
       async json() {
         return {
+          beatId: 'b-12',
           compatibility: 'clean',
           changedPaths: ['pc/tokens.pc'],
           gateVerdict: { status: 'requireReview', surpriseReason: 'Shared token modified.' },
@@ -172,13 +175,13 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
   assert.equal(emptyGalleryReview.ok, true);
   assert.equal(emptyGalleryReview.needsReview, true);
 
-  // Missing/malformed gateVerdict MUST fail closed instead of auto-approving!
+  // Missing/malformed gateVerdict OR missing beatId MUST fail closed instead of auto-approving!
   const malformed = await prepareLiveDraftSave(
     async () => ({
       ok: true,
       status: 200,
       async json() {
-        return { compatibility: 'clean', changedPaths: ['pc/button.pc'] };
+        return { beatId: 'b-13', compatibility: 'clean', changedPaths: ['pc/button.pc'] };
       },
     }),
     's1',
@@ -186,4 +189,28 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
   );
   assert.equal(malformed.ok, false);
   assert.equal(malformed.needsReview, false);
+
+  const missingBeat = await prepareLiveDraftSave(
+    async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return { compatibility: 'clean', gateVerdict: { status: 'autoPass' } };
+      },
+    }),
+    's1',
+    'take/live-bar/default',
+  );
+  assert.equal(missingBeat.ok, false);
+
+  // HTTP 200 with malformed JSON MUST fail closed for compare & discard!
+  const badJsonFetch: FetchLike = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      throw new SyntaxError('Unexpected token <');
+    },
+  });
+  assert.equal((await toggleCompareMode(badJsonFetch, 'disk')).ok, false);
+  assert.equal((await discardLiveDraft(badJsonFetch, 's1', 'take/live-bar/default')).ok, false);
 });

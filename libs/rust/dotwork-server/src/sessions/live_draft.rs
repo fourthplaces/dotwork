@@ -234,6 +234,47 @@ fn build_draft_picks(
                 scope: CommitScope::FullGraph,
             }]);
         }
+        if matches!(strat.kind.as_str(), "detach" | "fork") {
+            let file = strat
+                .file
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    format!(
+                        "Scoped save strategy `{}` requires a non-empty `file`.",
+                        strat.kind
+                    )
+                })?;
+            let element_id = strat
+                .element_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    format!(
+                        "Scoped save strategy `{}` requires a non-empty `elementId`.",
+                        strat.kind
+                    )
+                })?;
+            let graft_strategy = match strat.kind.as_str() {
+                "detach" => GraftStrategy::Detach {
+                    preserve_head_props: strat.preserve_head_props.unwrap_or(true),
+                },
+                "fork" => GraftStrategy::Fork {
+                    component_name: strat.component_name.clone(),
+                },
+                _ => unreachable!(),
+            };
+            return Ok(vec![DraftPick {
+                beat_id: draft_beat,
+                scope: CommitScope::Element {
+                    file: normalize_pc_rel(file),
+                    element_id: element_id.to_string(),
+                    strategy: graft_strategy,
+                },
+            }]);
+        }
         if let (Some(file), Some(element_id)) = (
             strat.file.as_deref().map(str::trim).filter(|s| !s.is_empty()),
             strat
@@ -242,23 +283,14 @@ fn build_draft_picks(
                 .map(str::trim)
                 .filter(|s| !s.is_empty()),
         ) {
-            let graft_strategy = match strat.kind.as_str() {
-                "detach" => GraftStrategy::Detach {
-                    preserve_head_props: strat.preserve_head_props.unwrap_or(true),
-                },
-                "fork" => GraftStrategy::Fork {
-                    component_name: strat.component_name.clone(),
-                },
-                _ => GraftStrategy::Upstream {
-                    include_shared_tokens: strat.include_shared_tokens.unwrap_or(true),
-                },
-            };
             return Ok(vec![DraftPick {
                 beat_id: draft_beat,
                 scope: CommitScope::Element {
                     file: normalize_pc_rel(file),
                     element_id: element_id.to_string(),
-                    strategy: graft_strategy,
+                    strategy: GraftStrategy::Upstream {
+                        include_shared_tokens: strat.include_shared_tokens.unwrap_or(true),
+                    },
                 },
             }]);
         }
@@ -576,6 +608,43 @@ fn load_draft_baselines(dir: &Path) -> BTreeMap<String, BTreeMap<String, String>
     BTreeMap::new()
 }
 
+fn draft_scopes_path(dir: &Path) -> PathBuf {
+    dir.join("draft_scopes.json")
+}
+
+fn write_draft_scopes_atomic(
+    dir: &Path,
+    scopes: &BTreeMap<String, RequestedScope>,
+) -> Result<(), String> {
+    let path = draft_scopes_path(dir);
+    if scopes.is_empty() {
+        if path.exists() {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("remove {}: {e}", path.display()))?;
+        }
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("create_dir_all {}: {e}", dir.display()))?;
+    let bytes = serde_json::to_vec_pretty(scopes)
+        .map_err(|e| format!("serialize draft scopes: {e}"))?;
+    let tmp = dir.join(format!(".draft_scopes.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("rename {} -> {}: {e}", tmp.display(), path.display()));
+    }
+    Ok(())
+}
+
+fn load_draft_scopes(dir: &Path) -> BTreeMap<String, RequestedScope> {
+    let path = draft_scopes_path(dir);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_slice::<BTreeMap<String, RequestedScope>>(&bytes).unwrap_or_default()
+}
+
 fn resolve_ws_path_on_disk(s: &super::Session, ws_path: &str) -> Option<PathBuf> {
     if let Some(rel) = ws_path.strip_prefix("pc/") {
         let sp = s.source_path.as_ref().or(s.project_root.as_ref())?;
@@ -587,7 +656,14 @@ fn resolve_ws_path_on_disk(s: &super::Session, ws_path: &str) -> Option<PathBuf>
             };
             Some(base.join(rel))
         } else {
-            Some(sp.clone())
+            let target_name = sp.file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("");
+            if rel == target_name
+                || Path::new(rel).file_name().and_then(std::ffi::OsStr::to_str) == Some(target_name)
+            {
+                Some(sp.clone())
+            } else {
+                sp.parent().map(|p| p.join(rel))
+            }
         }
     } else {
         let root = s.project_root.as_ref().or(s.source_path.as_ref())?;
@@ -625,7 +701,7 @@ impl SessionStore {
             };
             if needs_hydrate {
                 let mut guard = self.write_session(session_id)?;
-                self.hydrate_persisted_live_draft_if_present(&mut guard, ref_key);
+                self.hydrate_persisted_live_draft_if_present(&mut guard, ref_key)?;
             }
             let guard = self.read_session(session_id)?;
             if let Some(view) = guard.workspace.history().project_ref(ref_key) {
@@ -637,57 +713,120 @@ impl SessionStore {
         self.read_pc_file(session_id, &rel)
     }
 
-    fn persist_live_draft_store_if_disk_backed(&self, s: &super::Session) -> Result<(), String> {
-        let Some(ref root) = s.project_root.as_ref().or(s.source_path.as_ref()) else {
-            return Ok(());
+    /// Snapshot the current disk fingerprint for a `.pc` path (for MCP slice callers that want
+    /// atomic disk-freshness verification alongside Take base-hash checking).
+    pub fn read_pc_disk_fingerprint(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+    ) -> Result<Option<String>, String> {
+        let rel = normalize_pc_rel(rel_path);
+        let ws_path = format!("pc/{rel}");
+        let guard = self.read_session(session_id)?;
+        let Some(dst) = resolve_ws_path_on_disk(&guard, &ws_path) else {
+            return Ok(None);
         };
-        let dir = live_draft_persist_dir(root);
-        // Write baselines BEFORE publishing `head.json` so `head.json` is the single atomic commit point.
-        write_draft_baselines_atomic(&dir, &s.draft_disk_baselines)?;
-        s.workspace.history().append_latest_beat_to_dir(&dir)?;
+        Ok(Some(disk_baseline_fingerprint(&dst)?))
+    }
+
+    fn verify_persisted_generation_for_write(
+        &self,
+        s: &super::Session,
+        dir: &Path,
+    ) -> Result<(), String> {
+        if let Some(disk_gen) = crate::history_engine::persist::read_head_generation(dir) {
+            if disk_gen > s.persisted_draft_generation {
+                return Err(format!(
+                    "Persisted draft store was updated by another session (disk generation {disk_gen} > session generation {}). Reload before persisting.",
+                    s.persisted_draft_generation
+                ));
+            }
+        }
         Ok(())
     }
 
-    fn persist_live_draft_store_full(&self, s: &super::Session) -> Result<(), String> {
-        let Some(ref root) = s.project_root.as_ref().or(s.source_path.as_ref()) else {
+    pub(super) fn persist_live_draft_store_if_disk_backed(
+        &self,
+        s: &mut super::Session,
+    ) -> Result<(), String> {
+        let Some(root) = s.project_root.as_ref().or(s.source_path.as_ref()).cloned() else {
             return Ok(());
         };
-        let dir = live_draft_persist_dir(root);
+        let dir = live_draft_persist_dir(&root);
+        self.verify_persisted_generation_for_write(s, &dir)?;
+        // Write baselines & requested scopes BEFORE publishing `head.json` so `head.json` is the
+        // single atomic commit point.
         write_draft_baselines_atomic(&dir, &s.draft_disk_baselines)?;
+        write_draft_scopes_atomic(&dir, &s.draft_requested_scopes)?;
+        if s.persisted_draft_needs_full_rewrite {
+            s.workspace.history().save_to_dir(&dir)?;
+            s.persisted_draft_needs_full_rewrite = false;
+        } else {
+            s.workspace.history().append_latest_beat_to_dir(&dir)?;
+        }
+        if let Some(g) = crate::history_engine::persist::read_head_generation(&dir) {
+            s.persisted_draft_generation = g;
+        }
+        Ok(())
+    }
+
+    pub(super) fn persist_live_draft_store_full(
+        &self,
+        s: &mut super::Session,
+    ) -> Result<(), String> {
+        let Some(root) = s.project_root.as_ref().or(s.source_path.as_ref()).cloned() else {
+            return Ok(());
+        };
+        let dir = live_draft_persist_dir(&root);
+        self.verify_persisted_generation_for_write(s, &dir)?;
+        write_draft_baselines_atomic(&dir, &s.draft_disk_baselines)?;
+        write_draft_scopes_atomic(&dir, &s.draft_requested_scopes)?;
         s.workspace.history().save_to_dir(&dir)?;
+        s.persisted_draft_needs_full_rewrite = false;
+        if let Some(g) = crate::history_engine::persist::read_head_generation(&dir) {
+            s.persisted_draft_generation = g;
+        }
         Ok(())
     }
 
     /// Rehydrate ALL previously persisted unsaved Takes from `~/.dotwork/history/<project_hash>/live-draft/`
     /// once per session so touching one Take after a restart never erases sibling Takes in `head.json`.
-    fn hydrate_persisted_live_draft_if_present(&self, s: &mut super::Session, _ref_name: &str) {
+    /// Fails closed on corrupt/unreadable stores without marking hydration complete, preventing any
+    /// subsequent stage/discard from overwriting unreadable persisted drafts!
+    pub(super) fn hydrate_persisted_live_draft_if_present(
+        &self,
+        s: &mut super::Session,
+        _ref_name: &str,
+    ) -> Result<(), String> {
         if s.persisted_drafts_hydrated {
-            return;
+            return Ok(());
         }
-        s.persisted_drafts_hydrated = true;
-        let Some(ref root) = s.project_root.as_ref().or(s.source_path.as_ref()) else {
-            return;
+        let Some(root) = s.project_root.as_ref().or(s.source_path.as_ref()).cloned() else {
+            s.persisted_drafts_hydrated = true;
+            return Ok(());
         };
-        let dir = live_draft_persist_dir(root);
+        let dir = live_draft_persist_dir(&root);
         if !dir.join("head.json").is_file() {
-            return;
+            s.persisted_drafts_hydrated = true;
+            return Ok(());
         }
-        let persisted = match GraphHistoryStore::load_from_dir(&dir) {
-            Ok(store) => store,
-            Err(err) => {
-                eprintln!(
-                    "[dotwork-server] Warning: failed to reload persisted live draft from {}: {err}",
-                    dir.display()
-                );
-                return;
-            }
-        };
+        let persisted = GraphHistoryStore::load_from_dir(&dir).map_err(|err| {
+            format!(
+                "Failed to reload persisted live draft from {}: {err}. Refusing to overwrite existing draft store.",
+                dir.display()
+            )
+        })?;
+        let loaded_gen = crate::history_engine::persist::read_head_generation(&dir).unwrap_or(0);
         let loaded_baselines = load_draft_baselines(&dir);
         for (ref_k, map) in loaded_baselines {
             let dst = s.draft_disk_baselines.entry(ref_k).or_default();
             for (k, v) in map {
                 dst.entry(k).or_insert(v);
             }
+        }
+        let loaded_scopes = load_draft_scopes(&dir);
+        for (ref_k, scope) in loaded_scopes {
+            s.draft_requested_scopes.entry(ref_k).or_insert(scope);
         }
 
         let persisted_take_refs: Vec<(String, String)> = persisted
@@ -697,6 +836,7 @@ impl SessionStore {
             .map(|(name, beat)| (name.clone(), beat.clone()))
             .collect();
 
+        let mut reconstructed_any = false;
         for (take_ref, persisted_draft_beat) in persisted_take_refs {
             if s.workspace.history().resolve_ref(&take_ref).is_some() {
                 continue;
@@ -767,17 +907,32 @@ impl SessionStore {
                 let mut tx =
                     WorkspaceTransaction::new("live-bar", "user", "Restored unsaved draft");
                 tx.ops = ops;
-                let _ = s.workspace.history_mut().commit_tx_on(
-                    &take_ref,
-                    tx,
-                    crate::history_engine::BeatKind::Edit,
-                    true,
-                    None,
-                    Vec::new(),
-                    None,
-                );
+                if s.workspace
+                    .history_mut()
+                    .commit_tx_on(
+                        &take_ref,
+                        tx,
+                        crate::history_engine::BeatKind::Edit,
+                        true,
+                        None,
+                        Vec::new(),
+                        None,
+                    )
+                    .is_ok()
+                {
+                    reconstructed_any = true;
+                }
             }
         }
+        s.persisted_drafts_hydrated = true;
+        s.persisted_draft_generation = loaded_gen;
+        if reconstructed_any {
+            // Reconstructed Take beats carry fresh sequential IDs in this process, so force a
+            // clean full-generation journal publication on the next persist before allowing
+            // incremental appends!
+            s.persisted_draft_needs_full_rewrite = true;
+        }
+        Ok(())
     }
 
     /// Snapshot of the live-bar Draft Take vs. disk `main` (auto-hydrating any saved local draft).
@@ -794,7 +949,7 @@ impl SessionStore {
 
         let mut guard = self.write_session(session_id)?;
         let s = &mut *guard;
-        self.hydrate_persisted_live_draft_if_present(s, ref_key);
+        self.hydrate_persisted_live_draft_if_present(s, ref_key)?;
 
         let h = s.workspace.history();
         let main_view = h.live_view();
@@ -991,6 +1146,7 @@ impl SessionStore {
             label,
             requested_scope,
             None,
+            None,
         )
     }
 
@@ -1005,6 +1161,7 @@ impl SessionStore {
         label: &str,
         requested_scope: Option<&RequestedScope>,
         expected_base_hashes: Option<&BTreeMap<String, String>>,
+        expected_disk_fps: Option<&BTreeMap<String, String>>,
     ) -> Result<Value, String> {
         let ref_key = ref_name
             .map(str::trim)
@@ -1044,22 +1201,32 @@ impl SessionStore {
         let (rev, response_val, event_payload) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            self.hydrate_persisted_live_draft_if_present(s, &ref_key);
+            self.hydrate_persisted_live_draft_if_present(s, &ref_key)?;
 
             // Atomic optimistic base check under the write lock (prevents overlapping AI pin
-            // turns or mid-flight IDE edits from silently clobbering each other!).
+            // turns, concurrent slice edits, or mid-flight IDE edits from silently clobbering
+            // each other!).
             if let Some(expected_map) = expected_base_hashes {
                 let h = s.workspace.history();
+                let main_view = h.live_view();
                 let cur_view = h.project_ref(&ref_key).unwrap_or_else(|| h.live_view());
                 for (ws_path, expected_sha) in expected_map {
-                    let cur_text = cur_view.read_text(ws_path).or_else(|| {
-                        if ws_path.starts_with("pc/") {
-                            None
-                        } else {
-                            resolve_ws_path_on_disk(s, ws_path)
-                                .and_then(|dst| std::fs::read_to_string(dst).ok())
-                        }
-                    });
+                    let take_diverged_from_main =
+                        cur_view.read_bytes(ws_path) != main_view.read_bytes(ws_path);
+                    let cur_text = if !ws_path.starts_with("pc/") && !take_diverged_from_main {
+                        resolve_ws_path_on_disk(s, ws_path)
+                            .and_then(|dst| std::fs::read_to_string(dst).ok())
+                            .or_else(|| cur_view.read_text(ws_path))
+                    } else {
+                        cur_view.read_text(ws_path).or_else(|| {
+                            if ws_path.starts_with("pc/") {
+                                None
+                            } else {
+                                resolve_ws_path_on_disk(s, ws_path)
+                                    .and_then(|dst| std::fs::read_to_string(dst).ok())
+                            }
+                        })
+                    };
                     let actual_fp = match cur_text {
                         Some(src) => super::sha256_hex(src.as_bytes()),
                         None => MISSING_BASELINE_SENTINEL.to_string(),
@@ -1068,6 +1235,20 @@ impl SessionStore {
                         return Err(format!(
                             "Draft or disk file `{ws_path}` changed while this turn was in flight. Please retry on the latest draft."
                         ));
+                    }
+                }
+            }
+            if let Some(disk_map) = expected_disk_fps {
+                for (ws_path, expected_fp) in disk_map {
+                    if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
+                        let actual_fp = disk_baseline_fingerprint(&dst).map_err(|e| {
+                            format!("Disk freshness check failed for `{ws_path}`: {e}")
+                        })?;
+                        if actual_fp != *expected_fp {
+                            return Err(format!(
+                                "Draft or disk file `{ws_path}` changed on disk while this turn was in flight. Please retry on the latest disk version."
+                            ));
+                        }
                     }
                 }
             }
@@ -1113,38 +1294,42 @@ impl SessionStore {
                 }
             }
 
-            // Snapshot prior ref + baselines so any persistence failure rolls back cleanly.
+            // Snapshot prior ref + baselines + scopes so any persistence failure rolls back cleanly.
             let prev_ref_head = s.workspace.history().resolve_ref(&ref_key).map(str::to_string);
             let prev_baselines = s.draft_disk_baselines.clone();
+            let prev_scopes = s.draft_requested_scopes.clone();
 
-            // Record per-Take baseline disk state (`Missing` or `sha256`) for ALL touched files
-            // (both `.pc` and host files) on first touch in THIS Take so saving/discarding one Take
-            // never clears another Take's optimistic concurrency guard.
+            // Record per-Take baseline fingerprints (`Missing` or `sha256`) for ALL touched files
+            // on first touch in THIS Take. Prefer the exact `expected_disk_fps` captured before
+            // inference; for `.pc` files without an explicit disk snapshot, anchor against `main`'s
+            // tree bytes so an uningested IDE edit sitting on disk before staging STILL triggers
+            // an optimistic concurrency conflict at Keep instead of being blessed as baseline!
             {
+                let main_view = s.workspace.history().live_view();
                 let mut disk_fps: Vec<(String, String)> = Vec::new();
-                for (ws_path, _) in &normalized_writes {
+                let touched_paths = normalized_writes
+                    .iter()
+                    .map(|(p, _)| p.as_str())
+                    .chain(normalized_deletes.iter().map(String::as_str));
+                for ws_path in touched_paths {
                     let already = s
                         .draft_disk_baselines
                         .get(&ref_key)
                         .is_some_and(|m| m.contains_key(ws_path));
-                    if !already {
-                        if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
-                            if let Ok(fp) = disk_baseline_fingerprint(&dst) {
-                                disk_fps.push((ws_path.clone(), fp));
-                            }
-                        }
+                    if already {
+                        continue;
                     }
-                }
-                for ws_path in &normalized_deletes {
-                    let already = s
-                        .draft_disk_baselines
-                        .get(&ref_key)
-                        .is_some_and(|m| m.contains_key(ws_path));
-                    if !already {
-                        if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
-                            if let Ok(fp) = disk_baseline_fingerprint(&dst) {
-                                disk_fps.push((ws_path.clone(), fp));
-                            }
+                    if let Some(orig_fp) = expected_disk_fps.and_then(|m| m.get(ws_path)) {
+                        disk_fps.push((ws_path.to_string(), orig_fp.clone()));
+                    } else if ws_path.starts_with("pc/") {
+                        let fp = match main_view.read_bytes(ws_path) {
+                            Some(b) => super::sha256_hex(b.as_ref()),
+                            None => MISSING_BASELINE_SENTINEL.to_string(),
+                        };
+                        disk_fps.push((ws_path.to_string(), fp));
+                    } else if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
+                        if let Ok(fp) = disk_baseline_fingerprint(&dst) {
+                            disk_fps.push((ws_path.to_string(), fp));
                         }
                     }
                 }
@@ -1154,6 +1339,10 @@ impl SessionStore {
                         entry.entry(ws_path).or_insert(fp);
                     }
                 }
+            }
+            if let Some(scope) = requested_scope {
+                s.draft_requested_scopes
+                    .insert(ref_key.clone(), scope.clone());
             }
 
             // 2. Lazily fork `ref_key` from `main` if it does not exist yet.
@@ -1179,9 +1368,10 @@ impl SessionStore {
                 None,
             )?;
 
-            // 4. Persist git-clean CAS journal + baselines; fail closed & roll back Take ref on I/O error.
+            // 4. Persist git-clean CAS journal + baselines + scopes; fail closed & roll back Take ref on I/O error.
             if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
                 s.draft_disk_baselines = prev_baselines;
+                s.draft_requested_scopes = prev_scopes;
                 match prev_ref_head {
                     Some(old_beat) => {
                         let _ = s.workspace.history_mut().create_take(&ref_key, Some(&old_beat));
@@ -1260,6 +1450,14 @@ impl SessionStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(LIVE_BAR_DEFAULT_REF);
+        let needs_hydrate = {
+            let guard = self.read_session(session_id)?;
+            !guard.persisted_drafts_hydrated
+        };
+        if needs_hydrate {
+            let mut guard = self.write_session(session_id)?;
+            self.hydrate_persisted_live_draft_if_present(&mut guard, ref_key)?;
+        }
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         let h = s.workspace.history();
@@ -1271,7 +1469,10 @@ impl SessionStore {
             .map(|l| l.path)
             .collect();
         let prepared = prepare_composition(h, MAIN_REF, &picks, &locked_paths, None)?;
-        let req = requested_scope.cloned().unwrap_or(RequestedScope::SystemWide);
+        let req = requested_scope
+            .cloned()
+            .or_else(|| s.draft_requested_scopes.get(ref_key).cloned())
+            .unwrap_or(RequestedScope::SystemWide);
         let gate_verdict = evaluate_blast_radius_gate(h, &prepared, &req);
         // For focused edits (<= 16 affected components), build full isolated before/after renders;
         // for sweeping token/theme changes across 50+ files, emit instant static blast-radius cards
@@ -1372,7 +1573,7 @@ impl SessionStore {
         let (rev, out_val, events, restored_payload) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            self.hydrate_persisted_live_draft_if_present(s, &ref_key);
+            self.hydrate_persisted_live_draft_if_present(s, &ref_key)?;
 
             if let Some(expected) = expected_beat_id.map(str::trim).filter(|b| !b.is_empty()) {
                 let current_beat = s.workspace.history().resolve_ref(&ref_key);
@@ -1687,6 +1888,7 @@ impl SessionStore {
                 let mut remaining_unsaved_paths: Vec<String> = Vec::new();
                 if is_full_graph_save {
                     s.draft_disk_baselines.remove(&ref_key);
+                    s.draft_requested_scopes.remove(&ref_key);
                     let _ = s.workspace.history_mut().delete_take(&ref_key);
                 } else {
                     if let Some(draft_view) = s.workspace.history().project_ref(&ref_key) {
@@ -1699,11 +1901,27 @@ impl SessionStore {
                     }
                     if remaining_unsaved_paths.is_empty() {
                         s.draft_disk_baselines.remove(&ref_key);
+                        s.draft_requested_scopes.remove(&ref_key);
                         let _ = s.workspace.history_mut().delete_take(&ref_key);
-                    } else if let Some(ref_map) = s.draft_disk_baselines.get_mut(&ref_key) {
+                    } else {
                         let remain_set: std::collections::BTreeSet<&str> =
                             remaining_unsaved_paths.iter().map(String::as_str).collect();
-                        ref_map.retain(|k, _| remain_set.contains(k.as_str()));
+                        let mut refreshed_fps: Vec<(String, String)> = Vec::new();
+                        for saved_path in &res.changed_paths {
+                            if remain_set.contains(saved_path.as_str()) {
+                                if let Some(dst) = resolve_ws_path_on_disk(s, saved_path) {
+                                    if let Ok(fp) = disk_baseline_fingerprint(&dst) {
+                                        refreshed_fps.push((saved_path.clone(), fp));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(ref_map) = s.draft_disk_baselines.get_mut(&ref_key) {
+                            ref_map.retain(|k, _| remain_set.contains(k.as_str()));
+                            for (p, fp) in refreshed_fps {
+                                ref_map.insert(p, fp);
+                            }
+                        }
                     }
                 }
                 let persistence_warning = self.persist_live_draft_store_full(s).err();
@@ -1741,6 +1959,7 @@ impl SessionStore {
                 let mut remaining_unsaved_paths: Vec<String> = Vec::new();
                 if is_full_graph_save {
                     s.draft_disk_baselines.remove(&ref_key);
+                    s.draft_requested_scopes.remove(&ref_key);
                     let _ = s.workspace.history_mut().delete_take(&ref_key);
                 } else if let Some(draft_view) = s.workspace.history().project_ref(&ref_key) {
                     for item in diff_tree_paths(&s.workspace.history().live_view(), &draft_view) {
@@ -1750,6 +1969,7 @@ impl SessionStore {
                     }
                     if remaining_unsaved_paths.is_empty() {
                         s.draft_disk_baselines.remove(&ref_key);
+                        s.draft_requested_scopes.remove(&ref_key);
                         let _ = s.workspace.history_mut().delete_take(&ref_key);
                     }
                 }
@@ -1795,9 +2015,10 @@ impl SessionStore {
         let (rev, out_val) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            self.hydrate_persisted_live_draft_if_present(s, &ref_key);
+            self.hydrate_persisted_live_draft_if_present(s, &ref_key)?;
             let prev_ref_head = s.workspace.history().resolve_ref(&ref_key).map(str::to_string);
             let prev_baselines = s.draft_disk_baselines.clone();
+            let prev_scopes = s.draft_requested_scopes.clone();
             let discarded_paths: Vec<String> = {
                 let h = s.workspace.history();
                 if let Some(draft_view) = h.project_ref(&ref_key) {
@@ -1811,8 +2032,10 @@ impl SessionStore {
             };
             let deleted = s.workspace.history_mut().delete_take(&ref_key)?;
             s.draft_disk_baselines.remove(&ref_key);
+            s.draft_requested_scopes.remove(&ref_key);
             if let Err(err) = self.persist_live_draft_store_full(s) {
                 s.draft_disk_baselines = prev_baselines;
+                s.draft_requested_scopes = prev_scopes;
                 if let Some(old_beat) = prev_ref_head {
                     let _ = s.workspace.history_mut().create_take(&ref_key, Some(&old_beat));
                 }
@@ -1926,10 +2149,10 @@ impl SessionStore {
         let author_name = author.unwrap_or("user").to_string();
 
         // 1. Record pin thread + user message in `s.room` so Live Bar, Studio & MCP stay in sync.
-        let (thread_id, target_ws_path, current_source, project_context, caps) = {
+        let (thread_id, target_ws_path, current_source, disk_fp_at_start, project_context, caps) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            self.hydrate_persisted_live_draft_if_present(s, &ref_key);
+            self.hydrate_persisted_live_draft_if_present(s, &ref_key)?;
 
             let tid = next_room_id("pin");
             let now = now_epoch_ms();
@@ -2007,37 +2230,52 @@ impl SessionStore {
                         .map(|p| format!("pc/{p}"))
                 });
             let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
+            let main_view = h.live_view();
+            let read_disk_host_file = |p: &str| -> Option<String> {
+                if p.starts_with("pc/") {
+                    return None;
+                }
+                let root = s.project_root.as_ref()?;
+                let rel_on_disk = p.strip_prefix("code/").unwrap_or(p);
+                let rel_p = Path::new(rel_on_disk);
+                if rel_on_disk.is_empty()
+                    || rel_p.is_absolute()
+                    || rel_p
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    return None;
+                }
+                let candidate = root.join(rel_on_disk);
+                let canon_root = SessionStore::canonical_or_absolute(root);
+                let canon_cand = SessionStore::canonical_or_absolute(&candidate);
+                if !canon_cand.starts_with(&canon_root) {
+                    return None;
+                }
+                if !allowed_roots.is_empty()
+                    && !allowed_roots
+                        .iter()
+                        .any(|r| canon_cand.starts_with(&SessionStore::canonical_or_absolute(r)))
+                {
+                    return None;
+                }
+                std::fs::read_to_string(&candidate).ok()
+            };
             let src = candidate_path.as_deref().and_then(|p| {
-                draft_view.read_text(p).or_else(|| {
-                    if p.starts_with("pc/") {
-                        return None;
-                    }
-                    let root = s.project_root.as_ref()?;
-                    let rel_on_disk = p.strip_prefix("code/").unwrap_or(p);
-                    let rel_p = Path::new(rel_on_disk);
-                    if rel_on_disk.is_empty()
-                        || rel_p.is_absolute()
-                        || rel_p
-                            .components()
-                            .any(|c| matches!(c, std::path::Component::ParentDir))
-                    {
-                        return None;
-                    }
-                    let candidate = root.join(rel_on_disk);
-                    let canon_root = SessionStore::canonical_or_absolute(root);
-                    let canon_cand = SessionStore::canonical_or_absolute(&candidate);
-                    if !canon_cand.starts_with(&canon_root) {
-                        return None;
-                    }
-                    if !allowed_roots.is_empty()
-                        && !allowed_roots
-                            .iter()
-                            .any(|r| canon_cand.starts_with(&SessionStore::canonical_or_absolute(r)))
-                    {
-                        return None;
-                    }
-                    std::fs::read_to_string(&candidate).ok()
-                })
+                // For host (`code/*`) files, if the Take does not yet have a staged draft edit
+                // overriding `main`, ALWAYS read live disk first so uncommitted git edits or
+                // post-Keep IDE edits are never replaced by a stale `HEAD` / `main` copy!
+                let take_has_local_edit =
+                    draft_view.read_bytes(p) != main_view.read_bytes(p);
+                if !p.starts_with("pc/") && !take_has_local_edit {
+                    read_disk_host_file(p).or_else(|| draft_view.read_text(p))
+                } else {
+                    draft_view.read_text(p).or_else(|| read_disk_host_file(p))
+                }
+            });
+            let disk_fp_at_start = candidate_path.as_deref().and_then(|p| {
+                resolve_ws_path_on_disk(s, p)
+                    .and_then(|dst| disk_baseline_fingerprint(&dst).ok())
             });
             let pc_list = draft_view.list_pc_rel_paths();
             let ctx = json!({
@@ -2045,7 +2283,7 @@ impl SessionStore {
                 "target": &target,
                 "resolvedExpression": resolved_target,
             });
-            (tid, candidate_path, src, ctx, self.designer.capabilities())
+            (tid, candidate_path, src, disk_fp_at_start, ctx, self.designer.capabilities())
         };
 
         self.emit(
@@ -2202,9 +2440,13 @@ impl SessionStore {
         };
 
         // Guard against overlapping AI pin turns or mid-flight IDE edits atomically under the
-        // staging write lock (zero TOCTOU window; treats deleted source as changed).
+        // staging write lock (verifies BOTH in-session Take view AND live disk fingerprint!).
         let mut expected_base_hashes = BTreeMap::new();
         expected_base_hashes.insert(ws_path.clone(), super::sha256_hex(file_content.as_bytes()));
+        let mut expected_disk_fps = BTreeMap::new();
+        if let Some(fp) = disk_fp_at_start {
+            expected_disk_fps.insert(ws_path.clone(), fp);
+        }
 
         let staged = match self.live_draft_stage_files_checked(
             session_id,
@@ -2215,6 +2457,11 @@ impl SessionStore {
             &format!("Pin: {}", clean_prompt.chars().take(48).collect::<String>()),
             req_scope.as_ref(),
             Some(&expected_base_hashes),
+            if expected_disk_fps.is_empty() {
+                None
+            } else {
+                Some(&expected_disk_fps)
+            },
         ) {
             Ok(v) => v,
             Err(err) => {

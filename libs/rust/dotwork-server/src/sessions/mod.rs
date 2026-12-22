@@ -381,9 +381,17 @@ pub struct Session {
     /// for files staged into any Live Design Bar or Agent Take (enforces per-Take optimistic
     /// concurrency on `live_draft_save` so one Take never drops another Take's disk guard).
     pub draft_disk_baselines: BTreeMap<String, BTreeMap<String, String>>,
+    /// Persisted requested Blast-Radius scope per Take so browser reload / server restart
+    /// preserves instance-scoped review verdicts instead of defaulting to `SystemWide` `AutoPass`.
+    pub draft_requested_scopes: BTreeMap<String, crate::history_engine::RequestedScope>,
     /// True once all persisted Takes in `~/.dotwork/history/<project>/live-draft/` have been
-    /// hydrated into memory for this session (prevents touching Take A from erasing Take B).
+    /// hydrated into memory for this session (only set AFTER load succeeds).
     pub persisted_drafts_hydrated: bool,
+    /// True after restart hydration reconstructs Takes so the next persist publishes a fresh,
+    /// self-consistent journal generation instead of appending onto prior-session beat IDs.
+    pub persisted_draft_needs_full_rewrite: bool,
+    /// Last loaded/written `head.json` generation for project-level cross-session staleness detection.
+    pub persisted_draft_generation: u64,
     /// Managed web stage subprocess spawned for encapsulated `[surface.web]` projects
     /// (automatically terminated when the session closes).
     pub managed_web_stage: Option<Arc<dotwork_env::ManagedWebStage>>,
@@ -2173,7 +2181,10 @@ impl SessionStore {
             durable_log: CloneableMutex::new(std::collections::VecDeque::new()),
             runtime_errors: std::collections::VecDeque::new(),
             draft_disk_baselines: BTreeMap::new(),
+            draft_requested_scopes: BTreeMap::new(),
             persisted_drafts_hydrated: false,
+            persisted_draft_needs_full_rewrite: false,
+            persisted_draft_generation: 0,
             managed_web_stage: None,
             last_style_id: None,
         };
@@ -2576,17 +2587,54 @@ impl Session {
             }
         } else if sp.is_file() && sp.extension().and_then(OsStr::to_str) == Some("pc") {
             let target_name = sp.file_name().and_then(OsStr::to_str).unwrap_or("");
+            let parent_dir = sp.parent().unwrap_or_else(|| Path::new("."));
             for (clean, content) in written {
-                if clean == target_name
+                let dst = if clean == target_name
                     || Path::new(clean).file_name().and_then(OsStr::to_str) == Some(target_name)
                 {
-                    ops.push(DiskBatchOp::Write {
-                        dst: sp.clone(),
-                        bytes: content.as_bytes().to_vec(),
-                    });
-                    persisted_written.push((clean.clone(), content.clone()));
-                    persisted_paths.push(clean.clone());
+                    sp.clone()
+                } else {
+                    if !is_safe_rel(clean) {
+                        return Err(format!("Unsafe relative .pc path \"{clean}\""));
+                    }
+                    let d = parent_dir.join(clean);
+                    if !path_allowed(&d) {
+                        return Err(format!(
+                            "Refusing to write imported .pc path outside allowed roots: {}",
+                            d.display()
+                        ));
+                    }
+                    d
+                };
+                ops.push(DiskBatchOp::Write {
+                    dst,
+                    bytes: content.as_bytes().to_vec(),
+                });
+                persisted_written.push((clean.clone(), content.clone()));
+                persisted_paths.push(clean.clone());
+            }
+            for clean in removed {
+                let dst = if clean == target_name
+                    || Path::new(clean).file_name().and_then(OsStr::to_str) == Some(target_name)
+                {
+                    sp.clone()
+                } else {
+                    if !is_safe_rel(clean) {
+                        return Err(format!("Unsafe relative .pc path \"{clean}\""));
+                    }
+                    let d = parent_dir.join(clean);
+                    if !path_allowed(&d) {
+                        return Err(format!(
+                            "Refusing to remove imported .pc path outside allowed roots: {}",
+                            d.display()
+                        ));
+                    }
+                    d
+                };
+                if dst.is_file() {
+                    ops.push(DiskBatchOp::Remove { dst });
                 }
+                persisted_removed.push(clean.clone());
             }
         }
         Ok((ops, persisted_written, persisted_removed, persisted_paths))

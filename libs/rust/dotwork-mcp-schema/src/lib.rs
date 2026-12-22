@@ -275,7 +275,8 @@ pub fn coding_tools_list() -> Vec<Value> {
                     "file": { "type": "string" },
                     "elementId": { "type": "string" },
                     "allowWarnings": { "type": "boolean" },
-                    "allowDiskOverwrite": { "type": "boolean" }
+                    "allowDiskOverwrite": { "type": "boolean" },
+                    "expectedBeatId": { "type": "string" }
                 },
                 "required": ["sessionId", "action"]
             }

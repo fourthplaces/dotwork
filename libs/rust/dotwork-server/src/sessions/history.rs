@@ -357,6 +357,10 @@ impl SessionStore {
         let (rev, out, takes_payload) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            self.hydrate_persisted_live_draft_if_present(s, ref_name)?;
+            if s.workspace.history().resolve_ref(ref_name).is_some() {
+                return Err(format!("Take `{ref_name}` already exists."));
+            }
             let base_beat = s
                 .workspace
                 .history_mut()
@@ -379,12 +383,27 @@ impl SessionStore {
         Ok(out)
     }
 
-    /// Dismiss an ephemeral DAG Take ref (never touches `"main"`).
+    /// Dismiss an ephemeral DAG Take ref durably (persists deletion so discarded Takes never
+    /// resurrect after server restart; never touches `"main"`).
     pub fn history_delete_take(&self, session_id: &str, ref_name: &str) -> Result<Value, String> {
         let (rev, out, takes_payload) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            self.hydrate_persisted_live_draft_if_present(s, ref_name)?;
+            let prev_ref_head = s.workspace.history().resolve_ref(ref_name).map(str::to_string);
+            let prev_baselines = s.draft_disk_baselines.clone();
+            let prev_scopes = s.draft_requested_scopes.clone();
             let deleted = s.workspace.history_mut().delete_take(ref_name)?;
+            s.draft_disk_baselines.remove(ref_name);
+            s.draft_requested_scopes.remove(ref_name);
+            if let Err(err) = self.persist_live_draft_store_full(s) {
+                s.draft_disk_baselines = prev_baselines;
+                s.draft_requested_scopes = prev_scopes;
+                if let Some(old_beat) = prev_ref_head {
+                    let _ = s.workspace.history_mut().create_take(ref_name, Some(&old_beat));
+                }
+                return Err(format!("Failed to persist take deletion to disk: {err}"));
+            }
             let refs = s.workspace.history().refs().clone();
             let active_takes = summarize_active_takes(s.workspace.history());
             let out = json!({

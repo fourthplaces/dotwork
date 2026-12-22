@@ -55,7 +55,7 @@ export async function toggleCompareMode(
     body: JSON.stringify({ mode }),
   });
   const data = await parseJsonSafe(res);
-  if (!res.ok || data.ok === false) {
+  if (!res.ok || data.ok !== true) {
     return {
       ok: false,
       error:
@@ -81,7 +81,7 @@ export async function discardLiveDraft(
     },
   );
   const data = await parseJsonSafe(res);
-  if (!res.ok || data.ok === false) {
+  if (!res.ok || data.ok !== true) {
     return {
       ok: false,
       error:
@@ -138,6 +138,13 @@ export async function prepareLiveDraftSave(
       ok: false,
       needsReview: false,
       error: 'Prepare save returned an invalid or missing gate verdict.',
+    };
+  }
+  if (typeof data.beatId !== 'string' || !data.beatId.trim()) {
+    return {
+      ok: false,
+      needsReview: false,
+      error: 'Prepare save returned a missing or empty beatId.',
     };
   }
   const needsReview =

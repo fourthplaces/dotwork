@@ -2713,20 +2713,34 @@ pub async fn dispatch_session_tool(
                 dotwork_paperclip::slice::parse_ui_foundation_tokens_json(&args, default_target);
 
             if let Some(ref_name) = take_id {
+                if foundation.is_some() {
+                    return Err(
+                        "`foundation` token edits cannot be staged into a Take directly; apply foundation tokens on `main` or stage `pc/tokens.pc` explicitly."
+                            .to_string(),
+                    );
+                }
                 let mut staged_files: Vec<(String, String)> = Vec::new();
+                let mut expected_base_hashes = std::collections::BTreeMap::new();
+                let mut expected_disk_fps = std::collections::BTreeMap::new();
                 for (opt_file, specs) in slices_by_file {
                     let rel = opt_file.unwrap_or_else(|| "app.pc".to_string());
                     let rel_clean = rel
                         .trim_start_matches('/')
                         .trim_start_matches("pc/")
                         .to_string();
-                    let mut doc_src = store
-                        .read_pc_file_on_ref(&sid, Some(ref_name), &rel_clean)
-                        .ok()
-                        .flatten()
-                        .unwrap_or_else(|| {
-                            format!("target {}\n", default_target.unwrap_or("html"))
-                        });
+                    let ws_path = format!("pc/{rel_clean}");
+                    let existing = store.read_pc_file_on_ref(&sid, Some(ref_name), &rel_clean)?;
+                    let base_hash = match &existing {
+                        Some(src) => crate::dotproj::sha256_hex(src.as_bytes()),
+                        None => "__MISSING__".to_string(),
+                    };
+                    expected_base_hashes.insert(ws_path.clone(), base_hash);
+                    if let Some(disk_fp) = store.read_pc_disk_fingerprint(&sid, &rel_clean)? {
+                        expected_disk_fps.insert(ws_path.clone(), disk_fp);
+                    }
+                    let mut doc_src = existing.unwrap_or_else(|| {
+                        format!("target {}\n", default_target.unwrap_or("html"))
+                    });
                     for spec in specs {
                         let compiled = dotwork_paperclip::slice::compile_ui_slice(
                             &spec,
@@ -2744,9 +2758,9 @@ pub async fn dispatch_session_tool(
                         }
                         doc_src = paperclip::serialize_document(&doc);
                     }
-                    staged_files.push((format!("pc/{rel_clean}"), doc_src));
+                    staged_files.push((ws_path, doc_src));
                 }
-                let staged = store.live_draft_stage_files(
+                let staged = store.live_draft_stage_files_checked(
                     &sid,
                     Some(ref_name),
                     staged_files,
@@ -2754,7 +2768,20 @@ pub async fn dispatch_session_tool(
                     &ctx.actor.name,
                     "dotwork_apply_slices",
                     None,
+                    Some(&expected_base_hashes),
+                    if expected_disk_fps.is_empty() {
+                        None
+                    } else {
+                        Some(&expected_disk_fps)
+                    },
                 )?;
+                if staged.get("ok").and_then(Value::as_bool) != Some(true) {
+                    let msg = staged
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Pre-flight validation rejected staged slices.");
+                    return Err(msg.to_string());
+                }
                 return Ok(ToolReply::json(&json!({
                     "ok": true,
                     "sessionId": sid,
@@ -2942,10 +2969,17 @@ pub async fn dispatch_session_tool(
         "dotwork_take" => {
             let sid = str_arg("sessionId")?;
             let action = str_arg("action")?;
-            let ref_name = args
-                .get("refName")
-                .and_then(Value::as_str)
-                .unwrap_or("take/agent/default");
+            let ref_name: &str = match args.get("refName") {
+                None | Some(Value::Null) => "take/agent/default",
+                Some(Value::String(raw)) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Err("`refName` must not be empty or whitespace.".to_string());
+                    }
+                    trimmed
+                }
+                Some(_) => return Err("`refName` must be a string.".to_string()),
+            };
             match action.as_str() {
                 "create" => {
                     let from_ref = args.get("fromRef").and_then(Value::as_str);
@@ -2970,6 +3004,11 @@ pub async fn dispatch_session_tool(
                         .get("allowDiskOverwrite")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
+                    let expected_beat_id = args
+                        .get("expectedBeatId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
                     let strategy_file = args.get("file").and_then(Value::as_str).map(str::to_string);
                     let strategy_elem = args
                         .get("elementId")
@@ -2992,7 +3031,7 @@ pub async fn dispatch_session_tool(
                         allow_warnings,
                         allow_disk_overwrite,
                         true,
-                        None,
+                        expected_beat_id,
                         &ctx.actor.name,
                         message,
                     )?;
