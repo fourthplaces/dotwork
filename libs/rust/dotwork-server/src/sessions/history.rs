@@ -21,6 +21,7 @@ use super::SessionStore;
 impl SessionStore {
     /// Full DAG history state: beats, named Takes (`refs`), live beat ID, tree SHA-256, and undo cursor.
     pub fn history_beats(&self, session_id: &str) -> Result<Value, String> {
+        self.ensure_persisted_drafts_hydrated_for_ref(session_id, None)?;
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         let h = s.workspace.history();
@@ -180,6 +181,7 @@ impl SessionStore {
         element_id: &str,
         ref_name: Option<&str>,
     ) -> Result<Value, String> {
+        self.ensure_persisted_drafts_hydrated_for_ref(session_id, ref_name)?;
         let history_snapshot = {
             let guard = self.read_session(session_id)?;
             let s = &*guard;
@@ -770,10 +772,30 @@ impl SessionStore {
                 _ => {}
             }
 
+            if tgt == MAIN_REF && s.is_archive_session() {
+                return Err(
+                    "Cannot apply directly to `main` on a packed archive (.dotproj/.dotwork); export/save the archive project instead."
+                        .to_string(),
+                );
+            }
+            let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
+            let validated_non_pc_dsts = if tgt == MAIN_REF {
+                super::live_draft::prevalidate_main_disk_destinations(
+                    s,
+                    &prepared.changed_paths,
+                    &allowed_roots,
+                )?
+            } else {
+                std::collections::BTreeMap::new()
+            };
+
             let prev_tgt_head = s.workspace.history().resolve_ref(tgt).map(str::to_string);
+            let prev_rev = s.workspace.history().rev();
+            let prev_undo = s.workspace.history().undo_snapshot();
             let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
             let mut events = Vec::new();
             let mut restored_payload = None;
+            let mut disk_written_paths: Vec<String> = Vec::new();
 
             if tgt != MAIN_REF && res.mutated {
                 if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
@@ -788,6 +810,29 @@ impl SessionStore {
                     return Err(format!("Failed to persist take composition to disk: {err}"));
                 }
             } else if tgt == MAIN_REF && res.mutated {
+                match super::live_draft::flush_main_commit_to_disk(
+                    s,
+                    &res.changed_paths,
+                    &validated_non_pc_dsts,
+                    &allowed_roots,
+                ) {
+                    Ok((written_pc, _removed_pc, written_paths)) => {
+                        disk_written_paths = written_paths;
+                        for (rel, _) in &written_pc {
+                            if let Some(snap) = s.last_flushed_disk_pc.get_mut(rel) {
+                                snap.prev_source = None;
+                                snap.flushed_at_ms = 0;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let _ = s
+                            .workspace
+                            .history_mut()
+                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                        return Err(err);
+                    }
+                }
                 let next_meta = s.workspace.meta().clone();
                 s.apply_meta(&next_meta);
                 s.rev = res.rev;
@@ -815,6 +860,7 @@ impl SessionStore {
                 "beatId": res.beat_id,
                 "treeSha256": res.tree_sha256,
                 "changedPaths": res.changed_paths,
+                "diskWrittenPaths": disk_written_paths,
                 "mutated": res.mutated,
             });
             (s.rev, out, events, restored_payload, s.snapshot_json())
@@ -1134,6 +1180,7 @@ impl SessionStore {
     /// Compact History & Takes briefing embedded into `session_brief` so every connected AI
     /// agent immediately sees active Takes (`ai/*`), bookmarked beats, and user historical comments!
     pub fn history_brief_summary(&self, session_id: &str) -> Option<Value> {
+        let _ = self.ensure_persisted_drafts_hydrated_for_ref(session_id, None);
         let s = self.try_read_session(session_id)?;
         let h = s.workspace.history();
         let active_takes = summarize_active_takes(h);

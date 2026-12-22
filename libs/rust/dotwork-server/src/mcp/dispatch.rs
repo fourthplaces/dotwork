@@ -3041,27 +3041,91 @@ pub async fn dispatch_session_tool(
                         .get("allowDiskOverwrite")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
-                    let expected_beat_id = args
-                        .get("expectedBeatId")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-                    let strategy_file = args.get("file").and_then(Value::as_str).map(str::to_string);
-                    let strategy_elem = args
-                        .get("elementId")
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    let strategy = args.get("strategy").and_then(Value::as_str).map(|s| {
-                        crate::sessions::LiveDraftStrategyInput {
-                            kind: s.to_string(),
-                            file: strategy_file.clone(),
-                            element_id: strategy_elem.clone(),
-                            preserve_head_props: None,
-                            component_name: None,
-                            include_shared_tokens: None,
+                    let expected_beat_id: Option<&str> = match args.get("expectedBeatId") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(raw)) => {
+                            let trimmed = raw.trim();
+                            if trimmed.is_empty() {
+                                return Err(
+                                    "`expectedBeatId` must not be empty or whitespace.".to_string()
+                                );
+                            }
+                            Some(trimmed)
                         }
-                    });
-                    let saved = store.live_draft_save_checked(
+                        Some(_) => return Err("`expectedBeatId` must be a string.".to_string()),
+                    };
+                    let expected_tree_sha256: Option<&str> = match args.get("expectedTreeSha256") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(raw)) => {
+                            let trimmed = raw.trim();
+                            if trimmed.is_empty() {
+                                return Err(
+                                    "`expectedTreeSha256` must not be empty or whitespace."
+                                        .to_string(),
+                                );
+                            }
+                            Some(trimmed)
+                        }
+                        Some(_) => {
+                            return Err("`expectedTreeSha256` must be a string.".to_string())
+                        }
+                    };
+                    let strategy_file = match args.get("file") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(s)) => Some(s.clone()),
+                        Some(_) => return Err("`file` must be a string.".to_string()),
+                    };
+                    let strategy_elem = match args.get("elementId") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(s)) => Some(s.clone()),
+                        Some(_) => return Err("`elementId` must be a string.".to_string()),
+                    };
+                    let include_shared_tokens = match args.get("includeSharedTokens") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::Bool(b)) => Some(*b),
+                        Some(_) => {
+                            return Err("`includeSharedTokens` must be a boolean.".to_string())
+                        }
+                    };
+                    let strategy = match args.get("strategy") {
+                        None | Some(Value::Null) => {
+                            if include_shared_tokens == Some(false) {
+                                Some(crate::sessions::LiveDraftStrategyInput {
+                                    kind: "upstream".to_string(),
+                                    file: strategy_file.clone(),
+                                    element_id: strategy_elem.clone(),
+                                    preserve_head_props: None,
+                                    component_name: None,
+                                    include_shared_tokens: Some(false),
+                                })
+                            } else {
+                                None
+                            }
+                        }
+                        Some(Value::String(raw)) => {
+                            let trimmed = raw.trim();
+                            if trimmed.is_empty() {
+                                return Err(
+                                    "`strategy` must not be empty or whitespace.".to_string()
+                                );
+                            }
+                            Some(crate::sessions::LiveDraftStrategyInput {
+                                kind: trimmed.to_string(),
+                                file: strategy_file.clone(),
+                                element_id: strategy_elem.clone(),
+                                preserve_head_props: None,
+                                component_name: None,
+                                include_shared_tokens,
+                            })
+                        }
+                        Some(_) => {
+                            return Err(
+                                "`strategy` must be a string (\"upstream\", \"detach\", or \"fork\")."
+                                    .to_string(),
+                            )
+                        }
+                    };
+                    let saved = store.live_draft_save_with_guards(
                         &sid,
                         Some(ref_name),
                         strategy.as_ref(),
@@ -3069,6 +3133,7 @@ pub async fn dispatch_session_tool(
                         allow_disk_overwrite,
                         true,
                         expected_beat_id,
+                        expected_tree_sha256,
                         &ctx.actor.name,
                         message,
                     )?;

@@ -1,8 +1,8 @@
 {
-  "estimatedTokens": 2171,
+  "estimatedTokens": 2191,
   "profile": "coding",
   "schemaVersion": 1,
-  "surfaceDigest": "9d5906643a1fba9f76e6ca218d858d8818f43ece57ebf4c4bba2c0ed5dac67f6",
+  "surfaceDigest": "7034e3a5350e9ad73fb0cee07f8919792d9b3ae9675d951d9a81a970e2426eba",
   "toolCount": 13,
   "tools": [
     {
@@ -393,11 +393,17 @@
           "expectedBeatId": {
             "type": "string"
           },
+          "expectedTreeSha256": {
+            "type": "string"
+          },
           "file": {
             "type": "string"
           },
           "fromRef": {
             "type": "string"
+          },
+          "includeSharedTokens": {
+            "type": "boolean"
           },
           "message": {
             "type": "string"
@@ -635,5 +641,5 @@
       "name": "dotwork_reply"
     }
   ],
-  "wireBytes": 8683
+  "wireBytes": 8763
 }

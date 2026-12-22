@@ -104,6 +104,7 @@ interface PreparedSaveState {
   scopeFile?: string;
   scopeElementId?: string;
   preparedBeatId?: string;
+  preparedTreeSha256?: string;
 }
 
 export interface LiveDesignBarHandle {
@@ -773,6 +774,7 @@ export function mountLiveDesignBarApp(
           saveState.scopeFile,
           saveState.scopeElementId,
           saveState.preparedBeatId,
+          saveState.preparedTreeSha256,
           allowWarnings,
         );
       },
@@ -1215,10 +1217,12 @@ export function mountLiveDesignBarApp(
           scopeFile: latestPin?.hit?.file,
           scopeElementId: latestPin?.hit?.nodeId,
           preparedBeatId: prep.payload.beatId,
+          preparedTreeSha256: prep.payload.draftTreeSha256,
         };
         return;
       }
       const autoBeatId = prep.payload.beatId;
+      const autoTreeSha = prep.payload.draftTreeSha256;
       saving = false;
       render();
       await commitSaveToDisk(
@@ -1226,6 +1230,7 @@ export function mountLiveDesignBarApp(
         undefined,
         undefined,
         autoBeatId,
+        autoTreeSha,
         false,
       );
       return;
@@ -1243,6 +1248,7 @@ export function mountLiveDesignBarApp(
     scopeFile?: string,
     scopeElementId?: string,
     expectedBeatId?: string,
+    expectedTreeSha256?: string,
     allowWarnings = false,
   ) {
     if (!config?.sessionId) return;
@@ -1256,6 +1262,7 @@ export function mountLiveDesignBarApp(
         scopeFile,
         scopeElementId,
         expectedBeatId,
+        expectedTreeSha256,
         allowWarnings,
       });
       if (!result.ok) {

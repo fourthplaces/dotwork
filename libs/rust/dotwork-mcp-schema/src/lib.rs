@@ -274,9 +274,11 @@ pub fn coding_tools_list() -> Vec<Value> {
                     "strategy": { "type": "string", "enum": ["upstream", "detach", "fork"] },
                     "file": { "type": "string" },
                     "elementId": { "type": "string" },
+                    "includeSharedTokens": { "type": "boolean" },
                     "allowWarnings": { "type": "boolean" },
                     "allowDiskOverwrite": { "type": "boolean" },
-                    "expectedBeatId": { "type": "string" }
+                    "expectedBeatId": { "type": "string" },
+                    "expectedTreeSha256": { "type": "string" }
                 },
                 "required": ["sessionId", "action"]
             }

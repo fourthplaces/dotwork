@@ -72,19 +72,44 @@ pub fn acquire_persist_lock(dir: &Path) -> Result<PersistDirLock, String> {
     })
 }
 
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let d = fs::File::open(dir)?;
+        d.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+    Ok(())
+}
+
 fn write_file_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(parent) = dst.parent() {
         let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = parent.join(format!(".dotwork-hist-tmp-{}-{seq}", std::process::id()));
-        fs::write(&tmp, bytes)?;
+        {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+        }
         if let Err(err) = fs::rename(&tmp, dst) {
             let _ = fs::remove_file(&tmp);
             return Err(err);
         }
+        sync_dir(parent)?;
         return Ok(());
     }
-    fs::write(dst, bytes)
+    let mut f = fs::File::create(dst)?;
+    f.write_all(bytes)?;
+    f.sync_all()
 }
 
 const LEGACY_JOURNAL_FILE: &str = "journal.jsonl";
@@ -386,6 +411,8 @@ impl GraphHistoryStore {
             .map_err(|e| format!("open journal for append: {e}"))?;
         f.write_all(line.as_bytes())
             .map_err(|e| format!("append journal: {e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("sync journal: {e}"))?;
         let committed_journal_bytes = f
             .metadata()
             .map_err(|e| format!("stat journal: {e}"))?

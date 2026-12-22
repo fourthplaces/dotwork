@@ -13,6 +13,7 @@ export interface DraftActionResult {
 export interface LiveDraftPreparePayload {
   refName?: string;
   beatId?: string;
+  draftTreeSha256?: string;
   compatibility?:
     | 'clean'
     | 'needsDependencies'
@@ -147,8 +148,32 @@ export async function prepareLiveDraftSave(
       error: 'Prepare save returned a missing or empty beatId.',
     };
   }
+  const validCompat =
+    data.compatibility === 'clean' ||
+    data.compatibility === 'needsDependencies' ||
+    data.compatibility === 'blockedByLock' ||
+    data.compatibility === 'hasConflicts' ||
+    data.compatibility === 'hasDiagnostics';
+  if (!validCompat) {
+    return {
+      ok: false,
+      needsReview: false,
+      error: 'Prepare save returned an invalid or missing compatibility status.',
+    };
+  }
+  if (
+    data.draftTreeSha256 !== undefined &&
+    (typeof data.draftTreeSha256 !== 'string' || !data.draftTreeSha256.trim())
+  ) {
+    return {
+      ok: false,
+      needsReview: false,
+      error: 'Prepare save returned an invalid draftTreeSha256.',
+    };
+  }
   const needsReview =
     verdictStatus === 'requireReview' ||
+    data.compatibility !== 'clean' ||
     (data.lockedConflicts?.length ?? 0) > 0 ||
     (data.compositionConflicts?.length ?? 0) > 0 ||
     (data.missingDependencyPaths?.length ?? 0) > 0 ||
@@ -170,6 +195,7 @@ export interface CommitLiveDraftSaveInput {
   scopeFile?: string;
   scopeElementId?: string;
   expectedBeatId?: string;
+  expectedTreeSha256?: string;
   allowWarnings?: boolean;
   allowDiskOverwrite?: boolean;
 }
@@ -223,6 +249,7 @@ export async function commitLiveDraftSave(
         allowWarnings: Boolean(input.allowWarnings),
         allowDiskOverwrite: Boolean(input.allowDiskOverwrite),
         expectedBeatId: input.expectedBeatId,
+        expectedTreeSha256: input.expectedTreeSha256,
         strategy: serializedStrategy,
       }),
     },
@@ -234,7 +261,12 @@ export async function commitLiveDraftSave(
     regenerationWarnings?: unknown;
     persistenceWarning?: unknown;
   };
-  if (!res.ok || data.ok !== true || !Array.isArray(data.diskWrittenPaths)) {
+  if (
+    !res.ok ||
+    data.ok !== true ||
+    !Array.isArray(data.diskWrittenPaths) ||
+    !data.diskWrittenPaths.every((x): x is string => typeof x === 'string')
+  ) {
     return {
       ok: false,
       error:
@@ -245,7 +277,7 @@ export async function commitLiveDraftSave(
   }
   return {
     ok: true,
-    diskWrittenPaths: data.diskWrittenPaths.filter((x): x is string => typeof x === 'string'),
+    diskWrittenPaths: data.diskWrittenPaths,
     regenerationWarnings: Array.isArray(data.regenerationWarnings)
       ? data.regenerationWarnings.filter((x): x is string => typeof x === 'string')
       : [],

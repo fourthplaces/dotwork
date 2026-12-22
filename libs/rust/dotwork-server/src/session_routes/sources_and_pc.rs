@@ -920,6 +920,8 @@ pub(super) struct LiveDraftSaveRequest {
     #[serde(default)]
     pub(super) expected_beat_id: Option<String>,
     #[serde(default)]
+    pub(super) expected_tree_sha256: Option<String>,
+    #[serde(default)]
     pub(super) author: Option<String>,
     #[serde(default)]
     pub(super) label: Option<String>,
@@ -932,7 +934,7 @@ pub(super) async fn post_live_draft_save(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ref_name = validate_optional_ref_name(body.ref_name.as_deref())?;
     store
-        .live_draft_save_checked(
+        .live_draft_save_with_guards(
             &id,
             ref_name,
             body.strategy.as_ref(),
@@ -940,6 +942,7 @@ pub(super) async fn post_live_draft_save(
             body.allow_disk_overwrite,
             body.regenerate_compiled,
             body.expected_beat_id.as_deref(),
+            body.expected_tree_sha256.as_deref(),
             body.author.as_deref().unwrap_or("live-bar"),
             body.label.as_deref().unwrap_or("Save live design bar draft"),
         )

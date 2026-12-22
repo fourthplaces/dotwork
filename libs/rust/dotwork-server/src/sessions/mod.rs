@@ -406,6 +406,9 @@ pub struct Session {
     /// projects, or the discovered sibling/ancestor `engines/` directory for single-file `.pc`
     /// sessions so saving an engine edit writes back to the exact `engines/` root loaded at open.
     pub engines_root_dir: Option<PathBuf>,
+    /// True when this session was opened from inline archive bytes (`dotprojBase64` / `dotworkBase64`)
+    /// without a loose-file backing directory on disk.
+    pub is_inline_archive: bool,
     /// Managed web stage subprocess spawned for encapsulated `[surface.web]` projects
     /// (automatically terminated when the session closes).
     pub managed_web_stage: Option<Arc<dotwork_env::ManagedWebStage>>,
@@ -1591,6 +1594,7 @@ impl SessionStore {
             }
         });
         let session_source_path = normalized_source_path.clone();
+        let is_inline_archive = session_source_path.is_none() && has_inline_bytes;
 
         let loaded_proj: Option<DotprojArchive> = if let Some(proj_bytes) =
             input.dotproj_bytes.filter(|b| !b.is_empty())
@@ -2215,6 +2219,7 @@ impl SessionStore {
             pc_root_dir,
             code_root_dir,
             engines_root_dir,
+            is_inline_archive,
             managed_web_stage: None,
             last_style_id: None,
         };
@@ -2528,14 +2533,15 @@ impl Session {
         Ok(persisted_paths)
     }
 
-    /// True when this session is backed by a packed single-file archive (`.dotproj` / `.dotwork`)
-    /// rather than loose files on disk (directory project or single-file `.pc` session).
+    /// True when this session is backed by a packed archive (path-backed `.dotproj`/`.dotwork` or
+    /// inline `dotprojBase64`/`dotworkBase64` payload) rather than loose files on disk.
     pub(crate) fn is_archive_session(&self) -> bool {
-        self.pc_root_dir.is_none()
-            && self
-                .source_path
-                .as_ref()
-                .is_some_and(|p| !p.is_dir())
+        self.is_inline_archive
+            || (self.pc_root_dir.is_none()
+                && self
+                    .source_path
+                    .as_ref()
+                    .is_some_and(|p| !p.is_dir()))
     }
 
     /// Canonical base directory for resolving `pc/<rel>` keys onto real filesystem paths.

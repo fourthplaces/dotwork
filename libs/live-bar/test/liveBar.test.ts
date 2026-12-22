@@ -265,4 +265,66 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
   });
   assert.equal(incompleteScopedUpstream.ok, false);
   assert.equal(fetchCalled, false);
+
+  // Non-string entries in `diskWrittenPaths` MUST fail closed!
+  const nonStringPathsFetch: FetchLike = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return { ok: true, diskWrittenPaths: [null, 42] };
+    },
+  });
+  assert.equal(
+    (
+      await commitLiveDraftSave(nonStringPathsFetch, {
+        sessionId: 's1',
+        refName: 'take/live-bar/default',
+      })
+    ).ok,
+    false,
+  );
+
+  // `compatibility !== 'clean'` MUST force `needsReview: true` even if `gateVerdict.status === 'autoPass'`!
+  const conflictAutoPass = await prepareLiveDraftSave(
+    async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          beatId: 'b-2',
+          draftTreeSha256: 'abc123def456',
+          compatibility: 'hasConflicts',
+          gateVerdict: { status: 'autoPass' },
+        };
+      },
+    }),
+    's1',
+    'take/live-bar/default',
+  );
+  assert.equal(conflictAutoPass.ok, true);
+  assert.equal(conflictAutoPass.needsReview, true);
+
+  // `commitLiveDraftSave` forwards `expectedTreeSha256` alongside `expectedBeatId`!
+  let capturedBody: Record<string, unknown> = {};
+  const okCommit = await commitLiveDraftSave(
+    async (_url, init) => {
+      capturedBody = JSON.parse(init?.body ?? '{}') as Record<string, unknown>;
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: true, diskWrittenPaths: ['pc/button.pc'] };
+        },
+      };
+    },
+    {
+      sessionId: 's1',
+      refName: 'take/live-bar/default',
+      expectedBeatId: 'b-2',
+      expectedTreeSha256: 'abc123def456',
+    },
+  );
+  assert.equal(okCommit.ok, true);
+  assert.equal(capturedBody.expectedBeatId, 'b-2');
+  assert.equal(capturedBody.expectedTreeSha256, 'abc123def456');
 });

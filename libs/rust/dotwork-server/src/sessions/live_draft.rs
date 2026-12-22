@@ -714,6 +714,122 @@ fn resolve_ws_path_on_disk(s: &super::Session, ws_path: &str) -> Option<PathBuf>
 
 const MISSING_BASELINE_SENTINEL: &str = "__MISSING__";
 
+/// Pre-validate every destination path (root containment, allowed roots, and duplicate canonical
+/// disk target collisions across logical keys) BEFORE `apply_prepared_commit` mutates `main`.
+pub(super) fn prevalidate_main_disk_destinations(
+    s: &super::Session,
+    changed_paths: &[String],
+    allowed_roots: &[PathBuf],
+) -> Result<BTreeMap<String, PathBuf>, String> {
+    let mut validated_non_pc_dsts: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut seen_disk_dsts: BTreeMap<PathBuf, String> = BTreeMap::new();
+    if let Some(pc_base) = s.pc_disk_base_dir() {
+        for ws_path in changed_paths {
+            if let Some(rel) = ws_path.strip_prefix("pc/") {
+                let canon_dst = SessionStore::canonical_or_absolute(&pc_base.join(rel));
+                if let Some(prev) = seen_disk_dsts.insert(canon_dst.clone(), ws_path.clone()) {
+                    return Err(format!(
+                        "Duplicate disk destination `{}` mapped from both `{prev}` and `{ws_path}`.",
+                        canon_dst.display()
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(ref root) = s.project_root {
+        let canon_root = SessionStore::canonical_or_absolute(root);
+        for ws_path in changed_paths {
+            if ws_path.starts_with("pc/") {
+                continue;
+            }
+            let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? else {
+                return Err(format!(
+                    "Refusing to persist unmapped non-.pc path `{ws_path}`."
+                ));
+            };
+            let canon_dst = SessionStore::canonical_or_absolute(&dst);
+            let inside_root = canon_dst.starts_with(&canon_root)
+                || (ws_path.starts_with("engines/")
+                    && s.engines_root_dir.as_ref().is_some_and(|er| {
+                        canon_dst.starts_with(&SessionStore::canonical_or_absolute(er))
+                    }));
+            let allowed = inside_root
+                && (allowed_roots.is_empty()
+                    || allowed_roots
+                        .iter()
+                        .any(|r| canon_dst.starts_with(&SessionStore::canonical_or_absolute(r))));
+            if !allowed {
+                return Err(format!(
+                    "Refusing to persist `{ws_path}` outside project/allowed roots."
+                ));
+            }
+            if let Some(prev) = seen_disk_dsts.insert(canon_dst.clone(), ws_path.clone()) {
+                return Err(format!(
+                    "Duplicate disk destination `{}` mapped from both `{prev}` and `{ws_path}`.",
+                    canon_dst.display()
+                ));
+            }
+            validated_non_pc_dsts.insert(ws_path.clone(), dst);
+        }
+    }
+    Ok(validated_non_pc_dsts)
+}
+
+/// Stage & commit ALL `.pc` and non-`.pc` file writes/removals from a freshly committed `main`
+/// tree in ONE transactional `apply_disk_batch_atomic` batch.
+pub(super) fn flush_main_commit_to_disk(
+    s: &mut super::Session,
+    changed_paths: &[String],
+    validated_non_pc_dsts: &BTreeMap<String, PathBuf>,
+    allowed_roots: &[PathBuf],
+) -> Result<(Vec<(String, String)>, Vec<String>, Vec<String>), String> {
+    let mut written_pc: Vec<(String, String)> = Vec::new();
+    let mut removed_pc: Vec<String> = Vec::new();
+    let mut non_pc_writes: Vec<(String, PathBuf, Option<Vec<u8>>)> = Vec::new();
+    {
+        let live_view = s.workspace.history().live_view();
+        for ws_path in changed_paths {
+            if let Some(rel) = ws_path.strip_prefix("pc/") {
+                if let Some(text) = live_view.read_text(ws_path) {
+                    written_pc.push((rel.to_string(), text));
+                } else {
+                    removed_pc.push(rel.to_string());
+                }
+            } else if let Some(dst) = validated_non_pc_dsts.get(ws_path).cloned() {
+                if let Some(bytes) = live_view.read_bytes(ws_path) {
+                    non_pc_writes.push((ws_path.clone(), dst, Some(bytes.as_ref().to_vec())));
+                } else if dst.is_file() {
+                    non_pc_writes.push((ws_path.clone(), dst, None));
+                }
+            }
+        }
+    }
+
+    let (mut batch_ops, persisted_pc_written, persisted_pc_removed, persisted_pc_paths) = s
+        .prepare_pc_disk_ops(&written_pc, &removed_pc, allowed_roots)
+        .map_err(|err| format!("Failed to prepare saved draft .pc files for disk: {err}"))?;
+    for (_, dst, maybe_bytes) in &non_pc_writes {
+        match maybe_bytes {
+            Some(bytes) => batch_ops.push(super::DiskBatchOp::Write {
+                dst: dst.clone(),
+                bytes: bytes.clone(),
+            }),
+            None => batch_ops.push(super::DiskBatchOp::Remove { dst: dst.clone() }),
+        }
+    }
+    super::apply_disk_batch_atomic(&batch_ops)
+        .map_err(|err| format!("Failed to persist saved draft files to disk: {err}"))?;
+    s.record_persisted_pc_flush(&persisted_pc_written, &persisted_pc_removed);
+    let mut disk_written_paths = Vec::new();
+    for rel in &persisted_pc_paths {
+        disk_written_paths.push(format!("pc/{rel}"));
+    }
+    for (ws_path, _, _) in non_pc_writes {
+        disk_written_paths.push(ws_path);
+    }
+    Ok((written_pc, removed_pc, disk_written_paths))
+}
+
 fn disk_baseline_fingerprint(dst: &Path) -> Result<String, String> {
     match std::fs::read(dst) {
         Ok(bytes) => Ok(super::sha256_hex(&bytes)),
@@ -913,6 +1029,15 @@ impl SessionStore {
             return Ok(());
         };
         let dir = live_draft_persist_dir(&root);
+        if !dir.is_dir() {
+            s.persisted_drafts_hydrated = true;
+            s.persisted_draft_head_exists = false;
+            return Ok(());
+        }
+        // Hold the OS directory lock across `head.json` + journal selection/loading so a
+        // concurrent writer publishing a new generation and pruning older journals cannot race
+        // this reader!
+        let _persist_lock = crate::history_engine::persist::acquire_persist_lock(&dir)?;
         if !dir.join("head.json").is_file() {
             s.persisted_drafts_hydrated = true;
             s.persisted_draft_head_exists = false;
@@ -1089,10 +1214,16 @@ impl SessionStore {
         let (has_draft, draft_beat_id, draft_tree_sha, changed_paths, unsaved_beats) =
             if let Some(draft_beat) = h.resolve_ref(ref_key).map(str::to_string) {
                 if let Some(draft_view) = h.project_ref(ref_key) {
-                    let changes = diff_tree_paths(&main_view, &draft_view);
                     let sha = draft_view.tree_snapshot().compute_hash();
-                    let ahead = count_beats_ahead(h, ref_key);
-                    (!changes.is_empty(), Some(draft_beat), Some(sha), changes, ahead)
+                    let is_ancestor = h.lca_beat(h.live_beat_id(), &draft_beat).as_deref()
+                        == Some(draft_beat.as_str());
+                    if is_ancestor {
+                        (false, Some(draft_beat), Some(sha), Vec::new(), 0)
+                    } else {
+                        let changes = diff_tree_paths(&main_view, &draft_view);
+                        let ahead = count_beats_ahead(h, ref_key);
+                        (!changes.is_empty(), Some(draft_beat), Some(sha), changes, ahead)
+                    }
                 } else {
                     (false, None, None, Vec::new(), 0)
                 }
@@ -1137,7 +1268,7 @@ impl SessionStore {
         }))
     }
 
-    fn ensure_persisted_drafts_hydrated_for_ref(
+    pub(super) fn ensure_persisted_drafts_hydrated_for_ref(
         &self,
         session_id: &str,
         ref_name: Option<&str>,
@@ -1646,6 +1777,9 @@ impl SessionStore {
         let h = s.workspace.history();
         // Always validate strategy shape FIRST (even on ancestor no-op Takes!).
         let picks = build_draft_picks(h, ref_key, strategy)?;
+        let draft_tree_sha = h
+            .project_ref(ref_key)
+            .map(|v| v.tree_snapshot().compute_hash());
         // Match Keep's ancestor no-op semantics: if the Take tip is already an ancestor of `main`,
         // it carries zero independent edits beyond `main` and previews cleanly as a no-op!
         if let Some(draft_beat) = h.resolve_ref(ref_key) {
@@ -1653,6 +1787,7 @@ impl SessionStore {
                 return Ok(json!({
                     "refName": ref_key,
                     "beatId": draft_beat,
+                    "draftTreeSha256": draft_tree_sha,
                     "compatibility": "clean",
                     "changedPaths": Vec::<String>::new(),
                     "affectedFiles": Vec::<String>::new(),
@@ -1711,6 +1846,7 @@ impl SessionStore {
         Ok(json!({
             "refName": ref_key,
             "beatId": prepared.beat_id,
+            "draftTreeSha256": draft_tree_sha,
             "compatibility": prepared.compatibility,
             "changedPaths": prepared.changed_paths,
             "affectedFiles": prepared.affected_files,
@@ -1769,6 +1905,37 @@ impl SessionStore {
         author: &str,
         label: &str,
     ) -> Result<Value, String> {
+        self.live_draft_save_with_guards(
+            session_id,
+            ref_name,
+            strategy,
+            allow_warnings,
+            allow_disk_overwrite,
+            regenerate_compiled,
+            expected_beat_id,
+            None,
+            author,
+            label,
+        )
+    }
+
+    /// Phase 2 Explicit Save with both `expected_beat_id` AND content-addressed
+    /// `expected_tree_sha256` review identity binding (survives process restart where sequential
+    /// beat IDs reset!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn live_draft_save_with_guards(
+        &self,
+        session_id: &str,
+        ref_name: Option<&str>,
+        strategy: Option<&LiveDraftStrategyInput>,
+        allow_warnings: bool,
+        allow_disk_overwrite: bool,
+        regenerate_compiled: bool,
+        expected_beat_id: Option<&str>,
+        expected_tree_sha256: Option<&str>,
+        author: &str,
+        label: &str,
+    ) -> Result<Value, String> {
         let ref_key = ref_name
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1807,12 +1974,37 @@ impl SessionStore {
                 );
             }
 
-            if let Some(expected) = expected_beat_id.map(str::trim).filter(|b| !b.is_empty()) {
+            if let Some(raw_expected_beat) = expected_beat_id {
+                let expected = raw_expected_beat.trim();
+                if expected.is_empty() {
+                    return Err("`expectedBeatId` must not be blank.".to_string());
+                }
                 let current_beat = s.workspace.history().resolve_ref(&ref_key);
                 if current_beat != Some(expected) {
                     return Err(format!(
                         "Draft changed since prepare (expected beat `{expected}`, found `{}`). Please review again before saving.",
                         current_beat.unwrap_or("none")
+                    ));
+                }
+            }
+            if let Some(raw_expected_tree) = expected_tree_sha256 {
+                let expected_sha = raw_expected_tree.trim();
+                if expected_sha.is_empty() {
+                    return Err("`expectedTreeSha256` must not be blank.".to_string());
+                }
+                let current_sha = s
+                    .workspace
+                    .history()
+                    .project_ref(&ref_key)
+                    .map(|v| v.tree_snapshot().compute_hash());
+                if current_sha.as_deref() != Some(expected_sha) {
+                    return Err(format!(
+                        "Draft contents changed since prepare (expected tree `{}`, found `{}`). Please review again before saving.",
+                        &expected_sha[..12.min(expected_sha.len())],
+                        current_sha
+                            .as_deref()
+                            .map(|h| &h[..12.min(h.len())])
+                            .unwrap_or("none")
                     ));
                 }
             }
@@ -1966,7 +2158,12 @@ impl SessionStore {
                         }
                     };
                     if actual_fp != expected_fp {
-                        let merged_against_exact_disk = ws_path.starts_with("pc/")
+                        // ONLY a FullGraph 3-way AST merge incorporates newer `main` edits into the
+                        // candidate; element-scoped grafts (`detach`/`fork`/scoped `upstream`)
+                        // replace the target component wholesale, so they MUST reject a changed
+                        // disk baseline unless `allow_disk_overwrite` is explicitly authorized!
+                        let merged_against_exact_disk = is_full_graph_save
+                            && ws_path.starts_with("pc/")
                             && diverged_lca_fps.get(ws_path).map(String::as_str)
                                 == Some(expected_fp)
                             && main_head_fps.get(ws_path).map(String::as_str)
@@ -1989,128 +2186,33 @@ impl SessionStore {
             // across logical keys like `code/x.ts` vs `code/code/x.ts` or `pc/a.pc` vs
             // `code/pc/a.pc`) BEFORE `apply_prepared_commit` so a rejected destination NEVER
             // mutates `main` or truncates the user's redo stack!
-            let mut validated_non_pc_dsts: BTreeMap<String, PathBuf> = BTreeMap::new();
-            let mut seen_disk_dsts: BTreeMap<PathBuf, String> = BTreeMap::new();
-            if let Some(pc_base) = s.pc_disk_base_dir() {
-                for ws_path in &prepared.changed_paths {
-                    if let Some(rel) = ws_path.strip_prefix("pc/") {
-                        let canon_dst = SessionStore::canonical_or_absolute(&pc_base.join(rel));
-                        if let Some(prev) = seen_disk_dsts.insert(canon_dst.clone(), ws_path.clone()) {
-                            return Err(format!(
-                                "Duplicate disk destination `{}` mapped from both `{prev}` and `{ws_path}`.",
-                                canon_dst.display()
-                            ));
-                        }
-                    }
-                }
-            }
-            if let Some(ref root) = s.project_root {
-                let canon_root = SessionStore::canonical_or_absolute(root);
-                for ws_path in &prepared.changed_paths {
-                    if ws_path.starts_with("pc/") {
-                        continue;
-                    }
-                    let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? else {
-                        return Err(format!(
-                            "Refusing to persist unmapped non-.pc path `{ws_path}`."
-                        ));
-                    };
-                    let canon_dst = SessionStore::canonical_or_absolute(&dst);
-                    let inside_root = canon_dst.starts_with(&canon_root)
-                        || (ws_path.starts_with("engines/")
-                            && s.engines_root_dir.as_ref().is_some_and(|er| {
-                                canon_dst.starts_with(&SessionStore::canonical_or_absolute(er))
-                            }));
-                    let allowed = inside_root
-                        && (allowed_roots.is_empty()
-                            || allowed_roots.iter().any(|r| {
-                                canon_dst.starts_with(&SessionStore::canonical_or_absolute(r))
-                            }));
-                    if !allowed {
-                        return Err(format!(
-                            "Refusing to persist `{ws_path}` outside project/allowed roots."
-                        ));
-                    }
-                    if let Some(prev) = seen_disk_dsts.insert(canon_dst.clone(), ws_path.clone()) {
-                        return Err(format!(
-                            "Duplicate disk destination `{}` mapped from both `{prev}` and `{ws_path}`.",
-                            canon_dst.display()
-                        ));
-                    }
-                    validated_non_pc_dsts.insert(ws_path.clone(), dst);
-                }
-            }
+            let validated_non_pc_dsts =
+                prevalidate_main_disk_destinations(s, &prepared.changed_paths, &allowed_roots)?;
 
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
             let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
-            let mut written_pc: Vec<(String, String)> = Vec::new();
-            let mut removed_pc: Vec<String> = Vec::new();
             let mut disk_written_paths: Vec<String> = Vec::new();
 
             if res.mutated {
-                let mut non_pc_writes: Vec<(String, PathBuf, Option<Vec<u8>>)> = Vec::new();
-                {
-                    let live_view = s.workspace.history().live_view();
-                    for ws_path in &res.changed_paths {
-                        if let Some(rel) = ws_path.strip_prefix("pc/") {
-                            if let Some(text) = live_view.read_text(ws_path) {
-                                written_pc.push((rel.to_string(), text));
-                            } else {
-                                removed_pc.push(rel.to_string());
-                            }
-                        } else if let Some(dst) = validated_non_pc_dsts.get(ws_path).cloned() {
-                            if let Some(bytes) = live_view.read_bytes(ws_path) {
-                                non_pc_writes.push((
-                                    ws_path.clone(),
-                                    dst,
-                                    Some(bytes.as_ref().to_vec()),
-                                ));
-                            } else if dst.is_file() {
-                                non_pc_writes.push((ws_path.clone(), dst, None));
-                            }
-                        }
+                let written_pc = match flush_main_commit_to_disk(
+                    s,
+                    &res.changed_paths,
+                    &validated_non_pc_dsts,
+                    &allowed_roots,
+                ) {
+                    Ok((w_pc, _r_pc, written_paths)) => {
+                        disk_written_paths = written_paths;
+                        w_pc
                     }
-                }
-
-                // Stage & commit ALL `.pc` and non-`.pc` file writes/removals in ONE transactional
-                // batch so any mid-batch failure rolls back EVERY written file on disk + history!
-                let (mut batch_ops, persisted_pc_written, persisted_pc_removed, persisted_pc_paths) =
-                    match s.prepare_pc_disk_ops(&written_pc, &removed_pc, &allowed_roots) {
-                        Ok(prepared_pc) => prepared_pc,
-                        Err(err) => {
-                            let _ = s
-                                .workspace
-                                .history_mut()
-                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                            return Err(format!(
-                                "Failed to prepare saved draft .pc files for disk: {err}"
-                            ));
-                        }
-                    };
-                for (_, dst, maybe_bytes) in &non_pc_writes {
-                    match maybe_bytes {
-                        Some(bytes) => batch_ops.push(super::DiskBatchOp::Write {
-                            dst: dst.clone(),
-                            bytes: bytes.clone(),
-                        }),
-                        None => batch_ops.push(super::DiskBatchOp::Remove { dst: dst.clone() }),
+                    Err(err) => {
+                        let _ = s
+                            .workspace
+                            .history_mut()
+                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                        return Err(err);
                     }
-                }
-                if let Err(err) = super::apply_disk_batch_atomic(&batch_ops) {
-                    let _ = s
-                        .workspace
-                        .history_mut()
-                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                    return Err(format!("Failed to persist saved draft files to disk: {err}"));
-                }
-                s.record_persisted_pc_flush(&persisted_pc_written, &persisted_pc_removed);
-                for rel in &persisted_pc_paths {
-                    disk_written_paths.push(format!("pc/{rel}"));
-                }
-                for (ws_path, _, _) in non_pc_writes {
-                    disk_written_paths.push(ws_path);
-                }
+                };
 
                 // Explicit Save (`Keep`) establishes a new clean disk baseline: clear the S1
                 // burst ancestor so subsequent editor saves on the same property within 15s are

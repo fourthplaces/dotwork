@@ -3474,3 +3474,455 @@ fn m10_failed_keep_after_non_undoable_main_commit_restores_exact_live_beat() {
 
     let _ = fs::remove_dir_all(&project_dir);
 }
+
+#[test]
+fn m11_scoped_upstream_blocks_newer_ingested_main_edit_and_protects_collaborator() {
+    let project_dir = make_temp_project("m11_scoped_upstream_overwrite");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // 1. Stage a Take edit on `pc/button.pc` changing background color.
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/scoped"),
+            vec![(
+                "pc/button.pc".to_string(),
+                button_v1.replace("#2563eb", "#16a34a"),
+            )],
+            Vec::new(),
+            "live-bar",
+            "Green button",
+            None,
+        )
+        .expect("stage scoped take");
+
+    // 2. Collaborator commits an unrelated label edit on `main` (flushed to disk).
+    let actor = dotwork_server::reconciler::Actor::new(
+        "u:collab",
+        dotwork_server::observe::ParticipantKind::Human,
+        "Collab",
+    );
+    let collab_button = button_v1.replace("Buy", "Collaborator Text");
+    assert_ne!(collab_button, button_v1, "test fixture button.pc must contain \"Buy\"");
+    store
+        .reconcile_batch(
+            &sid,
+            actor,
+            "Collab label change",
+            None,
+            vec![dotwork_server::reconciler::StateOp::PcReplace {
+                path: "button.pc".to_string(),
+                content: collab_button.clone(),
+            }],
+            dotwork_server::reconciler::ConflictPolicy::RejectOnConflict,
+        )
+        .expect("collab commit on main");
+
+    // Extract an element ID from button.pc's source map.
+    let sm = store
+        .live_draft_source_map(&sid, Some("take/scoped"))
+        .expect("source map");
+    let elem_id = sm["sourceMap"]["nodes"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .find(|k| k.starts_with("button.pc#"))
+        .and_then(|k| k.split_once('#').map(|(_, id)| id.to_string()))
+        .expect("button.pc element id");
+
+    // 3. Scoped Upstream (`includeSharedTokens: false`) MUST reject the changed disk baseline
+    //    instead of replacing the component wholesale and losing "Collaborator Text"!
+    let scoped_strat = dotwork_server::sessions::LiveDraftStrategyInput {
+        kind: "upstream".to_string(),
+        file: Some("button.pc".to_string()),
+        element_id: Some(elem_id),
+        preserve_head_props: None,
+        component_name: None,
+        include_shared_tokens: Some(false),
+    };
+    let err = store
+        .live_draft_save_checked(
+            &sid,
+            Some("take/scoped"),
+            Some(&scoped_strat),
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Scoped upstream",
+        )
+        .expect_err("scoped upstream must NOT silently overwrite newer main edit on disk");
+    assert!(
+        err.contains("Optimistic concurrency conflict"),
+        "expected concurrency conflict, got: {err}"
+    );
+    let disk_after = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    assert!(
+        disk_after.contains("Collaborator Text"),
+        "Collaborator edit on disk must survive rejected scoped Keep!"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn m11_expected_tree_sha_catches_reconstructed_beat_id_collision_across_restart() {
+    let project_dir = make_temp_project("m11_tree_sha_restart");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store1 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid1, _, _) = store1
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 1");
+
+    // 1. Stage v2 (creates `b-2`), prepare and capture BOTH `beatId` and `draftTreeSha256`.
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            None,
+            vec![("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#0ea5e9"))],
+            Vec::new(),
+            "live-bar",
+            "Draft v2",
+            None,
+        )
+        .expect("stage v2");
+    let prep = store1
+        .live_draft_prepare(&sid1, None, None, None)
+        .expect("prepare v2");
+    let reviewed_beat = prep["beatId"].as_str().unwrap().to_string();
+    let reviewed_tree_sha = prep["draftTreeSha256"].as_str().unwrap().to_string();
+    assert!(!reviewed_tree_sha.is_empty());
+
+    // 2. Another editor stages v3 (`b-3`) before the daemon restarts.
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            None,
+            vec![("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#dc2626"))],
+            Vec::new(),
+            "live-bar",
+            "Unreviewed v3",
+            None,
+        )
+        .expect("stage v3");
+    drop(store1);
+
+    // 3. Restart server: reconstructed single Take gets sequential `b-2` again, with v3's contents!
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 2");
+
+    // 4. Submitting the reviewed `expectedBeatId` + `expectedTreeSha256` MUST fail closed!
+    let err = store2
+        .live_draft_save_with_guards(
+            &sid2,
+            None,
+            None,
+            false,
+            false,
+            false,
+            Some(&reviewed_beat),
+            Some(&reviewed_tree_sha),
+            "user",
+            "Stale review after restart",
+        )
+        .expect_err("content-addressed expectedTreeSha256 must catch reconstructed beat collision");
+    assert!(
+        err.contains("Draft contents changed since prepare"),
+        "expected tree mismatch error, got: {err}"
+    );
+
+    // Blank `expectedBeatId` MUST also fail closed.
+    let blank_err = store2
+        .live_draft_save_with_guards(&sid2, None, None, false, false, false, Some("   "), None, "user", "Blank")
+        .expect_err("blank expectedBeatId must fail closed");
+    assert!(blank_err.contains("must not be blank"), "got: {blank_err}");
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn m11_history_apply_to_main_flushes_disk_inline_archive_refuses_and_first_history_hydrates() {
+    let project_dir = make_temp_project("m11_apply_and_hydrate");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let button_v2 = button_v1.replace("#2563eb", "#9333ea");
+
+    let store1 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid1, _, _) = store1
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 1");
+
+    // 1. Create an empty ancestor Take `take/empty`, then stage `take/apply_me` and apply it to `main`.
+    store1
+        .history_create_take(&sid1, "take/empty", None)
+        .expect("create empty take");
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/apply_me"),
+            vec![("pc/button.pc".to_string(), button_v2.clone())],
+            Vec::new(),
+            "live-bar",
+            "Purple button",
+            None,
+        )
+        .expect("stage take/apply_me");
+    let apply_beat = store1
+        .resolve_ref_to_beat(&sid1, "take/apply_me")
+        .unwrap()
+        .unwrap();
+
+    let applied = store1
+        .history_apply(
+            &sid1,
+            Some("main"),
+            &[dotwork_server::history_engine::DraftPick {
+                beat_id: apply_beat,
+                scope: dotwork_server::history_engine::CommitScope::FullGraph,
+            }],
+            "agent",
+            "Apply take to main",
+            false,
+        )
+        .expect("history_apply to main");
+    assert_eq!(applied["outcome"]["mutated"], true, "{applied}");
+    assert_eq!(
+        fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(),
+        button_v2,
+        "history_apply to main MUST flush changed files to disk!"
+    );
+
+    // 2. Empty ancestor Take `take/empty` MUST report `hasDraft: false` and `changedPaths: []`!
+    let empty_manifest = store1
+        .live_draft_manifest(&sid1, Some("take/empty"))
+        .expect("manifest empty");
+    assert_eq!(empty_manifest["hasDraft"], false, "{empty_manifest}");
+    assert_eq!(empty_manifest["changedPaths"].as_array().unwrap().len(), 0);
+
+    // 3. Stage `take/persisted`, restart, and call `history_beats` FIRST -> MUST hydrate & expose it!
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/persisted"),
+            vec![("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#0891b2"))],
+            Vec::new(),
+            "live-bar",
+            "Persisted take",
+            None,
+        )
+        .expect("stage persisted");
+    drop(store1);
+
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 2");
+    let beats_first = store2.history_beats(&sid2).expect("history_beats first");
+    assert!(
+        beats_first["refs"].get("take/persisted").is_some(),
+        "First-request history_beats after restart must hydrate persisted Takes: {beats_first}"
+    );
+    assert_eq!(
+        fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(),
+        button_v2,
+        "Applied main edit must survive restart on disk!"
+    );
+
+    // 4. Inline base64 `.dotproj` archive (no `source_path`) MUST refuse Keep and preserve its Take!
+    let archive = dotwork_server::dotproj::DotprojArchive::from_dir(&project_dir).unwrap();
+    let archive_bytes = archive.to_bytes().unwrap();
+    let (sid_inline, _, _) = store2
+        .open_session(OpenSessionInput {
+            dotproj_bytes: Some(archive_bytes),
+            ..OpenSessionInput::default()
+        })
+        .expect("open inline archive");
+    store2
+        .live_draft_stage_files(
+            &sid_inline,
+            None,
+            vec![("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#f43f5e"))],
+            Vec::new(),
+            "live-bar",
+            "Inline archive edit",
+            None,
+        )
+        .expect("stage inline archive");
+    let inline_err = store2
+        .live_draft_save_checked(&sid_inline, None, None, false, false, false, None, "user", "Keep")
+        .expect_err("Keep on inline base64 archive must fail closed");
+    assert!(inline_err.contains("packed archive"), "got: {inline_err}");
+    let inline_manifest = store2
+        .live_draft_manifest(&sid_inline, None)
+        .expect("inline manifest");
+    assert_eq!(
+        inline_manifest["hasDraft"], true,
+        "Refused Keep on inline archive must leave draft Take intact!"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[tokio::test]
+async fn m11_mcp_take_commit_rejects_malformed_strategy_and_forwards_include_shared_tokens() {
+    let project_dir = make_temp_project("m11_mcp_take_commit");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/mcp"),
+            vec![("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#ea580c"))],
+            Vec::new(),
+            "live-bar",
+            "MCP commit guard test",
+            None,
+        )
+        .expect("stage");
+
+    let call_mcp = |id: u64, arguments: serde_json::Value| {
+        let store_c = store.clone();
+        async move {
+            dotwork_server::mcp::handle_rpc_with_context(
+                store_c,
+                dotwork_server::room::CallContext::mcp_agent(
+                    "claude",
+                    "Claude",
+                    "conn-m11",
+                    dotwork_server::room::ToolPolicy::Owner,
+                ),
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": { "name": "dotwork_take", "arguments": arguments }
+                }),
+            )
+            .await
+        }
+    };
+
+    // 1. Object-shaped `strategy` MUST fail closed (never silently widen to FullGraph!).
+    let obj_res = call_mcp(
+        1,
+        serde_json::json!({
+            "sessionId": sid,
+            "action": "commit",
+            "refName": "take/mcp",
+            "strategy": { "kind": "detach" }
+        }),
+    )
+    .await;
+    assert_eq!(obj_res["result"]["isError"], true, "object strategy must error: {obj_res}");
+    let obj_msg = obj_res["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(obj_msg.contains("must be a string"), "got: {obj_msg}");
+
+    // 2. Blank `expectedBeatId` MUST fail closed (never drop stale-review guard!).
+    let blank_res = call_mcp(
+        2,
+        serde_json::json!({
+            "sessionId": sid,
+            "action": "commit",
+            "refName": "take/mcp",
+            "expectedBeatId": "   "
+        }),
+    )
+    .await;
+    assert_eq!(blank_res["result"]["isError"], true, "blank expectedBeatId must error: {blank_res}");
+    let blank_msg = blank_res["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(blank_msg.contains("must not be empty"), "got: {blank_msg}");
+
+    // 3. `includeSharedTokens: false` with missing `elementId` MUST fail closed (never widen to FullGraph!).
+    let scoped_res = call_mcp(
+        3,
+        serde_json::json!({
+            "sessionId": sid,
+            "action": "commit",
+            "refName": "take/mcp",
+            "strategy": "upstream",
+            "file": "button.pc",
+            "includeSharedTokens": false
+        }),
+    )
+    .await;
+    assert_eq!(
+        scoped_res["result"]["isError"], true,
+        "scoped upstream without elementId via MCP must error: {scoped_res}"
+    );
+    let scoped_msg = scoped_res["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        scoped_msg.contains("requires a non-empty `elementId`"),
+        "got: {scoped_msg}"
+    );
+
+    // Disk must remain completely untouched after all 3 rejected MCP calls!
+    assert_eq!(
+        fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(),
+        button_v1
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
