@@ -247,6 +247,6 @@ class DotworkBundleTest {
         """.trimIndent().toByteArray(StandardCharsets.UTF_8)
         val parsed = DotworkBundle.fromBytes(jsOnlyBrushwork)
         assertEquals(DotworkBundleKind.BRUSHWORK, parsed.kind)
-        assertTrue("brushwork-js without brushwork-gpu must flag requiresJsFallback", parsed.requiresJsFallback)
+        assertTrue("brushwork-js without brushwork-gpu must flag requiresBrushworkJs", parsed.requiresBrushworkJs)
     }
 }
