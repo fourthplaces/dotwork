@@ -64,7 +64,8 @@ const jsBuild = await esbuild.build({
       name: 'collect-pc-css-for-shadow-root',
       setup(build) {
         build.onLoad({ filter: /\.css$/ }, (args) => {
-          collectedComponentCss.set(args.path, fs.readFileSync(args.path, 'utf8'));
+          const rel = path.relative(ROOT, args.path).split(path.sep).join('/');
+          collectedComponentCss.set(rel, fs.readFileSync(args.path, 'utf8'));
           return { contents: '', loader: 'js' };
         });
       },
@@ -73,7 +74,7 @@ const jsBuild = await esbuild.build({
 });
 
 const sortedCss = [...collectedComponentCss.entries()]
-  .sort(([a], [b]) => a.localeCompare(b))
+  .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   .map(([, css]) => css);
 // Inside `<dotwork-design-bar>`'s Shadow Root, `:root` does not match any element; mirror `:root`
 // token declarations onto `:host` so all `--dw-*` design tokens resolve inside the Shadow DOM.
