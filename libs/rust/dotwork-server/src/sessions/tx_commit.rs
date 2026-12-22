@@ -533,6 +533,7 @@ pub(super) fn commit_validated_state_ops(
         staged_designs.as_deref(),
         staged_pc_entries.as_deref(),
     ));
+    let prev_undo = s.workspace.history().undo_snapshot();
     let commit = s.workspace.commit(tx)?;
     let prev_designs = staged_designs.map(|next| std::mem::replace(&mut s.designs, next));
     let prev_pc_entries = staged_pc_entries.map(|next| std::mem::replace(&mut s.pc_entries, next));
@@ -551,7 +552,11 @@ pub(super) fn commit_validated_state_ops(
         if let Err(err) =
             s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed, allowed_roots)
         {
-            if s.workspace.history_mut().rollback_failed_commit(prev_rev).is_some() {
+            if s.workspace
+                .history_mut()
+                .rollback_failed_commit_with_undo(prev_rev, prev_undo)
+                .is_some()
+            {
                 let next_meta = s.workspace.meta().clone();
                 s.apply_meta(&next_meta);
                 s.rev = prev_rev;

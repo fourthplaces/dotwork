@@ -199,8 +199,17 @@ pub(super) async fn post_history_create_take(
     let Some(ref_name) = val.get("refName").and_then(Value::as_str) else {
         return err_json(StatusCode::BAD_REQUEST, "Missing `refName`.");
     };
-    let from_beat_id = val.get("fromBeatId").and_then(Value::as_str);
-    match store.history_create_take(&id, ref_name, from_beat_id) {
+    let from_beat_id = match val.get("fromBeatId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => return err_json(StatusCode::BAD_REQUEST, "`fromBeatId` must be a string."),
+    };
+    let from_ref = match val.get("fromRef") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => return err_json(StatusCode::BAD_REQUEST, "`fromRef` must be a string."),
+    };
+    match store.history_create_take_with_source_ref(&id, ref_name, from_beat_id, from_ref) {
         Ok(res) => ok_json(json!({ "ok": true, "take": res })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }

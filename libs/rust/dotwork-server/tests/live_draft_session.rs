@@ -3082,6 +3082,8 @@ fn m9_dotproj_archive_writes_zero_loose_files_and_isolates_sibling_archives() {
     let archive_b = dir.join("B.dotproj");
     make_archive(&archive_a, "ArchiveA");
     make_archive(&archive_b, "ArchiveB");
+    let sentinel_index = dir.join("index.ts");
+    fs::write(&sentinel_index, "export const UNRELATED_PARENT_SENTINEL = true;\n").unwrap();
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
@@ -3095,12 +3097,22 @@ fn m9_dotproj_archive_writes_zero_loose_files_and_isolates_sibling_archives() {
         })
         .expect("open A.dotproj");
 
-    // 1. Stage draft in A.dotproj -> sibling B.dotproj MUST NOT see A's draft!
+    // 1. Stage draft in A.dotproj (both pc/ and code/) -> sibling B.dotproj MUST NOT see A's draft!
     store
         .live_draft_stage_files(
             &sid_a,
             None,
-            vec![("pc/card.pc".to_string(), "target html\npublic component Card { render div r { text \"EditedA\" } }\n".to_string())],
+            vec![
+                (
+                    "pc/card.pc".to_string(),
+                    "target html\npublic component Card { render div r { text \"EditedA\" } }\n"
+                        .to_string(),
+                ),
+                (
+                    "code/index.ts".to_string(),
+                    "export const archiveCode = 1;\n".to_string(),
+                ),
+            ],
             Vec::new(),
             "live-bar",
             "Edit A",
@@ -3116,14 +3128,349 @@ fn m9_dotproj_archive_writes_zero_loose_files_and_isolates_sibling_archives() {
     let m_b = store.live_draft_manifest(&sid_b, None).expect("manifest B");
     assert_eq!(m_b["hasDraft"], false, "Sibling B.dotproj must NOT share A.dotproj's draft store: {m_b}");
 
-    // 2. Keep A.dotproj -> MUST NOT write loose `card.pc` into parent folder!
-    let _ = store
+    // 2. Keep A.dotproj -> MUST fail closed (never write loose card.pc or clobber parent index.ts,
+    //    and MUST leave the draft Take intact so reopening A.dotproj preserves the user's edits!).
+    let keep_err = store
         .live_draft_save_checked(&sid_a, None, None, false, false, false, None, "user", "Save A")
-        .expect("save A");
+        .expect_err("Keep on packed .dotproj archive must fail closed");
+    assert!(
+        keep_err.contains("packed archive"),
+        "expected packed archive refusal, got: {keep_err}"
+    );
     assert!(
         !dir.join("card.pc").exists(),
         "Editing A.dotproj must NEVER write loose card.pc into parent folder!"
     );
+    assert_eq!(
+        fs::read_to_string(&sentinel_index).unwrap(),
+        "export const UNRELATED_PARENT_SENTINEL = true;\n",
+        "Editing A.dotproj must NEVER touch unrelated parent index.ts!"
+    );
+
+    // 3. Reopen A.dotproj in a fresh SessionStore -> draft Take must still be intact!
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid_a2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(archive_a.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("reopen A.dotproj");
+    let m_a2 = store2.live_draft_manifest(&sid_a2, None).expect("manifest A2");
+    assert_eq!(
+        m_a2["hasDraft"], true,
+        "Refused archive Keep must leave draft Take intact across reopen: {m_a2}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn m10_duplicate_canonical_disk_destination_rejected_before_commit() {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("dotwork_m10_dup_dst_{ts}"));
+    let hist_dir = root.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let plain_dir = root.join("plain_vite");
+    fs::create_dir_all(plain_dir.join("code")).unwrap();
+    let code_x = plain_dir.join("code/x.ts");
+    fs::write(&code_x, "export const v = 'ORIG';\n").unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(plain_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open plain folder");
+    let before_rev = store.snapshot(&sid).unwrap().0;
+
+    // In a plain folder with `<plain>/code/x.ts`, BOTH `code/x.ts` AND `code/code/x.ts` resolve
+    // to `<plain>/code/x.ts`. Keep MUST reject the batch BEFORE mutating `main` or disk!
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![
+                ("code/x.ts".to_string(), "export const v = 'A';\n".to_string()),
+                ("code/code/x.ts".to_string(), "export const v = 'B';\n".to_string()),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Colliding paths",
+            None,
+        )
+        .expect("stage");
+
+    let err = store
+        .live_draft_save_checked(&sid, None, None, false, true, false, None, "user", "Keep")
+        .expect_err("duplicate canonical disk destination must be rejected");
+    assert!(
+        err.contains("Duplicate disk destination"),
+        "expected duplicate destination error, got: {err}"
+    );
+    assert_eq!(fs::read_to_string(&code_x).unwrap(), "export const v = 'ORIG';\n");
+    assert_eq!(
+        store.snapshot(&sid).unwrap().0,
+        before_rev,
+        "Rejected duplicate destination must not mutate main rev"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn m10_single_file_engines_root_dir_persists_to_loaded_ancestor_engines() {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("dotwork_m10_engines_root_{ts}"));
+    let hist_dir = root.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let eng_dir = root.join("engines/glow");
+    let demo_dir = root.join("apps/demo");
+    fs::create_dir_all(&eng_dir).unwrap();
+    fs::create_dir_all(&demo_dir).unwrap();
+    fs::write(demo_dir.join("dotwork.toml"), "[paperclip]\n").unwrap();
+    let shader_path = eng_dir.join("shader.wgsl");
+    fs::write(&shader_path, "// glow v1\n").unwrap();
+    let app_path = demo_dir.join("app.pc");
+    fs::write(
+        &app_path,
+        "target html\npublic component App { render div r { text \"Glow\" } }\n",
+    )
+    .unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(app_path.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open single-file app.pc");
+
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![("engines/glow/shader.wgsl".to_string(), "// glow v2\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Edit ancestor engine shader",
+            None,
+        )
+        .expect("stage engine shader");
+
+    let saved = store
+        .live_draft_save_checked(&sid, None, None, false, false, false, None, "user", "Keep")
+        .expect("Keep should write back to loaded ancestor engines/ root");
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(fs::read_to_string(&shader_path).unwrap(), "// glow v2\n");
+    assert!(
+        !demo_dir.join("engines/glow/shader.wgsl").exists(),
+        "Must NOT create a stray engines/ under demo_dir when ancestor engines/ was loaded!"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn m10_explicit_from_ref_shared_beat_blank_ref_rejection_and_direct_read_hydration() {
+    let project_dir = make_temp_project("m10_fork_and_read_hydrate");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let button_v2 = button_v1.replace("#2563eb", "#7c3aed");
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // 1. Blank explicit `fromRef` / `fromBeatId` MUST fail closed.
+    let err_blank_ref = store
+        .history_create_take_with_source_ref(&sid, "take/blank1", None, Some("   "))
+        .expect_err("blank fromRef must be rejected");
+    assert!(err_blank_ref.contains("must not be blank"), "got: {err_blank_ref}");
+    let err_blank_beat = store
+        .history_create_take_with_source_ref(&sid, "take/blank2", Some("  "), None)
+        .expect_err("blank fromBeatId must be rejected");
+    assert!(err_blank_beat.contains("must not be blank"), "got: {err_blank_beat}");
+
+    // 2. Two empty Takes on `main` must NOT make passing `main`'s raw beat ID ambiguous!
+    let main_beat = store.resolve_ref_to_beat(&sid, "main").unwrap().unwrap();
+    store
+        .history_create_take(&sid, "take/empty1", None)
+        .expect("empty1");
+    store
+        .history_create_take(&sid, "take/empty2", None)
+        .expect("empty2");
+    store
+        .history_create_take(&sid, "take/from_main_beat", Some(&main_beat))
+        .expect("passing main live beat ID must succeed cleanly even with sibling empty Takes");
+
+    // 3. Stage edit on `take/a` with InstanceOnly scope, fork `take/b` from `take/a` (same beat ID!).
+    let scope_a = dotwork_server::history_engine::RequestedScope::InstanceOnly {
+        file: "button.pc".to_string(),
+        component_name: "Button".to_string(),
+    };
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/a"),
+            vec![("pc/button.pc".to_string(), button_v2.clone())],
+            Vec::new(),
+            "live-bar",
+            "Edit A",
+            Some(&scope_a),
+        )
+        .expect("stage take/a");
+    let beat_a = store.resolve_ref_to_beat(&sid, "take/a").unwrap().unwrap();
+    store
+        .history_create_take_with_source_ref(&sid, "take/b", None, Some("take/a"))
+        .expect("fork take/b from take/a");
+
+    // Raw shared beat ID must be rejected as ambiguous, while explicit `fromRef: "take/a"` succeeds!
+    let ambig = store
+        .history_create_take(&sid, "take/c_ambig", Some(&beat_a))
+        .expect_err("raw shared non-main beat ID must be rejected as ambiguous");
+    assert!(ambig.contains("Ambiguous fork source beat"), "got: {ambig}");
+    store
+        .history_create_take_with_source_ref(&sid, "take/c_explicit", None, Some("take/a"))
+        .expect("explicit fromRef must disambiguate shared beat and inherit provenance");
+
+    // 4. Fresh SessionStore: calling `live_draft_read_file` / `live_draft_compile_pc` /
+    //    `live_draft_source_map` directly WITHOUT calling `live_draft_manifest` first MUST hydrate!
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("reopen");
+    let (bytes, _, _) = store2
+        .live_draft_read_file(&sid2, "pc/button.pc", Some("take/c_explicit"))
+        .expect("read_file")
+        .expect("button.pc present");
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(
+        text.contains("#7c3aed"),
+        "Direct live_draft_read_file after restart must hydrate persisted Take: {text}"
+    );
+    let sm = store2
+        .live_draft_source_map(&sid2, Some("take/c_explicit"))
+        .expect("source_map");
+    assert_eq!(sm["refName"], "take/c_explicit");
+    let compiled = store2
+        .live_draft_compile_pc(&sid2, "button.pc", Some("take/c_explicit"), None, false, None)
+        .expect("compile_pc");
+    assert_eq!(compiled["refName"], "take/c_explicit");
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn m10_failed_keep_after_non_undoable_main_commit_restores_exact_live_beat() {
+    let project_dir = make_temp_project("m10_non_undoable_rollback");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    // Block `code/blocked.tsx` with a directory so Keep fails during `apply_disk_batch_atomic`.
+    fs::create_dir_all(project_dir.join("code/blocked.tsx")).unwrap();
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // 1. Stage a Take FIRST (so `b-1` has a child beat in the DAG) that will fail during
+    //    `apply_disk_batch_atomic` on `code/blocked.tsx`.
+    let before_attach_beat = store.resolve_ref_to_beat(&sid, "main").unwrap().unwrap();
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![
+                ("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#f97316")),
+                ("code/blocked.tsx".to_string(), "export const blocked = true;\n".to_string()),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Failing Keep after non-undoable commit",
+            None,
+        )
+        .expect("stage");
+
+    // 2. Perform a non-undoable commit on `main` (`ingest_attachments` sets `record_history = false`).
+    //    Because `b-1` has a child beat, `GraphHistoryStore` advances `live_beat_id` to a new beat
+    //    WITHOUT pushing onto `undo_stack` (`live_beat_id != undo_stack[undo_cursor]`)!
+    let _ = store
+        .ingest_attachments(
+            &sid,
+            vec![dotwork_server::ingest::AttachmentInput {
+                filename: "ref-note.txt".to_string(),
+                media_type: Some("text/plain".to_string()),
+                bytes: Some(b"Keep reference note intact across failed Keep!".to_vec()),
+                disk_path: None,
+                role: None,
+                note: None,
+            }],
+            "user",
+        )
+        .expect("ingest non-undoable attachment");
+    let after_attach_beat = store.resolve_ref_to_beat(&sid, "main").unwrap().unwrap();
+    assert_ne!(
+        after_attach_beat, before_attach_beat,
+        "Non-undoable ingest_attachments with a branched Take must advance main live_beat_id"
+    );
+
+    let _ = store
+        .live_draft_save_checked(&sid, None, None, false, true, false, None, "user", "Fail Keep")
+        .expect_err("Keep must fail on blocked.tsx directory");
+
+    // 3. `main` MUST roll back to `after_attach_beat` (NOT `before_attach_beat` from undo_stack)!
+    let after_failed_keep_beat = store.resolve_ref_to_beat(&sid, "main").unwrap().unwrap();
+    assert_eq!(
+        after_failed_keep_beat, after_attach_beat,
+        "Failed Keep after non-undoable main commit must restore exact pre-Keep live_beat_id!"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
 }

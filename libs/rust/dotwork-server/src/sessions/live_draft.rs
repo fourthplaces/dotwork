@@ -426,10 +426,11 @@ fn slice_numbered_lines(src: &str, target_line: usize, radius: usize) -> String 
 }
 
 fn resolve_target_ast_context(
+    s: &super::Session,
     view: &TreeView<'_>,
     source_map: &PcSourceMap,
     target: &LivePinTarget,
-    project_root: Option<&Path>,
+    allowed_roots: &[PathBuf],
 ) -> Value {
     let pc_id_key = target.pc_id.clone().or_else(|| {
         match (target.file.as_deref(), target.node_id.as_deref()) {
@@ -523,23 +524,28 @@ fn resolve_target_ast_context(
         let file_rel = parts.next().unwrap_or(hint);
         let src_text = normalize_ws_path_for_draft(file_rel)
             .ok()
-            .and_then(|ws| view.read_text(&ws))
-            .or_else(|| {
-                let root = project_root?;
-                let p = Path::new(file_rel);
-                if p.is_absolute()
-                    || p.components()
-                        .any(|c| matches!(c, std::path::Component::ParentDir))
-                {
-                    return None;
-                }
-                let candidate = root.join(file_rel);
-                let canon_root = SessionStore::canonical_or_absolute(root);
-                let canon_candidate = SessionStore::canonical_or_absolute(&candidate);
-                if !canon_candidate.starts_with(&canon_root) {
-                    return None;
-                }
-                std::fs::read_to_string(&candidate).ok()
+            .and_then(|ws| {
+                view.read_text(&ws).or_else(|| {
+                    let candidate = resolve_ws_path_on_disk_checked(s, &ws).ok().flatten()?;
+                    let canon_candidate = SessionStore::canonical_or_absolute(&candidate);
+                    let inside_root = s.project_root.as_ref().is_some_and(|root| {
+                        canon_candidate.starts_with(&SessionStore::canonical_or_absolute(root))
+                    }) || (ws.starts_with("engines/")
+                        && s.engines_root_dir.as_ref().is_some_and(|er| {
+                            canon_candidate.starts_with(&SessionStore::canonical_or_absolute(er))
+                        }));
+                    if !inside_root {
+                        return None;
+                    }
+                    if !allowed_roots.is_empty()
+                        && !allowed_roots.iter().any(|r| {
+                            canon_candidate.starts_with(&SessionStore::canonical_or_absolute(r))
+                        })
+                    {
+                        return None;
+                    }
+                    std::fs::read_to_string(&candidate).ok()
+                })
             });
         if let (Some(text), Some(ln)) = (src_text, line_num) {
             return json!({
@@ -617,6 +623,11 @@ fn resolve_ws_path_on_disk_checked(
     s: &super::Session,
     ws_path: &str,
 ) -> Result<Option<PathBuf>, String> {
+    // Packed archive files (`.dotproj`, `.dotwork`) NEVER map workspace keys to loose files in
+    // their parent directory or ancestor repo!
+    if s.is_archive_session() {
+        return Ok(None);
+    }
     if let Some(rel) = ws_path.strip_prefix("pc/") {
         let Some(base) = s.pc_disk_base_dir() else {
             return Ok(None);
@@ -671,6 +682,20 @@ fn resolve_ws_path_on_disk_checked(
             return Ok(Some(cand_code));
         }
         return Ok(Some(cand_root));
+    }
+    if let Some(rel) = ws_path.strip_prefix("engines/") {
+        let p = Path::new(rel);
+        if rel.is_empty()
+            || p.is_absolute()
+            || p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(format!("Unsafe non-.pc workspace path `{ws_path}`."));
+        }
+        if let Some(ref eng_root) = s.engines_root_dir {
+            return Ok(Some(eng_root.join(rel)));
+        }
+        return Ok(Some(root.join("engines").join(rel)));
     }
     let p = Path::new(ws_path);
     if ws_path.is_empty()
@@ -1112,6 +1137,29 @@ impl SessionStore {
         }))
     }
 
+    fn ensure_persisted_drafts_hydrated_for_ref(
+        &self,
+        session_id: &str,
+        ref_name: Option<&str>,
+    ) -> Result<(), String> {
+        let target_ref = ref_name
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .unwrap_or(LIVE_BAR_DEFAULT_REF);
+        if target_ref == MAIN_REF {
+            return Ok(());
+        }
+        let needs_hydrate = {
+            let guard = self.read_session(session_id)?;
+            !guard.persisted_drafts_hydrated
+        };
+        if needs_hydrate {
+            let mut guard = self.write_session(session_id)?;
+            self.hydrate_persisted_live_draft_if_present(&mut guard, target_ref)?;
+        }
+        Ok(())
+    }
+
     /// Build and return the workspace-wide [`PcSourceMap`] strictly from `TreeView(ref_name)`
     /// (maps every `data-pc-id` to exact `.pc` line/column spans, semantic layer names, AST
     /// parent chains, verbatim expressions, tokens, and workspace-wide reuse counts).
@@ -1120,6 +1168,7 @@ impl SessionStore {
         session_id: &str,
         ref_name: Option<&str>,
     ) -> Result<Value, String> {
+        self.ensure_persisted_drafts_hydrated_for_ref(session_id, ref_name)?;
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         let h = s.workspace.history();
@@ -1155,6 +1204,7 @@ impl SessionStore {
         emit_dev_provenance: bool,
         token_prefix: Option<&str>,
     ) -> Result<Value, String> {
+        self.ensure_persisted_drafts_hydrated_for_ref(session_id, ref_name)?;
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         let h = s.workspace.history();
@@ -1206,6 +1256,7 @@ impl SessionStore {
         ref_name: Option<&str>,
     ) -> Result<Option<(Vec<u8>, String, String)>, String> {
         let ws_path = normalize_ws_path_for_draft(raw_path)?;
+        self.ensure_persisted_drafts_hydrated_for_ref(session_id, ref_name)?;
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         let h = s.workspace.history();
@@ -1749,6 +1800,13 @@ impl SessionStore {
                 None
             };
 
+            if s.is_archive_session() {
+                return Err(
+                    "Live Draft Keep cannot persist directly into a packed archive (.dotproj/.dotwork); export/save the archive project instead. Your draft Take remains intact."
+                        .to_string(),
+                );
+            }
+
             if let Some(expected) = expected_beat_id.map(str::trim).filter(|b| !b.is_empty()) {
                 let current_beat = s.workspace.history().resolve_ref(&ref_key);
                 if current_beat != Some(expected) {
@@ -1927,10 +1985,25 @@ impl SessionStore {
                 }
             }
 
-            // Pre-validate every non-`.pc` destination path BEFORE `apply_prepared_commit` so a
-            // rejected out-of-root or ambiguous destination NEVER mutates `main` or truncates the
-            // user's redo stack!
+            // Pre-validate every destination path (and detect duplicate canonical disk targets
+            // across logical keys like `code/x.ts` vs `code/code/x.ts` or `pc/a.pc` vs
+            // `code/pc/a.pc`) BEFORE `apply_prepared_commit` so a rejected destination NEVER
+            // mutates `main` or truncates the user's redo stack!
             let mut validated_non_pc_dsts: BTreeMap<String, PathBuf> = BTreeMap::new();
+            let mut seen_disk_dsts: BTreeMap<PathBuf, String> = BTreeMap::new();
+            if let Some(pc_base) = s.pc_disk_base_dir() {
+                for ws_path in &prepared.changed_paths {
+                    if let Some(rel) = ws_path.strip_prefix("pc/") {
+                        let canon_dst = SessionStore::canonical_or_absolute(&pc_base.join(rel));
+                        if let Some(prev) = seen_disk_dsts.insert(canon_dst.clone(), ws_path.clone()) {
+                            return Err(format!(
+                                "Duplicate disk destination `{}` mapped from both `{prev}` and `{ws_path}`.",
+                                canon_dst.display()
+                            ));
+                        }
+                    }
+                }
+            }
             if let Some(ref root) = s.project_root {
                 let canon_root = SessionStore::canonical_or_absolute(root);
                 for ws_path in &prepared.changed_paths {
@@ -1943,7 +2016,11 @@ impl SessionStore {
                         ));
                     };
                     let canon_dst = SessionStore::canonical_or_absolute(&dst);
-                    let inside_root = canon_dst.starts_with(&canon_root);
+                    let inside_root = canon_dst.starts_with(&canon_root)
+                        || (ws_path.starts_with("engines/")
+                            && s.engines_root_dir.as_ref().is_some_and(|er| {
+                                canon_dst.starts_with(&SessionStore::canonical_or_absolute(er))
+                            }));
                     let allowed = inside_root
                         && (allowed_roots.is_empty()
                             || allowed_roots.iter().any(|r| {
@@ -1952,6 +2029,12 @@ impl SessionStore {
                     if !allowed {
                         return Err(format!(
                             "Refusing to persist `{ws_path}` outside project/allowed roots."
+                        ));
+                    }
+                    if let Some(prev) = seen_disk_dsts.insert(canon_dst.clone(), ws_path.clone()) {
+                        return Err(format!(
+                            "Duplicate disk destination `{}` mapped from both `{prev}` and `{ws_path}`.",
+                            canon_dst.display()
                         ));
                     }
                     validated_non_pc_dsts.insert(ws_path.clone(), dst);
@@ -2417,14 +2500,16 @@ impl SessionStore {
             let room_msg = RoomMessage::from_legacy(&tid, &legacy_msg);
             s.room.append_message(room_msg, now);
 
+            let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
             let h = s.workspace.history();
             let draft_view = h.project_ref(&ref_key).unwrap_or_else(|| h.live_view());
             let source_map = build_source_map_for_view(&draft_view);
             let resolved_target = resolve_target_ast_context(
+                s,
                 &draft_view,
                 &source_map,
                 &target,
-                s.project_root.as_deref(),
+                &allowed_roots,
             );
             let resolved_file_from_sm = resolved_target
                 .get("file")
@@ -2451,17 +2536,20 @@ impl SessionStore {
                         .next()
                         .map(|p| format!("pc/{p}"))
                 });
-            let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
             let main_view = h.live_view();
             let read_disk_host_file = |p: &str| -> Option<String> {
                 if p.starts_with("pc/") {
                     return None;
                 }
-                let root = s.project_root.as_ref()?;
                 let candidate = resolve_ws_path_on_disk_checked(s, p).ok().flatten()?;
-                let canon_root = SessionStore::canonical_or_absolute(root);
                 let canon_cand = SessionStore::canonical_or_absolute(&candidate);
-                if !canon_cand.starts_with(&canon_root) {
+                let inside_root = s.project_root.as_ref().is_some_and(|root| {
+                    canon_cand.starts_with(&SessionStore::canonical_or_absolute(root))
+                }) || (p.starts_with("engines/")
+                    && s.engines_root_dir.as_ref().is_some_and(|er| {
+                        canon_cand.starts_with(&SessionStore::canonical_or_absolute(er))
+                    }));
+                if !inside_root {
                     return None;
                 }
                 if !allowed_roots.is_empty()
@@ -2480,9 +2568,10 @@ impl SessionStore {
                 let take_has_local_edit =
                     draft_view.read_bytes(p) != main_view.read_bytes(p);
                 if !p.starts_with("pc/") && !take_has_local_edit {
-                    // When backed by a project root on disk, read strictly from disk so a deleted
-                    // host file does NOT silently fall back to a stale workspace `HEAD` copy!
-                    if s.project_root.is_some() {
+                    // When backed by a loose-file project root on disk (not a packed archive),
+                    // read strictly from disk so a deleted host file does NOT silently fall back
+                    // to a stale workspace `HEAD` copy!
+                    if s.project_root.is_some() && !s.is_archive_session() {
                         read_disk_host_file(p)
                     } else {
                         draft_view.read_text(p)

@@ -402,6 +402,10 @@ pub struct Session {
     /// Canonical filesystem root for `code/*` workspace keys: `<project>/code` for `project.json`
     /// and single-file `.pc` sessions, or `<project_root>` for implicit Vite/React folder sessions.
     pub code_root_dir: Option<PathBuf>,
+    /// Canonical filesystem root for `engines/*` workspace keys: `<project>/engines` for folder
+    /// projects, or the discovered sibling/ancestor `engines/` directory for single-file `.pc`
+    /// sessions so saving an engine edit writes back to the exact `engines/` root loaded at open.
+    pub engines_root_dir: Option<PathBuf>,
     /// Managed web stage subprocess spawned for encapsulated `[surface.web]` projects
     /// (automatically terminated when the session closes).
     pub managed_web_stage: Option<Arc<dotwork_env::ManagedWebStage>>,
@@ -1576,6 +1580,7 @@ impl SessionStore {
         let mut project_root: Option<PathBuf> = None;
         let mut pc_root_dir: Option<PathBuf> = None;
         let mut code_root_dir: Option<PathBuf> = None;
+        let mut engines_root_dir: Option<PathBuf> = None;
         let normalized_source_path = input.source_path.clone().map(|p| {
             if p.is_file()
                 && p.file_name().and_then(OsStr::to_str) == Some(paperclip::DOTWORK_CONFIG_FILENAME)
@@ -1637,6 +1642,7 @@ impl SessionStore {
                 if sp.is_dir() {
                     project_root = Some(sp.clone());
                     code_root_dir = Some(sp.join("code"));
+                    engines_root_dir = Some(sp.join("engines"));
                 }
             }
             for entry in &proj.manifest.designs {
@@ -1784,6 +1790,9 @@ impl SessionStore {
                         break;
                     }
                 }
+                if let Some(first_eng_root) = candidate_engines_roots.first() {
+                    engines_root_dir = Some(first_eng_root.clone());
+                }
                 for eng_root in candidate_engines_roots {
                     let mut stack = vec![eng_root.clone()];
                     while let Some(dir) = stack.pop() {
@@ -1860,6 +1869,7 @@ impl SessionStore {
                 let canon_dir = std::fs::canonicalize(src_path).unwrap_or_else(|_| src_path.to_path_buf());
                 project_root = Some(canon_dir.clone());
                 code_root_dir = Some(canon_dir.clone());
+                engines_root_dir = Some(canon_dir.join("engines"));
                 if input.title.is_none() {
                     if let Some(stem) = canon_dir.file_name().and_then(OsStr::to_str) {
                         title = stem.to_string();
@@ -2204,6 +2214,7 @@ impl SessionStore {
             persisted_draft_head_exists: false,
             pc_root_dir,
             code_root_dir,
+            engines_root_dir,
             managed_web_stage: None,
             last_style_id: None,
         };
@@ -2517,6 +2528,16 @@ impl Session {
         Ok(persisted_paths)
     }
 
+    /// True when this session is backed by a packed single-file archive (`.dotproj` / `.dotwork`)
+    /// rather than loose files on disk (directory project or single-file `.pc` session).
+    pub(crate) fn is_archive_session(&self) -> bool {
+        self.pc_root_dir.is_none()
+            && self
+                .source_path
+                .as_ref()
+                .is_some_and(|p| !p.is_dir())
+    }
+
     /// Canonical base directory for resolving `pc/<rel>` keys onto real filesystem paths.
     /// Shared across single-file `.pc` sessions (`pc_root_dir` = `common_root`), project folders,
     /// regeneration, disk sync, and Keep disk writes.
@@ -2570,7 +2591,7 @@ impl Session {
         // Archive files (`.dotproj`, `.dotwork`) do NOT persist loose `.pc` files into their
         // parent folder — only directory projects and single-file `.pc` sessions (`pc_root_dir`)
         // write loose `.pc` files to disk!
-        if self.pc_root_dir.is_none() && !sp.is_dir() {
+        if self.is_archive_session() {
             return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
         }
         let path_allowed = |p: &Path| {

@@ -376,6 +376,31 @@ impl SessionStore {
                 "Ref `{ref_key}` is in the read-only `git/*` namespace; create a `take/...` ref instead."
             ));
         }
+        let explicit_source_ref = match explicit_source_ref {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(
+                        "`fromRef` must not be blank; omit it to branch from `main`.".to_string()
+                    );
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
+        let from_beat_id = match from_beat_id {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(
+                        "`fromBeatId` must not be blank; omit it to branch from `main`."
+                            .to_string(),
+                    );
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
         let (rev, out, takes_payload) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
@@ -386,9 +411,31 @@ impl SessionStore {
             let prev_baselines = s.draft_disk_baselines.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
 
+            let resolve_raw_beat_source_take = |beat_id: &str| -> Result<Option<String>, String> {
+                // When branching explicitly from `main`'s live beat ID, do NOT mistake sibling
+                // empty Takes sitting on `main` for an ambiguous Take fork!
+                if beat_id == s.workspace.history().live_beat_id() {
+                    return Ok(None);
+                }
+                let matching: Vec<String> = s
+                    .workspace
+                    .history()
+                    .refs()
+                    .iter()
+                    .filter(|(k, v)| k.as_str() != MAIN_REF && v.as_str() == beat_id)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                if matching.len() > 1 {
+                    return Err(format!(
+                        "Ambiguous fork source beat `{beat_id}` shared by multiple Takes ({}); pass an explicit `fromRef` ref name instead.",
+                        matching.join(", ")
+                    ));
+                }
+                Ok(matching.into_iter().next())
+            };
+
             let (resolved_from_beat, source_take_ref): (Option<String>, Option<String>) =
-                if let Some(raw_src) = explicit_source_ref.map(str::trim).filter(|s| !s.is_empty())
-                {
+                if let Some(raw_src) = explicit_source_ref {
                     if let Some(beat) = s.workspace.history().resolve_ref(raw_src).map(str::to_string)
                     {
                         let take_src = if raw_src != MAIN_REF {
@@ -399,38 +446,12 @@ impl SessionStore {
                         (Some(beat), take_src)
                     } else {
                         // Treat as raw beat ID if it does not match a ref name.
-                        let matching: Vec<String> = s
-                            .workspace
-                            .history()
-                            .refs()
-                            .iter()
-                            .filter(|(k, v)| k.as_str() != MAIN_REF && v.as_str() == raw_src)
-                            .map(|(k, _)| k.clone())
-                            .collect();
-                        if matching.len() > 1 {
-                            return Err(format!(
-                                "Ambiguous fork source beat `{raw_src}` shared by multiple Takes ({}); pass an explicit `fromRef` ref name instead.",
-                                matching.join(", ")
-                            ));
-                        }
-                        (Some(raw_src.to_string()), matching.into_iter().next())
+                        let src_take = resolve_raw_beat_source_take(raw_src)?;
+                        (Some(raw_src.to_string()), src_take)
                     }
-                } else if let Some(fb) = from_beat_id.map(str::trim).filter(|s| !s.is_empty()) {
-                    let matching: Vec<String> = s
-                        .workspace
-                        .history()
-                        .refs()
-                        .iter()
-                        .filter(|(k, v)| k.as_str() != MAIN_REF && v.as_str() == fb)
-                        .map(|(k, _)| k.clone())
-                        .collect();
-                    if matching.len() > 1 {
-                        return Err(format!(
-                            "Ambiguous fork source beat `{fb}` shared by multiple Takes ({}); pass an explicit `fromRef` ref name instead.",
-                            matching.join(", ")
-                        ));
-                    }
-                    (Some(fb.to_string()), matching.into_iter().next())
+                } else if let Some(fb) = from_beat_id {
+                    let src_take = resolve_raw_beat_source_take(fb)?;
+                    (Some(fb.to_string()), src_take)
                 } else {
                     (None, None)
                 };
