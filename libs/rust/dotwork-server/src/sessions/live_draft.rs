@@ -579,27 +579,75 @@ fn load_draft_baselines(dir: &Path) -> BTreeMap<String, BTreeMap<String, String>
     BTreeMap::new()
 }
 
-fn resolve_ws_path_on_disk(s: &super::Session, ws_path: &str) -> Option<PathBuf> {
-    if let Some(rel) = ws_path.strip_prefix("pc/") {
-        if let Some(ref pc_root) = s.pc_root_dir {
-            return Some(pc_root.join(rel));
-        }
-        let sp = s.source_path.as_ref().or(s.project_root.as_ref())?;
-        if sp.is_dir() {
-            let base = if sp.join("project.json").is_file() || sp.join("pc").is_dir() {
-                sp.join("pc")
-            } else {
-                sp.clone()
-            };
-            Some(base.join(rel))
-        } else {
-            sp.parent().map(|p| p.join(rel))
-        }
-    } else {
-        let root = s.project_root.as_ref().or(s.source_path.as_ref())?;
-        let rel_on_disk = ws_path.strip_prefix("code/").unwrap_or(ws_path);
-        Some(root.join(rel_on_disk))
+fn load_legacy_draft_scopes_strict(
+    dir: &Path,
+) -> Result<BTreeMap<String, RequestedScope>, String> {
+    let path = dir.join("draft_scopes.json");
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<BTreeMap<String, RequestedScope>>(&bytes)
+            .map_err(|e| format!("corrupt legacy draft_scopes.json at {}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(format!("read {}: {e}", path.display())),
     }
+}
+
+/// Shared canonical resolver for both `pc/*` and non-`.pc` (`code/*`, `assets/*`) workspace keys.
+/// For `code/<rel>`, distinguishes real `project.json` / `<root>/code/` projects from Vite/React
+/// host files mapped under `code/src/...`, and fails closed if both `<root>/code/<rel>` and
+/// `<root>/<rel>` exist simultaneously on disk!
+fn resolve_ws_path_on_disk_checked(
+    s: &super::Session,
+    ws_path: &str,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(rel) = ws_path.strip_prefix("pc/") {
+        let Some(base) = s.pc_disk_base_dir() else {
+            return Ok(None);
+        };
+        return Ok(Some(base.join(rel)));
+    }
+    let Some(root) = s.project_root.as_ref().or(s.source_path.as_ref()) else {
+        return Ok(None);
+    };
+    if let Some(rel) = ws_path.strip_prefix("code/") {
+        let p = Path::new(rel);
+        if rel.is_empty()
+            || p.is_absolute()
+            || p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(format!("Unsafe non-.pc workspace path `{ws_path}`."));
+        }
+        let cand_code = root.join("code").join(rel);
+        let cand_root = root.join(rel);
+        if cand_code.exists() && cand_root.exists() {
+            return Err(format!(
+                "Ambiguous host file path `{ws_path}`: both `{}` and `{}` exist on disk.",
+                cand_code.display(),
+                cand_root.display()
+            ));
+        }
+        if cand_code.exists()
+            || ((root.join("project.json").is_file() || root.join("code").is_dir())
+                && !cand_root.exists()
+                && !rel.starts_with("src/"))
+        {
+            return Ok(Some(cand_code));
+        }
+        return Ok(Some(cand_root));
+    }
+    let p = Path::new(ws_path);
+    if ws_path.is_empty()
+        || p.is_absolute()
+        || p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("Unsafe workspace path `{ws_path}`."));
+    }
+    Ok(Some(root.join(ws_path)))
+}
+
+fn resolve_ws_path_on_disk(s: &super::Session, ws_path: &str) -> Option<PathBuf> {
+    resolve_ws_path_on_disk_checked(s, ws_path).ok().flatten()
 }
 
 const MISSING_BASELINE_SENTINEL: &str = "__MISSING__";
@@ -687,12 +735,27 @@ impl SessionStore {
         s: &super::Session,
         dir: &Path,
     ) -> Result<(), String> {
-        if let Some(disk_gen) = crate::history_engine::persist::read_head_generation_strict(dir)? {
-            if disk_gen > s.persisted_draft_generation {
-                return Err(format!(
-                    "Persisted draft store was updated by another session (disk generation {disk_gen} > session generation {}). Reload before persisting.",
-                    s.persisted_draft_generation
-                ));
+        match crate::history_engine::persist::read_head_generation_strict(dir)? {
+            Some(disk_gen) => {
+                if !s.persisted_draft_head_exists {
+                    return Err(format!(
+                        "Persisted draft store was created by another session (disk generation {disk_gen}). Reload before persisting."
+                    ));
+                }
+                if disk_gen != s.persisted_draft_generation {
+                    return Err(format!(
+                        "Persisted draft store was updated by another session (disk generation {disk_gen} != session generation {}). Reload before persisting.",
+                        s.persisted_draft_generation
+                    ));
+                }
+            }
+            None => {
+                if s.persisted_draft_head_exists {
+                    return Err(format!(
+                        "Persisted draft head.json disappeared since hydration (expected generation {}). Refusing to overwrite.",
+                        s.persisted_draft_generation
+                    ));
+                }
             }
         }
         Ok(())
@@ -737,6 +800,25 @@ impl SessionStore {
                 .append_latest_beat_to_dir_with_meta(&dir, Some(&draft_meta))?
         };
         s.persisted_draft_generation = new_gen;
+        s.persisted_draft_head_exists = true;
+        Ok(())
+    }
+
+    fn persist_live_draft_store_full_with_held_lock(
+        &self,
+        s: &mut super::Session,
+        dir: &Path,
+        _lock: &crate::history_engine::persist::PersistDirLock,
+    ) -> Result<(), String> {
+        self.verify_persisted_generation_for_write(s, dir)?;
+        let draft_meta = Self::build_persisted_draft_meta(s);
+        let new_gen = s
+            .workspace
+            .history()
+            .save_to_dir_with_meta(dir, Some(&draft_meta))?;
+        s.persisted_draft_needs_full_rewrite = false;
+        s.persisted_draft_generation = new_gen;
+        s.persisted_draft_head_exists = true;
         Ok(())
     }
 
@@ -748,16 +830,8 @@ impl SessionStore {
             return Ok(());
         };
         let dir = live_draft_persist_dir(&root);
-        let _lock = crate::history_engine::persist::acquire_persist_lock(&dir)?;
-        self.verify_persisted_generation_for_write(s, &dir)?;
-        let draft_meta = Self::build_persisted_draft_meta(s);
-        let new_gen = s
-            .workspace
-            .history()
-            .save_to_dir_with_meta(&dir, Some(&draft_meta))?;
-        s.persisted_draft_needs_full_rewrite = false;
-        s.persisted_draft_generation = new_gen;
-        Ok(())
+        let lock = crate::history_engine::persist::acquire_persist_lock(&dir)?;
+        self.persist_live_draft_store_full_with_held_lock(s, &dir, &lock)
     }
 
     /// Rehydrate ALL previously persisted unsaved Takes from `~/.dotwork/history/<project_hash>/live-draft/`
@@ -779,6 +853,7 @@ impl SessionStore {
         let dir = live_draft_persist_dir(&root);
         if !dir.join("head.json").is_file() {
             s.persisted_drafts_hydrated = true;
+            s.persisted_draft_head_exists = false;
             return Ok(());
         }
         let loaded = GraphHistoryStore::load_from_dir_with_meta(&dir).map_err(|err| {
@@ -789,10 +864,19 @@ impl SessionStore {
         })?;
         let persisted = loaded.store;
         let loaded_gen = loaded.generation;
-        let loaded_baselines = if loaded.had_embedded_meta {
-            loaded.draft_meta.disk_baselines
+        let (loaded_baselines, loaded_scopes) = if loaded.had_embedded_meta {
+            (
+                loaded.draft_meta.disk_baselines,
+                loaded.draft_meta.requested_scopes,
+            )
         } else {
-            load_draft_baselines(&dir)
+            let legacy_scopes = load_legacy_draft_scopes_strict(&dir).map_err(|err| {
+                format!(
+                    "Failed to reload persisted draft scopes from {}: {err}. Refusing to overwrite existing draft store.",
+                    dir.display()
+                )
+            })?;
+            (load_draft_baselines(&dir), legacy_scopes)
         };
         for (ref_k, map) in loaded_baselines {
             let dst = s.draft_disk_baselines.entry(ref_k).or_default();
@@ -800,7 +884,7 @@ impl SessionStore {
                 dst.entry(k).or_insert(v);
             }
         }
-        for (ref_k, scope) in loaded.draft_meta.requested_scopes {
+        for (ref_k, scope) in loaded_scopes {
             s.draft_requested_scopes.entry(ref_k).or_insert(scope);
         }
 
@@ -909,6 +993,7 @@ impl SessionStore {
         }
         s.persisted_drafts_hydrated = true;
         s.persisted_draft_generation = loaded_gen;
+        s.persisted_draft_head_exists = true;
         if reconstructed_any {
             // Reconstructed Take beats carry fresh sequential IDs in this process, so force a
             // clean full-generation journal publication on the next persist before allowing
@@ -1154,6 +1239,11 @@ impl SessionStore {
         if ref_key == MAIN_REF {
             return Err("live_draft_stage_files cannot write directly to `main`.".to_string());
         }
+        if ref_key.starts_with("git/") {
+            return Err(format!(
+                "Imported git branch ref `{ref_key}` is read-only; fork a new `take/...` ref first."
+            ));
+        }
 
         let mut ops: Vec<DocOp> = Vec::new();
         let mut touched_pc_rels: Vec<String> = Vec::new();
@@ -1197,9 +1287,12 @@ impl SessionStore {
                     let take_diverged_from_main =
                         cur_view.read_bytes(ws_path) != main_view.read_bytes(ws_path);
                     let cur_text = if !ws_path.starts_with("pc/") && !take_diverged_from_main {
-                        resolve_ws_path_on_disk(s, ws_path)
-                            .and_then(|dst| std::fs::read_to_string(dst).ok())
-                            .or_else(|| cur_view.read_text(ws_path))
+                        if s.project_root.is_some() {
+                            resolve_ws_path_on_disk_checked(s, ws_path)?
+                                .and_then(|dst| std::fs::read_to_string(dst).ok())
+                        } else {
+                            cur_view.read_text(ws_path)
+                        }
                     } else {
                         cur_view.read_text(ws_path).or_else(|| {
                             if ws_path.starts_with("pc/") {
@@ -1282,11 +1375,11 @@ impl SessionStore {
             let prev_baselines = s.draft_disk_baselines.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
 
-            // Record per-Take baseline fingerprints (`Missing` or `sha256`) for ALL touched files
-            // on first touch in THIS Take. Prefer the exact `expected_disk_fps` captured before
-            // inference; for `.pc` files without an explicit disk snapshot, anchor against `main`'s
-            // tree bytes so an uningested IDE edit sitting on disk before staging STILL triggers
-            // an optimistic concurrency conflict at Keep instead of being blessed as baseline!
+            // Record per-Take first-touch baseline fingerprints (`Missing` or `sha256`):
+            // - `.pc` paths ALWAYS anchor to `main_view` (independent of inference-time
+            //   `expected_disk_fps`) so uningested IDE edits are never blessed as baseline.
+            // - Non-`.pc` host paths prefer the inference-time `expected_disk_fps` snapshot,
+            //   falling back to the current disk file via `resolve_ws_path_on_disk_checked`.
             {
                 let main_view = s.workspace.history().live_view();
                 let mut disk_fps: Vec<(String, String)> = Vec::new();
@@ -1303,10 +1396,6 @@ impl SessionStore {
                         continue;
                     }
                     if ws_path.starts_with("pc/") {
-                        // `.pc` candidates are ALWAYS authored against workspace `main`/Take; anchor
-                        // first-touch baseline strictly to `main_view` so an uningested IDE edit
-                        // sitting on disk is NEVER blessed as baseline even when `expected_disk_fps`
-                        // is supplied for in-flight freshness!
                         let fp = match main_view.read_bytes(ws_path) {
                             Some(b) => super::sha256_hex(b.as_ref()),
                             None => MISSING_BASELINE_SENTINEL.to_string(),
@@ -1314,7 +1403,7 @@ impl SessionStore {
                         disk_fps.push((ws_path.to_string(), fp));
                     } else if let Some(orig_fp) = expected_disk_fps.and_then(|m| m.get(ws_path)) {
                         disk_fps.push((ws_path.to_string(), orig_fp.clone()));
-                    } else if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
+                    } else if let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? {
                         if let Ok(fp) = disk_baseline_fingerprint(&dst) {
                             disk_fps.push((ws_path.to_string(), fp));
                         }
@@ -1574,12 +1663,31 @@ impl SessionStore {
             .filter(|s| !s.is_empty())
             .unwrap_or(LIVE_BAR_DEFAULT_REF)
             .to_string();
+        if ref_key.starts_with("git/") {
+            return Err(format!(
+                "Imported git branch ref `{ref_key}` is read-only; fork a new `take/...` ref first."
+            ));
+        }
         let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
 
         let (rev, out_val, events, restored_payload) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
             self.hydrate_persisted_live_draft_if_present(s, &ref_key)?;
+
+            // Acquire the project-level persistence lock BEFORE freshness, generation, and disk
+            // application, and hold it through final `head.json` publication so no concurrent
+            // session/process can interleave a stale generation during Keep!
+            let held_persist_lock = if let Some(root) =
+                s.project_root.as_ref().or(s.source_path.as_ref()).cloned()
+            {
+                let dir = live_draft_persist_dir(&root);
+                let lock = crate::history_engine::persist::acquire_persist_lock(&dir)?;
+                self.verify_persisted_generation_for_write(s, &dir)?;
+                Some((dir, lock))
+            } else {
+                None
+            };
 
             if let Some(expected) = expected_beat_id.map(str::trim).filter(|b| !b.is_empty()) {
                 let current_beat = s.workspace.history().resolve_ref(&ref_key);
@@ -1590,6 +1698,46 @@ impl SessionStore {
                     ));
                 }
             }
+
+            // If the Take tip is ALREADY an ancestor of `main` (e.g. an empty Take created before
+            // another Take saved to `main`), it has ZERO new edits of its own — treat Keep as a
+            // safe no-op instead of rolling `main` backwards to an older ancestor!
+            let take_is_ancestor_of_main = {
+                let h = s.workspace.history();
+                if let Some(draft_beat) = h.resolve_ref(&ref_key) {
+                    h.lca_beat(h.live_beat_id(), draft_beat).as_deref() == Some(draft_beat)
+                } else {
+                    false
+                }
+            };
+            if take_is_ancestor_of_main {
+                let beat_id = s.workspace.history().live_beat_id().to_string();
+                let tree_sha = s.workspace.history().live_tree_sha256().to_string();
+                let rev = s.rev;
+                s.draft_disk_baselines.remove(&ref_key);
+                s.draft_requested_scopes.remove(&ref_key);
+                let _ = s.workspace.history_mut().delete_take(&ref_key);
+                let persistence_warning = if let Some((ref dir, ref lock)) = held_persist_lock {
+                    self.persist_live_draft_store_full_with_held_lock(s, dir, lock)
+                        .err()
+                } else {
+                    None
+                };
+                let out = json!({
+                    "ok": true,
+                    "refName": ref_key,
+                    "rev": rev,
+                    "beatId": beat_id,
+                    "treeSha256": tree_sha,
+                    "changedPaths": Vec::<String>::new(),
+                    "diskWrittenPaths": Vec::<String>::new(),
+                    "remainingUnsavedPaths": Vec::<String>::new(),
+                    "mutated": false,
+                    "regenerationWarnings": Vec::<String>::new(),
+                    "persistenceWarning": persistence_warning,
+                });
+                (rev, out, Vec::new(), None)
+            } else {
 
             let locked_paths: Vec<_> = s
                 .reconciler
@@ -1680,7 +1828,7 @@ impl SessionStore {
             if !allow_disk_overwrite {
                 let ref_baselines = s.draft_disk_baselines.get(&ref_key);
                 for ws_path in &prepared.changed_paths {
-                    let Some(dst) = resolve_ws_path_on_disk(s, ws_path) else {
+                    let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? else {
                         continue;
                     };
                     let actual_fp = disk_baseline_fingerprint(&dst).map_err(|e| {
@@ -1718,11 +1866,35 @@ impl SessionStore {
                 }
             }
 
-            // Verify the persisted draft store generation BEFORE mutating `main` or project disk
-            // files so a stale cross-session Keep fails cleanly with zero disk writes!
-            if let Some(root) = s.project_root.as_ref().or(s.source_path.as_ref()).cloned() {
-                let persist_dir = live_draft_persist_dir(&root);
-                self.verify_persisted_generation_for_write(s, &persist_dir)?;
+            // Pre-validate every non-`.pc` destination path BEFORE `apply_prepared_commit` so a
+            // rejected out-of-root or ambiguous destination NEVER mutates `main` or truncates the
+            // user's redo stack!
+            let mut validated_non_pc_dsts: BTreeMap<String, PathBuf> = BTreeMap::new();
+            if let Some(ref root) = s.project_root {
+                let canon_root = SessionStore::canonical_or_absolute(root);
+                for ws_path in &prepared.changed_paths {
+                    if ws_path.starts_with("pc/") {
+                        continue;
+                    }
+                    let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? else {
+                        return Err(format!(
+                            "Refusing to persist unmapped non-.pc path `{ws_path}`."
+                        ));
+                    };
+                    let canon_dst = SessionStore::canonical_or_absolute(&dst);
+                    let inside_root = canon_dst.starts_with(&canon_root);
+                    let allowed = inside_root
+                        && (allowed_roots.is_empty()
+                            || allowed_roots.iter().any(|r| {
+                                canon_dst.starts_with(&SessionStore::canonical_or_absolute(r))
+                            }));
+                    if !allowed {
+                        return Err(format!(
+                            "Refusing to persist `{ws_path}` outside project/allowed roots."
+                        ));
+                    }
+                    validated_non_pc_dsts.insert(ws_path.clone(), dst);
+                }
             }
 
             let prev_rev = s.workspace.history().rev();
@@ -1742,39 +1914,7 @@ impl SessionStore {
                             } else {
                                 removed_pc.push(rel.to_string());
                             }
-                        } else if let Some(ref root) = s.project_root {
-                            // Persist touched non-`.pc` files (`code/*`, `assets/*`, etc.) safely inside `project_root`.
-                            let rel_on_disk = ws_path
-                                .strip_prefix("code/")
-                                .unwrap_or(ws_path.as_str());
-                            let p = Path::new(rel_on_disk);
-                            if rel_on_disk.is_empty()
-                                || p.is_absolute()
-                                || p.components()
-                                    .any(|c| matches!(c, std::path::Component::ParentDir))
-                            {
-                                let _ = s.workspace.history_mut().rollback_failed_commit(prev_rev);
-                                return Err(format!(
-                                    "Refusing to persist unsafe non-.pc path `{ws_path}`."
-                                ));
-                            }
-                            let dst = root.join(rel_on_disk);
-                            let canon_root = SessionStore::canonical_or_absolute(root);
-                            let canon_dst = SessionStore::canonical_or_absolute(&dst);
-                            let inside_root = canon_dst.starts_with(&canon_root);
-                            let allowed = inside_root
-                                && (allowed_roots.is_empty()
-                                    || allowed_roots.iter().any(|r| {
-                                        canon_dst.starts_with(
-                                            &SessionStore::canonical_or_absolute(r),
-                                        )
-                                    }));
-                            if !allowed {
-                                let _ = s.workspace.history_mut().rollback_failed_commit(prev_rev);
-                                return Err(format!(
-                                    "Refusing to persist `{ws_path}` outside project/allowed roots."
-                                ));
-                            }
+                        } else if let Some(dst) = validated_non_pc_dsts.get(ws_path).cloned() {
                             if let Some(bytes) = live_view.read_bytes(ws_path) {
                                 non_pc_writes.push((
                                     ws_path.clone(),
@@ -1835,16 +1975,7 @@ impl SessionStore {
                 // Mothership), regenerate them with `emit_dev_provenance = false` (0 dev tags!).
                 let mut regeneration_warnings: Vec<String> = Vec::new();
                 if regenerate_compiled && !written_pc.is_empty() {
-                    if let Some(ref sp) = s.source_path {
-                        let pc_base = if sp.is_dir()
-                            && (sp.join("project.json").is_file() || sp.join("pc").is_dir())
-                        {
-                            sp.join("pc")
-                        } else if sp.is_dir() {
-                            sp.clone()
-                        } else {
-                            sp.parent().unwrap_or(sp).to_path_buf()
-                        };
+                    if let Some(pc_base) = s.pc_disk_base_dir() {
                         let live_view = s.workspace.history().live_view();
                         for (rel, _) in &written_pc {
                             let pc_abs = pc_base.join(rel);
@@ -1944,7 +2075,12 @@ impl SessionStore {
                         }
                     }
                 }
-                let persistence_warning = self.persist_live_draft_store_full(s).err();
+                let persistence_warning = if let Some((ref dir, ref lock)) = held_persist_lock {
+                    self.persist_live_draft_store_full_with_held_lock(s, dir, lock)
+                        .err()
+                } else {
+                    None
+                };
 
                 let next_meta = s.workspace.meta().clone();
                 s.apply_meta(&next_meta);
@@ -1993,7 +2129,12 @@ impl SessionStore {
                         let _ = s.workspace.history_mut().delete_take(&ref_key);
                     }
                 }
-                let persistence_warning = self.persist_live_draft_store_full(s).err();
+                let persistence_warning = if let Some((ref dir, ref lock)) = held_persist_lock {
+                    self.persist_live_draft_store_full_with_held_lock(s, dir, lock)
+                        .err()
+                } else {
+                    None
+                };
                 let out = json!({
                     "ok": true,
                     "refName": ref_key,
@@ -2008,6 +2149,7 @@ impl SessionStore {
                     "persistenceWarning": persistence_warning,
                 });
                 (s.rev, out, Vec::new(), None)
+            }
             }
         };
 
@@ -2032,6 +2174,11 @@ impl SessionStore {
             .filter(|s| !s.is_empty())
             .unwrap_or(LIVE_BAR_DEFAULT_REF)
             .to_string();
+        if ref_key.starts_with("git/") {
+            return Err(format!(
+                "Imported git branch ref `{ref_key}` is read-only and cannot be discarded."
+            ));
+        }
         let (rev, out_val) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
@@ -2097,20 +2244,7 @@ impl SessionStore {
             let guard = self.read_session(session_id)?;
             let s = &*guard;
             let allowed = self.allowed_roots.read().clone().unwrap_or_default();
-            let base_opt = s
-                .source_path
-                .as_ref()
-                .or(s.project_root.as_ref())
-                .map(|sp| {
-                    if sp.is_dir() && (sp.join("project.json").is_file() || sp.join("pc").is_dir()) {
-                        sp.join("pc")
-                    } else if sp.is_dir() {
-                        sp.clone()
-                    } else {
-                        sp.parent().unwrap_or(sp).to_path_buf()
-                    }
-                });
-            let Some(pc_base) = base_opt else {
+            let Some(pc_base) = s.pc_disk_base_dir() else {
                 return Ok(json!({ "ok": true, "pcPath": rel, "ingested": false }));
             };
             let full = pc_base.join(&rel);
@@ -2256,17 +2390,7 @@ impl SessionStore {
                     return None;
                 }
                 let root = s.project_root.as_ref()?;
-                let rel_on_disk = p.strip_prefix("code/").unwrap_or(p);
-                let rel_p = Path::new(rel_on_disk);
-                if rel_on_disk.is_empty()
-                    || rel_p.is_absolute()
-                    || rel_p
-                        .components()
-                        .any(|c| matches!(c, std::path::Component::ParentDir))
-                {
-                    return None;
-                }
-                let candidate = root.join(rel_on_disk);
+                let candidate = resolve_ws_path_on_disk_checked(s, p).ok().flatten()?;
                 let canon_root = SessionStore::canonical_or_absolute(root);
                 let canon_cand = SessionStore::canonical_or_absolute(&candidate);
                 if !canon_cand.starts_with(&canon_root) {

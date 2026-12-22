@@ -354,32 +354,41 @@ impl SessionStore {
         ref_name: &str,
         from_beat_id: Option<&str>,
     ) -> Result<Value, String> {
+        let ref_key = ref_name.trim();
+        if ref_key.is_empty() || ref_key == MAIN_REF {
+            return Err("Take `refName` must be a non-empty name other than `main`.".to_string());
+        }
+        if ref_key.starts_with("git/") {
+            return Err(format!(
+                "Ref `{ref_key}` is in the read-only `git/*` namespace; create a `take/...` ref instead."
+            ));
+        }
         let (rev, out, takes_payload) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            self.hydrate_persisted_live_draft_if_present(s, ref_name)?;
-            if s.workspace.history().resolve_ref(ref_name).is_some() {
-                return Err(format!("Take `{ref_name}` already exists."));
+            self.hydrate_persisted_live_draft_if_present(s, ref_key)?;
+            if s.workspace.history().resolve_ref(ref_key).is_some() {
+                return Err(format!("Take `{ref_key}` already exists."));
             }
             let base_beat = s
                 .workspace
                 .history_mut()
-                .create_take(ref_name, from_beat_id)?;
+                .create_take(ref_key, from_beat_id)?;
             if let Err(err) = self.persist_live_draft_store_full(s) {
-                let _ = s.workspace.history_mut().delete_take(ref_name);
+                let _ = s.workspace.history_mut().delete_take(ref_key);
                 return Err(format!("Failed to persist take creation to disk: {err}"));
             }
             let refs = s.workspace.history().refs().clone();
             let active_takes = summarize_active_takes(s.workspace.history());
             let out = json!({
-                "refName": ref_name,
+                "refName": ref_key,
                 "beatId": base_beat,
                 "refs": refs,
             });
             let ev_payload = json!({
                 "refs": refs,
                 "activeTakes": active_takes,
-                "latestRef": ref_name,
+                "latestRef": ref_key,
             });
             (s.rev, out, ev_payload)
         };
@@ -388,30 +397,39 @@ impl SessionStore {
     }
 
     /// Dismiss an ephemeral DAG Take ref durably (persists deletion so discarded Takes never
-    /// resurrect after server restart; never touches `"main"`).
+    /// resurrect after server restart; never touches `"main"` or read-only `"git/*"` refs).
     pub fn history_delete_take(&self, session_id: &str, ref_name: &str) -> Result<Value, String> {
+        let ref_key = ref_name.trim();
+        if ref_key.is_empty() || ref_key == MAIN_REF {
+            return Err("Take `refName` must be a non-empty name other than `main`.".to_string());
+        }
+        if ref_key.starts_with("git/") {
+            return Err(format!(
+                "Imported git branch ref `{ref_key}` is read-only and cannot be deleted."
+            ));
+        }
         let (rev, out, takes_payload) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            self.hydrate_persisted_live_draft_if_present(s, ref_name)?;
-            let prev_ref_head = s.workspace.history().resolve_ref(ref_name).map(str::to_string);
+            self.hydrate_persisted_live_draft_if_present(s, ref_key)?;
+            let prev_ref_head = s.workspace.history().resolve_ref(ref_key).map(str::to_string);
             let prev_baselines = s.draft_disk_baselines.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
-            let deleted = s.workspace.history_mut().delete_take(ref_name)?;
-            s.draft_disk_baselines.remove(ref_name);
-            s.draft_requested_scopes.remove(ref_name);
+            let deleted = s.workspace.history_mut().delete_take(ref_key)?;
+            s.draft_disk_baselines.remove(ref_key);
+            s.draft_requested_scopes.remove(ref_key);
             if let Err(err) = self.persist_live_draft_store_full(s) {
                 s.draft_disk_baselines = prev_baselines;
                 s.draft_requested_scopes = prev_scopes;
                 if let Some(old_beat) = prev_ref_head {
-                    let _ = s.workspace.history_mut().create_take(ref_name, Some(&old_beat));
+                    let _ = s.workspace.history_mut().create_take(ref_key, Some(&old_beat));
                 }
                 return Err(format!("Failed to persist take deletion to disk: {err}"));
             }
             let refs = s.workspace.history().refs().clone();
             let active_takes = summarize_active_takes(s.workspace.history());
             let out = json!({
-                "refName": ref_name,
+                "refName": ref_key,
                 "deleted": deleted,
                 "refs": refs,
             });
@@ -434,18 +452,24 @@ impl SessionStore {
         tx: WorkspaceTransaction,
         external_ref: Option<String>,
     ) -> Result<Value, String> {
-        if ref_name == MAIN_REF {
+        let ref_key = ref_name.trim();
+        if ref_key.is_empty() || ref_key == MAIN_REF {
             return Err("Use standard workspace/tx or history/apply to mutate `main`.".to_string());
+        }
+        if ref_key.starts_with("git/") {
+            return Err(format!(
+                "Imported git branch ref `{ref_key}` is read-only; fork a new `take/...` ref first."
+            ));
         }
         let label = tx.label.clone();
         let (rev, out, takes_payload) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            self.hydrate_persisted_live_draft_if_present(s, ref_name)?;
+            self.hydrate_persisted_live_draft_if_present(s, ref_key)?;
             let prev_ref_head = s
                 .workspace
                 .history()
-                .resolve_ref(ref_name)
+                .resolve_ref(ref_key)
                 .map(str::to_string);
             let kind = if tx.by == "ai" {
                 BeatKind::AiTurn
@@ -453,7 +477,7 @@ impl SessionStore {
                 BeatKind::Edit
             };
             let outcome = s.workspace.history_mut().commit_tx_on(
-                ref_name,
+                ref_key,
                 tx,
                 kind,
                 true,
@@ -464,10 +488,10 @@ impl SessionStore {
             if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
                 match prev_ref_head {
                     Some(old_beat) => {
-                        let _ = s.workspace.history_mut().create_take(ref_name, Some(&old_beat));
+                        let _ = s.workspace.history_mut().create_take(ref_key, Some(&old_beat));
                     }
                     None => {
-                        let _ = s.workspace.history_mut().delete_take(ref_name);
+                        let _ = s.workspace.history_mut().delete_take(ref_key);
                     }
                 }
                 return Err(format!("Failed to persist take commit to disk: {err}"));
@@ -475,7 +499,7 @@ impl SessionStore {
             let refs = s.workspace.history().refs().clone();
             let active_takes = summarize_active_takes(s.workspace.history());
             let out = json!({
-                "refName": ref_name,
+                "refName": ref_key,
                 "beatId": outcome.beat_id,
                 "treeSha256": outcome.tree_sha256,
                 "changedPaths": outcome.changed_paths,
@@ -484,7 +508,7 @@ impl SessionStore {
             let ev_payload = json!({
                 "refs": refs,
                 "activeTakes": active_takes,
-                "latestRef": ref_name,
+                "latestRef": ref_key,
                 "latestLabel": label,
             });
             (s.rev, out, ev_payload)
@@ -614,11 +638,30 @@ impl SessionStore {
                 _ => {}
             }
 
+            if tgt.starts_with("git/") {
+                return Err(format!(
+                    "Imported git branch ref `{tgt}` is read-only; fork a new `take/...` ref first."
+                ));
+            }
+            self.hydrate_persisted_live_draft_if_present(s, tgt)?;
+            let prev_tgt_head = s.workspace.history().resolve_ref(tgt).map(str::to_string);
             let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
             let mut events = Vec::new();
             let mut restored_payload = None;
 
-            if tgt == MAIN_REF && res.mutated {
+            if tgt != MAIN_REF && res.mutated {
+                if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
+                    match prev_tgt_head {
+                        Some(old_beat) => {
+                            let _ = s.workspace.history_mut().create_take(tgt, Some(&old_beat));
+                        }
+                        None => {
+                            let _ = s.workspace.history_mut().delete_take(tgt);
+                        }
+                    }
+                    return Err(format!("Failed to persist take composition to disk: {err}"));
+                }
+            } else if tgt == MAIN_REF && res.mutated {
                 let next_meta = s.workspace.meta().clone();
                 s.apply_meta(&next_meta);
                 s.rev = res.rev;

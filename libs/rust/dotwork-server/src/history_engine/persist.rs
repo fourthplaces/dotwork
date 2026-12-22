@@ -1,4 +1,4 @@
-//! Git-clean local disk persistence (`blobs/`, `trees/`, `journal.jsonl`, `head.json`)
+//! Git-clean local disk persistence (`blobs/`, `trees/`, `journal-gN.jsonl`, `head.json`)
 //! for [`GraphHistoryStore`].
 //!
 //! Strictly separated so `store.rs` stays 100% pure zero-I/O memory (WASM-ready!).
@@ -34,16 +34,11 @@ pub struct LoadedHistoryWithMeta {
 }
 
 /// Serializes generation check + journal/head publication across both threads (in-process) and
-/// separate OS processes (via atomic `O_CREAT | O_EXCL` lockfile).
+/// separate OS processes (via OS-backed exclusive `File::lock()`, automatically released by the
+/// kernel on crash with zero age-based reclamation race).
 pub struct PersistDirLock {
     _inproc: std::sync::MutexGuard<'static, ()>,
-    lock_file: PathBuf,
-}
-
-impl Drop for PersistDirLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.lock_file);
-    }
+    _lock_file: fs::File,
 }
 
 fn inproc_dir_mutex(dir: &Path) -> &'static Mutex<()> {
@@ -61,40 +56,20 @@ pub fn acquire_persist_lock(dir: &Path) -> Result<PersistDirLock, String> {
     let inproc = inproc_dir_mutex(dir)
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let lock_file = dir.join(".dotwork-persist.lock");
-    for _ in 0..400 {
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_file)
-        {
-            Ok(_) => {
-                return Ok(PersistDirLock {
-                    _inproc: inproc,
-                    lock_file,
-                });
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // Auto-reclaim abandoned locks older than 60 seconds.
-                if let Ok(meta) = fs::metadata(&lock_file) {
-                    if let Ok(modified) = meta.modified() {
-                        if modified.elapsed().map(|d| d.as_secs() >= 60).unwrap_or(false) {
-                            let _ = fs::remove_file(&lock_file);
-                            continue;
-                        }
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            Err(e) => {
-                return Err(format!("acquire persist lock {}: {e}", lock_file.display()));
-            }
-        }
-    }
-    Err(format!(
-        "timed out waiting for persist lock {}",
-        lock_file.display()
-    ))
+    let lock_path = dir.join(".dotwork-persist.lock");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("open persist lock {}: {e}", lock_path.display()))?;
+    file.lock()
+        .map_err(|e| format!("acquire OS exclusive lock {}: {e}", lock_path.display()))?;
+    Ok(PersistDirLock {
+        _inproc: inproc,
+        _lock_file: file,
+    })
 }
 
 fn write_file_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -116,18 +91,27 @@ const LEGACY_JOURNAL_FILE: &str = "journal.jsonl";
 
 /// Strictly read `head.json`'s generation:
 /// - `Ok(None)` ONLY when `head.json` does not exist (`NotFound`).
-/// - `Err(...)` when `head.json` exists but is unreadable or corrupt (fail closed!).
+/// - `Err(...)` when `head.json` exists but is unreadable, corrupt, or structurally invalid (e.g.
+///   missing required `live_beat_id` / `live_tree_sha256` such as `{}`).
 pub fn read_head_generation_strict(dir: &Path) -> Result<Option<u64>, String> {
     #[derive(Deserialize)]
-    struct GenOnly {
+    struct HeadGenCheck {
         #[serde(default)]
         generation: u64,
+        live_beat_id: String,
+        live_tree_sha256: String,
     }
     let path = dir.join("head.json");
     match fs::read(&path) {
         Ok(raw) => {
-            let parsed: GenOnly = serde_json::from_slice(&raw)
+            let parsed: HeadGenCheck = serde_json::from_slice(&raw)
                 .map_err(|e| format!("corrupt head.json at {}: {e}", path.display()))?;
+            if parsed.live_beat_id.trim().is_empty() || parsed.live_tree_sha256.trim().is_empty() {
+                return Err(format!(
+                    "corrupt head.json at {}: missing live beat or tree identity",
+                    path.display()
+                ));
+            }
             Ok(Some(parsed.generation))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),

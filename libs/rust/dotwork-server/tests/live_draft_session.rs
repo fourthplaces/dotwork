@@ -2188,3 +2188,321 @@ fn m6_stale_cross_session_keep_fails_closed_before_disk_write_and_dangling_ref_f
 
     let _ = fs::remove_dir_all(&project_dir);
 }
+
+#[test]
+fn m7_project_json_code_dir_writes_real_code_file_and_rejects_ambiguous_root() {
+    let project_dir = make_temp_project("m7_project_json_code_dir");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let code_dir = project_dir.join("code");
+    fs::create_dir_all(&code_dir).unwrap();
+    let helper_path = code_dir.join("helper.ts");
+    fs::write(&helper_path, "export const v = 1;\n").unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // 1. Stage & Keep `code/helper.ts` -> MUST update `<root>/code/helper.ts`, NOT `<root>/helper.ts`!
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![("code/helper.ts".to_string(), "export const v = 2;\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Update code/helper.ts",
+            None,
+        )
+        .expect("stage code/helper.ts");
+    let saved = store
+        .live_draft_save_checked(&sid, None, None, false, false, false, None, "user", "Keep")
+        .expect("keep code/helper.ts");
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(fs::read_to_string(&helper_path).unwrap(), "export const v = 2;\n");
+    assert!(
+        !project_dir.join("helper.ts").exists(),
+        "Must NOT create stray root helper.ts!"
+    );
+
+    // 2. Ambiguous case: BOTH `<root>/code/dup.ts` AND `<root>/dup.ts` exist -> MUST fail closed!
+    fs::write(code_dir.join("dup.ts"), "export const a = 1;\n").unwrap();
+    fs::write(project_dir.join("dup.ts"), "export const b = 2;\n").unwrap();
+    let ambig_err = store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/ambig"),
+            vec![("code/dup.ts".to_string(), "export const c = 3;\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Ambiguous path",
+            None,
+        )
+        .expect_err("ambiguous code/dup.ts vs dup.ts must fail closed");
+    assert!(ambig_err.contains("Ambiguous host file path"), "got: {ambig_err}");
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn m7_git_namespace_read_only_and_empty_ancestor_take_is_noop() {
+    let project_dir = make_temp_project("m7_git_ro_and_empty_ancestor");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // 1. Read-only `git/*` namespace rejects create, stage, and discard!
+    assert!(store
+        .history_create_take(&sid, "git/feature", None)
+        .expect_err("git/* create must fail")
+        .contains("read-only"));
+    assert!(store
+        .live_draft_stage_files(
+            &sid,
+            Some("git/feature"),
+            vec![("pc/button.pc".to_string(), button_v1.clone())],
+            Vec::new(),
+            "agent",
+            "Illegal git stage",
+            None,
+        )
+        .expect_err("git/* stage must fail")
+        .contains("read-only"));
+    assert!(store
+        .live_draft_discard(&sid, Some("git/feature"))
+        .expect_err("git/* discard must fail")
+        .contains("read-only"));
+
+    // 2. Create empty `take/empty` at v1, then save `take/work` (v2) to `main` & disk.
+    store
+        .history_create_take(&sid, "take/empty", None)
+        .expect("create empty take");
+    let button_v2 = button_v1.replace("Buy", "KEEP_ME_ON_MAIN");
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/work"),
+            vec![("pc/button.pc".to_string(), button_v2.clone())],
+            Vec::new(),
+            "user",
+            "Work v2",
+            None,
+        )
+        .expect("stage work");
+    store
+        .live_draft_save_checked(&sid, Some("take/work"), None, false, false, false, None, "user", "Keep work")
+        .expect("keep work");
+    assert_eq!(fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(), button_v2);
+
+    // 3. Keeping `take/empty` (whose tip is now an older ancestor of `main`) MUST be a safe no-op
+    //    and MUST NOT revert `button_v2`!
+    let noop = store
+        .live_draft_save_checked(&sid, Some("take/empty"), None, false, false, false, None, "user", "Keep empty")
+        .expect("keep empty take should succeed as no-op");
+    assert_eq!(noop["mutated"], false, "expected no-op: {noop}");
+    assert_eq!(
+        fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(),
+        button_v2,
+        "Empty ancestor Take must NEVER revert newer saved work on main!"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn m7_single_file_parent_import_regenerates_paired_tsx_and_syncs_disk() {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("dotwork_m7_single_file_regen_{ts}"));
+    let hist_dir = root.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let themes_dir = root.join("themes");
+    let screens_dir = root.join("screens");
+    fs::create_dir_all(&themes_dir).unwrap();
+    fs::create_dir_all(&screens_dir).unwrap();
+
+    let theme_path = themes_dir.join("colors.pc");
+    let theme_tsx = themes_dir.join("colors.pc.tsx");
+    let app_path = screens_dir.join("app.pc");
+    fs::write(&theme_path, "target html\npublic token accent #2563eb\n").unwrap();
+    fs::write(&theme_tsx, "// stale theme tsx\n").unwrap();
+    fs::write(
+        &app_path,
+        "target html\nimport \"../themes/colors.pc\" as t\npublic component App { render div root { style { color: t.accent } text \"Hi\" } }\n",
+    )
+    .unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(app_path.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open single-file app.pc");
+
+    // Stage & Keep with `regenerate_compiled = true` -> paired `themes/colors.pc.tsx` MUST regenerate!
+    let theme_v2 = "target html\npublic token accent #db2777\n";
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![("pc/themes/colors.pc".to_string(), theme_v2.to_string())],
+            Vec::new(),
+            "live-bar",
+            "Update theme",
+            None,
+        )
+        .expect("stage");
+    let saved = store
+        .live_draft_save_checked(&sid, None, None, false, false, true, None, "user", "Save + regen")
+        .expect("keep with regen");
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_ne!(
+        fs::read_to_string(&theme_tsx).unwrap(),
+        "// stale theme tsx\n",
+        "Paired themes/colors.pc.tsx must be regenerated via canonical pc_root_dir!"
+    );
+
+    // Disk sync MUST also resolve `themes/colors.pc` via canonical `pc_root_dir`!
+    let theme_v3 = "target html\npublic token accent #059669\n";
+    fs::write(&theme_path, theme_v3).unwrap();
+    let synced = store
+        .live_draft_sync_disk_pc(&sid, "themes/colors.pc")
+        .expect("sync disk pc");
+    assert_eq!(synced["ingested"], true, "sync-disk must ingest parent import: {synced}");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn m7_legacy_m5_draft_scopes_migration_and_corrupt_empty_head_rejection() {
+    let project_dir = make_temp_project("m7_legacy_scopes_and_empty_head");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // Stage a scoped Take, then rewrite `head.json` to simulate an M5 store (no `draft_meta`,
+    // separate `draft_scopes.json`)!
+    let scope = RequestedScope::InstanceOnly {
+        file: "button.pc".to_string(),
+        component_name: "Button".to_string(),
+    };
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/m5-legacy"),
+            vec![("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#7c3aed"))],
+            Vec::new(),
+            "live-bar",
+            "M5 legacy draft",
+            Some(&scope),
+        )
+        .expect("stage");
+
+    let mut live_dir = None;
+    for entry in fs::read_dir(&hist_dir).unwrap() {
+        let d = entry.unwrap().path().join("live-draft");
+        if d.join("head.json").is_file() {
+            live_dir = Some(d);
+            break;
+        }
+    }
+    let live_dir = live_dir.expect("live-draft dir");
+    let mut head_val: serde_json::Value =
+        serde_json::from_slice(&fs::read(live_dir.join("head.json")).unwrap()).unwrap();
+    head_val.as_object_mut().unwrap().remove("draft_meta");
+    fs::write(
+        live_dir.join("head.json"),
+        serde_json::to_vec_pretty(&head_val).unwrap(),
+    )
+    .unwrap();
+    let mut legacy_scopes = std::collections::BTreeMap::new();
+    legacy_scopes.insert("take/m5-legacy".to_string(), scope);
+    fs::write(
+        live_dir.join("draft_scopes.json"),
+        serde_json::to_vec_pretty(&legacy_scopes).unwrap(),
+    )
+    .unwrap();
+
+    // Restart into M7: MUST migrate `draft_scopes.json` so `prepare` still returns `requireReview`!
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("reopen");
+    let prep = store2
+        .live_draft_prepare(&sid2, Some("take/m5-legacy"), None, None)
+        .expect("prepare migrated M5 draft");
+    assert_eq!(
+        prep["gateVerdict"]["status"], "requireReview",
+        "Legacy M5 draft_scopes.json must migrate cleanly: {prep}"
+    );
+
+    // Now overwrite `head.json` with `{}` (structurally invalid!) -> Keep MUST fail closed!
+    fs::write(live_dir.join("head.json"), b"{}").unwrap();
+    let empty_head_err = store2
+        .live_draft_save_checked(
+            &sid2,
+            Some("take/m5-legacy"),
+            None,
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Should reject {}",
+        )
+        .expect_err("structurally invalid `{}` head.json must fail closed");
+    assert!(
+        empty_head_err.contains("corrupt head.json"),
+        "expected corrupt head.json error, got: {empty_head_err}"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}

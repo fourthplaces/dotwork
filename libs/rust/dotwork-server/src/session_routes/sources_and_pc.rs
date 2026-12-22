@@ -937,6 +937,14 @@ pub(super) async fn post_live_draft_discard(
     Path(id): Path<String>,
     Json(body): Json<LiveDraftDiscardRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if let Some(ref r) = body.ref_name {
+        if r.trim().is_empty() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "`refName` must not be empty or whitespace." })),
+            ));
+        }
+    }
     store
         .live_draft_discard(&id, body.ref_name.as_deref())
         .map(Json)

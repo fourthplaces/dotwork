@@ -392,6 +392,9 @@ pub struct Session {
     pub persisted_draft_needs_full_rewrite: bool,
     /// Last loaded/written `head.json` generation for project-level cross-session staleness detection.
     pub persisted_draft_generation: u64,
+    /// True once this session loaded or published a `head.json` so a subsequently vanished or
+    /// regressed `head.json` is detected as a state mismatch instead of treated as fresh.
+    pub persisted_draft_head_exists: bool,
     /// Canonical filesystem root for `pc/*` workspace keys. For single-file `.pc` sessions,
     /// holds the common ancestor across entry + transitive imports (`common_root`) so `../`
     /// imports and same-basename files resolve identically on load, fingerprint, write, and delete.
@@ -2191,6 +2194,7 @@ impl SessionStore {
             persisted_drafts_hydrated: false,
             persisted_draft_needs_full_rewrite: false,
             persisted_draft_generation: 0,
+            persisted_draft_head_exists: false,
             pc_root_dir,
             managed_web_stage: None,
             last_style_id: None,
@@ -2503,6 +2507,25 @@ impl Session {
         apply_disk_batch_atomic(&ops)?;
         self.record_persisted_pc_flush(&persisted_written, &persisted_removed);
         Ok(persisted_paths)
+    }
+
+    /// Canonical base directory for resolving `pc/<rel>` keys onto real filesystem paths.
+    /// Shared across single-file `.pc` sessions (`pc_root_dir` = `common_root`), project folders,
+    /// regeneration, disk sync, and Keep disk writes.
+    pub(crate) fn pc_disk_base_dir(&self) -> Option<PathBuf> {
+        if let Some(ref pc_root) = self.pc_root_dir {
+            return Some(pc_root.clone());
+        }
+        let sp = self.source_path.as_ref().or(self.project_root.as_ref())?;
+        if sp.is_dir() {
+            if sp.join("project.json").is_file() || sp.join("pc").is_dir() {
+                Some(sp.join("pc"))
+            } else {
+                Some(sp.clone())
+            }
+        } else {
+            sp.parent().map(Path::to_path_buf)
+        }
     }
 
     pub(crate) fn prepare_pc_disk_ops(

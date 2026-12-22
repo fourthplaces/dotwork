@@ -1905,8 +1905,12 @@ pub async fn dispatch_session_tool(
         }
         "dotwork_take_delete" => {
             let sid = str_arg("sessionId")?;
-            let ref_name = str_arg("refName")?;
-            let res = store.live_draft_discard(&sid, Some(&ref_name))?;
+            let raw_ref = str_arg("refName")?;
+            let ref_name = raw_ref.trim();
+            if ref_name.is_empty() {
+                return Err("`refName` must not be empty or whitespace.".to_string());
+            }
+            let res = store.live_draft_discard(&sid, Some(ref_name))?;
             Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "take": res })))
         }
         "dotwork_take_overlap" => {
