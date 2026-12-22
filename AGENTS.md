@@ -24,15 +24,16 @@ Concise orientation for AI coding agents and human contributors working in this 
 
 ---
 
-## Architecture Map (20 Rust Crates + Zero-Leak Walls)
+## Architecture Map (22 Rust Crates + Zero-Leak Walls)
 
-### Rust Workspace (`libs/rust/`)
+### Rust Workspace (`libs/rust/` — 21 Workspace Crates + Tauri Desktop)
 - **`dotwork-runtime`** — Pure, zero-I/O, zero-GPU core IR, `.dotwork` bundle/skin schemas, expression evaluator, and safe `Player`. (`legacy-codecs` feature-gated off for `pkg-player` & `dotwork-player-ffi`.)
 - **`dotwork-brushwork`** — Pure, zero-I/O, zero-GPU peer Brushwork particle engine, `.dwpt` v1 binary painting codec, and single-source 4-pass WGSL shaders (`brushwork_strokes`, `bloom_h/v`, `present`).
 - **`dotwork-compiler`** — CPU-only WGSL → MSL/GLSL/SPIR-V/WGSL (`naga`), `portable-gpu` profile validator & `instanceLayout` generator, `.dotwork` ZIP/JSON exporter, stateless compile/check/inspect service, and in-process `oxc` TypeScript/TSX bundler (`code_bundler`). Zero `wgpu`, zero `paperclip`.
 - **`dotwork-designer-core`** — Pure, zero-I/O portable designer interaction core (selection, scopes, gestures, cancellation).
 - **`paperclip`** — Pure, target-agnostic Paperclip DSL parser, semantic graph, typechecker, AST mutator, `engine` protocol, and `live` session. Zero `dotwork-*`, zero HTML/CSS types.
-- **`paperclip-html`** — `target html` CSS/DOM/React codegen & `pc-react` CLI (`--dw-*` prefixed tokens, single `:root`). Dotwork-agnostic.
+- **`paperclip-mount`** — Pure, zero-I/O, Dotwork-agnostic `.pcm` mount compiler & `binding.evidence.v1` contract emitter.
+- **`paperclip-html`** — `target html` CSS/DOM/React codegen, `pc-react`, and `pc-dom` (`--changed`/`--json`) CLIs (`--dw-*` prefixed tokens, single `:root`). Dotwork-agnostic.
 - **`paperclip-native`** — `target swiftui` (Swift 6 + `#Preview`) & `target compose` (Jetpack Compose + `@Preview`).
 - **`paperclip-lsp`** — Pure Paperclip LSP library (injects `TargetSchemaRegistry` + auto-discovers `engines/*/schema.json`). Zero `dotwork-*` deps.
 - **`dotwork-paperclip`** — Dotwork target adapter registering `dotwork/skin` & `dotwork/brushwork`, schema-driven `MountCodegen`, and pure `scaffold`/`slice`/`kit` planners (zero subprocess/socket I/O).

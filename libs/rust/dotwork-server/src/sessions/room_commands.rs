@@ -29,10 +29,6 @@ impl SessionStore {
             let (stored, inserted) = s.room.append_message(room_msg, now);
             let legacy = stored.to_legacy_conversation_message();
             if inserted {
-                s.conversations
-                    .entry(thread_name.to_string())
-                    .or_default()
-                    .push(msg.clone());
                 if let Some(ref sp) = s.source_path {
                     let _ = s.room.persist_to_dotproj_dir(sp);
                 }
@@ -262,12 +258,6 @@ impl SessionStore {
                 now,
             );
             if inserted {
-                if tid == MAIN_THREAD_ID {
-                    s.conversations
-                        .entry(MAIN_THREAD_ID.to_string())
-                        .or_default()
-                        .push(stored.to_legacy_conversation_message());
-                }
                 if let Some(ref sp) = s.source_path {
                     let _ = s.room.persist_to_dotproj_dir(sp);
                 }
@@ -343,12 +333,6 @@ impl SessionStore {
                 now,
             );
             if inserted {
-                if tid == MAIN_THREAD_ID {
-                    s.conversations
-                        .entry(MAIN_THREAD_ID.to_string())
-                        .or_default()
-                        .push(stored.to_legacy_conversation_message());
-                }
                 if let Some(ref sp) = s.source_path {
                     let _ = s.room.persist_to_dotproj_dir(sp);
                 }

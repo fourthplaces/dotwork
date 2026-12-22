@@ -349,7 +349,6 @@ pub struct Session {
     /// Per-file last streaming overlay emit timestamp (ms) so N parallel workers streaming into
     /// the same `.pc` file coalesce HTML diff projection to one 30fps cadence instead of N×30fps.
     pub last_streaming_overlay_emit_ms: BTreeMap<String, u64>,
-    pub conversations: BTreeMap<String, Vec<ConversationMessage>>,
     pub room: RoomState,
     pub doodle: crate::doodle::DoodleBoard,
     pub focus: StudioFocus,
@@ -2156,7 +2155,6 @@ impl SessionStore {
             mount_index: crate::engine_policy::MountDependencyIndex::default(),
             streaming_pc_buffers: BTreeMap::new(),
             last_streaming_overlay_emit_ms: BTreeMap::new(),
-            conversations,
             room,
             focus: StudioFocus::default(),
             roster: CloneableRwLock::new(SessionRoster::new()),
@@ -2434,12 +2432,8 @@ impl Session {
             msg.at_ms = now;
         }
         let room_msg = RoomMessage::from_legacy(thread, &msg);
-        let (stored, inserted) = self.room.append_message(room_msg, now);
+        let (_stored, inserted) = self.room.append_message(room_msg, now);
         if inserted {
-            self.conversations
-                .entry(thread.to_string())
-                .or_default()
-                .push(stored.to_legacy_conversation_message());
             if let Some(ref sp) = self.source_path {
                 let _ = self.room.persist_to_dotproj_dir(sp);
             }
@@ -3201,13 +3195,14 @@ impl Session {
             Some(ingest::suggest_styles_for_sources(&self.sources))
         };
         let conversation_summary: Vec<Value> = self
-            .conversations
-            .iter()
-            .map(|(thread, msgs)| {
+            .room
+            .legacy_conversation_summary()
+            .into_iter()
+            .map(|(thread, count, last_at_ms)| {
                 json!({
                     "thread": thread,
-                    "count": msgs.len(),
-                    "lastAtMs": msgs.last().map(|m| m.at_ms),
+                    "count": count,
+                    "lastAtMs": last_at_ms,
                 })
             })
             .collect();

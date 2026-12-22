@@ -1339,6 +1339,36 @@ impl RoomState {
         self.ensure_main_thread(now);
     }
 
+    /// Project legacy `conversations/<thread>.jsonl` maps directly from `RoomState` (single SSOT,
+    /// zero dual-write mirror on `Session`) for backward-compatible `.dotproj` archive export.
+    pub fn to_legacy_conversations(&self) -> BTreeMap<String, Vec<ConversationMessage>> {
+        let mut out: BTreeMap<String, Vec<ConversationMessage>> = BTreeMap::new();
+        for msg in &self.messages {
+            out.entry(msg.thread_id.clone())
+                .or_default()
+                .push(msg.to_legacy_conversation_message());
+        }
+        out
+    }
+
+    /// O(M) thread summary `(thread_id, count, last_at_ms)` projected directly from `RoomState`.
+    pub fn legacy_conversation_summary(&self) -> Vec<(String, usize, Option<u64>)> {
+        let mut stats: BTreeMap<&str, (usize, u64)> = BTreeMap::new();
+        for msg in &self.messages {
+            stats
+                .entry(msg.thread_id.as_str())
+                .and_modify(|(count, last_at)| {
+                    *count += 1;
+                    *last_at = msg.at_ms;
+                })
+                .or_insert((1, msg.at_ms));
+        }
+        stats
+            .into_iter()
+            .map(|(thread, (count, last_at))| (thread.to_string(), count, Some(last_at)))
+            .collect()
+    }
+
     /// Encode threads JSON + messages JSONL for `.dotproj` archive or disk persistence.
     pub fn encode_threads_json(&self) -> Result<Vec<u8>, String> {
         let list: Vec<&RoomThread> = self.threads.values().collect();

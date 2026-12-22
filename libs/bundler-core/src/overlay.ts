@@ -71,6 +71,55 @@ function realpathSafe(p: string): string {
   }
 }
 
+function parseDotworkTomlPcDirs(projectRoot: string): string[] {
+  const tomlPath = path.join(projectRoot, 'dotwork.toml');
+  if (!fs.existsSync(tomlPath)) return [];
+  let raw = '';
+  try {
+    raw = fs.readFileSync(tomlPath, 'utf8');
+  } catch {
+    return [];
+  }
+  const lines = raw.split(/\r?\n/);
+  let inPaperclip = false;
+  let dirsChunk = '';
+  let collectingArray = false;
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    if (line.startsWith('[') && !collectingArray) {
+      inPaperclip = line === '[paperclip]';
+      continue;
+    }
+    if (!inPaperclip) continue;
+    if (!collectingArray) {
+      const m = /^dirs\s*=\s*(.*)$/.exec(line);
+      if (m) {
+        dirsChunk = m[1] ?? '';
+        if (dirsChunk.includes(']')) break;
+        collectingArray = true;
+      }
+    } else {
+      dirsChunk += ' ' + line;
+      if (line.includes(']')) break;
+    }
+  }
+  if (!dirsChunk) return [];
+  const dirs: string[] = [];
+  const strRe = /"([^"]+)"|'([^']+)'/g;
+  let match: RegExpExecArray | null;
+  while ((match = strRe.exec(dirsChunk)) !== null) {
+    const entry = (match[1] ?? match[2] ?? '').trim();
+    if (entry && !entry.includes('..')) {
+      const abs = path.resolve(projectRoot, entry);
+      if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
+        dirs.push(realpathSafe(abs));
+      }
+    }
+  }
+  return dirs;
+}
+
 /**
  * Virtual-filesystem Draft Take overlay controller shared by Vite, Webpack, and Next.js plugins.
  *
@@ -81,6 +130,7 @@ function realpathSafe(p: string): string {
 export class DraftOverlayController {
   readonly daemon: DaemonHandle;
   readonly pcDir: string;
+  readonly pcDirs: string[];
   readonly refName: string;
   readonly tokenPrefix?: string;
 
@@ -100,11 +150,18 @@ export class DraftOverlayController {
     this.refName = options.refName ?? 'take/live-bar/default';
     this.tokenPrefix = options.tokenPrefix;
     this.projectRootCanon = realpathSafe(options.daemon.projectRoot);
-    const candidatePcDir = path.join(this.projectRootCanon, 'pc');
-    this.pcDir =
-      fs.existsSync(candidatePcDir) && fs.statSync(candidatePcDir).isDirectory()
-        ? realpathSafe(candidatePcDir)
-        : this.projectRootCanon;
+    const configuredDirs = parseDotworkTomlPcDirs(this.projectRootCanon);
+    if (configuredDirs.length > 0) {
+      this.pcDirs = configuredDirs;
+      this.pcDir = configuredDirs[0]!;
+    } else {
+      const candidatePcDir = path.join(this.projectRootCanon, 'pc');
+      this.pcDir =
+        fs.existsSync(candidatePcDir) && fs.statSync(candidatePcDir).isDirectory()
+          ? realpathSafe(candidatePcDir)
+          : this.projectRootCanon;
+      this.pcDirs = [this.pcDir];
+    }
   }
 
   getMode(): OverlayViewMode {
@@ -217,19 +274,20 @@ export class DraftOverlayController {
   ): { pcRel: string; kind: 'tsx' | 'css' } | null {
     const clean = absFilePath.split('?')[0]!;
     const resolved = realpathSafe(clean);
-    const pcBase = this.pcDir;
-    if (!resolved.startsWith(pcBase + path.sep)) {
-      return null;
-    }
-    const rel = path.relative(pcBase, resolved).replace(/\\/g, '/');
-    if (rel.endsWith('.pc.tsx')) {
-      return { pcRel: rel.slice(0, -4), kind: 'tsx' };
-    }
-    if (rel.endsWith('.pc.css')) {
-      return { pcRel: rel.slice(0, -4), kind: 'css' };
-    }
-    if (rel.endsWith('.pc')) {
-      return { pcRel: rel, kind: 'tsx' };
+    for (const pcBase of this.pcDirs) {
+      if (!resolved.startsWith(pcBase + path.sep)) {
+        continue;
+      }
+      const rel = path.relative(pcBase, resolved).replace(/\\/g, '/');
+      if (rel.endsWith('.pc.tsx')) {
+        return { pcRel: rel.slice(0, -4), kind: 'tsx' };
+      }
+      if (rel.endsWith('.pc.css')) {
+        return { pcRel: rel.slice(0, -4), kind: 'css' };
+      }
+      if (rel.endsWith('.pc')) {
+        return { pcRel: rel, kind: 'tsx' };
+      }
     }
     return null;
   }

@@ -12,6 +12,8 @@
 //!   commands_sha256)` so lockfile version bumps sync smoothly while command changes re-prompt.
 //!   CLI/CI/agent invocations can pass `--yes` (or `DOTWORK_TRUST=1`) to approve non-interactively.
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, IsTerminal, Read, Write};

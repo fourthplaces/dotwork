@@ -82,16 +82,18 @@ jobs:
         run: |
           bash scripts/build-rust-wasm.sh
           node scripts/check-player-wasm.mjs
-          cargo build --manifest-path libs/rust/Cargo.toml --bin pc-react --bin pc-dom --bin dotwork
+          cargo build --manifest-path libs/rust/Cargo.toml --bin pc-react --bin pc-dom --bin dotwork --bin dotwork-serve
           pnpm pc:build
           pnpm pc:dom
           pnpm rail:check
           node scripts/build-live-bar.mjs --check
+          node scripts/build-vite-plugin.mjs
       - name: TypeScript & JS tests
         run: |
           pnpm typecheck:dotwork
           pnpm test
           pnpm test:agent-eval
+          pnpm test:e2e:live-bar
       - name: Build player, web designer & desktop web bundles
         run: |
           pnpm --filter @dotwork/player build

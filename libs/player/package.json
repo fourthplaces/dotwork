@@ -4,6 +4,15 @@
   "version": "0.1.0",
   "description": "Lean consumer player for pure-data .dotwork bundles: core player, <dotwork-canvas> custom element and @dotwork/player/react. Engines load on demand through standard dynamic import().",
   "type": "module",
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "dist/**/*.wasm",
+    "dist/standalone/package.json",
+    "dist/standalone/README.md",
+    "src/**/*.ts",
+    "README.md"
+  ],
   "sideEffects": [
     "./src/element.ts",
     "./src/embed.ts"

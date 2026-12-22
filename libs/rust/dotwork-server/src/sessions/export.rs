@@ -688,12 +688,13 @@ impl SessionStore {
         archive.pc_files = session.workspace.text_map_under("pc/");
         archive.code_files = session.workspace.text_map_under("code/");
         archive.engine_files = session.workspace.text_map_under("engines/");
-        archive.manifest.conversations = session.conversations.keys().cloned().collect();
+        let legacy_conversations = session.room.to_legacy_conversations();
+        archive.manifest.conversations = legacy_conversations.keys().cloned().collect();
         archive.manifest.fonts = session.project_fonts.clone();
         archive.manifest.global_styles = session.project_global_styles.clone();
         archive.manifest.assets = session.project_assets_policy.clone();
         archive.manifest.targets = session.project_targets.clone();
-        archive.conversation_logs = session.conversations.clone();
+        archive.conversation_logs = legacy_conversations;
         archive.room_threads_json = session
             .room
             .encode_threads_json()

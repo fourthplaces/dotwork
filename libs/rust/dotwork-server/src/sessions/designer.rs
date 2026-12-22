@@ -1038,9 +1038,11 @@ impl SessionStore {
                 .iter()
                 .any(|src| src.derived.iter().any(|d| d.kind == "illustration"));
             let invited = s
-                .conversations
-                .get("main")
-                .and_then(|log| log.iter().rev().find(|m| m.role == "assistant"))
+                .room
+                .messages_for(Some(MAIN_THREAD_ID))
+                .into_iter()
+                .rev()
+                .find(|m| m.actor.kind != ParticipantKind::Human)
                 .is_some_and(|m| !m.quick_replies.is_empty() || m.text.trim_end().ends_with('?'));
             (
                 s.active_design().is_some(),

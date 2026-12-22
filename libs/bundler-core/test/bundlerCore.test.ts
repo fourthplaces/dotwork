@@ -177,3 +177,44 @@ test('DraftOverlayController reconciles manifest and notifies listeners on SSE r
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('DraftOverlayController reads custom [paperclip] dirs from dotwork.toml', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-toml-dirs-'));
+  try {
+    const uiDir = path.join(tmp, 'src/design');
+    const sharedDir = path.join(tmp, 'packages/tokens');
+    fs.mkdirSync(uiDir, { recursive: true });
+    fs.mkdirSync(sharedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, 'dotwork.toml'),
+      '[paperclip]\ndirs = ["src/design", "packages/tokens"]\n',
+      'utf8',
+    );
+    fs.writeFileSync(path.join(uiDir, 'card.pc'), 'target html\npublic component Card { render div {} }\n', 'utf8');
+    fs.writeFileSync(path.join(sharedDir, 'theme.pc'), 'target html\ntoken accent #ff5500\n', 'utf8');
+
+    const ctrl = new DraftOverlayController({
+      daemon: {
+        endpoint: 'http://127.0.0.1:1',
+        sessionId: 's-toml',
+        projectRoot: tmp,
+        repoRoot: tmp,
+        spawned: false,
+        async close() {},
+      },
+    });
+
+    assert.equal(ctrl.pcDirs.length, 2);
+    assert.deepEqual(ctrl.resolvePcTarget(path.join(uiDir, 'card.pc.tsx')), {
+      pcRel: 'card.pc',
+      kind: 'tsx',
+    });
+    assert.deepEqual(ctrl.resolvePcTarget(path.join(sharedDir, 'theme.pc.css')), {
+      pcRel: 'theme.pc',
+      kind: 'css',
+    });
+    assert.equal(ctrl.resolvePcTarget(path.join(tmp, 'outside/other.pc')), null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
