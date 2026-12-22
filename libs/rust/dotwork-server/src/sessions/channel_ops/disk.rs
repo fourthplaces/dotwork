@@ -511,6 +511,34 @@ impl SessionStore {
                 retention: Some(RetentionPolicy::Versioned),
             }];
             disk_tx.next_meta = Some(s.capture_meta());
+            if merged_with_studio_head {
+                // Push merged hash FIRST so the file watcher suppresses self-echo, then flush
+                // `merged_doc` atomically to disk BEFORE advancing `s.workspace` so a disk write
+                // error fails closed without leaving memory diverged from disk.
+                let merged_hash = sha256_hex(normalized_text.as_bytes());
+                let hist = s
+                    .recent_studio_pc_hashes
+                    .entry(clean.to_string())
+                    .or_default();
+                hist.push_back(merged_hash.clone());
+                while hist.len() > 16 {
+                    hist.pop_front();
+                }
+                let allowed = self.allowed_roots();
+                if let Err(err) = s.persist_pc_changes_to_disk(
+                    &[(clean.to_string(), normalized_text.clone())],
+                    &[],
+                    &allowed,
+                ) {
+                    if let Some(h) = s.recent_studio_pc_hashes.get_mut(clean) {
+                        if h.back().is_some_and(|x| x == &merged_hash) {
+                            h.pop_back();
+                        }
+                    }
+                    return Err(err);
+                }
+            }
+
             let commit = s.workspace.commit(disk_tx)?;
             s.rev = commit.rev;
             let rev = s.rev;
@@ -518,23 +546,9 @@ impl SessionStore {
             s.record_pc_rev_snapshot(clean, rev, normalized_text.clone());
 
             if merged_with_studio_head {
-                // Push merged hash FIRST so the file watcher suppresses self-echo, then flush
-                // `merged_doc` back to disk so Studio and disk remain 100% converged.
-                let merged_hash = sha256_hex(normalized_text.as_bytes());
-                let hist = s
-                    .recent_studio_pc_hashes
-                    .entry(clean.to_string())
-                    .or_default();
-                hist.push_back(merged_hash);
-                while hist.len() > 16 {
-                    hist.pop_front();
+                if let Some(flushed) = s.last_flushed_disk_pc.get_mut(clean) {
+                    flushed.rev = rev;
                 }
-                let allowed = self.allowed_roots();
-                s.persist_pc_changes_to_disk(
-                    &[(clean.to_string(), normalized_text.clone())],
-                    &[],
-                    &allowed,
-                )?;
             } else {
                 // External disk edit caught up cleanly: clear pending self-echo frontier and
                 // reset pinned disk baseline so later edits do not merge against an old burst.

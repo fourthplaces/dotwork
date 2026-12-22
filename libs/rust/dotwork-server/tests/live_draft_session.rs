@@ -71,11 +71,21 @@ public component CheckoutPage {
     dir
 }
 
+static HISTORY_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_history_dir(hist_dir: &std::path::Path) -> std::sync::MutexGuard<'static, ()> {
+    let guard = HISTORY_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    std::env::set_var("DOTWORK_HISTORY_DIR", hist_dir);
+    guard
+}
+
 #[test]
 fn live_draft_lifecycle_zero_disk_mutation_restart_recovery_and_atomic_save() {
     let project_dir = make_temp_project("lifecycle");
     let hist_dir = project_dir.join("_isolated_history");
-    std::env::set_var("DOTWORK_HISTORY_DIR", &hist_dir);
+    let _env_guard = lock_history_dir(&hist_dir);
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
@@ -305,7 +315,7 @@ fn live_draft_lifecycle_zero_disk_mutation_restart_recovery_and_atomic_save() {
 fn p0_live_draft_keep_preserves_concurrent_main_edits_and_reloads_after_main_advance() {
     let project_dir = make_temp_project("keep_3way_merge");
     let hist_dir = project_dir.join("_isolated_history");
-    std::env::set_var("DOTWORK_HISTORY_DIR", &hist_dir);
+    let _env_guard = lock_history_dir(&hist_dir);
 
     let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
     let page_v1 = r#"target html
@@ -430,6 +440,8 @@ public component HomePage {
 #[test]
 fn p0_studio_undo_and_redo_persist_pc_files_to_disk() {
     let project_dir = make_temp_project("undo_disk_persist");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
 
     let v1 = r#"target html
 
@@ -550,7 +562,7 @@ fn p0_expired_lease_preserves_and_replays_deferred_batch_with_base_rev() {
 fn p0_live_draft_save_fails_closed_and_keeps_draft_if_disk_write_fails() {
     let project_dir = make_temp_project("save_fail_closed");
     let hist_dir = project_dir.join("_isolated_history");
-    std::env::set_var("DOTWORK_HISTORY_DIR", &hist_dir);
+    let _env_guard = lock_history_dir(&hist_dir);
 
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
