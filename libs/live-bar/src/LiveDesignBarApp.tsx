@@ -64,12 +64,21 @@ interface BarConfigResponse {
   manifest: LiveDraftManifest;
 }
 
+interface LivePinEntry {
+  id: string;
+  author: 'user' | 'designer';
+  text: string;
+  atMs: number;
+}
+
 interface LivePinRecord {
   id: string;
+  threadId?: string;
   hit: LiveDomHit;
   prompt: string;
   status: 'working' | 'applied' | 'mcp_queued' | 'error';
   reply?: string;
+  entries?: LivePinEntry[];
   resolved?: boolean;
   createdAt: number;
 }
@@ -196,8 +205,14 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
           payload?: {
             treeSha256?: string;
             liveCssPatch?: Record<string, string>;
+            threadId?: string;
             message?: {
+              id?: string;
+              threadId?: string;
+              actor?: { kind?: string; name?: string };
               author?: { kind?: string; name?: string };
+              text?: string;
+              atMs?: number;
               blocks?: Array<{ kind?: string; text?: string }>;
             };
           };
@@ -213,23 +228,57 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
         ) {
           clearFlightCssPatch();
           void refreshConfig();
-        } else if (parsed.eventType === 'room_message') {
+        } else if (
+          parsed.eventType === 'room_message_appended' ||
+          parsed.eventType === 'room_message'
+        ) {
           const msg = parsed.payload?.message;
-          if (msg?.author?.kind === 'agent') {
-            const replyText = (msg.blocks ?? [])
-              .map((b) => b.text ?? '')
-              .filter(Boolean)
-              .join(' ')
-              .trim();
+          const actor = msg?.actor ?? msg?.author;
+          if (actor?.kind === 'agent') {
+            const replyText =
+              (typeof msg?.text === 'string' ? msg.text.trim() : '') ||
+              (msg?.blocks ?? [])
+                .map((b) => b.text ?? '')
+                .filter(Boolean)
+                .join(' ')
+                .trim();
+            const evThreadId = parsed.payload?.threadId ?? msg?.threadId;
             if (replyText) {
               setPins((prev) => {
-                const idx = prev.findIndex((p) => p.status === 'mcp_queued' || p.status === 'working');
+                let idx = evThreadId
+                  ? prev.findIndex((p) => p.threadId && p.threadId === evThreadId)
+                  : -1;
+                if (idx === -1 && !evThreadId) {
+                  idx = prev.findIndex((p) => p.status === 'mcp_queued' || p.status === 'working');
+                }
                 if (idx === -1) return prev;
-                return prev.map((p, i) =>
-                  i === idx ? { ...p, status: 'applied', reply: replyText } : p,
-                );
+                return prev.map((p, i) => {
+                  if (i !== idx) return p;
+                  const entryId = msg?.id ?? `${p.id}-agent-${Date.now()}`;
+                  const existingEntries = p.entries ?? [
+                    { id: `${p.id}-u`, author: 'user' as const, text: p.prompt, atMs: p.createdAt },
+                    ...(p.reply
+                      ? [{ id: `${p.id}-a`, author: 'designer' as const, text: p.reply, atMs: p.createdAt + 1 }]
+                      : []),
+                  ];
+                  if (existingEntries.some((e) => e.id === entryId)) return p;
+                  return {
+                    ...p,
+                    status: 'applied',
+                    reply: replyText,
+                    entries: [
+                      ...existingEntries,
+                      {
+                        id: entryId,
+                        author: 'designer' as const,
+                        text: replyText,
+                        atMs: msg?.atMs ?? Date.now(),
+                      },
+                    ],
+                  };
+                });
               });
-              showToast(`${msg.author.name ?? 'Agent'}: ${replyText.slice(0, 96)}`, 'ok');
+              showToast(`${actor.name ?? 'Agent'}: ${replyText.slice(0, 96)}`, 'ok');
             }
           }
         }
@@ -241,6 +290,7 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
     es.addEventListener('live_draft_updated', onMsg as EventListener);
     es.addEventListener('live_draft_saved', onMsg as EventListener);
     es.addEventListener('live_draft_discarded', onMsg as EventListener);
+    es.addEventListener('room_message_appended', onMsg as EventListener);
     es.addEventListener('room_message', onMsg as EventListener);
     return () => es.close();
   }, [config?.sessionId, refreshConfig, showToast]);
@@ -457,6 +507,7 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
         const data = (await res.json()) as {
           ok?: boolean;
           mode?: 'applied' | 'mcp_queued' | 'error';
+          threadId?: string;
           reply?: string;
           error?: string;
           treeSha256?: string;
@@ -472,23 +523,47 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
           applyFlightCssPatch(data.treeSha256, data.liveCssPatch);
         }
 
+        const appendPinReply = (
+          p: LivePinRecord,
+          nextStatus: LivePinRecord['status'],
+          replyText: string | undefined,
+        ): LivePinRecord => {
+          const baseEntries: LivePinEntry[] = p.entries ?? [
+            { id: `${p.id}-u`, author: 'user', text: p.prompt, atMs: p.createdAt },
+          ];
+          const nextEntries = replyText
+            ? [
+                ...baseEntries,
+                {
+                  id: `${p.id}-r-${baseEntries.length}`,
+                  author: 'designer' as const,
+                  text: replyText,
+                  atMs: Date.now(),
+                },
+              ]
+            : baseEntries;
+          return {
+            ...p,
+            threadId: data.threadId ?? p.threadId,
+            status: nextStatus,
+            reply: replyText ?? p.reply,
+            entries: nextEntries,
+          };
+        };
+
         if (data.mode === 'mcp_queued') {
           setPins((prev) =>
-            prev.map((p) =>
-              p.id === pinId ? { ...p, status: 'mcp_queued', reply: data.reply } : p,
-            ),
+            prev.map((p) => (p.id === pinId ? appendPinReply(p, 'mcp_queued', data.reply) : p)),
           );
           showToast(data.reply ?? 'Sent to connected agent (MCP).', 'info');
         } else if (data.ok === false) {
           setPins((prev) =>
-            prev.map((p) => (p.id === pinId ? { ...p, status: 'error', reply: data.error } : p)),
+            prev.map((p) => (p.id === pinId ? appendPinReply(p, 'error', data.error) : p)),
           );
           showToast(data.error ?? 'Edit failed pre-flight validation.', 'error');
         } else {
           setPins((prev) =>
-            prev.map((p) =>
-              p.id === pinId ? { ...p, status: 'applied', reply: data.reply } : p,
-            ),
+            prev.map((p) => (p.id === pinId ? appendPinReply(p, 'applied', data.reply) : p)),
           );
           showToast(data.reply ?? 'Updated live.', 'ok');
           await refreshConfig();
@@ -644,24 +719,27 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
         : pin.hit.rect;
       const worldX = liveRect.x + Math.min(liveRect.width - 14, Math.max(14, liveRect.width * 0.85));
       const worldY = liveRect.y + Math.min(20, Math.max(12, liveRect.height * 0.3));
-      const entries = [
-        {
-          id: `${pin.id}-u`,
-          author: 'user' as const,
-          text: pin.prompt,
-          atMs: pin.createdAt,
-        },
-        ...(pin.reply
-          ? [
+      const entries: LivePinEntry[] =
+        pin.entries && pin.entries.length > 0
+          ? pin.entries
+          : [
               {
-                id: `${pin.id}-a`,
-                author: 'designer' as const,
-                text: pin.reply,
-                atMs: pin.createdAt + 1,
+                id: `${pin.id}-u`,
+                author: 'user' as const,
+                text: pin.prompt,
+                atMs: pin.createdAt,
               },
-            ]
-          : []),
-      ];
+              ...(pin.reply
+                ? [
+                    {
+                      id: `${pin.id}-a`,
+                      author: 'designer' as const,
+                      text: pin.reply,
+                      atMs: pin.createdAt + 1,
+                    },
+                  ]
+                : []),
+            ];
       return {
         id: pin.id,
         index: idx + 1,
@@ -673,7 +751,7 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
         label: pin.prompt,
         entityName: pin.hit.label,
         activityLabel: pin.status === 'working' ? `Editing ${pin.hit.label}…` : null,
-        replyCount: pin.reply ? 1 : 0,
+        replyCount: Math.max(0, entries.length - 1),
         resolved: pin.resolved,
         entries,
       };
@@ -781,7 +859,33 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
             onPinReply: (pinId, text) => {
               const targetPin = pins.find((p) => p.id === pinId);
               if (!targetPin) return;
-              void dispatchPinTurn(pinId, targetPin.hit, text);
+              const clean = text.trim();
+              if (!clean) return;
+              setPins((prev) =>
+                prev.map((p) => {
+                  if (p.id !== pinId) return p;
+                  const baseEntries: LivePinEntry[] = p.entries ?? [
+                    { id: `${p.id}-u`, author: 'user', text: p.prompt, atMs: p.createdAt },
+                    ...(p.reply
+                      ? [{ id: `${p.id}-a`, author: 'designer' as const, text: p.reply, atMs: p.createdAt + 1 }]
+                      : []),
+                  ];
+                  return {
+                    ...p,
+                    status: 'working',
+                    entries: [
+                      ...baseEntries,
+                      {
+                        id: `${p.id}-u-${baseEntries.length}`,
+                        author: 'user',
+                        text: clean,
+                        atMs: Date.now(),
+                      },
+                    ],
+                  };
+                }),
+              );
+              void dispatchPinTurn(pinId, targetPin.hit, clean);
             },
             onPinToggleResolve: (pinId, nextResolved) => {
               setPins((prev) =>

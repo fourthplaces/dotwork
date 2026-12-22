@@ -80,6 +80,7 @@ fn an_emitted_recipe_says_what_a_player_needs() {
         runtime_class: RuntimeClass::Brushwork,
         skin_hash: "painted".to_string(),
         skin: bundle_skin_from_json(&raw).expect("the skin lowers"),
+        portable_gpu: None,
         config: SkinConfig::default(),
         baked: Baked::default(),
         capabilities: None,

@@ -98,6 +98,7 @@ jobs:
           pnpm --filter @dotwork/web-designer build
           pnpm --filter @dotwork/desktop build:embed
           pnpm --filter @dotwork/desktop build
+          node scripts/check-bundle-hygiene.mjs
 
   macos-swift-tauri:
     name: Swift SDK & Tauri Desktop (macOS)

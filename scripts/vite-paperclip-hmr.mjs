@@ -260,12 +260,79 @@ export function paperclipHmrPlugin(options = {}) {
     return args;
   };
 
+  const buildDomBatchArgs = (batch) => {
+    const args = ['--json'];
+    for (const f of batch) {
+      args.push('--changed', f);
+    }
+    const dirList = Array.from(watchDirs).filter((d) => existsSync(d));
+    for (const dir of dirList) {
+      args.push('--dir', dir);
+    }
+    for (const entry of extraEntries) {
+      if (existsSync(entry) && !dirList.some((d) => entry.startsWith(d + '/') || entry === d)) {
+        args.push(entry);
+      }
+    }
+    return args;
+  };
+
+  const hasSiblingDomTargets = (files) =>
+    files.some((f) => {
+      const stem = f.endsWith('.pc') ? f.slice(0, -3) : f;
+      return existsSync(`${stem}.pc.dom.ts`) || existsSync(`${stem}.pc.dom.mjs`);
+    });
+
   const compilePending = (server) => {
     if (compiling || pendingChanged.size === 0) return;
     compiling = true;
     const batch = Array.from(pendingChanged);
     pendingChanged.clear();
     const t0 = Date.now();
+
+    const finishBatch = () => {
+      compiling = false;
+      if (pendingChanged.size > 0) {
+        compilePending(server);
+      }
+    };
+
+    const runDomIfNeeded = (compiledFiles) => {
+      const candidates = compiledFiles.length > 0 ? compiledFiles : batch;
+      if (!hasSiblingDomTargets(candidates)) {
+        finishBatch();
+        return;
+      }
+      const domArgs = buildDomBatchArgs(batch);
+      const { cmd: domCmd, args: domFullArgs } = buildBinCommand(repoRoot, 'pc-dom', domArgs);
+      execFile(
+        domCmd,
+        domFullArgs,
+        { cwd: repoRoot, env: { ...process.env, RUSTC_WRAPPER: '' } },
+        (domErr, domStdout, domStderr) => {
+          const domDt = Date.now() - t0;
+          if (domErr) {
+            server.config.logger.error(
+              `[paperclip-hmr] pc-dom failed (${domDt}ms): ${domStderr || domErr.message}`,
+            );
+          } else {
+            try {
+              const domReport = JSON.parse(domStdout.trim());
+              const domCompiled = Array.isArray(domReport?.compiled) ? domReport.compiled : [];
+              const domStructural = domCompiled.filter((c) => c.domChanged).length;
+              if (domCompiled.length > 0) {
+                server.config.logger.info(
+                  `[paperclip-hmr] pc-dom updated ${domCompiled.length} entry(s) in ${domDt}ms (${domStructural} structural)`,
+                );
+              }
+            } catch {
+              // Ignore non-JSON output
+            }
+          }
+          finishBatch();
+        },
+      );
+    };
 
     const args = buildBatchArgs(batch);
     const { cmd, args: fullArgs } = buildBinCommand(repoRoot, 'pc-react', args);
@@ -275,8 +342,8 @@ export function paperclipHmrPlugin(options = {}) {
       fullArgs,
       { cwd: repoRoot, env: { ...process.env, RUSTC_WRAPPER: '' } },
       (err, stdout, stderr) => {
-        compiling = false;
         const dt = Date.now() - t0;
+        let compiledFiles = [];
         if (err) {
           server.config.logger.error(
             `[paperclip-hmr] pc-react failed (${dt}ms): ${stderr || err.message}`,
@@ -285,6 +352,7 @@ export function paperclipHmrPlugin(options = {}) {
           try {
             const report = JSON.parse(stdout.trim());
             const compiled = Array.isArray(report?.compiled) ? report.compiled : [];
+            compiledFiles = compiled.map((c) => c.file).filter(Boolean);
             const cssOnly = compiled.filter((c) => c.cssChanged && !c.tsxChanged).length;
             const structural = compiled.filter((c) => c.tsxChanged).length;
             server.config.logger.info(
@@ -309,9 +377,7 @@ export function paperclipHmrPlugin(options = {}) {
             server.config.logger.info(`[paperclip-hmr] compiled in ${dt}ms`);
           }
         }
-        if (pendingChanged.size > 0) {
-          compilePending(server);
-        }
+        runDomIfNeeded(compiledFiles);
       },
     );
   };

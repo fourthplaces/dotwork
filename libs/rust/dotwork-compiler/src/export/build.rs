@@ -414,6 +414,7 @@ fn package_bundle(mut skin: Skin, runtime_class: RuntimeClass, options: &BuildOp
         capabilities: None,
         skin_hash: String::new(),
         skin,
+        portable_gpu: None,
         config: SkinConfig::default(),
         baked: Baked {
             platforms: if options.platforms.is_empty() { vec![Platform::Web] } else { options.platforms.clone() },
@@ -508,6 +509,7 @@ pub fn bundle_for_module(module: &ModuleManifest, options: &BuildOptions) -> Res
         capabilities: None,
         skin_hash: String::new(),
         skin: skin_for_module(&module, options.poster)?,
+        portable_gpu: None,
         config: SkinConfig::default(),
         baked: Baked {
             platforms: if options.platforms.is_empty() { vec![Platform::Web] } else { options.platforms.clone() },
@@ -619,7 +621,7 @@ pub fn bundle_for_book(
         unknown: Map::new(),
     };
 
-    let mut bundle_unknown = Map::new();
+    let bundle_unknown = Map::new();
     let brushwork_gpu = crate::shader::compile_brushwork_portable_gpu().map_err(|diags| {
         let msg = diags
             .iter()
@@ -628,8 +630,6 @@ pub fn bundle_for_book(
             .join("; ");
         ExportError::Refused(format!("compile brushwork portable-gpu shaders: {msg}"))
     })?;
-    bundle_unknown.insert("portableGpu".to_string(), brushwork_gpu);
-
     let mut bundle = DotworkBundle {
         format: DOTWORK_FORMAT.to_string(),
         version: DOTWORK_VERSION,
@@ -637,6 +637,7 @@ pub fn bundle_for_book(
         capabilities: None,
         skin_hash: String::new(),
         skin,
+        portable_gpu: Some(brushwork_gpu),
         config: SkinConfig::default(),
         baked: Baked {
             platforms: if options.platforms.is_empty() {

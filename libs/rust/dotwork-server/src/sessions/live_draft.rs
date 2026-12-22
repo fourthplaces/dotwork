@@ -547,8 +547,15 @@ impl SessionStore {
         if !dir.join("head.json").is_file() {
             return;
         }
-        let Ok(persisted) = GraphHistoryStore::load_from_dir(&dir) else {
-            return;
+        let persisted = match GraphHistoryStore::load_from_dir(&dir) {
+            Ok(store) => store,
+            Err(err) => {
+                eprintln!(
+                    "[dotwork-server] Warning: failed to reload persisted live draft from {}: {err}",
+                    dir.display()
+                );
+                return;
+            }
         };
         let Some(persisted_draft_view) = persisted.project_ref(ref_name) else {
             return;
@@ -1175,60 +1182,107 @@ impl SessionStore {
             }
 
             let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
-            s.draft_disk_baselines.clear();
             let mut written_pc: Vec<(String, String)> = Vec::new();
             let mut removed_pc: Vec<String> = Vec::new();
             let mut disk_written_paths: Vec<String> = Vec::new();
 
             if res.mutated {
-                let live_view = s.workspace.history().live_view();
-                for ws_path in &res.changed_paths {
-                    if let Some(rel) = ws_path.strip_prefix("pc/") {
-                        if let Some(text) = live_view.read_text(ws_path) {
-                            written_pc.push((rel.to_string(), text));
-                            disk_written_paths.push(ws_path.clone());
-                        } else {
-                            removed_pc.push(rel.to_string());
-                        }
-                    } else if let Some(ref root) = s.project_root {
-                        // Persist touched non-`.pc` files (`code/*`, `assets/*`, etc.) safely inside `project_root`.
-                        let rel_on_disk = ws_path
-                            .strip_prefix("code/")
-                            .unwrap_or(ws_path.as_str());
-                        let p = Path::new(rel_on_disk);
-                        if !rel_on_disk.is_empty()
-                            && !p.is_absolute()
-                            && !p
-                                .components()
-                                .any(|c| matches!(c, std::path::Component::ParentDir))
-                        {
-                            let dst = root.join(rel_on_disk);
-                            let canon_root = SessionStore::canonical_or_absolute(root);
-                            let canon_dst = SessionStore::canonical_or_absolute(&dst);
-                            let inside_root = canon_dst.starts_with(&canon_root);
-                            let allowed = inside_root
-                                && (allowed_roots.is_empty()
-                                    || allowed_roots.iter().any(|r| {
-                                        canon_dst.starts_with(&SessionStore::canonical_or_absolute(r))
-                                    }));
-                            if allowed {
-                                if let Some(bytes) = live_view.read_bytes(ws_path) {
-                                    if let Some(parent) = dst.parent() {
-                                        let _ = std::fs::create_dir_all(parent);
+                let mut non_pc_writes: Vec<(String, PathBuf, Option<Vec<u8>>)> = Vec::new();
+                {
+                    let live_view = s.workspace.history().live_view();
+                    for ws_path in &res.changed_paths {
+                        if let Some(rel) = ws_path.strip_prefix("pc/") {
+                            if let Some(text) = live_view.read_text(ws_path) {
+                                written_pc.push((rel.to_string(), text));
+                            } else {
+                                removed_pc.push(rel.to_string());
+                            }
+                        } else if let Some(ref root) = s.project_root {
+                            // Persist touched non-`.pc` files (`code/*`, `assets/*`, etc.) safely inside `project_root`.
+                            let rel_on_disk = ws_path
+                                .strip_prefix("code/")
+                                .unwrap_or(ws_path.as_str());
+                            let p = Path::new(rel_on_disk);
+                            if !rel_on_disk.is_empty()
+                                && !p.is_absolute()
+                                && !p
+                                    .components()
+                                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                            {
+                                let dst = root.join(rel_on_disk);
+                                let canon_root = SessionStore::canonical_or_absolute(root);
+                                let canon_dst = SessionStore::canonical_or_absolute(&dst);
+                                let inside_root = canon_dst.starts_with(&canon_root);
+                                let allowed = inside_root
+                                    && (allowed_roots.is_empty()
+                                        || allowed_roots.iter().any(|r| {
+                                            canon_dst.starts_with(
+                                                &SessionStore::canonical_or_absolute(r),
+                                            )
+                                        }));
+                                if allowed {
+                                    if let Some(bytes) = live_view.read_bytes(ws_path) {
+                                        non_pc_writes.push((
+                                            ws_path.clone(),
+                                            dst,
+                                            Some(bytes.as_ref().to_vec()),
+                                        ));
+                                    } else if dst.is_file() {
+                                        non_pc_writes.push((ws_path.clone(), dst, None));
                                     }
-                                    if std::fs::write(&dst, bytes.as_ref()).is_ok() {
-                                        disk_written_paths.push(ws_path.clone());
-                                    }
-                                } else if dst.is_file() {
-                                    let _ = std::fs::remove_file(&dst);
                                 }
                             }
                         }
                     }
                 }
 
-                // Flush `.pc` files to disk cleanly.
-                s.persist_pc_changes_to_disk(&written_pc, &removed_pc, &allowed_roots);
+                // Flush `.pc` files to disk FIRST; propagate any failure and roll back the
+                // history commit while retaining the user's draft Take ref!
+                let persisted_pc = match s.persist_pc_changes_to_disk(
+                    &written_pc,
+                    &removed_pc,
+                    &allowed_roots,
+                ) {
+                    Ok(paths) => paths,
+                    Err(err) => {
+                        let _ = s.workspace.history_mut().undo();
+                        return Err(format!("Failed to persist saved draft .pc files to disk: {err}"));
+                    }
+                };
+                for rel in &persisted_pc {
+                    disk_written_paths.push(format!("pc/{rel}"));
+                }
+
+                // Persist non-`.pc` files atomically and fail closed on write errors.
+                for (ws_path, dst, maybe_bytes) in non_pc_writes {
+                    let res_io = match maybe_bytes {
+                        Some(bytes) => (|| -> Result<(), String> {
+                            if let Some(parent) = dst.parent() {
+                                std::fs::create_dir_all(parent).map_err(|e| {
+                                    format!("create_dir_all {}: {e}", parent.display())
+                                })?;
+                            }
+                            let tmp = dst.with_extension("dotwork-tmp");
+                            std::fs::write(&tmp, &bytes)
+                                .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+                            if let Err(e) = std::fs::rename(&tmp, &dst) {
+                                let _ = std::fs::remove_file(&tmp);
+                                return Err(format!("rename -> {}: {e}", dst.display()));
+                            }
+                            Ok(())
+                        })(),
+                        None => std::fs::remove_file(&dst)
+                            .map_err(|e| format!("remove {}: {e}", dst.display())),
+                    };
+                    if let Err(err) = res_io {
+                        let _ = s.workspace.history_mut().undo();
+                        return Err(format!(
+                            "Failed to persist saved draft file `{ws_path}` to disk: {err}"
+                        ));
+                    }
+                    disk_written_paths.push(ws_path);
+                }
+
                 // Explicit Save (`Keep`) establishes a new clean disk baseline: clear the S1
                 // burst ancestor so subsequent editor saves on the same property within 15s are
                 // never mistaken for stale-base writes and clobbered back to the saved value.
@@ -1286,7 +1340,8 @@ impl SessionStore {
                 }
             }
 
-            // Clear the draft Take ref and update local CAS persistence.
+            // Clear baselines & draft Take ref ONLY AFTER disk persistence succeeded!
+            s.draft_disk_baselines.clear();
             let _ = s.workspace.history_mut().delete_take(&ref_key);
             self.persist_live_draft_store_full(s);
 

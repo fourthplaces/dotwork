@@ -14,6 +14,21 @@ use crate::workspace_store::BlobStore;
 
 use super::store::{GraphHistoryStore, HistoryBeat, TreeSnapshot, MAIN_REF};
 
+fn write_file_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if let Some(parent) = dst.parent() {
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = parent.join(format!(".dotwork-hist-tmp-{}-{seq}", std::process::id()));
+        fs::write(&tmp, bytes)?;
+        if let Err(err) = fs::rename(&tmp, dst) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+        return Ok(());
+    }
+    fs::write(dst, bytes)
+}
+
 impl GraphHistoryStore {
     // ── Git-clean Local Disk Persistence (`blobs/`, `trees/`, `journal.jsonl`, `head.json`) ──
 
@@ -68,12 +83,15 @@ impl GraphHistoryStore {
             next_seq: self.next_seq,
         })
         .map_err(|e| format!("serialize head.json: {e}"))?;
-        fs::write(dir.join("head.json"), head_json).map_err(|e| format!("write head.json: {e}"))?;
+        write_file_atomic(&dir.join("head.json"), &head_json)
+            .map_err(|e| format!("write head.json: {e}"))?;
         Ok(())
     }
 
-    /// O(1) incremental persistence: writes ONLY newly added blobs/tree for the latest beat,
-    /// appends a single line to `journal.jsonl`, and updates `head.json` without rewriting history.
+    /// O(1) incremental persistence: writes newly added blobs/trees for the latest beat AND
+    /// ensures `live_tree_sha256` (and any ref target trees referenced by `head.json`) exist on
+    /// disk before atomically updating `head.json`, so restarts after concurrent `main` advances
+    /// never fail to load saved drafts.
     pub fn append_latest_beat_to_dir(&self, dir: &Path) -> Result<(), String> {
         use std::io::Write as _;
         let blobs_dir = dir.join("blobs");
@@ -84,21 +102,32 @@ impl GraphHistoryStore {
         let Some(latest) = self.beats.last() else {
             return Ok(());
         };
-        if let Some(tree) = self.trees.get(&latest.tree_sha256) {
-            for doc in tree.docs.values() {
-                let bp = blobs_dir.join(&doc.sha256);
-                if !bp.exists() {
-                    if let Some(bytes) = self.blobs.get(&doc.sha256) {
-                        fs::write(&bp, bytes.as_ref())
-                            .map_err(|e| format!("write blob {}: {e}", doc.sha256))?;
-                    }
+        let mut required_trees: Vec<&str> = vec![&latest.tree_sha256, &self.live_tree_sha256];
+        for beat_id in self.refs.values() {
+            if let Some(b) = self.get_beat(beat_id) {
+                if !required_trees.contains(&b.tree_sha256.as_str()) {
+                    required_trees.push(&b.tree_sha256);
                 }
             }
-            let tp = trees_dir.join(format!("{}.json", latest.tree_sha256));
-            if !tp.exists() {
-                let raw = serde_json::to_vec(tree.as_ref())
-                    .map_err(|e| format!("serialize tree: {e}"))?;
-                fs::write(&tp, raw).map_err(|e| format!("write tree: {e}"))?;
+        }
+        for tree_sha in required_trees {
+            if let Some(tree) = self.trees.get(tree_sha) {
+                for doc in tree.docs.values() {
+                    let bp = blobs_dir.join(&doc.sha256);
+                    if !bp.exists() {
+                        if let Some(bytes) = self.blobs.get(&doc.sha256) {
+                            write_file_atomic(&bp, bytes.as_ref())
+                                .map_err(|e| format!("write blob {}: {e}", doc.sha256))?;
+                        }
+                    }
+                }
+                let tp = trees_dir.join(format!("{tree_sha}.json"));
+                if !tp.exists() {
+                    let raw = serde_json::to_vec(tree.as_ref())
+                        .map_err(|e| format!("serialize tree {tree_sha}: {e}"))?;
+                    write_file_atomic(&tp, &raw)
+                        .map_err(|e| format!("write tree {tree_sha}: {e}"))?;
+                }
             }
         }
         for snap in &latest.surface_snaps {
@@ -106,7 +135,7 @@ impl GraphHistoryStore {
                 let bp = blobs_dir.join(sha);
                 if !bp.exists() {
                     if let Some(bytes) = self.blobs.get(sha) {
-                        fs::write(&bp, bytes.as_ref())
+                        write_file_atomic(&bp, bytes.as_ref())
                             .map_err(|e| format!("write snap blob {sha}: {e}"))?;
                     }
                 }
@@ -142,7 +171,8 @@ impl GraphHistoryStore {
             next_seq: self.next_seq,
         })
         .map_err(|e| format!("serialize head.json: {e}"))?;
-        fs::write(dir.join("head.json"), head_json).map_err(|e| format!("write head.json: {e}"))?;
+        write_file_atomic(&dir.join("head.json"), &head_json)
+            .map_err(|e| format!("write head.json: {e}"))?;
         Ok(())
     }
 

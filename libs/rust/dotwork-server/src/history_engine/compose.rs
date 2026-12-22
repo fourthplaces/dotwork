@@ -238,42 +238,197 @@ fn prepare_commit_mechanical(
         CommitScope::FullGraph => {
             let mut ops = Vec::new();
             let mut changed = BTreeSet::new();
-            for (path, past_doc) in &past_tree.docs {
-                if past_doc.retention == RetentionPolicy::ImmutableSource {
-                    continue;
+            let mut conflicts = Vec::new();
+
+            // When `main` and the candidate Take diverged since their lowest common ancestor
+            // (`lca != head && lca != beat_id`), perform a true 3-way merge against the fork
+            // ancestor so unrelated concurrent edits/additions/deletions on `main` are preserved
+            // instead of silently reverted. Direct rollbacks (`lca == beat_id`) and fast-forwards
+            // (`lca == head`) keep exact full-tree replacement semantics.
+            let lca_info = store
+                .lca_beat(store.live_beat_id(), beat_id)
+                .filter(|lca| lca != store.live_beat_id() && lca != beat_id)
+                .and_then(|lca| {
+                    let b = store.get_beat(&lca)?;
+                    let t = store.get_tree(&b.tree_sha256)?;
+                    Some((lca, t))
+                });
+
+            let is_diverged_merge = lca_info.is_some();
+
+            if let Some((lca_id, lca_tree)) = lca_info {
+                let mut all_paths: BTreeSet<&str> = BTreeSet::new();
+                for p in lca_tree.docs.keys() {
+                    all_paths.insert(p.as_str());
                 }
-                if head_tree.docs.get(path) != Some(past_doc) {
-                    if let Some(bytes) = store.blob_store().get(&past_doc.sha256) {
-                        if past_doc.kind == DocKind::Text {
-                            if let Ok(text) = String::from_utf8(bytes.to_vec()) {
-                                ops.push(DocOp::PutText {
+                for p in head_tree.docs.keys() {
+                    all_paths.insert(p.as_str());
+                }
+                for p in past_tree.docs.keys() {
+                    all_paths.insert(p.as_str());
+                }
+
+                for path in all_paths {
+                    let base_doc = lca_tree.docs.get(path);
+                    let head_doc = head_tree.docs.get(path);
+                    let take_doc = past_tree.docs.get(path);
+                    if base_doc.map(|d| d.retention) == Some(RetentionPolicy::ImmutableSource)
+                        || head_doc.map(|d| d.retention) == Some(RetentionPolicy::ImmutableSource)
+                        || take_doc.map(|d| d.retention) == Some(RetentionPolicy::ImmutableSource)
+                    {
+                        continue;
+                    }
+                    // Take did not touch this path since LCA -> preserve `main` as-is.
+                    if take_doc == base_doc {
+                        continue;
+                    }
+                    // Both made identical changes -> no-op.
+                    if head_doc == take_doc {
+                        continue;
+                    }
+                    // Only the Take changed this path since LCA -> apply Take's version or delete.
+                    if head_doc == base_doc {
+                        if let Some(doc) = take_doc {
+                            if let Some(bytes) = store.blob_store().get(&doc.sha256) {
+                                if doc.kind == DocKind::Text {
+                                    if let Ok(text) = String::from_utf8(bytes.to_vec()) {
+                                        ops.push(DocOp::PutText {
+                                            path: path.to_string(),
+                                            content: text,
+                                            media_type: Some(doc.media_type.clone()),
+                                            retention: Some(doc.retention),
+                                        });
+                                        changed.insert(path.to_string());
+                                    }
+                                } else {
+                                    ops.push(DocOp::PutBlob {
+                                        path: path.to_string(),
+                                        bytes: bytes.to_vec(),
+                                        media_type: Some(doc.media_type.clone()),
+                                        retention: Some(doc.retention),
+                                    });
+                                    changed.insert(path.to_string());
+                                }
+                            }
+                        } else {
+                            ops.push(DocOp::Delete {
+                                path: path.to_string(),
+                            });
+                            changed.insert(path.to_string());
+                        }
+                        continue;
+                    }
+
+                    // True 3-way collision (`base != head && base != take && head != take`).
+                    // Attempt algebraic 3-way AST merge for `.pc` text files before flagging conflict.
+                    if let (Some(rel), Some(b_doc), Some(h_doc), Some(t_doc)) =
+                        (path.strip_prefix("pc/"), base_doc, head_doc, take_doc)
+                    {
+                        if b_doc.kind == DocKind::Text
+                            && h_doc.kind == DocKind::Text
+                            && t_doc.kind == DocKind::Text
+                        {
+                            let base_s = store
+                                .blob_store()
+                                .get(&b_doc.sha256)
+                                .and_then(|b| String::from_utf8(b.to_vec()).ok());
+                            let head_s = store
+                                .blob_store()
+                                .get(&h_doc.sha256)
+                                .and_then(|b| String::from_utf8(b.to_vec()).ok());
+                            let take_s = store
+                                .blob_store()
+                                .get(&t_doc.sha256)
+                                .and_then(|b| String::from_utf8(b.to_vec()).ok());
+                            if let (Some(bs), Some(hs), Some(ts)) = (base_s, head_s, take_s) {
+                                if let (Ok(bd), Ok(hd), Ok(td)) = (
+                                    paperclip::parse_document(&bs, rel),
+                                    paperclip::parse_document(&hs, rel),
+                                    paperclip::parse_document(&ts, rel),
+                                ) {
+                                    let mres = merge_pc_documents(&bd, &hd, &td);
+                                    let merged_text =
+                                        paperclip::serialize::serialize_document(&mres.merged);
+                                    for c in mres.conflicts {
+                                        conflicts.push(CompositionConflict {
+                                            pick_a_index: 0,
+                                            pick_b_index: 0,
+                                            path: path.to_string(),
+                                            reason: format!(
+                                                "3-way .pc conflict on `{path}` vs LCA `{lca_id}`: {}",
+                                                c.reason
+                                            ),
+                                        });
+                                    }
+                                    ops.push(DocOp::PutText {
+                                        path: path.to_string(),
+                                        content: merged_text,
+                                        media_type: Some(t_doc.media_type.clone()),
+                                        retention: Some(t_doc.retention),
+                                    });
+                                    changed.insert(path.to_string());
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+
+                    // Binary 3-way conflicts are already reported by `detect_binary_3way_conflicts`
+                    // in `prepare_composition`, but also record non-binary / modify-delete collisions here.
+                    let is_both_blob = matches!(
+                        (head_doc.map(|d| d.kind), take_doc.map(|d| d.kind)),
+                        (Some(DocKind::Blob), Some(DocKind::Blob))
+                    );
+                    if !is_both_blob {
+                        conflicts.push(CompositionConflict {
+                            pick_a_index: 0,
+                            pick_b_index: 0,
+                            path: path.to_string(),
+                            reason: format!(
+                                "3-way conflict on `{path}`: both `main` and beat `{beat_id}` modified or deleted it since LCA `{lca_id}`."
+                            ),
+                        });
+                    }
+                }
+            } else {
+                for (path, past_doc) in &past_tree.docs {
+                    if past_doc.retention == RetentionPolicy::ImmutableSource {
+                        continue;
+                    }
+                    if head_tree.docs.get(path) != Some(past_doc) {
+                        if let Some(bytes) = store.blob_store().get(&past_doc.sha256) {
+                            if past_doc.kind == DocKind::Text {
+                                if let Ok(text) = String::from_utf8(bytes.to_vec()) {
+                                    ops.push(DocOp::PutText {
+                                        path: path.clone(),
+                                        content: text,
+                                        media_type: Some(past_doc.media_type.clone()),
+                                        retention: Some(past_doc.retention),
+                                    });
+                                }
+                            } else {
+                                ops.push(DocOp::PutBlob {
                                     path: path.clone(),
-                                    content: text,
+                                    bytes: bytes.to_vec(),
                                     media_type: Some(past_doc.media_type.clone()),
                                     retention: Some(past_doc.retention),
                                 });
                             }
-                        } else {
-                            ops.push(DocOp::PutBlob {
-                                path: path.clone(),
-                                bytes: bytes.to_vec(),
-                                media_type: Some(past_doc.media_type.clone()),
-                                retention: Some(past_doc.retention),
-                            });
+                            changed.insert(path.clone());
                         }
+                    }
+                }
+                for (path, head_doc) in &head_tree.docs {
+                    if head_doc.retention == RetentionPolicy::ImmutableSource {
+                        continue;
+                    }
+                    if !past_tree.docs.contains_key(path) {
+                        ops.push(DocOp::Delete { path: path.clone() });
                         changed.insert(path.clone());
                     }
                 }
             }
-            for (path, head_doc) in &head_tree.docs {
-                if head_doc.retention == RetentionPolicy::ImmutableSource {
-                    continue;
-                }
-                if !past_tree.docs.contains_key(path) {
-                    ops.push(DocOp::Delete { path: path.clone() });
-                    changed.insert(path.clone());
-                }
-            }
+
             let changed_paths: Vec<String> = changed.into_iter().collect();
             let (affected_components, blast_radius) = compute_ops_blast_radius(store, &ops);
             let mut diagnostics = Vec::new();
@@ -283,23 +438,30 @@ fn prepare_commit_mechanical(
             let has_errors = diagnostics
                 .iter()
                 .any(|d| d.severity == DiagnosticSeverity::Error);
+            let compatibility = if !conflicts.is_empty() {
+                CommitCompatibility::HasConflicts
+            } else if has_errors {
+                CommitCompatibility::HasDiagnostics
+            } else {
+                CommitCompatibility::Clean
+            };
             Ok(PreparedCommit {
                 beat_id: beat_id.to_string(),
                 target_ref: MAIN_REF.to_string(),
                 merge_parents: vec![beat_id.to_string()],
                 base_rev: store.rev(),
-                compatibility: if has_errors {
-                    CommitCompatibility::HasDiagnostics
-                } else {
-                    CommitCompatibility::Clean
-                },
+                compatibility,
                 candidate_ops: ops,
-                candidate_meta: Some(past_tree.meta.clone()),
+                candidate_meta: if is_diverged_merge {
+                    Some(head_tree.meta.clone())
+                } else {
+                    Some(past_tree.meta.clone())
+                },
                 affected_files: changed_paths.clone(),
                 changed_paths,
                 affected_components,
                 blast_radius,
-                composition_conflicts: Vec::new(),
+                composition_conflicts: conflicts,
                 missing_dependency_paths: Vec::new(),
                 locked_conflicts: Vec::new(),
                 diagnostics,
@@ -1030,6 +1192,9 @@ pub fn prepare_composition(
                     merged_ops.push(other);
                 }
             }
+        }
+        for c in step.composition_conflicts {
+            conflicts.push(c);
         }
         for w in step.warnings {
             warnings.push(w);

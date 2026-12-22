@@ -46,12 +46,13 @@ fn dotwork_format() -> String {
 
 open_enum! {
     /// How a player may run the bundle: `sandboxed-gpu` (validated shaders and the declarative state
-    /// machine only) and `brushwork` run no script and mount directly; `web-frame` runs only inside a
-    /// sandboxed frame.
+    /// machine only), `brushwork`, and `portable-gpu` mount directly on native/GPU renderers;
+    /// `web-frame` runs only inside a sandboxed frame.
     pub enum RuntimeClass {
         SandboxedGpu => "sandboxed-gpu",
         Brushwork => "brushwork",
         WebFrame => "web-frame",
+        PortableGpu => "portable-gpu",
     }
 }
 
@@ -190,8 +191,13 @@ pub struct DotworkBundle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Value>,
     /// The content hash of `skin`, so a remix can tell which skin version a config was tuned on.
+    #[serde(default)]
     pub skin_hash: String,
+    #[serde(default)]
     pub skin: Skin,
+    /// Compiled `portable-gpu` engine profile & pass pipeline (present when `runtimeClass == "portable-gpu"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portable_gpu: Option<Value>,
     #[serde(default)]
     pub config: SkinConfig,
     #[serde(default)]
@@ -513,6 +519,7 @@ impl DotworkBundle {
         match &self.runtime_class {
             RuntimeClass::SandboxedGpu => words.push(Capability::Wgsl),
             RuntimeClass::WebFrame => words.push(Capability::WebFrame),
+            RuntimeClass::PortableGpu => words.push(Capability::PortableGpu),
             RuntimeClass::Brushwork | RuntimeClass::Other(_) => {}
         }
         if let Some(recipe) = self.skin.recipe.as_ref().or_else(|| self.skin.unknown.get(RECIPE_KEY)) {
@@ -563,6 +570,22 @@ impl DotworkBundle {
         }
         if let Err(problem) = self.declared_capabilities() {
             out.push(problem.to_string());
+        }
+        if self.runtime_class == RuntimeClass::PortableGpu {
+            let valid_pgpu = self
+                .portable_gpu
+                .as_ref()
+                .and_then(Value::as_object)
+                .and_then(|o| o.get("passes"))
+                .and_then(Value::as_array)
+                .is_some();
+            if !valid_pgpu {
+                out.push(
+                    "A portable-gpu bundle must carry a portableGpu object with a passes array."
+                        .to_string(),
+                );
+            }
+            return out;
         }
         if self.skin_hash.trim().is_empty() {
             out.push("The bundle has no skinHash.".to_string());

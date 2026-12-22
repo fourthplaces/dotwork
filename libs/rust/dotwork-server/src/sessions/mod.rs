@@ -111,6 +111,10 @@ pub struct SessionEvent {
     pub event_type: String,
     pub rev: u64,
     pub payload: Value,
+    /// True for non-durable / ephemeral frames (`chat_delta`, `presence_changed`, streaming ticks)
+    /// that must never enter `durable_log` or advance a client's durable replay cursor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ephemeral: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1326,6 +1330,7 @@ impl SessionStore {
                     event_type: event_type.to_string(),
                     rev,
                     payload,
+                    ephemeral: false,
                 };
                 log.push_back(ev.clone());
                 while log.len() > MAX_DURABLE_REPLAY_EVENTS {
@@ -1340,24 +1345,24 @@ impl SessionStore {
                     event_type: event_type.to_string(),
                     rev,
                     payload,
+                    ephemeral: false,
                 }
             }
         };
         let _ = self.events.send(ev);
     }
 
-    /// Emit an ephemeral session event on `self.events` WITHOUT acquiring `self.sessions.write()`
-    /// and WITHOUT polluting `s.durable_log`. Used for high-frequency `presence_changed` cursor
-    /// frames and intra-slice streaming preview `pc_updated` ticks so they never block sibling
-    /// sessions or evict real durable events from the replay ring buffer.
+    /// Emit an ephemeral session event on `self.events` WITHOUT acquiring `self.sessions.write()`,
+    /// WITHOUT polluting `s.durable_log`, and with `seq: 0, ephemeral: true` so it can NEVER
+    /// advance a reconnecting client's per-workspace durable replay cursor.
     fn emit_ephemeral(&self, session_id: &str, event_type: &str, rev: u64, payload: Value) {
-        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
         let _ = self.events.send(SessionEvent {
-            seq,
+            seq: 0,
             session_id: session_id.to_string(),
             event_type: event_type.to_string(),
             rev,
             payload,
+            ephemeral: true,
         });
     }
 
@@ -1370,6 +1375,7 @@ impl SessionStore {
             event_type: event_type.to_string(),
             rev,
             payload,
+            ephemeral: true,
         });
     }
 
@@ -2382,18 +2388,137 @@ impl Session {
     /// by an exploded `.dotproj/` directory, a `.pc` folder, or a single `.pc` file.
     /// Call ONLY after `workspace.commit` + `recent_studio_pc_hashes` update, and NEVER for
     /// `tool:fs-watch` / `p:filesystem` disk-originated edits.
+    ///
+    /// Returns the clean relative `.pc` paths actually persisted to disk, or an explicit error
+    /// if any filesystem write/rename/delete fails. `last_flushed_disk_pc` is updated ONLY after
+    /// the corresponding disk write succeeds.
     pub(crate) fn persist_pc_changes_to_disk(
         &mut self,
         written: &[(String, String)],
         removed: &[String],
         allowed_roots: &[PathBuf],
-    ) {
+    ) -> Result<Vec<String>, String> {
         if written.is_empty() && removed.is_empty() {
-            return;
+            return Ok(Vec::new());
         }
+        let Some(sp) = self.source_path.clone() else {
+            return Ok(Vec::new());
+        };
+        let path_allowed = |p: &Path| {
+            if allowed_roots.is_empty() {
+                return true;
+            }
+            let resolved = SessionStore::canonical_or_absolute(p);
+            allowed_roots
+                .iter()
+                .any(|root| resolved.starts_with(&SessionStore::canonical_or_absolute(root)))
+        };
+        if !path_allowed(&sp) {
+            return Err(format!(
+                "Refusing to persist .pc changes outside allowed workspace roots: {}",
+                sp.display()
+            ));
+        }
+        let is_safe_rel = |rel: &str| {
+            let p = Path::new(rel);
+            !rel.is_empty()
+                && !p.is_absolute()
+                && !p
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+        };
+
+        let write_atomic = |dst: &Path, bytes: &[u8]| -> Result<(), String> {
+            static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let parent = dst.parent().ok_or_else(|| {
+                format!("Cannot determine parent directory for {}", dst.display())
+            })?;
+            let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = parent.join(format!(".dotwork-tmp-{}-{seq}", std::process::id()));
+            std::fs::write(&tmp, bytes)
+                .map_err(|e| format!("write temp file {}: {e}", tmp.display()))?;
+            if let Err(e) = std::fs::rename(&tmp, dst) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("rename {} -> {}: {e}", tmp.display(), dst.display()));
+            }
+            Ok(())
+        };
+
+        let mut persisted_written: Vec<(String, String)> = Vec::new();
+        let mut persisted_removed: Vec<String> = Vec::new();
+        let mut persisted_paths: Vec<String> = Vec::new();
+
+        if sp.is_dir() {
+            let base = if sp.join("project.json").is_file() || sp.join("pc").is_dir() {
+                sp.join("pc")
+            } else {
+                sp.clone()
+            };
+            if !path_allowed(&base) {
+                return Err(format!(
+                    "Refusing to persist .pc directory outside allowed roots: {}",
+                    base.display()
+                ));
+            }
+            for (clean, content) in written {
+                if !is_safe_rel(clean) {
+                    return Err(format!("Unsafe relative .pc path \"{clean}\""));
+                }
+                let dst = base.join(clean);
+                if !path_allowed(&dst) {
+                    return Err(format!(
+                        "Refusing to persist .pc path outside allowed roots: {}",
+                        dst.display()
+                    ));
+                }
+                if let Some(parent) = dst.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
+                }
+                if !path_allowed(&dst) {
+                    return Err(format!(
+                        "Refusing to persist .pc path outside allowed roots: {}",
+                        dst.display()
+                    ));
+                }
+                write_atomic(&dst, content.as_bytes())?;
+                persisted_written.push((clean.clone(), content.clone()));
+                persisted_paths.push(clean.clone());
+            }
+            for clean in removed {
+                if !is_safe_rel(clean) {
+                    return Err(format!("Unsafe relative .pc path \"{clean}\""));
+                }
+                let dst = base.join(clean);
+                if !path_allowed(&dst) {
+                    return Err(format!(
+                        "Refusing to remove .pc path outside allowed roots: {}",
+                        dst.display()
+                    ));
+                }
+                if dst.is_file() {
+                    std::fs::remove_file(&dst)
+                        .map_err(|e| format!("remove_file {}: {e}", dst.display()))?;
+                }
+                persisted_removed.push(clean.clone());
+            }
+        } else if sp.is_file() && sp.extension().and_then(OsStr::to_str) == Some("pc") {
+            let target_name = sp.file_name().and_then(OsStr::to_str).unwrap_or("");
+            for (clean, content) in written {
+                if clean == target_name
+                    || Path::new(clean).file_name().and_then(OsStr::to_str) == Some(target_name)
+                {
+                    write_atomic(&sp, content.as_bytes())?;
+                    persisted_written.push((clean.clone(), content.clone()));
+                    persisted_paths.push(clean.clone());
+                }
+            }
+        }
+
+        // Update `last_flushed_disk_pc` ONLY AFTER filesystem writes/deletions succeeded.
         let now_ms = now_epoch_ms();
         const BURST_WINDOW_MS: u64 = 15_000;
-        for (clean, content) in written {
+        for (clean, content) in &persisted_written {
             let prev_source = match self.last_flushed_disk_pc.get(clean) {
                 Some(prev)
                     if prev.flushed_at_ms > 0
@@ -2420,95 +2545,52 @@ impl Session {
                 },
             );
         }
-        for clean in removed {
+        for clean in &persisted_removed {
             self.last_flushed_disk_pc.remove(clean);
         }
-        let Some(ref sp) = self.source_path else {
-            return;
-        };
-        let path_allowed = |p: &Path| {
-            if allowed_roots.is_empty() {
-                return true;
-            }
-            let resolved = SessionStore::canonical_or_absolute(p);
-            allowed_roots
-                .iter()
-                .any(|root| resolved.starts_with(&SessionStore::canonical_or_absolute(root)))
-        };
-        if !path_allowed(sp) {
-            return;
-        }
-        let is_safe_rel = |rel: &str| {
-            let p = Path::new(rel);
-            !rel.is_empty()
-                && !p.is_absolute()
-                && !p
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-        };
+        Ok(persisted_paths)
+    }
 
-        let write_atomic = |dst: &Path, bytes: &[u8]| {
-            static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            if let Some(parent) = dst.parent() {
-                let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let tmp = parent.join(format!(".dotwork-tmp-{}-{seq}", std::process::id()));
-                if std::fs::write(&tmp, bytes).is_ok() {
-                    if std::fs::rename(&tmp, dst).is_ok() {
-                        return;
-                    }
-                    let _ = std::fs::remove_file(&tmp);
-                }
-            }
-            let _ = std::fs::write(dst, bytes);
-        };
-
-        if sp.is_dir() {
-            let base = if sp.join("project.json").is_file() || sp.join("pc").is_dir() {
-                sp.join("pc")
-            } else {
-                sp.clone()
+    /// Persist any `pc/*` paths touched by a history undo/redo/restore back to disk,
+    /// keeping `pc_rev_history`, `recent_studio_pc_hashes` (echo suppression), and
+    /// `last_flushed_disk_pc` in sync with disk.
+    pub(crate) fn persist_changed_workspace_pc_to_disk(
+        &mut self,
+        changed_paths: &[String],
+        allowed_roots: &[PathBuf],
+    ) -> Result<Vec<String>, String> {
+        let mut written: Vec<(String, String)> = Vec::new();
+        let mut removed: Vec<String> = Vec::new();
+        let mut touched_clean: Vec<String> = Vec::new();
+        for full in changed_paths {
+            let Some(clean) = full.strip_prefix("pc/") else {
+                continue;
             };
-            if !path_allowed(&base) {
-                return;
-            }
-            for (clean, content) in written {
-                if !is_safe_rel(clean) {
-                    continue;
-                }
-                let dst = base.join(clean);
-                if !path_allowed(&dst) {
-                    continue;
-                }
-                if let Some(parent) = dst.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                if !path_allowed(&dst) {
-                    continue;
-                }
-                write_atomic(&dst, content.as_bytes());
-            }
-            for clean in removed {
-                if !is_safe_rel(clean) {
-                    continue;
-                }
-                let dst = base.join(clean);
-                if !path_allowed(&dst) {
-                    continue;
-                }
-                if dst.is_file() {
-                    let _ = std::fs::remove_file(&dst);
-                }
-            }
-        } else if sp.is_file() && sp.extension().and_then(OsStr::to_str) == Some("pc") {
-            let target_name = sp.file_name().and_then(OsStr::to_str).unwrap_or("");
-            for (clean, content) in written {
-                if clean == target_name
-                    || Path::new(clean).file_name().and_then(OsStr::to_str) == Some(target_name)
-                {
-                    write_atomic(sp, content.as_bytes());
-                }
+            let clean = clean.to_string();
+            touched_clean.push(clean.clone());
+            if let Some(text) = self.workspace.read_text(full) {
+                written.push((clean, text));
+            } else {
+                removed.push(clean);
             }
         }
+        if written.is_empty() && removed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let hashes: Vec<(String, String)> = written
+            .iter()
+            .map(|(clean, text)| (clean.clone(), sha256_hex(text.as_bytes())))
+            .collect();
+        channel_ops::record_studio_pc_hashes(self, hashes, &removed);
+        self.snapshot_pc_files_at_current_rev(&touched_clean);
+        let persisted = self.persist_pc_changes_to_disk(&written, &removed, allowed_roots)?;
+        for clean in &persisted {
+            if let Some(snap) = self.last_flushed_disk_pc.get_mut(clean) {
+                snap.prev_source = None;
+                snap.flushed_at_ms = 0;
+            }
+        }
+        Ok(persisted)
     }
 
     /// Evict abandoned live-streaming buffers past `STREAM_IDLE_TTL_MS` and drop `live_html_cache`
@@ -2800,8 +2882,17 @@ impl Session {
     }
 
     fn capture_meta(&self) -> ProjectMetaState {
-        let design_states = self
-            .designs
+        self.capture_meta_with(None, None)
+    }
+
+    pub(super) fn capture_meta_with(
+        &self,
+        designs_override: Option<&[SessionDesign]>,
+        pc_entries_override: Option<&[PcEntrypoint]>,
+    ) -> ProjectMetaState {
+        let designs = designs_override.unwrap_or(&self.designs);
+        let pc_entries = pc_entries_override.unwrap_or(&self.pc_entries);
+        let design_states = designs
             .iter()
             .map(|d| {
                 (
@@ -2820,7 +2911,7 @@ impl Session {
             render_module_id: self.render_module_id.clone(),
             active_design_id: self.active_design_id.clone(),
             last_style_id: self.last_style_id.clone(),
-            pc_entries: self.pc_entries.clone(),
+            pc_entries: pc_entries.to_vec(),
             design_states,
         }
     }

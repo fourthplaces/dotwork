@@ -536,7 +536,7 @@ impl SessionStore {
                     &[(clean.to_string(), normalized_text.clone())],
                     &[],
                     &allowed,
-                );
+                )?;
             } else {
                 // External disk edit caught up cleanly: clear pending self-echo frontier and
                 // reset pinned disk baseline so later edits do not merge against an old burst.

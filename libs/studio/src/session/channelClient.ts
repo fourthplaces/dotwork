@@ -337,7 +337,8 @@ export class WorkspaceChannelClient {
       return;
     }
     const seq = typeof frame.seq === 'number' ? frame.seq : 0;
-    if (seq > this.durableSeq) {
+    const isDurable = frame.durable !== false;
+    if (isDurable && seq > this.durableSeq) {
       this.durableSeq = seq;
     }
     if (eventType === 'epoch_bumped') {

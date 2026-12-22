@@ -138,8 +138,14 @@ export type RollMode = 'sweet_only' | 'explore15' | 'full_range';
 export type Fit = 'cover' | 'contain' | 'fill';
 export type CalmSetting = boolean | 'auto';
 export type PreloadPolicy = 'initial' | 'lazy' | 'all';
-export type RuntimeClass = 'sandboxed-gpu' | 'brushwork' | 'web-frame';
-export type Capability = 'wgsl' | 'brushwork-gpu' | 'brushwork-js' | 'web-frame';
+export type RuntimeClass = 'sandboxed-gpu' | 'brushwork' | 'web-frame' | 'portable-gpu';
+export type Capability =
+  | 'wgsl'
+  | 'brushwork-gpu'
+  | 'brushwork-js'
+  | 'web-frame'
+  | 'portable-gpu'
+  | 'gpu-engine-js';
 
 /**
  * Host trust policy governing execution of optional `behavior.js` scripts bundled in `.dotwork`
@@ -225,7 +231,7 @@ export interface InterfaceLayer {
 /** Everything a host can touch: the resolved public interface plus capabilities (`onReady`). */
 export interface PlayerInterface {
   runtimeClass: RuntimeClass | string;
-  engine: 'wgsl' | 'brushwork' | 'web-frame';
+  engine: 'wgsl' | 'brushwork' | 'web-frame' | 'portable-gpu';
   skinHash: string | null;
   params: InterfaceParam[];
   roles: Array<{ role: string; targets: Array<{ node: string; param: string }> }>;

@@ -323,6 +323,32 @@ export class DraftOverlayController {
 
     (async () => {
       let backoffMs = 250;
+      let hasConnectedOnce = false;
+      const reconcileAfterGap = async () => {
+        const prevTree = this.effectiveTreeSha();
+        const prevPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
+        this.compileCache.clear();
+        await this.refreshManifest().catch(() => {});
+        const nextTree = this.effectiveTreeSha();
+        const allPaths = Array.from(
+          new Set(
+            [
+              ...prevPaths,
+              ...(this.manifest?.changedPaths ?? []).map((c) => c.path),
+              ...(this.manifest?.pcFiles ?? []).map((p) => (p.startsWith('pc/') ? p : `pc/${p}`)),
+            ].filter(Boolean),
+          ),
+        );
+        if (nextTree !== prevTree || allPaths.length > 0) {
+          this.notify({
+            kind: 'draft_updated',
+            treeSha256: nextTree,
+            mode: this.mode,
+            changedPaths: allPaths,
+          });
+        }
+      };
+
       while (!ctrl.signal.aborted) {
         try {
           const res = await fetch(url, { headers, signal: ctrl.signal });
@@ -330,6 +356,10 @@ export class DraftOverlayController {
             throw new Error(`SSE status ${res.status}`);
           }
           backoffMs = 250;
+          if (hasConnectedOnce) {
+            await reconcileAfterGap();
+          }
+          hasConnectedOnce = true;
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
           let buf = '';
@@ -358,6 +388,10 @@ export class DraftOverlayController {
                   continue;
                 }
                 const evType = (parsed.eventType as string | undefined) ?? currentEvent;
+                if (evType === 'resync_required') {
+                  await reconcileAfterGap();
+                  continue;
+                }
                 if (
                   evType === 'reconcile_committed' ||
                   evType === 'pc_updated' ||

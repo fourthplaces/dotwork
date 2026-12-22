@@ -300,3 +300,303 @@ fn live_draft_lifecycle_zero_disk_mutation_restart_recovery_and_atomic_save() {
 
     let _ = fs::remove_dir_all(&project_dir);
 }
+
+#[test]
+fn p0_live_draft_keep_preserves_concurrent_main_edits_and_reloads_after_main_advance() {
+    let project_dir = make_temp_project("keep_3way_merge");
+    let hist_dir = project_dir.join("_isolated_history");
+    std::env::set_var("DOTWORK_HISTORY_DIR", &hist_dir);
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let page_v1 = r#"target html
+
+public component HomePage {
+  render div root {
+    style {
+      padding: 16px
+    }
+    text "Version 1"
+  }
+}
+"#;
+    fs::write(project_dir.join("pc/page.pc"), page_v1).unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // 1. Fork draft and edit ONLY `button.pc`.
+    let button_draft = button_v1.replace("#2563eb", "#ea580c");
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![("pc/button.pc".to_string(), button_draft.clone())],
+            Vec::new(),
+            "live-bar",
+            "Draft button color",
+            None,
+        )
+        .expect("stage draft beat 1");
+
+    // 2. Concurrently edit `page.pc` directly on `main` (simulating another Studio collaborator).
+    let page_main_v2 = page_v1.replace("Version 1", "Version 2 from main");
+    let collab_actor = dotwork_server::reconciler::Actor::new(
+        "u:collab",
+        dotwork_server::observe::ParticipantKind::Human,
+        "Collaborator",
+    );
+    let collab_out = store
+        .reconcile_batch(
+            &sid,
+            collab_actor,
+            "Collaborator edit on page.pc",
+            None,
+            vec![dotwork_server::reconciler::StateOp::PcReplace {
+                path: "page.pc".to_string(),
+                content: page_main_v2,
+            }],
+            dotwork_server::reconciler::ConflictPolicy::RejectOnConflict,
+        )
+        .expect("main advance on page.pc");
+    assert!(matches!(
+        collab_out.status,
+        dotwork_server::sessions::ReconcileStatus::Committed { .. }
+    ));
+
+    // 3. Stage a second draft beat after `main` advanced, then simulate server restart!
+    let button_draft_v2 = button_draft.replace("Buy", "Publish");
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![("pc/button.pc".to_string(), button_draft_v2)],
+            Vec::new(),
+            "live-bar",
+            "Draft button label",
+            None,
+        )
+        .expect("stage draft beat 2 after main advance");
+
+    // Restart: open a fresh SessionStore and verify draft rehydrates cleanly even though `main` moved.
+    let store_restarted = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid_restarted, _, _) = store_restarted
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("reopen after restart");
+    let manifest = store_restarted
+        .live_draft_manifest(&sid_restarted, None)
+        .expect("manifest after restart");
+    assert_eq!(
+        manifest["hasDraft"], true,
+        "Persisted draft must survive restart even when main advanced between draft beats"
+    );
+
+    // 4. Save draft with ordinary Keep (FullGraph scope) on the live store where main & draft diverged.
+    let save_res = store
+        .live_draft_save(&sid, None, None, false, true, "user", "Keep draft")
+        .expect("live_draft_save must 3-way merge cleanly");
+    assert_eq!(save_res["ok"], true);
+
+    // Verify BOTH the draft's `button.pc` edit AND `main`'s concurrent `page.pc` edit survived!
+    let disk_button = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let disk_page = fs::read_to_string(project_dir.join("pc/page.pc")).unwrap();
+    assert!(
+        disk_button.contains("#ea580c") && disk_button.contains("Publish"),
+        "Draft edits to button.pc must be saved: {disk_button}"
+    );
+    assert!(
+        disk_page.contains("Version 2 from main"),
+        "Concurrent main edit to page.pc must NOT be clobbered by Keep: {disk_page}"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn p0_studio_undo_and_redo_persist_pc_files_to_disk() {
+    let project_dir = make_temp_project("undo_disk_persist");
+
+    let v1 = r#"target html
+
+public component Banner {
+  render div root {
+    text "Original Title"
+  }
+}
+"#;
+    let v2 = v1.replace("Original Title", "Updated Title");
+    fs::write(project_dir.join("pc/banner.pc"), v1).unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project");
+
+    // Commit an edit through the reconciler (which flushes v2 to disk).
+    let actor = dotwork_server::reconciler::Actor::new(
+        "u:test",
+        dotwork_server::observe::ParticipantKind::Human,
+        "Tester",
+    );
+    let outcome = store
+        .reconcile_batch(
+            &sid,
+            actor,
+            "Update banner title",
+            None,
+            vec![dotwork_server::reconciler::StateOp::PcReplace {
+                path: "banner.pc".to_string(),
+                content: v2,
+            }],
+            dotwork_server::reconciler::ConflictPolicy::RejectOnConflict,
+        )
+        .expect("reconcile v2");
+    assert!(matches!(
+        outcome.status,
+        dotwork_server::sessions::ReconcileStatus::Committed { .. }
+    ));
+    assert!(fs::read_to_string(project_dir.join("pc/banner.pc"))
+        .unwrap()
+        .contains("Updated Title"));
+
+    // Undo via Studio route -> disk MUST revert to v1!
+    let (cp, _) = store.undo(&sid).expect("undo");
+    assert!(cp.is_some());
+    let after_undo = fs::read_to_string(project_dir.join("pc/banner.pc")).unwrap();
+    assert!(
+        after_undo.contains("Original Title") && !after_undo.contains("Updated Title"),
+        "Undo must flush reverted .pc content to disk: {after_undo}"
+    );
+
+    // Redo via Studio route -> disk MUST restore v2!
+    let (cp_redo, _) = store.redo(&sid).expect("redo");
+    assert!(cp_redo.is_some());
+    let after_redo = fs::read_to_string(project_dir.join("pc/banner.pc")).unwrap();
+    assert!(
+        after_redo.contains("Updated Title"),
+        "Redo must flush restored .pc content to disk: {after_redo}"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[test]
+fn p0_expired_lease_preserves_and_replays_deferred_batch_with_base_rev() {
+    use dotwork_server::observe::ParticipantKind;
+    use dotwork_server::reconciler::{
+        Actor, ConflictPolicy, FieldPath, ReconcileDecision, SessionReconciler, StateOp,
+    };
+
+    let mut rec = SessionReconciler::new();
+    let human = Actor::new("u:alice", ParticipantKind::Human, "Alice");
+    let agent = Actor::new("a:claude", ParticipantKind::Agent, "Claude");
+    let path = FieldPath::pc_file("card.pc");
+
+    // 1. Human acquires a short lease (reconciler enforces a minimum TTL floor).
+    let lease = rec
+        .acquire_lease(human.id.clone(), path.clone(), 500, 1000)
+        .expect("acquire lease");
+    assert_eq!(lease.expires_at_ms, 1500);
+
+    // 2. Agent submits a batch at base_rev=5 with DeferOnLease -> queued on the lease.
+    let decision = rec.prepare_batch(
+        &agent,
+        "Agent tweak",
+        Some(5),
+        5,
+        &[StateOp::PcReplace {
+            path: "card.pc".to_string(),
+            content: "target html\n".to_string(),
+        }],
+        ConflictPolicy::DeferOnLease,
+        1050,
+    );
+    assert!(matches!(decision, ReconcileDecision::Deferred { .. }));
+
+    // 3. Lease expires at t=1600; another caller checks `active_lease_for` (which previously
+    //    discarded the expired lease's deferred batches!).
+    assert!(rec.active_lease_for(&path, 1600).is_none());
+
+    // 4. `take_pending_deferred` MUST still yield the deferred batch with its original `base_rev`.
+    let pending = rec.take_pending_deferred(1600);
+    assert_eq!(pending.len(), 1, "expired lease must not silently drop deferred batches");
+    assert_eq!(pending[0].base_rev, Some(5), "deferred batch must preserve original base_rev");
+    assert_eq!(pending[0].actor.id, "a:claude");
+}
+
+#[test]
+fn p0_live_draft_save_fails_closed_and_keeps_draft_if_disk_write_fails() {
+    let project_dir = make_temp_project("save_fail_closed");
+    let hist_dir = project_dir.join("_isolated_history");
+    std::env::set_var("DOTWORK_HISTORY_DIR", &hist_dir);
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    // Restrict allowed roots to an unrelated directory so disk persistence MUST fail closed!
+    let other_root = std::env::temp_dir().join("dotwork_unrelated_root_p0");
+    let _ = fs::create_dir_all(&other_root);
+
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open session");
+
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let button_draft = button_v1.replace("#2563eb", "#ea580c");
+    store
+        .live_draft_stage_files(
+            &sid,
+            None,
+            vec![("pc/button.pc".to_string(), button_draft)],
+            Vec::new(),
+            "live-bar",
+            "Draft before read-only root",
+            None,
+        )
+        .expect("stage draft");
+
+    // Lock down allowed roots so `persist_pc_changes_to_disk` returns Err.
+    store.set_allowed_roots(vec![other_root.clone()]);
+    let save_err = store.live_draft_save(&sid, None, None, false, true, "user", "Should fail");
+    assert!(
+        save_err.is_err(),
+        "live_draft_save must fail closed when disk persistence fails instead of returning ok: true"
+    );
+
+    // Draft Take must STILL exist and remain recoverable after failed disk write!
+    let manifest = store.live_draft_manifest(&sid, None).expect("manifest");
+    assert_eq!(
+        manifest["hasDraft"], true,
+        "Draft Take must NOT be deleted when disk persistence fails"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+    let _ = fs::remove_dir_all(&other_root);
+}

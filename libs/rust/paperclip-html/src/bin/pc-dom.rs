@@ -19,7 +19,7 @@ fn usage() {
         "pc-dom — Compile Paperclip (.pc) directly to zero-React Direct-DOM ES modules\n\
          \n\
          Usage:\n\
-         \x20 pc-dom [--dir <dir>] [--check] [--no-css] [--standalone-css] [--out-dir <dir>] [--js] [--runtime <specifier>] [--token-prefix <prefix>] [<file.pc> ...]\n\
+         \x20 pc-dom [--dir <dir>] [--changed <file.pc>] [--check] [--json] [--no-css] [--standalone-css] [--out-dir <dir>] [--js] [--runtime <specifier>] [--token-prefix <prefix>] [<file.pc> ...]\n\
          \n\
          Outputs:\n\
          \x20 <stem>.pc.dom.ts (or .pc.dom.mjs with --js)\n\
@@ -94,9 +94,11 @@ fn main() {
     }
 
     let mut inputs: Vec<PathBuf> = Vec::new();
+    let mut changed_files: Vec<PathBuf> = Vec::new();
     let mut out_dir: Option<PathBuf> = None;
     let mut emit_js = false;
     let mut check_only = false;
+    let mut json_out = false;
     let mut emit_css = true;
     let mut standalone_css_override: Option<bool> = None;
     let mut runtime = "@dotwork/pc-dom".to_string();
@@ -116,7 +118,16 @@ fn main() {
                     std::process::exit(1);
                 }
             }
+            "--changed" => {
+                i += 1;
+                let Some(f) = args.get(i) else {
+                    eprintln!("pc-dom: --changed requires a file path");
+                    std::process::exit(2);
+                };
+                changed_files.push(PathBuf::from(f));
+            }
             "--check" => check_only = true,
+            "--json" => json_out = true,
             "--no-css" => emit_css = false,
             "--standalone-css" => standalone_css_override = Some(true),
             "--out-dir" | "-o" => {
@@ -179,6 +190,12 @@ fn main() {
     let loader = PackageFileLoader::from_config(&project_cfg);
     let mut cache = ParsedDocCache::default();
     let mut drifted: Vec<String> = Vec::new();
+    let mut compiled_json: Vec<String> = Vec::new();
+
+    let changed_keys: std::collections::HashSet<String> = changed_files
+        .iter()
+        .map(|p| canonical_key(p))
+        .collect();
 
     for input in inputs {
         let input_str = input.to_string_lossy().into_owned();
@@ -190,6 +207,15 @@ fn main() {
                 std::process::exit(1);
             }
         };
+        if !changed_keys.is_empty() {
+            let affected = graph.documents.keys().any(|k| {
+                changed_keys.contains(&canonical_key(Path::new(k)))
+                    || changed_keys.contains(&normalize_path(k))
+            });
+            if !affected {
+                continue;
+            }
+        }
         let parent_dir = input.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
         let resolver_root = if project_cfg.config_path.is_some() {
             project_cfg.root_dir.as_path()
@@ -255,12 +281,14 @@ fn main() {
         let css_path = target_dir.join(&css_name);
         let code_path = target_dir.join(&code_name);
 
+        let mut css_changed = false;
         if emit_css {
-            let (css_ok, _) = check_or_write_if_changed(&css_path, &css, check_only)
+            let (css_ok, changed_css) = check_or_write_if_changed(&css_path, &css, check_only)
                 .unwrap_or_else(|e| {
                     eprintln!("pc-dom: {e}");
                     std::process::exit(1);
                 });
+            css_changed = changed_css;
             if !css_ok {
                 drifted.push(css_path.to_string_lossy().into_owned());
             }
@@ -273,8 +301,19 @@ fn main() {
             });
         if !code_ok {
             drifted.push(code_path.to_string_lossy().into_owned());
-        } else if !check_only && changed {
-            println!("compiled {} -> {}", input.display(), code_path.display());
+        } else if !check_only {
+            if json_out {
+                let escaped_file = abs
+                    .to_string_lossy()
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"");
+                let style_hash = paperclip::live::content_hash_hex(css.as_bytes());
+                compiled_json.push(format!(
+                    r#"{{"file":"{escaped_file}","domChanged":{changed},"cssChanged":{css_changed},"styleHash":"{style_hash}"}}"#
+                ));
+            } else if changed {
+                println!("compiled {} -> {}", input.display(), code_path.display());
+            }
         }
     }
 
@@ -285,5 +324,9 @@ fn main() {
         }
         eprintln!("Run `pnpm pc:dom` to regenerate.");
         std::process::exit(1);
+    }
+
+    if json_out && !check_only {
+        println!(r#"{{"compiled":[{}]}}"#, compiled_json.join(","));
     }
 }

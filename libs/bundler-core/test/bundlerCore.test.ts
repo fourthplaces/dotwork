@@ -103,3 +103,77 @@ test('DraftOverlayController resolves direct .pc and Mothership-style .pc.tsx / 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('DraftOverlayController reconciles manifest and notifies listeners on SSE resync_required', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dw_overlay_resync_'));
+  const origFetch = globalThis.fetch;
+  let manifestCalls = 0;
+  try {
+    const encoder = new TextEncoder();
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/draft/manifest')) {
+        manifestCalls += 1;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            refName: 'take/live-bar/default',
+            hasDraft: true,
+            draftTreeSha256: `sha-v${manifestCalls}`,
+            mainTreeSha256: 'sha-main',
+            changedPaths: [{ path: 'pc/hero.pc', changeKind: 'modified' }],
+            pcFiles: ['hero.pc'],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/events')) {
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode('event: ready\ndata: {"ok":true}\n\n'));
+            controller.enqueue(
+              encoder.encode('event: resync_required\ndata: {"eventType":"resync_required","rev":2}\n\n'),
+            );
+            // Keep open briefly so controller processes the frame before close
+            setTimeout(() => controller.close(), 60);
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      daemon: {
+        endpoint: 'http://127.0.0.1:1',
+        sessionId: 's-resync',
+        projectRoot: tmp,
+        repoRoot: tmp,
+        spawned: false,
+        async close() {},
+      },
+    });
+
+    await ctrl.refreshManifest();
+    const events: Array<{ kind: string; treeSha256: string | null; changedPaths: string[] }> = [];
+    ctrl.onUpdate((ev) => {
+      events.push({ kind: ev.kind, treeSha256: ev.treeSha256, changedPaths: ev.changedPaths });
+    });
+
+    ctrl.startEventStream();
+    await new Promise((r) => setTimeout(r, 120));
+    ctrl.stopEventStream();
+
+    assert.ok(manifestCalls >= 2, `expected manifest refresh on resync_required, got ${manifestCalls}`);
+    assert.ok(
+      events.some((e) => e.kind === 'draft_updated' && e.changedPaths.includes('pc/hero.pc')),
+      `expected draft_updated notification after resync_required, got ${JSON.stringify(events)}`,
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

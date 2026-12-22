@@ -638,3 +638,34 @@ describe('scriptTrustPolicy', () => {
     assert.equal(isBehaviorScriptAllowed({ mode: 'allow-all' }, null), true);
   });
 });
+
+describe('portable-gpu bundle contract parity', () => {
+  it('recognizes compiler-emitted portable-gpu dotwork.bundle envelopes cleanly without rejecting as invalid-bundle', async () => {
+    const portableGpuBundle = {
+      format: 'dotwork.bundle',
+      version: 1,
+      runtimeClass: 'portable-gpu',
+      capabilities: ['portable-gpu', 'gpu-engine-js'],
+      id: 'marker',
+      title: 'Marker Engine',
+      portableGpu: {
+        profile: 'portable-gpu/v1',
+        maxInstances: 1024,
+        strideBytes: 20,
+        fixedStepSecs: 1 / 60,
+        seed: 42,
+        passes: [{ id: 'main', targets: { wgsl: '// shader' } }],
+      },
+      scripts: [{ role: 'gpu-engine', path: 'engine.js', sha256: `sha256:${'a'.repeat(64)}`, source: '' }],
+    };
+    const loaded = openSync(portableGpuBundle as unknown as DotworkBundleJson);
+    assert.ok(loaded, 'openSync must return LoadedDotwork for portable-gpu bundle');
+    assert.equal(loaded.bundle.runtimeClass, 'portable-gpu');
+    assert.deepEqual(bundleProblems(loaded.bundle), []);
+    assert.equal(engineKind(loaded.bundle), 'portable-gpu');
+    assert.deepEqual(requiredCapabilities(loaded.bundle), ['portable-gpu', 'gpu-engine-js']);
+    const iface = resolveInterface(loaded.bundle, ['wgsl']);
+    assert.equal(iface.engine, 'portable-gpu');
+    assert.deepEqual(iface.capabilities.required, ['portable-gpu', 'gpu-engine-js']);
+  });
+});

@@ -292,6 +292,8 @@ pub struct DeferredBatch {
     pub actor: Actor,
     pub label: String,
     pub ops: Vec<StateOp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_rev: Option<u64>,
     pub queued_at_ms: u64,
 }
 
@@ -438,6 +440,8 @@ pub const MAX_RETAINED_RECONCILE_ENTRIES: usize = 256;
 pub struct SessionReconciler {
     locks: BTreeMap<String, FieldLock>,
     leases: BTreeMap<String, FieldLease>,
+    /// Deferred batches rescued from expired, stolen, or evicted leases until drained & replayed.
+    pending_deferred: Vec<DeferredBatch>,
     entries: Vec<ReconcileEntry>,
     retained_floor_rev: u64,
     next_tx_seq: u64,
@@ -455,20 +459,28 @@ impl SessionReconciler {
         self.retained_floor_rev
     }
 
-    pub fn prune_expired_leases(&mut self, now_ms: u64) -> Vec<DeferredBatch> {
+    fn prune_expired_leases_into_pending(&mut self, now_ms: u64) {
         let expired_ids: Vec<String> = self
             .leases
             .iter()
             .filter(|(_, l)| l.expires_at_ms > 0 && now_ms >= l.expires_at_ms)
             .map(|(id, _)| id.clone())
             .collect();
-        let mut flushed = Vec::new();
         for id in expired_ids {
             if let Some(lease) = self.leases.remove(&id) {
-                flushed.extend(lease.deferred);
+                self.pending_deferred.extend(lease.deferred);
             }
         }
-        flushed
+    }
+
+    pub fn prune_expired_leases(&mut self, now_ms: u64) -> Vec<DeferredBatch> {
+        self.prune_expired_leases_into_pending(now_ms);
+        std::mem::take(&mut self.pending_deferred)
+    }
+
+    /// Drain any deferred batches rescued from expired, stolen, or evicted leases.
+    pub fn take_pending_deferred(&mut self, now_ms: u64) -> Vec<DeferredBatch> {
+        self.prune_expired_leases(now_ms)
     }
 
     pub fn set_lock(&mut self, path: FieldPath, owner: Option<String>) {
@@ -521,7 +533,7 @@ impl SessionReconciler {
         ttl_ms: u64,
         now_ms: u64,
     ) -> Result<FieldLease, FieldConflict> {
-        self.prune_expired_leases(now_ms);
+        self.prune_expired_leases_into_pending(now_ms);
         let holder = holder.into();
         // Breadth cap: refuse root/empty or single-domain-only leases (e.g. "/" or "pc").
         if path.0.len() < 2 {
@@ -590,7 +602,11 @@ impl SessionReconciler {
             .map(|(id, _)| id.clone())
             .collect();
         ids.into_iter()
-            .filter_map(|id| self.leases.remove(&id))
+            .filter_map(|id| {
+                let mut lease = self.leases.remove(&id)?;
+                self.pending_deferred.extend(std::mem::take(&mut lease.deferred));
+                Some(lease)
+            })
             .collect()
     }
 
@@ -603,7 +619,11 @@ impl SessionReconciler {
             .map(|(id, _)| id.clone())
             .collect();
         ids.into_iter()
-            .filter_map(|id| self.leases.remove(&id))
+            .filter_map(|id| {
+                let mut lease = self.leases.remove(&id)?;
+                self.pending_deferred.extend(std::mem::take(&mut lease.deferred));
+                Some(lease)
+            })
             .collect()
     }
 
@@ -612,6 +632,7 @@ impl SessionReconciler {
     pub fn invalidate_for_epoch_bump(&mut self) -> Vec<FieldLease> {
         let revoked: Vec<FieldLease> = self.leases.values().cloned().collect();
         self.leases.clear();
+        self.pending_deferred.clear();
         for entry in &mut self.entries {
             entry.undone = true;
             entry.forward_ops.clear();
@@ -652,7 +673,7 @@ impl SessionReconciler {
         lease_token: u64,
         now_ms: u64,
     ) -> Result<&FieldLease, FieldConflict> {
-        self.prune_expired_leases(now_ms);
+        self.prune_expired_leases_into_pending(now_ms);
         if let Some(lease) = self.leases.values().find(|l| &l.path == path) {
             if lease.holder == holder && lease.lease_token == lease_token {
                 return Ok(lease);
@@ -691,7 +712,7 @@ impl SessionReconciler {
 
     /// Look up the currently active lease on an exact [`FieldPath`], pruning expired leases first.
     pub fn active_lease_for(&mut self, path: &FieldPath, now_ms: u64) -> Option<FieldLease> {
-        self.prune_expired_leases(now_ms);
+        self.prune_expired_leases_into_pending(now_ms);
         self.leases.values().find(|l| &l.path == path).cloned()
     }
 
@@ -734,7 +755,7 @@ impl SessionReconciler {
         policy: ConflictPolicy,
         now_ms: u64,
     ) -> ReconcileDecision {
-        self.prune_expired_leases(now_ms);
+        self.prune_expired_leases_into_pending(now_ms);
         let paths: Vec<FieldPath> = ops.iter().map(StateOp::field_path).collect();
         let mut conflicts = Vec::new();
         let mut blocking_lease_id: Option<(String, String)> = None;
@@ -789,6 +810,7 @@ impl SessionReconciler {
                             actor: actor.clone(),
                             label: label.to_string(),
                             ops: ops.to_vec(),
+                            base_rev,
                             queued_at_ms: now_ms,
                         });
                     }

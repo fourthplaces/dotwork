@@ -181,7 +181,7 @@ fn the_header_and_runtime_class_are_checked() {
         [
             "The bundle's format is \"zip\"; a .dotwork bundle says \"dotwork.bundle\".",
             "This bundle was written by a newer Dotwork (bundle version 2). This build reads version 1.",
-            "Runtime class \"native-gpu\" isn't one this build can run; use sandboxed-gpu, brushwork, web-frame.",
+            "Runtime class \"native-gpu\" isn't one this build can run; use sandboxed-gpu, brushwork, web-frame, portable-gpu.",
             "The bundle has no skinHash.",
         ]
     );

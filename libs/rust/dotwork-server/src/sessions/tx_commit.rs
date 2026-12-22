@@ -343,9 +343,19 @@ pub(super) fn commit_validated_state_ops(
     let pc_touched =
         !staged_pc.is_empty() || !staged_pc_raw.is_empty() || !staged_pc_removed.is_empty();
 
-    if let Some(designs) = staged_designs {
-        s.designs = designs;
-    }
+    // Stage all in-memory session mutations (`designs`, `pc_entries`, remaps, anchor reattaches)
+    // until AFTER `s.workspace.commit(tx)?` succeeds so a failed transaction leaves zero partial state.
+    let mut staged_pc_entries: Option<Vec<PcEntrypoint>> = if pc_touched {
+        Some(s.pc_entries.clone())
+    } else {
+        None
+    };
+    let mut staged_remaps: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+    let mut staged_anchor_reattaches: Vec<(
+        String,
+        std::collections::HashSet<String>,
+        BTreeMap<String, String>,
+    )> = Vec::new();
 
     let mut tx = WorkspaceTransaction::new(actor.id.clone(), actor.history_by(), label);
     tx.style_id = s.last_style_id.clone();
@@ -385,20 +395,16 @@ pub(super) fn commit_validated_state_ops(
             BTreeMap::new()
         };
         if !remap.is_empty() {
-            s.roster.get_mut().apply_id_remap(&clean, &remap);
-            s.reconciler.remap_paths_for_file(&clean, &remap);
+            staged_remaps.push((clean.clone(), remap.clone()));
             combined_remap.extend(remap.clone());
         }
         if opts.reattach_room_anchors {
             let present_ids = collect_doc_source_ids(&doc);
-            s.room
-                .reattach_or_remap_anchors(&clean, &present_ids, &remap, now_ms);
+            staged_anchor_reattaches.push((clean.clone(), present_ids, remap));
         }
-        upsert_pc_entry(
-            &mut s.pc_entries,
-            &clean,
-            doc.effective_target().to_string(),
-        );
+        if let Some(entries) = staged_pc_entries.as_mut() {
+            upsert_pc_entry(entries, &clean, doc.effective_target().to_string());
+        }
         let serialized = paperclip::serialize_document(&doc);
         let full = format!("pc/{clean}");
         touched_pc_paths.push(clean.clone());
@@ -425,19 +431,12 @@ pub(super) fn commit_validated_state_ops(
 
     for (clean, (raw, parsed_opt)) in staged_pc_raw {
         if let Some(doc) = parsed_opt {
-            upsert_pc_entry(
-                &mut s.pc_entries,
-                &clean,
-                doc.effective_target().to_string(),
-            );
+            if let Some(entries) = staged_pc_entries.as_mut() {
+                upsert_pc_entry(entries, &clean, doc.effective_target().to_string());
+            }
             if opts.reattach_room_anchors {
                 let present_ids = collect_doc_source_ids(&doc);
-                s.room.reattach_or_remap_anchors(
-                    &clean,
-                    &present_ids,
-                    &BTreeMap::new(),
-                    now_ms,
-                );
+                staged_anchor_reattaches.push((clean.clone(), present_ids, BTreeMap::new()));
             }
         }
         let full = format!("pc/{clean}");
@@ -465,7 +464,9 @@ pub(super) fn commit_validated_state_ops(
 
     for clean in &staged_pc_removed {
         let full = format!("pc/{clean}");
-        s.pc_entries.retain(|e| e.path != *clean);
+        if let Some(entries) = staged_pc_entries.as_mut() {
+            entries.retain(|e| e.path != *clean);
+        }
         touched_pc_paths.push(clean.clone());
         tx.ops.push(DocOp::Delete { path: full.clone() });
         if !changed_files.contains(clean) {
@@ -526,24 +527,57 @@ pub(super) fn commit_validated_state_ops(
     }
 
     // Single authoritative workspace commit & monotonic revision sync (`s.rev == workspace.rev()`).
-    tx.next_meta = Some(s.capture_meta());
+    // If `s.workspace.commit(tx)` fails, none of `s.designs`, `s.pc_entries`, `s.roster`,
+    // `s.reconciler`, or `s.room` have been mutated.
+    tx.next_meta = Some(s.capture_meta_with(
+        staged_designs.as_deref(),
+        staged_pc_entries.as_deref(),
+    ));
     let commit = s.workspace.commit(tx)?;
+    let prev_designs = staged_designs.map(|next| std::mem::replace(&mut s.designs, next));
+    let prev_pc_entries = staged_pc_entries.map(|next| std::mem::replace(&mut s.pc_entries, next));
+    let prev_rev = s.rev;
     s.rev = commit.rev;
     let rev = s.rev;
     let epoch = s.epoch;
 
-    s.snapshot_pc_files_at_current_rev(&touched_pc_paths);
-
-    // Update pending Studio hash frontier ONLY AFTER `workspace.commit` succeeded,
-    // then flush committed `.pc` edits back to disk so changes survive restarts.
+    // Flush committed `.pc` edits back to disk BEFORE finalizing in-memory echoes/reactors so a
+    // failed disk write rolls back cleanly instead of reporting false success.
     if is_external_fs {
         for clean in &touched_pc_paths {
             s.recent_studio_pc_hashes.remove(clean);
         }
-    } else {
+    } else if !written_pc_files.is_empty() || !staged_pc_removed.is_empty() {
+        if let Err(err) =
+            s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed, allowed_roots)
+        {
+            if let Some(reverted) = s.workspace.undo() {
+                s.apply_meta(&reverted.meta);
+                s.rev = reverted.rev;
+            } else {
+                s.rev = prev_rev;
+            }
+            if let Some(orig) = prev_designs {
+                s.designs = orig;
+            }
+            if let Some(orig) = prev_pc_entries {
+                s.pc_entries = orig;
+            }
+            return Err(format!("Failed to persist committed .pc files to disk: {err}"));
+        }
         record_studio_pc_hashes(s, committed_pc_hashes, &staged_pc_removed);
-        s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed, allowed_roots);
     }
+
+    for (clean, remap) in &staged_remaps {
+        s.roster.get_mut().apply_id_remap(clean, remap);
+        s.reconciler.remap_paths_for_file(clean, remap);
+    }
+    for (clean, present_ids, remap) in &staged_anchor_reattaches {
+        s.room
+            .reattach_or_remap_anchors(clean, present_ids, remap, now_ms);
+    }
+
+    s.snapshot_pc_files_at_current_rev(&touched_pc_paths);
 
     let reactor_report = if changed_full_paths.is_empty() {
         ReactorReport::default()

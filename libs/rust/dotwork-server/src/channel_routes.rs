@@ -421,7 +421,7 @@ async fn drive_workspace_channel(
             ev = durable_rx.recv() => {
                 match ev {
                     Ok(event) if event.session_id == workspace_id => {
-                        if event.seq > 0 && event.seq <= welcome_durable_seq {
+                        if !event.ephemeral && event.seq > 0 && event.seq <= welcome_durable_seq {
                             continue;
                         }
                         if !skipped_self_join
@@ -443,11 +443,13 @@ async fn drive_workspace_channel(
                             if !subscribed_topics.contains(&topic) {
                                 continue;
                             }
+                            let wire_seq = if event.ephemeral { 0 } else { event.seq };
                             let wire = json!({
                                 "type": "feed",
                                 "lane": "durable",
+                                "durable": !event.ephemeral,
                                 "topic": topic,
-                                "seq": event.seq,
+                                "seq": wire_seq,
                                 "eventType": event.event_type,
                                 "rev": event.rev,
                                 "payload": event.payload,

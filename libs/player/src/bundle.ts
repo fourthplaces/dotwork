@@ -93,8 +93,15 @@ export interface DotworkBundleJson {
 export const DOTWORK_FORMAT = 'dotwork.bundle';
 export const DOTWORK_VERSION = 1;
 export const PUBLISHED_SCHEMA = 'render-bundle/v2';
-export const KNOWN_CAPABILITIES = ['wgsl', 'brushwork-gpu', 'brushwork-js', 'web-frame'] as const;
-const RUNTIME_CLASSES = ['sandboxed-gpu', 'brushwork', 'web-frame'];
+export const KNOWN_CAPABILITIES = [
+  'wgsl',
+  'brushwork-gpu',
+  'brushwork-js',
+  'web-frame',
+  'portable-gpu',
+  'gpu-engine-js',
+] as const;
+const RUNTIME_CLASSES = ['sandboxed-gpu', 'brushwork', 'web-frame', 'portable-gpu'];
 const CODE_TYPES = new Set([
   'text/javascript', 'application/javascript', 'application/x-javascript', 'text/ecmascript',
   'application/ecmascript', 'text/html', 'application/xhtml+xml', 'image/svg+xml', 'application/wasm',
@@ -105,7 +112,9 @@ export const essence = (mime: string) => mime.split(';')[0]!.trim().toLowerCase(
 export const isCodeType = (mime: string) => CODE_TYPES.has(essence(mime));
 export const isPublishedBundle = (v: unknown): v is PublishedBundle => isObj(v) && v.schema === PUBLISHED_SCHEMA;
 export const isDotworkBundle = (v: unknown): v is DotworkBundleJson =>
-  isObj(v) && isObj(v.skin) && typeof v.runtimeClass === 'string';
+  isObj(v) &&
+  typeof v.runtimeClass === 'string' &&
+  (isObj(v.skin) || (v.runtimeClass === 'portable-gpu' && isObj(v.portableGpu)));
 
 /** Why the bundle can't play, one sentence each (the player-relevant part of `problems()`). */
 export function bundleProblems(b: DotworkBundleJson): string[] {
@@ -115,6 +124,13 @@ export function bundleProblems(b: DotworkBundleJson): string[] {
     out.push(`This bundle was written by a newer Dotwork (bundle version ${b.version}); this player reads version ${DOTWORK_VERSION}.`);
   }
   if (!RUNTIME_CLASSES.includes(b.runtimeClass)) out.push(`Runtime class "${b.runtimeClass}" isn't one this player can run.`);
+  if (b.runtimeClass === 'portable-gpu') {
+    const pgpu = b.portableGpu;
+    if (!isObj(pgpu) || !Array.isArray(pgpu.passes)) {
+      out.push('The portable-gpu bundle has no portableGpu.passes array.');
+    }
+    return out;
+  }
   if (!isObj(b.skin) || !isObj(b.skin.document) || !Array.isArray(b.skin.document.nodes)) out.push('The bundle has no skin document.');
   const assets = b.baked?.assets ?? {};
   for (const [key, asset] of Object.entries(assets)) {
@@ -138,7 +154,8 @@ export function requiredCapabilities(b: DotworkBundleJson): string[] {
   if (Array.isArray(b.capabilities)) for (const w of b.capabilities) if (typeof w === 'string' && w) words.push(w);
   if (b.runtimeClass === 'sandboxed-gpu') words.push('wgsl');
   if (b.runtimeClass === 'web-frame') words.push('web-frame');
-  const recipe = b.skin.recipe;
+  if (b.runtimeClass === 'portable-gpu') words.push('portable-gpu');
+  const recipe = b.skin?.recipe;
   if (isObj(recipe)) {
     for (const w of recipe.capabilities ?? []) if (typeof w === 'string' && w) words.push(w);
     for (const pass of recipe.passes ?? []) {
@@ -155,9 +172,10 @@ export function requiredCapabilities(b: DotworkBundleJson): string[] {
 }
 
 /** Which engine plays the bundle. */
-export function engineKind(b: DotworkBundleJson): 'wgsl' | 'brushwork' | 'web-frame' {
+export function engineKind(b: DotworkBundleJson): 'wgsl' | 'brushwork' | 'web-frame' | 'portable-gpu' {
+  if (b.runtimeClass === 'portable-gpu') return 'portable-gpu';
   if (b.runtimeClass === 'web-frame') return 'web-frame';
-  if (b.runtimeClass === 'brushwork' || b.skin.recipe?.passes?.some((p) => p.kind === 'brushwork')) return 'brushwork';
+  if (b.runtimeClass === 'brushwork' || b.skin?.recipe?.passes?.some((p) => p.kind === 'brushwork')) return 'brushwork';
   return 'wgsl';
 }
 
@@ -284,6 +302,31 @@ const label = (v: unknown): string | null => (isObj(v) && typeof v.label === 'st
 
 /** The public interface as the host sees it. */
 export function resolveInterface(b: DotworkBundleJson, supported: string[]): PlayerInterface {
+  const engine = engineKind(b);
+  const required = requiredCapabilities(b);
+  if (engine === 'portable-gpu' && !isObj(b.skin?.document)) {
+    return {
+      runtimeClass: b.runtimeClass,
+      engine,
+      skinHash: b.skinHash || null,
+      params: [],
+      roles: [],
+      slots: [],
+      scenes: [],
+      states: [],
+      cues: [],
+      drivers: [],
+      parts: [],
+      capabilities: {
+        required,
+        supported,
+        deterministic: true,
+        capture: true,
+        parts: false,
+        liveMedia: false,
+      },
+    };
+  }
   const doc = b.skin.document;
   const modules = b.skin.modules ?? {};
   const nodeOf = (id: string) => doc.nodes.find((n) => n.id === id);
@@ -317,11 +360,9 @@ export function resolveInterface(b: DotworkBundleJson, supported: string[]): Pla
       states: (modules[n.module]?.states ?? []).filter((s) => s.layer === layer.id).map((s) => s.id),
     })),
   );
-  const engine = engineKind(b);
   const parts = engine === 'brushwork'
     ? (b.skin.recipe?.layers ?? []).map((l) => ({ id: l.id, label: l.label ?? label(l.extra) }))
     : [];
-  const required = requiredCapabilities(b);
   return {
     runtimeClass: b.runtimeClass,
     engine,

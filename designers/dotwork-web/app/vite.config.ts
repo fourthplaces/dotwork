@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from 'vite';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { paperclipHmrPlugin } from '../../../scripts/vite-paperclip-hmr.mjs';
 import { stripMachineSchemasPlugin } from '../../../scripts/vite-strip-machine-schemas.mjs';
@@ -35,8 +36,13 @@ function dotworkWorkspace(): Plugin {
       }
 
       const customBin = (process.env.DOTWORK_SERVER_BIN || '').trim();
-      const cmd = customBin || 'cargo';
-      const args = customBin
+      const prebuiltCandidates = [
+        resolve(REPO_ROOT, 'libs/rust/target/release/dotwork-serve'),
+        resolve(REPO_ROOT, 'libs/rust/target/debug/dotwork-serve'),
+      ];
+      const resolvedBin = customBin || prebuiltCandidates.find((p) => existsSync(p)) || '';
+      const cmd = resolvedBin || 'cargo';
+      const args = resolvedBin
         ? ['--port', String(port)]
         : [
             'run', '--quiet',
@@ -45,8 +51,9 @@ function dotworkWorkspace(): Plugin {
             '--', '--port', String(port),
           ];
 
-      // Forward DOTWORK_PROJECTS_DIR (default: <repo>/projects unless DOTWORK_WORKSPACE_ROOTS set).
-      const env: Record<string, string> = { ...process.env } as Record<string, string>;
+      // Forward DOTWORK_PROJECTS_DIR (default: <repo>/projects unless DOTWORK_WORKSPACE_ROOTS set)
+      // and clear RUSTC_WRAPPER so stale global sccache wrappers never break cargo fallback on macOS.
+      const env: Record<string, string> = { ...process.env, RUSTC_WRAPPER: '' } as Record<string, string>;
       if (!env.DOTWORK_WORKSPACE_ROOTS && !env.DOTWORK_PROJECTS_DIR) {
         env.DOTWORK_PROJECTS_DIR = resolve(REPO_ROOT, 'projects');
       }

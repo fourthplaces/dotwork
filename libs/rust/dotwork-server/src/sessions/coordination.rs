@@ -245,12 +245,61 @@ impl SessionStore {
             ReconcileStatus::Blocked { .. } => {}
         }
 
+        // Drain and replay any deferred batches rescued from expired/stolen/evicted leases so
+        // accepted deferred work always reaches an explicit committed or blocked outcome.
+        let expired_deferred = {
+            let mut guard = self.sessions.write();
+            guard
+                .get_mut(session_id)
+                .map(|s| s.reconciler.take_pending_deferred(now_epoch_ms()))
+                .unwrap_or_default()
+        };
+        if !expired_deferred.is_empty() {
+            let _ = self.replay_deferred_batches(session_id, expired_deferred);
+        }
+
         Ok(ReconcileOutcome {
             rev,
             status,
             snapshot: snap,
             write_outcome,
         })
+    }
+
+    fn replay_deferred_batches(
+        &self,
+        session_id: &str,
+        deferred: Vec<crate::reconciler::DeferredBatch>,
+    ) -> Result<Vec<ReconcileOutcome>, String> {
+        let mut replayed = Vec::with_capacity(deferred.len());
+        for batch in deferred {
+            let actor = batch.actor;
+            let label = batch.label;
+            let base_rev = batch.base_rev;
+            let outcome = self.reconcile_batch(
+                session_id,
+                actor.clone(),
+                &label,
+                base_rev,
+                batch.ops,
+                ConflictPolicy::DeferOnLease,
+            )?;
+            if let ReconcileStatus::Blocked { ref conflicts } = outcome.status {
+                self.emit(
+                    session_id,
+                    "deferred_batch_rejected",
+                    outcome.rev,
+                    json!({
+                        "actor": actor,
+                        "label": label,
+                        "baseRev": base_rev,
+                        "conflicts": conflicts,
+                    }),
+                );
+            }
+            replayed.push(outcome);
+        }
+        Ok(replayed)
     }
 
     /// Acquire an ephemeral drag/edit lease on a [`FieldPath`] for any participant.
@@ -262,7 +311,7 @@ impl SessionStore {
         ttl_ms: u64,
     ) -> Result<FieldLease, String> {
         let now_ms = now_epoch_ms();
-        let (rev, lease) = {
+        let (rev, lease, expired_deferred) = {
             let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
@@ -271,9 +320,13 @@ impl SessionStore {
                 .reconciler
                 .acquire_lease(actor.id.clone(), path, ttl_ms, now_ms)
                 .map_err(|c| format!("Field \"{}\" is already held: {:?}", c.path, c.detail))?;
-            (s.rev, lease)
+            let expired = s.reconciler.take_pending_deferred(now_ms);
+            (s.rev, lease, expired)
         };
         self.emit(session_id, "lease_acquired", rev, json!({ "lease": lease }));
+        if !expired_deferred.is_empty() {
+            let _ = self.replay_deferred_batches(session_id, expired_deferred);
+        }
         Ok(lease)
     }
 
@@ -283,15 +336,17 @@ impl SessionStore {
         session_id: &str,
         lease_id: &str,
     ) -> Result<Vec<ReconcileOutcome>, String> {
-        let (rev, lease, deferred) = {
+        let now_ms = now_epoch_ms();
+        let (rev, lease, mut deferred) = {
             let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-            let (lease, deferred) = s
+            let (lease, mut deferred) = s
                 .reconciler
                 .release_lease(lease_id)
                 .ok_or_else(|| format!("Unknown lease \"{lease_id}\"."))?;
+            deferred.extend(s.reconciler.take_pending_deferred(now_ms));
             (s.rev, lease, deferred)
         };
         self.emit(
@@ -300,19 +355,7 @@ impl SessionStore {
             rev,
             json!({ "leaseId": lease.id, "path": lease.path.display(), "deferredCount": deferred.len() }),
         );
-        let mut replayed = Vec::with_capacity(deferred.len());
-        for batch in deferred {
-            let outcome = self.reconcile_batch(
-                session_id,
-                batch.actor,
-                &batch.label,
-                None,
-                batch.ops,
-                ConflictPolicy::DeferOnLease,
-            )?;
-            replayed.push(outcome);
-        }
-        Ok(replayed)
+        self.replay_deferred_batches(session_id, std::mem::take(&mut deferred))
     }
 
     /// Set or clear a hard [`FieldLock`] on any [`FieldPath`].

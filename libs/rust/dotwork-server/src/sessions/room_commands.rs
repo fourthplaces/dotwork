@@ -1493,6 +1493,7 @@ impl SessionStore {
     }
 
     pub fn undo(&self, session_id: &str) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
+        let allowed_roots = self.allowed_roots();
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.sessions.write();
             let s = guard
@@ -1502,6 +1503,15 @@ impl SessionStore {
             let cp = if let Some(res) = s.workspace.undo() {
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
+                if let Err(err) =
+                    s.persist_changed_workspace_pc_to_disk(&res.changed_paths, &allowed_roots)
+                {
+                    if let Some(reverted) = s.workspace.redo() {
+                        s.apply_meta(&reverted.meta);
+                        s.rev = reverted.rev;
+                    }
+                    return Err(format!("Undo failed to persist .pc files to disk: {err}"));
+                }
                 let report =
                     s.run_reactors(&self.reactors, &res.changed_paths, WorkspaceChangeReason::Undo);
                 events = report.events;
@@ -1533,6 +1543,7 @@ impl SessionStore {
     }
 
     pub fn redo(&self, session_id: &str) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
+        let allowed_roots = self.allowed_roots();
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.sessions.write();
             let s = guard
@@ -1542,6 +1553,15 @@ impl SessionStore {
             let cp = if let Some(res) = s.workspace.redo() {
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
+                if let Err(err) =
+                    s.persist_changed_workspace_pc_to_disk(&res.changed_paths, &allowed_roots)
+                {
+                    if let Some(reverted) = s.workspace.undo() {
+                        s.apply_meta(&reverted.meta);
+                        s.rev = reverted.rev;
+                    }
+                    return Err(format!("Redo failed to persist .pc files to disk: {err}"));
+                }
                 let report =
                     s.run_reactors(&self.reactors, &res.changed_paths, WorkspaceChangeReason::Redo);
                 events = report.events;
@@ -1578,17 +1598,28 @@ impl SessionStore {
         checkpoint_id: Option<&str>,
         cursor: Option<usize>,
     ) -> Result<(ProjectCheckpointSummary, Value), String> {
+        let allowed_roots = self.allowed_roots();
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let prev_cursor = s.workspace.history_cursor();
             let res = s
                 .workspace
                 .restore(checkpoint_id, cursor)
                 .ok_or_else(|| "Requested history checkpoint not found.".to_string())?;
             s.apply_meta(&res.meta);
             s.rev = res.rev;
+            if let Err(err) =
+                s.persist_changed_workspace_pc_to_disk(&res.changed_paths, &allowed_roots)
+            {
+                if let Some(reverted) = s.workspace.restore(None, Some(prev_cursor)) {
+                    s.apply_meta(&reverted.meta);
+                    s.rev = reverted.rev;
+                }
+                return Err(format!("Restore failed to persist .pc files to disk: {err}"));
+            }
             let report =
                 s.run_reactors(&self.reactors, &res.changed_paths, WorkspaceChangeReason::Restore);
             let cp = res.checkpoint;

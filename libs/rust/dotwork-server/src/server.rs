@@ -70,12 +70,15 @@ impl Server {
         sessions.set_auto_trust(config.auto_trust);
         sessions.set_server_mode("standalone");
         sessions.set_studio_ui_dir(config.resolved_ui_dir());
-        if !config.allowed_hosts.is_empty() {
+        if !config.allowed_hosts.is_empty() || config.auth_token.is_some() {
             let mut sec = sessions.security_config();
             for h in &config.allowed_hosts {
                 if !sec.allowed_hosts.iter().any(|e| e.eq_ignore_ascii_case(h)) {
                     sec.allowed_hosts.push(h.clone());
                 }
+            }
+            if let Some(ref token) = config.auth_token {
+                sec.bearer_token = Some(token.clone());
             }
             sessions.set_security_config(sec);
         }

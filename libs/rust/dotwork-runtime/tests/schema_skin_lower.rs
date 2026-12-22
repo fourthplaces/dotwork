@@ -31,6 +31,7 @@ fn closure_problems(skin: Skin, runtime_class: RuntimeClass) -> Vec<String> {
         runtime_class,
         skin_hash: "unhashed".to_string(),
         skin,
+        portable_gpu: None,
         config: SkinConfig::default(),
         baked: Baked::default(),
         capabilities: None,

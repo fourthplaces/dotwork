@@ -148,7 +148,8 @@ Usage: dotwork-serve [options]
   --studio DIR      Serve the built Studio page from DIR at /studio/ (alias: --ui-dir; default:
                     DOTWORK_STUDIO_DIR / DOTWORK_STUDIO_UI_DIR, <prefix>/share/dotwork/studio,
                     ~/.local/share/dotwork/studio, or /usr/local/share/dotwork/studio).
-  --allow-remote    Allow --bind to a non-loopback address.
+  --allow-remote    Allow --bind to a non-loopback address (requires --token or DOTWORK_AUTH_TOKEN).
+  --token SECRET    Bearer token required for API/WS/MCP access (else DOTWORK_AUTH_TOKEN / DOTWORK_SERVER_TOKEN).
   --allow-host NAME Also answer requests whose Host or Origin is NAME (repeat for more).
   --poll-ms N       Check open boards, looks and the gallery for changes every N ms (default 300;
                     0 turns watching off).
@@ -166,6 +167,8 @@ pub struct ServerConfig {
     pub spices_dir: Option<PathBuf>,
     /// Allow a non-loopback `bind`.
     pub allow_remote: bool,
+    /// Optional bearer token required for API/WS/MCP access (mandatory when binding non-loopback).
+    pub auth_token: Option<String>,
     /// Host names answered besides the loopback ones.
     pub allowed_hosts: Vec<String>,
     /// How often the watcher looks; `None` turns watching off.
@@ -188,6 +191,14 @@ impl Default for ServerConfig {
             blob_root: None,
             spices_dir: None,
             allow_remote: false,
+            auth_token: std::env::var("DOTWORK_AUTH_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    std::env::var("DOTWORK_SERVER_TOKEN")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                }),
             allowed_hosts: Vec::new(),
             poll_interval: Some(Duration::from_millis(300)),
             gallery_every: 5,
@@ -366,6 +377,14 @@ impl ServerConfig {
                 "--studio" | "--ui-dir" => config.studio_dir = absolute(std::path::Path::new(&value("a folder")?)),
                 "--yes" | "-y" => config.auto_trust = true,
                 "--allow-remote" => config.allow_remote = true,
+                "--token" => {
+                    let tok = value("a bearer token")?;
+                    let trimmed = tok.trim().to_string();
+                    if trimmed.is_empty() {
+                        return Err("--token cannot be empty.".to_string());
+                    }
+                    config.auth_token = Some(trimmed);
+                }
                 "--allow-host" => config.allowed_hosts.push(value("a host name")?.to_ascii_lowercase()),
                 "--poll-ms" => {
                     let text = value("milliseconds")?;
@@ -400,11 +419,24 @@ impl ServerConfig {
         if let Some(root) = self.roots.iter().find(|root| !root.is_absolute()) {
             return Err(format!("A workspace folder must be absolute, not {}.", root.display()));
         }
-        if !self.bind.ip().is_loopback() && !self.allow_remote {
-            return Err(format!(
-                "{} isn't a loopback address. The workspace server answers this machine only; pass --allow-remote to listen there anyway.",
-                self.bind.ip()
-            ));
+        if !self.bind.ip().is_loopback() {
+            if !self.allow_remote {
+                return Err(format!(
+                    "{} isn't a loopback address. The workspace server answers this machine only; pass --allow-remote to listen there anyway.",
+                    self.bind.ip()
+                ));
+            }
+            let has_token = self
+                .auth_token
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|t| !t.is_empty());
+            if !has_token {
+                return Err(format!(
+                    "Binding non-loopback {} with --allow-remote requires a bearer token: pass --token <SECRET> or set DOTWORK_AUTH_TOKEN.",
+                    self.bind.ip()
+                ));
+            }
         }
         Ok(())
     }
@@ -465,6 +497,17 @@ mod tests {
         let remote = ServerConfig::from_args(["--bind", "0.0.0.0", "--root", "/tmp/w"].map(String::from)).unwrap();
         assert_eq!(remote.bind.port(), DEFAULT_PORT);
         assert!(remote.check().unwrap_err().contains("--allow-remote"));
+        let remote_no_token = ServerConfig {
+            auth_token: None,
+            ..ServerConfig::from_args(["--bind", "0.0.0.0", "--allow-remote", "--root", "/tmp/w"].map(String::from)).unwrap()
+        };
+        assert!(remote_no_token.check().unwrap_err().contains("bearer token"));
+        let remote_with_token = ServerConfig::from_args(
+            ["--bind", "0.0.0.0", "--allow-remote", "--token", "s3cr3t", "--root", "/tmp/w"]
+                .map(String::from),
+        )
+        .unwrap();
+        assert!(remote_with_token.check().is_ok());
         assert!(ServerConfig { roots: Vec::new(), ..ServerConfig::default() }.check().is_err());
 
         assert!(config.admits_host("localhost:5185") && config.admits_host("127.0.0.1:8651"));

@@ -34,7 +34,7 @@ export interface LoadingPlan {
 
 /** `LoadingPlan::new`. */
 export function loadingPlan(b: DotworkBundleJson): LoadingPlan {
-  const scenes = (b.skin.document.scenes ?? []).map((s) => String((s as { id: unknown }).id));
+  const scenes = (b.skin?.document?.scenes ?? []).map((s) => String((s as { id: unknown }).id));
   const firstScene = b.config?.scene ?? scenes[0] ?? null;
   const poster = b.baked?.poster ?? null;
   const plan: LoadingPlan = { firstScene, scenes, initial: [], eager: [], byScene: {}, unscened: [] };
