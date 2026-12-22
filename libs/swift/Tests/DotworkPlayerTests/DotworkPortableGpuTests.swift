@@ -463,4 +463,50 @@ struct DotworkPortableGpuTests {
             .calm(false)
         _ = view.body
     }
+
+    @Test("Cross-player golden portable-gpu fixture decodes, steps in JSC, and renders real Metal pixels")
+    @MainActor
+    func goldenPortableGpuFixtureCrossPlatformParity() throws {
+        let thisFile = URL(fileURLWithPath: #filePath)
+        let fixtureURL = thisFile
+            .deletingLastPathComponent() // DotworkPlayerTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // swift
+            .deletingLastPathComponent() // libs
+            .appendingPathComponent("rust/dotwork-compiler/tests/fixtures/golden_portable_gpu.dotwork.json")
+        let data = try Data(contentsOf: fixtureURL)
+        let bundle = try DotworkBundle(data: data)
+        #expect(bundle.kind == .portableGpu)
+        let spec = try #require(bundle.portableGpuSpec)
+        #expect(spec.id == "custom/watercolor")
+        #expect(spec.strideBytes == 20)
+        #expect(spec.passes.count >= 2)
+        #expect(spec.passes.contains(where: { $0.isFinalPresent }))
+        #expect(spec.scriptSource.contains("__dotworkGpuEngine"))
+
+        let sceneData = try #require(spec.initialSceneJSON)
+        let sceneStr = try #require(String(data: sceneData, encoding: .utf8))
+        #expect(sceneStr.contains("Paper"))
+        #expect(sceneStr.contains("#52ffd8"))
+
+        // Step the compiled JS engine in JavaScriptCore and render real Metal GPU frames.
+        let host = try DotworkGpuScriptHost(
+            scriptSource: spec.scriptSource,
+            maxInstances: spec.maxInstances,
+            strideBytes: spec.strideBytes
+        )
+        let stepped = try #require(host.stepSync(docJSON: sceneStr, width: 128, height: 128))
+        #expect(stepped.instanceCount >= 0)
+
+        if MTLCreateSystemDefaultDevice() != nil {
+            let renderer = try DotworkPortableGpuRenderer(passes: spec.passes)
+            let pixels = try renderer.renderOffscreenRGBA8(width: 64, height: 64, frames: 3) { _ in
+                let step = host.stepSync(docJSON: sceneStr, width: 64, height: 64)!
+                var frameU: [Float] = [64.0, 64.0, Float(step.time), Float(1.0 / 60.0)]
+                let frameData = Data(bytes: &frameU, count: frameU.count * MemoryLayout<Float>.stride)
+                return (frameData, nil, step.instanceBytes, step.instanceCount)
+            }
+            #expect(pixels.count == 64 * 64 * 4)
+        }
+    }
 }

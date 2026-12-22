@@ -866,17 +866,19 @@ for (const f of all) {
       );
     }
   }
-  // Wall 25d (Zero-React Studio Metal core, Web Designer & Tauri Desktop shells):
-  // The standalone web designer shell, Tauri Desktop shell, and Metal Studio runtime MUST stay
-  // 100% React-free and must never import the legacy React `@dotwork/ui` root barrel (use `@dotwork/ui/metal`).
+  // Wall 25d (Zero-React Studio Metal core, Web Designer, Tauri Desktop & Live Design Bar):
+  // The standalone web designer shell, Tauri Desktop shell, Metal Studio runtime, and Live Design Bar
+  // MUST stay 100% React-free and must never import the legacy React `@dotwork/ui` root barrel.
   if (
     f.rel.startsWith('designers/dotwork-web/app/src/') ||
     f.rel.startsWith('designers/dotwork-desktop/src/') ||
     f.rel.startsWith('libs/studio/src/runtime/') ||
+    f.rel.startsWith('libs/live-bar/src/') ||
     f.rel === 'libs/studio/src/containers/quickFindCommands.ts' ||
     f.rel === 'libs/studio/src/mountStudioApp.ts' ||
     f.rel === 'libs/studio/src/metal.ts' ||
-    f.rel === 'libs/ui/src/metal.ts'
+    f.rel === 'libs/ui/src/metal.ts' ||
+    f.rel === 'libs/ui/src/live-bar.ts'
   ) {
     for (const imp of f.imports) {
       if (

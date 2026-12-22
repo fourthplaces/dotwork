@@ -1,0 +1,363 @@
+{
+  "capabilities": [
+    "portable-gpu",
+    "gpu-engine-js"
+  ],
+  "format": "dotwork.bundle",
+  "id": "custom/watercolor",
+  "portableGpu": {
+    "fixedStepSecs": 0.016666666666666666,
+    "instanceLayout": {
+      "attributes": [
+        {
+          "format": "f32x2",
+          "location": 0,
+          "metalFormat": "float2",
+          "name": "pos",
+          "offsetBytes": 0,
+          "sizeBytes": 8,
+          "webgl2Components": 2,
+          "webgl2Integer": false,
+          "webgl2Normalized": false,
+          "webgl2Type": "FLOAT",
+          "webgpuFormat": "float32x2",
+          "wgslType": "vec2<f32>"
+        },
+        {
+          "format": "f32",
+          "location": 1,
+          "metalFormat": "float",
+          "name": "radius",
+          "offsetBytes": 8,
+          "sizeBytes": 4,
+          "webgl2Components": 1,
+          "webgl2Integer": false,
+          "webgl2Normalized": false,
+          "webgl2Type": "FLOAT",
+          "webgpuFormat": "float32",
+          "wgslType": "f32"
+        },
+        {
+          "format": "unorm8x4",
+          "location": 2,
+          "metalFormat": "uchar4Normalized",
+          "name": "color",
+          "offsetBytes": 12,
+          "sizeBytes": 4,
+          "webgl2Components": 4,
+          "webgl2Integer": false,
+          "webgl2Normalized": true,
+          "webgl2Type": "UNSIGNED_BYTE",
+          "webgpuFormat": "unorm8x4",
+          "wgslType": "vec4<f32>"
+        },
+        {
+          "format": "u32",
+          "location": 3,
+          "metalFormat": "uint",
+          "name": "seed",
+          "offsetBytes": 16,
+          "sizeBytes": 4,
+          "webgl2Components": 1,
+          "webgl2Integer": true,
+          "webgl2Normalized": false,
+          "webgl2Type": "UNSIGNED_INT",
+          "webgpuFormat": "uint32",
+          "wgslType": "u32"
+        }
+      ],
+      "metalBufferIndex": 16,
+      "strideBytes": 20,
+      "tsWriter": "export const INSTANCE_STRIDE_BYTES = 20;\nexport function writeInstance(\n  view: DataView,\n  index: number,\n  posX: number, posY: number,\n  radius: number,\n  colorR: number, colorG: number, colorB: number, colorA: number,\n  seed: number\n): void {\n  const base = index * 20;\n  view.setFloat32(base + 0, posX, true);\n  view.setFloat32(base + 4, posY, true);\n  view.setFloat32(base + 8, radius, true);\n  view.setUint8(base + 12, Math.max(0, Math.min(255, Math.round(colorR * 255))));\n  view.setUint8(base + 13, Math.max(0, Math.min(255, Math.round(colorG * 255))));\n  view.setUint8(base + 14, Math.max(0, Math.min(255, Math.round(colorB * 255))));\n  view.setUint8(base + 15, Math.max(0, Math.min(255, Math.round(colorA * 255))));\n  view.setUint32(base + 16, seed >>> 0, true);\n}\n",
+      "wgslStruct": "struct InstanceIn {\n    @location(0) pos: vec2<f32>,\n    @location(1) radius: f32,\n    @location(2) color: vec4<f32>,\n    @location(3) seed: u32,\n};"
+    },
+    "maxInstances": 1024,
+    "passes": [
+      {
+        "blend": "premultiplied-alpha",
+        "contentHash": "sha256:9766db1b54394beb8fea6c3e14df1dd84ed4cef6388c6646f2b2082245f65bfb",
+        "feedback": true,
+        "feedbackFormat": "rgba16float",
+        "glslEs300Fs": "#version 300 es\n\nprecision highp float;\nprecision highp int;\n\nstruct FrameUniforms {\n    vec2 resolution;\n    float time;\n    float dt;\n};\nstruct Params {\n    vec3 paper_rgb;\n    float grain;\n    float wetness;\n    float _pad0_;\n    float _pad1_;\n    float _pad2_;\n};\nstruct InstanceIn {\n    vec2 pos;\n    float radius;\n    vec4 color;\n    uint seed;\n};\nstruct VsOut {\n    vec4 clip_pos;\n    vec2 local_uv;\n    vec4 color;\n    uint seed;\n};\nuniform FrameUniforms_block_0Fragment { FrameUniforms _group_0_binding_0_fs; };\n\nuniform Params_block_1Fragment { Params _group_0_binding_1_fs; };\n\nsmooth in vec2 _vs2fs_location0;\nsmooth in vec4 _vs2fs_location1;\nflat in uint _vs2fs_location2;\nlayout(location = 0) out vec4 _fs2p_location0;\n\nvoid main() {\n    VsOut in_ = VsOut(gl_FragCoord, _vs2fs_location0, _vs2fs_location1, _vs2fs_location2);\n    vec2 p = ((in_.local_uv * 2.0) - vec2(1.0, 1.0));\n    float dist = length(p);\n    float angle = atan(p.y, p.x);\n    float seed_phase = (float((in_.seed & 255u)) * 0.024543693);\n    float edge_wobble = ((0.08 * sin(((angle * 3.0) + seed_phase))) + (0.04 * cos(((angle * 5.0) - seed_phase))));\n    float mask = smoothstep(1.0, (0.18 + edge_wobble), dist);\n    float _e48 = _group_0_binding_1_fs.wetness;\n    float rim = (((smoothstep(0.55, 0.88, dist) * (1.0 - smoothstep(0.88, 1.0, dist))) * 0.22) * _e48);\n    float alpha = clamp((in_.color.w * (mask + rim)), 0.0, 1.0);\n    _fs2p_location0 = vec4((in_.color.xyz * alpha), alpha);\n    return;\n}\n\n",
+        "glslEs300Vs": "#version 300 es\n\nprecision highp float;\nprecision highp int;\n\nstruct FrameUniforms {\n    vec2 resolution;\n    float time;\n    float dt;\n};\nstruct Params {\n    vec3 paper_rgb;\n    float grain;\n    float wetness;\n    float _pad0_;\n    float _pad1_;\n    float _pad2_;\n};\nstruct InstanceIn {\n    vec2 pos;\n    float radius;\n    vec4 color;\n    uint seed;\n};\nstruct VsOut {\n    vec4 clip_pos;\n    vec2 local_uv;\n    vec4 color;\n    uint seed;\n};\nuniform FrameUniforms_block_0Vertex { FrameUniforms _group_0_binding_0_vs; };\n\nuniform Params_block_1Vertex { Params _group_0_binding_1_vs; };\n\nlayout(location = 0) in vec2 _p2vs_location0;\nlayout(location = 1) in float _p2vs_location1;\nlayout(location = 2) in vec4 _p2vs_location2;\nlayout(location = 3) in uint _p2vs_location3;\nsmooth out vec2 _vs2fs_location0;\nsmooth out vec4 _vs2fs_location1;\nflat out uint _vs2fs_location2;\n\nvoid main() {\n    uint vid = uint(gl_VertexID);\n    InstanceIn inst = InstanceIn(_p2vs_location0, _p2vs_location1, _p2vs_location2, _p2vs_location3);\n    vec2 corners[6] = vec2[6](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(1.0, 1.0));\n    VsOut out_ = VsOut(vec4(0.0), vec2(0.0), vec4(0.0), 0u);\n    vec2 corner = corners[vid];\n    vec2 world_px = (inst.pos + (corner * inst.radius));\n    float _e32 = _group_0_binding_0_vs.resolution.x;\n    float _e44 = _group_0_binding_0_vs.resolution.y;\n    vec2 ndc = vec2((((world_px.x / max(_e32, 1.0)) * 2.0) - 1.0), (1.0 - ((world_px.y / max(_e44, 1.0)) * 2.0)));\n    out_.clip_pos = vec4(ndc, 0.0, 1.0);\n    out_.local_uv = ((corner * 0.5) + vec2(0.5, 0.5));\n    out_.color = inst.color;\n    out_.seed = inst.seed;\n    VsOut _e69 = out_;\n    gl_Position = _e69.clip_pos;\n    _vs2fs_location0 = _e69.local_uv;\n    _vs2fs_location1 = _e69.color;\n    _vs2fs_location2 = _e69.seed;\n    gl_Position.yz = vec2(-gl_Position.y, gl_Position.z * 2.0 - gl_Position.w);\n    return;\n}\n\n",
+        "glslFragmentUboBlocks": [
+          "FrameUniforms_block_0Fragment",
+          "Params_block_1Fragment"
+        ],
+        "glslUsesFirstInstanceUniform": false,
+        "glslVertexUboBlocks": [
+          "FrameUniforms_block_0Vertex",
+          "Params_block_1Vertex"
+        ],
+        "id": "wash",
+        "instanceLayout": {
+          "attributes": [
+            {
+              "format": "f32x2",
+              "location": 0,
+              "metalFormat": "float2",
+              "name": "pos",
+              "offsetBytes": 0,
+              "sizeBytes": 8,
+              "webgl2Components": 2,
+              "webgl2Integer": false,
+              "webgl2Normalized": false,
+              "webgl2Type": "FLOAT",
+              "webgpuFormat": "float32x2",
+              "wgslType": "vec2<f32>"
+            },
+            {
+              "format": "f32",
+              "location": 1,
+              "metalFormat": "float",
+              "name": "radius",
+              "offsetBytes": 8,
+              "sizeBytes": 4,
+              "webgl2Components": 1,
+              "webgl2Integer": false,
+              "webgl2Normalized": false,
+              "webgl2Type": "FLOAT",
+              "webgpuFormat": "float32",
+              "wgslType": "f32"
+            },
+            {
+              "format": "unorm8x4",
+              "location": 2,
+              "metalFormat": "uchar4Normalized",
+              "name": "color",
+              "offsetBytes": 12,
+              "sizeBytes": 4,
+              "webgl2Components": 4,
+              "webgl2Integer": false,
+              "webgl2Normalized": true,
+              "webgl2Type": "UNSIGNED_BYTE",
+              "webgpuFormat": "unorm8x4",
+              "wgslType": "vec4<f32>"
+            },
+            {
+              "format": "u32",
+              "location": 3,
+              "metalFormat": "uint",
+              "name": "seed",
+              "offsetBytes": 16,
+              "sizeBytes": 4,
+              "webgl2Components": 1,
+              "webgl2Integer": true,
+              "webgl2Normalized": false,
+              "webgl2Type": "UNSIGNED_INT",
+              "webgpuFormat": "uint32",
+              "wgslType": "u32"
+            }
+          ],
+          "metalBufferIndex": 16,
+          "strideBytes": 20,
+          "tsWriter": "export const INSTANCE_STRIDE_BYTES = 20;\nexport function writeInstance(\n  view: DataView,\n  index: number,\n  posX: number, posY: number,\n  radius: number,\n  colorR: number, colorG: number, colorB: number, colorA: number,\n  seed: number\n): void {\n  const base = index * 20;\n  view.setFloat32(base + 0, posX, true);\n  view.setFloat32(base + 4, posY, true);\n  view.setFloat32(base + 8, radius, true);\n  view.setUint8(base + 12, Math.max(0, Math.min(255, Math.round(colorR * 255))));\n  view.setUint8(base + 13, Math.max(0, Math.min(255, Math.round(colorG * 255))));\n  view.setUint8(base + 14, Math.max(0, Math.min(255, Math.round(colorB * 255))));\n  view.setUint8(base + 15, Math.max(0, Math.min(255, Math.round(colorA * 255))));\n  view.setUint32(base + 16, seed >>> 0, true);\n}\n",
+          "wgslStruct": "struct InstanceIn {\n    @location(0) pos: vec2<f32>,\n    @location(1) radius: f32,\n    @location(2) color: vec4<f32>,\n    @location(3) seed: u32,\n};"
+        },
+        "isFinalPresent": false,
+        "loadOp": "load",
+        "metalMsl": "// language: metal2.4\n#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing metal::uint;\n\nstruct FrameUniforms {\n    metal::float2 resolution;\n    float time;\n    float dt;\n};\nstruct Params {\n    metal::packed_float3 paper_rgb;\n    float grain;\n    float wetness;\n    float _pad0_;\n    float _pad1_;\n    float _pad2_;\n};\nstruct InstanceIn {\n    metal::float2 pos;\n    float radius;\n    char _pad2[4];\n    metal::float4 color;\n    uint seed;\n};\nstruct VsOut {\n    metal::float4 clip_pos;\n    metal::float2 local_uv;\n    char _pad2[8];\n    metal::float4 color;\n    uint seed;\n};\nstruct type_5 {\n    metal::float2 inner[6];\n};\n\nstruct vs_mainInput {\n    metal::float2 pos [[attribute(0)]];\n    float radius [[attribute(1)]];\n    metal::float4 color [[attribute(2)]];\n    uint seed [[attribute(3)]];\n};\nstruct vs_mainOutput {\n    metal::float4 clip_pos [[position]];\n    metal::float2 local_uv [[user(loc0), center_perspective]];\n    metal::float4 color [[user(loc1), center_perspective]];\n    uint seed [[user(loc2), flat]];\n};\nvertex vs_mainOutput vs_main(\n  vs_mainInput varyings [[stage_in]]\n, uint vid [[vertex_id]]\n, constant FrameUniforms& frame [[buffer(0)]]\n) {\n    const InstanceIn inst = { varyings.pos, varyings.radius, {}, varyings.color, varyings.seed };\n    type_5 corners = type_5 {metal::float2(-1.0, -1.0), metal::float2(1.0, -1.0), metal::float2(-1.0, 1.0), metal::float2(-1.0, 1.0), metal::float2(1.0, -1.0), metal::float2(1.0, 1.0)};\n    VsOut out = {};\n    metal::float2 corner = corners.inner[vid];\n    metal::float2 world_px = inst.pos + (corner * inst.radius);\n    float _e32 = frame.resolution.x;\n    float _e44 = frame.resolution.y;\n    metal::float2 ndc = metal::float2(((world_px.x / metal::max(_e32, 1.0)) * 2.0) - 1.0, 1.0 - ((world_px.y / metal::max(_e44, 1.0)) * 2.0));\n    out.clip_pos = metal::float4(ndc, 0.0, 1.0);\n    out.local_uv = (corner * 0.5) + metal::float2(0.5, 0.5);\n    out.color = inst.color;\n    out.seed = inst.seed;\n    VsOut _e69 = out;\n    const auto _tmp = _e69;\n    return vs_mainOutput { _tmp.clip_pos, _tmp.local_uv, _tmp.color, _tmp.seed };\n}\n\n\nstruct fs_mainInput {\n    metal::float2 local_uv [[user(loc0), center_perspective]];\n    metal::float4 color [[user(loc1), center_perspective]];\n    uint seed [[user(loc2), flat]];\n};\nstruct fs_mainOutput {\n    metal::float4 member_1 [[color(0)]];\n};\nfragment fs_mainOutput fs_main(\n  fs_mainInput varyings_1 [[stage_in]]\n, metal::float4 clip_pos [[position]]\n, constant Params& params [[buffer(1)]]\n) {\n    const VsOut in = { clip_pos, varyings_1.local_uv, {}, varyings_1.color, varyings_1.seed };\n    metal::float2 p = (in.local_uv * 2.0) - metal::float2(1.0, 1.0);\n    float dist = metal::length(p);\n    float angle = metal::atan2(p.y, p.x);\n    float seed_phase = static_cast<float>(in.seed & 255u) * 0.024543693;\n    float edge_wobble = (0.08 * metal::sin((angle * 3.0) + seed_phase)) + (0.04 * metal::cos((angle * 5.0) - seed_phase));\n    float mask = metal::smoothstep(1.0, 0.18 + edge_wobble, dist);\n    float _e48 = params.wetness;\n    float rim = ((metal::smoothstep(0.55, 0.88, dist) * (1.0 - metal::smoothstep(0.88, 1.0, dist))) * 0.22) * _e48;\n    float alpha = metal::clamp(in.color.w * (mask + rim), 0.0, 1.0);\n    return fs_mainOutput { metal::float4(in.color.xyz * alpha, alpha) };\n}\n",
+        "profile": "portable-gpu/v1+naga-24",
+        "uniformBlocks": [
+          {
+            "alignment": 8,
+            "binding": 0,
+            "fields": [
+              {
+                "name": "resolution",
+                "offset": 0,
+                "size": 8
+              },
+              {
+                "name": "time",
+                "offset": 8,
+                "size": 4
+              },
+              {
+                "name": "dt",
+                "offset": 12,
+                "size": 4
+              }
+            ],
+            "group": 0,
+            "name": "frame",
+            "sizeBytes": 16
+          },
+          {
+            "alignment": 16,
+            "binding": 1,
+            "fields": [
+              {
+                "name": "paper_rgb",
+                "offset": 0,
+                "size": 12
+              },
+              {
+                "name": "grain",
+                "offset": 12,
+                "size": 4
+              },
+              {
+                "name": "wetness",
+                "offset": 16,
+                "size": 4
+              },
+              {
+                "name": "_pad0",
+                "offset": 20,
+                "size": 4
+              },
+              {
+                "name": "_pad1",
+                "offset": 24,
+                "size": 4
+              },
+              {
+                "name": "_pad2",
+                "offset": 28,
+                "size": 4
+              }
+            ],
+            "group": 0,
+            "name": "params",
+            "sizeBytes": 32
+          }
+        ],
+        "wgsl": "struct FrameUniforms {\n    resolution: vec2<f32>,\n    time: f32,\n    dt: f32,\n}\n\nstruct Params {\n    paper_rgb: vec3<f32>,\n    grain: f32,\n    wetness: f32,\n    _pad0_: f32,\n    _pad1_: f32,\n    _pad2_: f32,\n}\n\nstruct InstanceIn {\n    @location(0) pos: vec2<f32>,\n    @location(1) radius: f32,\n    @location(2) color: vec4<f32>,\n    @location(3) @interpolate(flat) seed: u32,\n}\n\nstruct VsOut {\n    @builtin(position) clip_pos: vec4<f32>,\n    @location(0) local_uv: vec2<f32>,\n    @location(1) color: vec4<f32>,\n    @location(2) @interpolate(flat) seed: u32,\n}\n\n@group(0) @binding(0) \nvar<uniform> frame: FrameUniforms;\n@group(0) @binding(1) \nvar<uniform> params: Params;\n\n@vertex \nfn vs_main(@builtin(vertex_index) vid: u32, inst: InstanceIn) -> VsOut {\n    var corners: array<vec2<f32>, 6> = array<vec2<f32>, 6>(vec2<f32>(-1f, -1f), vec2<f32>(1f, -1f), vec2<f32>(-1f, 1f), vec2<f32>(-1f, 1f), vec2<f32>(1f, -1f), vec2<f32>(1f, 1f));\n    var out: VsOut;\n\n    let corner = corners[vid];\n    let world_px = (inst.pos + (corner * inst.radius));\n    let _e32 = frame.resolution.x;\n    let _e44 = frame.resolution.y;\n    let ndc = vec2<f32>((((world_px.x / max(_e32, 1f)) * 2f) - 1f), (1f - ((world_px.y / max(_e44, 1f)) * 2f)));\n    out.clip_pos = vec4<f32>(ndc, 0f, 1f);\n    out.local_uv = ((corner * 0.5f) + vec2<f32>(0.5f, 0.5f));\n    out.color = inst.color;\n    out.seed = inst.seed;\n    let _e69 = out;\n    return _e69;\n}\n\n@fragment \nfn fs_main(in: VsOut) -> @location(0) vec4<f32> {\n    let p = ((in.local_uv * 2f) - vec2<f32>(1f, 1f));\n    let dist = length(p);\n    let angle = atan2(p.y, p.x);\n    let seed_phase = (f32((in.seed & 255u)) * 0.024543693f);\n    let edge_wobble = ((0.08f * sin(((angle * 3f) + seed_phase))) + (0.04f * cos(((angle * 5f) - seed_phase))));\n    let mask = smoothstep(1f, (0.18f + edge_wobble), dist);\n    let _e48 = params.wetness;\n    let rim = (((smoothstep(0.55f, 0.88f, dist) * (1f - smoothstep(0.88f, 1f, dist))) * 0.22f) * _e48);\n    let alpha = clamp((in.color.w * (mask + rim)), 0f, 1f);\n    return vec4<f32>((in.color.xyz * alpha), alpha);\n}\n"
+      },
+      {
+        "blend": "none",
+        "contentHash": "sha256:3b90acbe4d802c52706ce703447c7d0294e49322c60769bfb12248dc42bf0912",
+        "feedback": false,
+        "glslEs300Fs": "#version 300 es\n\nprecision highp float;\nprecision highp int;\n\nstruct FrameUniforms {\n    vec2 resolution;\n    float time;\n    float dt;\n};\nstruct Params {\n    vec3 paper_rgb;\n    float grain;\n    float wetness;\n    float _pad0_;\n    float _pad1_;\n    float _pad2_;\n};\nstruct PresentOut {\n    vec4 clip_pos;\n    vec2 uv;\n};\nuniform FrameUniforms_block_0Fragment { FrameUniforms _group_0_binding_0_fs; };\n\nuniform Params_block_1Fragment { Params _group_0_binding_1_fs; };\n\nuniform highp sampler2D _group_0_binding_2_fs;\n\nsmooth in vec2 _vs2fs_location0;\nlayout(location = 0) out vec4 _fs2p_location0;\n\nvoid main() {\n    PresentOut in_ = PresentOut(gl_FragCoord, _vs2fs_location0);\n    vec4 acc = texture(_group_0_binding_2_fs, vec2(in_.uv));\n    float _e10 = _group_0_binding_0_fs.resolution.x;\n    float _e20 = _group_0_binding_0_fs.resolution.y;\n    float tooth = (sin(((in_.uv.x * _e10) * 0.45)) * cos(((in_.uv.y * _e20) * 0.45)));\n    vec3 _e28 = _group_0_binding_1_fs.paper_rgb;\n    float _e33 = _group_0_binding_1_fs.grain;\n    vec3 paper = clamp((_e28 + vec3(((tooth * 0.015) * _e33))), vec3(0.0), vec3(1.0));\n    vec3 linear_rgb = ((paper * (1.0 - acc.w)) + acc.xyz);\n    vec3 srgb = pow(clamp(linear_rgb, vec3(0.0), vec3(1.0)), vec3(0.45454547));\n    _fs2p_location0 = vec4(srgb, 1.0);\n    return;\n}\n\n",
+        "glslEs300Vs": "#version 300 es\n\nprecision highp float;\nprecision highp int;\n\nstruct FrameUniforms {\n    vec2 resolution;\n    float time;\n    float dt;\n};\nstruct Params {\n    vec3 paper_rgb;\n    float grain;\n    float wetness;\n    float _pad0_;\n    float _pad1_;\n    float _pad2_;\n};\nstruct PresentOut {\n    vec4 clip_pos;\n    vec2 uv;\n};\nuniform FrameUniforms_block_0Vertex { FrameUniforms _group_0_binding_0_vs; };\n\nuniform Params_block_1Vertex { Params _group_0_binding_1_vs; };\n\nuniform highp sampler2D _group_0_binding_2_vs;\n\nsmooth out vec2 _vs2fs_location0;\n\nvoid main() {\n    uint vid = uint(gl_VertexID);\n    vec2 positions[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));\n    vec2 uvs[3] = vec2[3](vec2(0.0, 1.0), vec2(2.0, 1.0), vec2(0.0, -1.0));\n    PresentOut out_ = PresentOut(vec4(0.0), vec2(0.0));\n    vec2 _e26 = positions[vid];\n    out_.clip_pos = vec4(_e26, 0.0, 1.0);\n    vec2 _e32 = uvs[vid];\n    out_.uv = _e32;\n    PresentOut _e33 = out_;\n    gl_Position = _e33.clip_pos;\n    _vs2fs_location0 = _e33.uv;\n    return;\n}\n\n",
+        "glslFragmentUboBlocks": [
+          "FrameUniforms_block_0Fragment",
+          "Params_block_1Fragment"
+        ],
+        "glslUsesFirstInstanceUniform": false,
+        "glslVertexUboBlocks": [
+          "FrameUniforms_block_0Vertex",
+          "Params_block_1Vertex"
+        ],
+        "id": "present",
+        "instanceLayout": null,
+        "isFinalPresent": true,
+        "loadOp": "clear",
+        "metalMsl": "// language: metal2.4\n#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing metal::uint;\n\nstruct FrameUniforms {\n    metal::float2 resolution;\n    float time;\n    float dt;\n};\nstruct Params {\n    metal::packed_float3 paper_rgb;\n    float grain;\n    float wetness;\n    float _pad0_;\n    float _pad1_;\n    float _pad2_;\n};\nstruct PresentOut {\n    metal::float4 clip_pos;\n    metal::float2 uv;\n};\nstruct type_7 {\n    metal::float2 inner[3];\n};\n\nstruct vs_mainInput {\n};\nstruct vs_mainOutput {\n    metal::float4 clip_pos [[position]];\n    metal::float2 uv [[user(loc0), center_perspective]];\n};\nvertex vs_mainOutput vs_main(\n  uint vid [[vertex_id]]\n) {\n    type_7 positions = type_7 {metal::float2(-1.0, -1.0), metal::float2(3.0, -1.0), metal::float2(-1.0, 3.0)};\n    type_7 uvs = type_7 {metal::float2(0.0, 1.0), metal::float2(2.0, 1.0), metal::float2(0.0, -1.0)};\n    PresentOut out = {};\n    metal::float2 _e26 = positions.inner[vid];\n    out.clip_pos = metal::float4(_e26, 0.0, 1.0);\n    metal::float2 _e32 = uvs.inner[vid];\n    out.uv = _e32;\n    PresentOut _e33 = out;\n    const auto _tmp = _e33;\n    return vs_mainOutput { _tmp.clip_pos, _tmp.uv };\n}\n\n\nstruct fs_mainInput {\n    metal::float2 uv [[user(loc0), center_perspective]];\n};\nstruct fs_mainOutput {\n    metal::float4 member_1 [[color(0)]];\n};\nfragment fs_mainOutput fs_main(\n  fs_mainInput varyings_1 [[stage_in]]\n, metal::float4 clip_pos [[position]]\n, constant FrameUniforms& frame [[buffer(0)]]\n, constant Params& params [[buffer(1)]]\n, metal::texture2d<float, metal::access::sample> wash_tex [[texture(0)]]\n, metal::sampler wash_sampler [[sampler(0)]]\n) {\n    const PresentOut in = { clip_pos, varyings_1.uv };\n    metal::float4 acc = wash_tex.sample(wash_sampler, in.uv);\n    float _e10 = frame.resolution.x;\n    float _e20 = frame.resolution.y;\n    float tooth = metal::sin((in.uv.x * _e10) * 0.45) * metal::cos((in.uv.y * _e20) * 0.45);\n    metal::float3 _e28 = params.paper_rgb;\n    float _e33 = params.grain;\n    metal::float3 paper = metal::clamp(_e28 + metal::float3((tooth * 0.015) * _e33), metal::float3(0.0), metal::float3(1.0));\n    metal::float3 linear_rgb = (paper * (1.0 - acc.w)) + acc.xyz;\n    metal::float3 srgb = metal::pow(metal::clamp(linear_rgb, metal::float3(0.0), metal::float3(1.0)), metal::float3(0.45454547));\n    return fs_mainOutput { metal::float4(srgb, 1.0) };\n}\n",
+        "profile": "portable-gpu/v1+naga-24",
+        "uniformBlocks": [
+          {
+            "alignment": 8,
+            "binding": 0,
+            "fields": [
+              {
+                "name": "resolution",
+                "offset": 0,
+                "size": 8
+              },
+              {
+                "name": "time",
+                "offset": 8,
+                "size": 4
+              },
+              {
+                "name": "dt",
+                "offset": 12,
+                "size": 4
+              }
+            ],
+            "group": 0,
+            "name": "frame",
+            "sizeBytes": 16
+          },
+          {
+            "alignment": 16,
+            "binding": 1,
+            "fields": [
+              {
+                "name": "paper_rgb",
+                "offset": 0,
+                "size": 12
+              },
+              {
+                "name": "grain",
+                "offset": 12,
+                "size": 4
+              },
+              {
+                "name": "wetness",
+                "offset": 16,
+                "size": 4
+              },
+              {
+                "name": "_pad0",
+                "offset": 20,
+                "size": 4
+              },
+              {
+                "name": "_pad1",
+                "offset": 24,
+                "size": 4
+              },
+              {
+                "name": "_pad2",
+                "offset": 28,
+                "size": 4
+              }
+            ],
+            "group": 0,
+            "name": "params",
+            "sizeBytes": 32
+          }
+        ],
+        "wgsl": "struct FrameUniforms {\n    resolution: vec2<f32>,\n    time: f32,\n    dt: f32,\n}\n\nstruct Params {\n    paper_rgb: vec3<f32>,\n    grain: f32,\n    wetness: f32,\n    _pad0_: f32,\n    _pad1_: f32,\n    _pad2_: f32,\n}\n\nstruct PresentOut {\n    @builtin(position) clip_pos: vec4<f32>,\n    @location(0) uv: vec2<f32>,\n}\n\n@group(0) @binding(0) \nvar<uniform> frame: FrameUniforms;\n@group(0) @binding(1) \nvar<uniform> params: Params;\n@group(0) @binding(2) \nvar wash_tex: texture_2d<f32>;\n@group(0) @binding(3) \nvar wash_sampler: sampler;\n\n@vertex \nfn vs_main(@builtin(vertex_index) vid: u32) -> PresentOut {\n    var positions: array<vec2<f32>, 3> = array<vec2<f32>, 3>(vec2<f32>(-1f, -1f), vec2<f32>(3f, -1f), vec2<f32>(-1f, 3f));\n    var uvs: array<vec2<f32>, 3> = array<vec2<f32>, 3>(vec2<f32>(0f, 1f), vec2<f32>(2f, 1f), vec2<f32>(0f, -1f));\n    var out: PresentOut;\n\n    let _e26 = positions[vid];\n    out.clip_pos = vec4<f32>(_e26, 0f, 1f);\n    let _e32 = uvs[vid];\n    out.uv = _e32;\n    let _e33 = out;\n    return _e33;\n}\n\n@fragment \nfn fs_main(in: PresentOut) -> @location(0) vec4<f32> {\n    let acc = textureSample(wash_tex, wash_sampler, in.uv);\n    let _e10 = frame.resolution.x;\n    let _e20 = frame.resolution.y;\n    let tooth = (sin(((in.uv.x * _e10) * 0.45f)) * cos(((in.uv.y * _e20) * 0.45f)));\n    let _e28 = params.paper_rgb;\n    let _e33 = params.grain;\n    let paper = clamp((_e28 + vec3(((tooth * 0.015f) * _e33))), vec3(0f), vec3(1f));\n    let linear_rgb = ((paper * (1f - acc.w)) + acc.xyz);\n    let srgb = pow(clamp(linear_rgb, vec3(0f), vec3(1f)), vec3(0.45454547f));\n    return vec4<f32>(srgb, 1f);\n}\n"
+      }
+    ],
+    "profile": "portable-gpu/v1+naga-24",
+    "scene": {
+      "drivers": {},
+      "nodes": [
+        {
+          "args": {
+            "tint": "#f5f0e6",
+            "wetness": 0.72
+          },
+          "children": [
+            {
+              "args": {
+                "color": "#52ffd8",
+                "radius": 0.25,
+                "x": 0.5,
+                "y": 0.5
+              },
+              "tag": "Wash"
+            }
+          ],
+          "tag": "Paper"
+        }
+      ],
+      "params": {
+        "wetness": 0.72
+      },
+      "tokens": {
+        "accent": "#52ffd8",
+        "surface": "#f5f0e6"
+      },
+      "variants": {}
+    },
+    "seed": 42,
+    "strideBytes": 20
+  },
+  "runtimeClass": "portable-gpu",
+  "scripts": [
+    {
+      "entry": "engine.js",
+      "role": "gpu-engine",
+      "sha256": "sha256:3ff8df0dc202b53185f61a34d2091b077f02b0aad1db022a59b2f497314c2fd8",
+      "source": "var __dotworkGpuEngine = (function() {\nif (!globalThis.__dotworkEngineKit) {\nglobalThis.__dotworkEngineKit = {\ndefineGpuEngine: function(spec) { return spec; },\ndefineWebEngine: function(spec) { return spec; }\n};\n}\n// Bundled in-process by dotwork-compiler (oxc)\nconst __dw_factories = Object.create(null);\nconst __dw_cache = Object.create(null);\nfunction __dw_require(id) {\nif (id === \"@dotwork/engine-kit\") return globalThis.__dotworkEngineKit || {};\nif (__dw_cache[id]) return __dw_cache[id];\nconst fn = __dw_factories[id];\nif (!fn) throw new Error(\"Unknown Dotwork module: \" + id);\nconst exports = {};\n__dw_cache[id] = exports;\nfn(__dw_require, exports);\nreturn exports;\n}\n__dw_factories[\"engine.ts\"] = function(__dw_require, __dw_exports) {\nconst __dw_m1 = __dw_require(\"@dotwork/engine-kit\");\nconst defineGpuEngine = __dw_m1[\"defineGpuEngine\"];\nconst __dw_m2 = __dw_require(\"schema.json\");\nconst schema = (__dw_m2 && \"default\" in __dw_m2 ? __dw_m2.default : __dw_m2);\nconst DEFAULT_BLOBS = [\n\t{\n\t\tid: \"wash-1\",\n\t\tx: .36,\n\t\ty: .48,\n\t\tradius: .22,\n\t\tcolor: \"#2a9d8f\",\n\t\topacity: .42,\n\t\tseed: 11\n\t},\n\t{\n\t\tid: \"wash-2\",\n\t\tx: .62,\n\t\ty: .44,\n\t\tradius: .25,\n\t\tcolor: \"#e76f51\",\n\t\topacity: .36,\n\t\tseed: 29\n\t},\n\t{\n\t\tid: \"wash-3\",\n\t\tx: .52,\n\t\ty: .62,\n\t\tradius: .2,\n\t\tcolor: \"#457b9d\",\n\t\topacity: .38,\n\t\tseed: 47\n\t}\n];\nfunction num(v, fallback) {\n\treturn typeof v === \"number\" && Number.isFinite(v) ? v : fallback;\n}\nfunction str(v, fallback) {\n\treturn typeof v === \"string\" && v.trim().length > 0 ? v : fallback;\n}\nfunction parseHexRgb(hex) {\n\tconst clean = hex.replace(\"#\", \"\").trim();\n\tif (clean.length === 6) {\n\t\tconst n = parseInt(clean, 16);\n\t\tif (Number.isFinite(n)) {\n\t\t\treturn [\n\t\t\t\tn >> 16 & 255,\n\t\t\t\tn >> 8 & 255,\n\t\t\t\tn & 255\n\t\t\t];\n\t\t}\n\t}\n\treturn [\n\t\t42,\n\t\t157,\n\t\t143\n\t];\n}\nfunction syncStateFromScene(scene, state) {\n\tconst paper = scene.firstTag(\"Paper\");\n\tif (paper) {\n\t\tstate.paperTint = str(paper.args.tint ?? scene.tokens.surface, state.paperTint);\n\t\tstate.wetness = Math.max(.1, Math.min(1, num(paper.args.wetness, state.wetness)));\n\t\tstate.grain = Math.max(0, Math.min(1, num(paper.args.grain, state.grain)));\n\t} else if (typeof scene.tokens.surface === \"string\") {\n\t\tstate.paperTint = scene.tokens.surface;\n\t}\n\tif (typeof scene.drivers.wetness === \"number\") {\n\t\tstate.wetness = Math.max(.1, Math.min(1, scene.drivers.wetness));\n\t}\n\tconst wind = scene.firstTag(\"Wind\");\n\tif (wind) {\n\t\tstate.windDx = num(wind.args.dx, state.windDx);\n\t\tstate.windDy = num(wind.args.dy, state.windDy);\n\t\tstate.windStrength = num(wind.args.strength, state.windStrength);\n\t}\n\tconst washes = scene.byTag(\"Wash\");\n\tif (washes.length > 0) {\n\t\tconst key = washes.map((w, i) => `${w.id ?? i}:${w.args.x}:${w.args.y}:${w.args.radius}:${w.args.color}:${w.args.opacity}`).join(\"|\");\n\t\tif (key !== state.syncedSceneKey) {\n\t\t\tstate.syncedSceneKey = key;\n\t\t\tstate.blobs = washes.map((w, idx) => ({\n\t\t\t\tid: w.name ?? w.id ?? `wash-${idx + 1}`,\n\t\t\t\tx: num(w.args.x, .35 + idx * .16),\n\t\t\t\ty: num(w.args.y, .48),\n\t\t\t\tradius: num(w.args.radius, .22),\n\t\t\t\tcolor: str(w.args.color ?? scene.tokens.accent, \"#2a9d8f\"),\n\t\t\t\topacity: num(w.args.opacity, .4),\n\t\t\t\tseed: (idx + 1) * 17\n\t\t\t}));\n\t\t}\n\t}\n}\nconst plugin = defineGpuEngine({\n\tschema,\n\tinstanceLayout: [\n\t\t{\n\t\t\tname: \"pos\",\n\t\t\tformat: \"f32x2\"\n\t\t},\n\t\t{\n\t\t\tname: \"radius\",\n\t\t\tformat: \"f32\"\n\t\t},\n\t\t{\n\t\t\tname: \"color\",\n\t\t\tformat: \"unorm8x4\"\n\t\t},\n\t\t{\n\t\t\tname: \"seed\",\n\t\t\tformat: \"u32\"\n\t\t}\n\t],\n\tmaxInstances: 1024,\n\tfixedStepSecs: 1 / 60,\n\tseed: 42,\n\tpasses: [{\n\t\tid: \"wash\",\n\t\twgsl: \"passes/wash.wgsl\",\n\t\tblend: \"premultiplied-alpha\",\n\t\tloadOp: \"load\",\n\t\tonResize: \"clear\",\n\t\tdrawMode: \"instanced-quads\"\n\t}, {\n\t\tid: \"present\",\n\t\twgsl: \"passes/present.wgsl\",\n\t\tblend: \"none\",\n\t\tloadOp: \"clear\",\n\t\tisFinalPresent: true\n\t}],\n\tinit() {\n\t\treturn {\n\t\t\tpaperTint: \"#f5f0e6\",\n\t\t\twetness: .72,\n\t\t\tgrain: .35,\n\t\t\twindDx: .1,\n\t\t\twindDy: -.04,\n\t\t\twindStrength: .35,\n\t\t\tblobs: DEFAULT_BLOBS.map((b) => ({ ...b })),\n\t\t\tticks: 0,\n\t\t\tsyncedSceneKey: \"\"\n\t\t};\n\t},\n\tupdate(state, doc, _dt, ctx) {\n\t\tsyncStateFromScene(doc, state);\n\t\tstate.ticks += 1;\n\t\t// Coalesced Apple Pencil / pointer samples spawn fresh wet pigment washes.\n\t\tfor (const sample of ctx.pointerSamples) {\n\t\t\tif (sample.phase === \"began\" || sample.phase === \"moved\") {\n\t\t\t\tif (state.blobs.length < 256) {\n\t\t\t\t\tstate.blobs.push({\n\t\t\t\t\t\tid: `stroke-${state.ticks}-${state.blobs.length}`,\n\t\t\t\t\t\tx: sample.x / Math.max(ctx.width, 1),\n\t\t\t\t\t\ty: sample.y / Math.max(ctx.height, 1),\n\t\t\t\t\t\tradius: .08 + sample.pressure * .14,\n\t\t\t\t\t\tcolor: \"#6c5ce7\",\n\t\t\t\t\t\topacity: .35,\n\t\t\t\t\t\tseed: state.ticks * 31 + state.blobs.length >>> 0\n\t\t\t\t\t});\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\tconst driftScale = .002 * state.wetness * Math.max(.1, state.windStrength);\n\t\tconst minDim = Math.min(ctx.width, ctx.height);\n\t\tconst view = ctx.instances.view;\n\t\tconst stride = ctx.instances.strideBytes;\n\t\tconst count = Math.min(state.blobs.length, ctx.instances.capacity);\n\t\tfor (let i = 0; i < count; i += 1) {\n\t\t\tconst b = state.blobs[i];\n\t\t\tb.x = (b.x + state.windDx * driftScale + 1) % 1;\n\t\t\tb.y = (b.y + state.windDy * driftScale + 1) % 1;\n\t\t\tconst [r, g, bl] = parseHexRgb(b.color);\n\t\t\tconst base = i * stride;\n\t\t\tconst jitter = .96 + ctx.rng() * .08;\n\t\t\tview.setFloat32(base + 0, b.x * ctx.width, true);\n\t\t\tview.setFloat32(base + 4, b.y * ctx.height, true);\n\t\t\tview.setFloat32(base + 8, Math.max(12, b.radius * minDim * jitter), true);\n\t\t\tview.setUint8(base + 12, r);\n\t\t\tview.setUint8(base + 13, g);\n\t\t\tview.setUint8(base + 14, bl);\n\t\t\tview.setUint8(base + 15, Math.max(0, Math.min(255, Math.round(b.opacity * 255))));\n\t\t\tview.setUint32(base + 16, b.seed + state.ticks >>> 0, true);\n\t\t}\n\t\tconst [pr, pg, pb] = parseHexRgb(state.paperTint);\n\t\tctx.setUniforms([\n\t\t\tpr / 255,\n\t\t\tpg / 255,\n\t\t\tpb / 255,\n\t\t\tstate.grain,\n\t\t\tstate.wetness,\n\t\t\t0,\n\t\t\t0,\n\t\t\t0\n\t\t]);\n\t\treturn count;\n\t},\n\tfallbackPaint2d(ctx2d, state, _doc, frame) {\n\t\tconst [pr, pg, pb] = parseHexRgb(state.paperTint);\n\t\tctx2d.fillStyle = `rgb(${pr}, ${pg}, ${pb})`;\n\t\tctx2d.fillRect(0, 0, frame.width, frame.height);\n\t\tconst minDim = Math.min(frame.width, frame.height);\n\t\tfor (const b of state.blobs) {\n\t\t\tconst cx = b.x * frame.width;\n\t\t\tconst cy = b.y * frame.height;\n\t\t\tconst r = Math.max(12, b.radius * minDim);\n\t\t\tconst [r0, g0, b0] = parseHexRgb(b.color);\n\t\t\tconst grad = ctx2d.createRadialGradient(cx, cy, r * .1, cx, cy, r);\n\t\t\tgrad.addColorStop(0, `rgb(${r0}, ${g0}, ${b0})`);\n\t\t\tgrad.addColorStop(1, `rgba(${r0}, ${g0}, ${b0}, 0)`);\n\t\t\tctx2d.globalAlpha = b.opacity;\n\t\t\tctx2d.fillStyle = grad;\n\t\t\tctx2d.beginPath();\n\t\t\tctx2d.arc(cx, cy, r, 0, Math.PI * 2);\n\t\t\tctx2d.fill();\n\t\t}\n\t\tctx2d.globalAlpha = 1;\n\t},\n\tgetGizmos(nodeId, doc) {\n\t\tconst washes = doc.byTag(\"Wash\");\n\t\tconst chosen = washes.find((w) => w.name === nodeId || w.id === nodeId) ?? washes[0];\n\t\tif (!chosen) return [];\n\t\treturn [{\n\t\t\tkind: \"radius-ring\",\n\t\t\tid: `${chosen.name ?? chosen.id}:radius`,\n\t\t\tx: num(chosen.args.x, .5),\n\t\t\ty: num(chosen.args.y, .5),\n\t\t\tradius: num(chosen.args.radius, .22),\n\t\t\tlabel: \"Bloom Radius\"\n\t\t}];\n\t},\n\tsnapshot(state) {\n\t\treturn {\n\t\t\tpaperTint: state.paperTint,\n\t\t\twetness: state.wetness,\n\t\t\tgrain: state.grain,\n\t\t\twindDx: state.windDx,\n\t\t\twindDy: state.windDy,\n\t\t\twindStrength: state.windStrength,\n\t\t\tblobs: state.blobs.map((b) => ({ ...b })),\n\t\t\tticks: state.ticks\n\t\t};\n\t},\n\trestore(state, saved) {\n\t\tif (!saved || typeof saved !== \"object\") return;\n\t\tconst prev = saved;\n\t\tif (typeof prev.paperTint === \"string\") state.paperTint = prev.paperTint;\n\t\tif (typeof prev.wetness === \"number\") state.wetness = prev.wetness;\n\t\tif (typeof prev.grain === \"number\") state.grain = prev.grain;\n\t\tif (typeof prev.windDx === \"number\") state.windDx = prev.windDx;\n\t\tif (typeof prev.windDy === \"number\") state.windDy = prev.windDy;\n\t\tif (typeof prev.windStrength === \"number\") state.windStrength = prev.windStrength;\n\t\tif (Array.isArray(prev.blobs)) state.blobs = prev.blobs.map((b) => ({ ...b }));\n\t\tif (typeof prev.ticks === \"number\") state.ticks = prev.ticks;\n\t}\n});\n__dw_exports.plugin = plugin;\n__dw_exports.default = (plugin);\n\n};\n__dw_factories[\"schema.json\"] = function(__dw_require, __dw_exports) {\n__dw_exports.default = ({\"allowUnknownElements\":false,\"description\":\"Portable GPU watercolor engine running identically on Apple Metal (MSL 2.4 + JSC), WebGPU, and WebGL2 with zero-Rust TargetSchema + defineGpuEngine().\",\"elements\":[{\"allowedArgs\":[\"grain\",\"wetness\",\"tint\"],\"args\":[{\"default\":\"#f5f0e6\",\"doc\":\"Cold-press paper tint color\",\"group\":\"Surface\",\"label\":\"Paper Tint\",\"name\":\"tint\",\"type\":\"color\"},{\"default\":0.72,\"doc\":\"Paper moisture controlling pigment diffusion speed\",\"group\":\"Surface\",\"label\":\"Wetness\",\"max\":1.0,\"min\":0.1,\"name\":\"wetness\",\"step\":0.01,\"sweetRange\":[0.55,0.85],\"type\":\"number\"},{\"default\":0.35,\"doc\":\"Cold-press fiber tooth intensity\",\"group\":\"Surface\",\"label\":\"Grain\",\"max\":1.0,\"min\":0.0,\"name\":\"grain\",\"step\":0.01,\"type\":\"number\"}],\"description\":\"Root cold-press paper canvas with grain & wetness.\",\"strictArgs\":false,\"tag\":\"Paper\"},{\"allowedArgs\":[\"color\",\"x\",\"y\",\"radius\",\"opacity\"],\"args\":[{\"default\":\"#2a9d8f\",\"doc\":\"Pigment hue\",\"group\":\"Pigment\",\"label\":\"Pigment\",\"name\":\"color\",\"type\":\"color\"},{\"default\":0.42,\"doc\":\"Pigment concentration\",\"group\":\"Pigment\",\"label\":\"Opacity\",\"max\":1.0,\"min\":0.05,\"name\":\"opacity\",\"step\":0.01,\"type\":\"number\"},{\"default\":0.5,\"display\":\"box\",\"doc\":\"Normalized horizontal center\",\"group\":\"Placement\",\"label\":\"X\",\"max\":1.0,\"min\":0.0,\"name\":\"x\",\"prefix\":\"X\",\"rowGroup\":\"pos\",\"step\":0.01,\"type\":\"number\"},{\"default\":0.5,\"display\":\"box\",\"doc\":\"Normalized vertical center\",\"group\":\"Placement\",\"label\":\"Y\",\"max\":1.0,\"min\":0.0,\"name\":\"y\",\"prefix\":\"Y\",\"rowGroup\":\"pos\",\"step\":0.01,\"type\":\"number\"},{\"default\":0.24,\"doc\":\"Normalized bloom radius\",\"group\":\"Placement\",\"label\":\"Radius\",\"max\":0.6,\"min\":0.04,\"name\":\"radius\",\"step\":0.01,\"type\":\"number\"}],\"description\":\"Soft pigment wash pool that blooms across wet paper.\",\"strictArgs\":false,\"tag\":\"Wash\"},{\"allowedArgs\":[\"dx\",\"dy\",\"strength\"],\"args\":[{\"default\":0.1,\"display\":\"box\",\"doc\":\"Horizontal drift vector\",\"group\":\"Drift\",\"label\":\"Drift X\",\"max\":1.0,\"min\":-1.0,\"name\":\"dx\",\"prefix\":\"dX\",\"rowGroup\":\"vec\",\"step\":0.01,\"type\":\"number\"},{\"default\":-0.04,\"display\":\"box\",\"doc\":\"Vertical drift vector\",\"group\":\"Drift\",\"label\":\"Drift Y\",\"max\":1.0,\"min\":-1.0,\"name\":\"dy\",\"prefix\":\"dY\",\"rowGroup\":\"vec\",\"step\":0.01,\"type\":\"number\"},{\"default\":0.35,\"doc\":\"Drift force multiplier\",\"group\":\"Drift\",\"label\":\"Strength\",\"max\":1.0,\"min\":0.0,\"name\":\"strength\",\"step\":0.01,\"type\":\"number\"}],\"description\":\"Directional drift force guiding pigment edges.\",\"strictArgs\":false,\"tag\":\"Wind\"}],\"embedModes\":[\"layer\",\"texture\"],\"id\":\"custom/watercolor\",\"instanceLayout\":[{\"format\":\"f32x2\",\"name\":\"pos\"},{\"format\":\"f32\",\"name\":\"radius\"},{\"format\":\"unorm8x4\",\"name\":\"color\"},{\"format\":\"u32\",\"name\":\"seed\"}],\"label\":\"Watercolor Pigment Sim\",\"mountable\":true,\"pipeline\":{\"promptGuide\":\"Convert rough canvas strokes and loops into <Wash> blooms at matching normalized (x, y, radius) positions, and convert hand-drawn directional arrows into <Wind dx dy strength> drift forces.\",\"stages\":[{\"id\":\"read-doodle\",\"label\":\"Inspecting Canvas Doodle\"},{\"hostCapability\":\"ai_json\",\"id\":\"map-pigments\",\"label\":\"Mapping Washes & GPU Wind Vector\"},{\"hostCapability\":\"draft_staging\",\"id\":\"verify-draft\",\"label\":\"Verifying Custom Engine Schema Off-Screen\",\"private\":true},{\"id\":\"publish\",\"label\":\"Publishing Live Portable-GPU Scene\"}],\"styles\":[{\"description\":\"Deep cyan & coral pigment blooms on warm cold-press paper\",\"id\":\"watercolor-lagoon\",\"label\":\"Midnight Lagoon\",\"recommended\":true},{\"description\":\"Amber, peach, and soft rose washes drifting on ivory paper\",\"id\":\"watercolor-dawn\",\"label\":\"Golden Dawn\"},{\"description\":\"High-wetness indigo & slate washes with strong diagonal wind\",\"id\":\"watercolor-storm\",\"label\":\"Stormy Ink\"}],\"supportsDoodleInput\":true,\"supportsLayerSlicing\":false,\"supportsMotionArrows\":true,\"supportsPrivateDrafts\":true},\"runtime\":\"portable-gpu\",\"triggers\":[{\"description\":\"Activates when a live SignalBus driver crosses threshold.\",\"example\":\"\\\"signal:wet\\\"\",\"kind\":\"signal\"}]});\n\n};\n\nvar __mod = __dw_require(\"engine.ts\");\nreturn (__mod && (__mod.default || __mod.plugin)) || __mod;\n})();\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,eyJ2ZXJzaW9uIjozLCJuYW1lcyI6W10sInNvdXJjZXMiOlsiZW5naW5lLnRzIl0sInNvdXJjZXNDb250ZW50IjpbImltcG9ydCB7IGRlZmluZUdwdUVuZ2luZSwgdHlwZSBXZWJFbmdpbmVTY2VuZSB9IGZyb20gJ0Bkb3R3b3JrL2VuZ2luZS1raXQnO1xuaW1wb3J0IHNjaGVtYSBmcm9tICcuL3NjaGVtYS5qc29uJztcblxuaW50ZXJmYWNlIFdhc2hCbG9iIHtcbiAgaWQ6IHN0cmluZztcbiAgeDogbnVtYmVyO1xuICB5OiBudW1iZXI7XG4gIHJhZGl1czogbnVtYmVyO1xuICBjb2xvcjogc3RyaW5nO1xuICBvcGFjaXR5OiBudW1iZXI7XG4gIHNlZWQ6IG51bWJlcjtcbn1cblxuaW50ZXJmYWNlIFdhdGVyY29sb3JTdGF0ZSB7XG4gIHBhcGVyVGludDogc3RyaW5nO1xuICB3ZXRuZXNzOiBudW1iZXI7XG4gIGdyYWluOiBudW1iZXI7XG4gIHdpbmREeDogbnVtYmVyO1xuICB3aW5kRHk6IG51bWJlcjtcbiAgd2luZFN0cmVuZ3RoOiBudW1iZXI7XG4gIGJsb2JzOiBXYXNoQmxvYltdO1xuICB0aWNrczogbnVtYmVyO1xuICBzeW5jZWRTY2VuZUtleTogc3RyaW5nO1xufVxuXG5jb25zdCBERUZBVUxUX0JMT0JTOiBXYXNoQmxvYltdID0gW1xuICB7IGlkOiAnd2FzaC0xJywgeDogMC4zNiwgeTogMC40OCwgcmFkaXVzOiAwLjIyLCBjb2xvcjogJyMyYTlkOGYnLCBvcGFjaXR5OiAwLjQyLCBzZWVkOiAxMSB9LFxuICB7IGlkOiAnd2FzaC0yJywgeDogMC42MiwgeTogMC40NCwgcmFkaXVzOiAwLjI1LCBjb2xvcjogJyNlNzZmNTEnLCBvcGFjaXR5OiAwLjM2LCBzZWVkOiAyOSB9LFxuICB7IGlkOiAnd2FzaC0zJywgeDogMC41MiwgeTogMC42MiwgcmFkaXVzOiAwLjIsIGNvbG9yOiAnIzQ1N2I5ZCcsIG9wYWNpdHk6IDAuMzgsIHNlZWQ6IDQ3IH0sXG5dO1xuXG5mdW5jdGlvbiBudW0odjogdW5rbm93biwgZmFsbGJhY2s6IG51bWJlcik6IG51bWJlciB7XG4gIHJldHVybiB0eXBlb2YgdiA9PT0gJ251bWJlcicgJiYgTnVtYmVyLmlzRmluaXRlKHYpID8gdiA6IGZhbGxiYWNrO1xufVxuXG5mdW5jdGlvbiBzdHIodjogdW5rbm93biwgZmFsbGJhY2s6IHN0cmluZyk6IHN0cmluZyB7XG4gIHJldHVybiB0eXBlb2YgdiA9PT0gJ3N0cmluZycgJiYgdi50cmltKCkubGVuZ3RoID4gMCA/IHYgOiBmYWxsYmFjaztcbn1cblxuZnVuY3Rpb24gcGFyc2VIZXhSZ2IoaGV4OiBzdHJpbmcpOiBbbnVtYmVyLCBudW1iZXIsIG51bWJlcl0ge1xuICBjb25zdCBjbGVhbiA9IGhleC5yZXBsYWNlKCcjJywgJycpLnRyaW0oKTtcbiAgaWYgKGNsZWFuLmxlbmd0aCA9PT0gNikge1xuICAgIGNvbnN0IG4gPSBwYXJzZUludChjbGVhbiwgMTYpO1xuICAgIGlmIChOdW1iZXIuaXNGaW5pdGUobikpIHtcbiAgICAgIHJldHVybiBbKG4gPj4gMTYpICYgMjU1LCAobiA+PiA4KSAmIDI1NSwgbiAmIDI1NV07XG4gICAgfVxuICB9XG4gIHJldHVybiBbNDIsIDE1NywgMTQzXTtcbn1cblxuZnVuY3Rpb24gc3luY1N0YXRlRnJvbVNjZW5lKHNjZW5lOiBXZWJFbmdpbmVTY2VuZSwgc3RhdGU6IFdhdGVyY29sb3JTdGF0ZSk6IHZvaWQge1xuICBjb25zdCBwYXBlciA9IHNjZW5lLmZpcnN0VGFnKCdQYXBlcicpO1xuICBpZiAocGFwZXIpIHtcbiAgICBzdGF0ZS5wYXBlclRpbnQgPSBzdHIocGFwZXIuYXJncy50aW50ID8/IHNjZW5lLnRva2Vucy5zdXJmYWNlLCBzdGF0ZS5wYXBlclRpbnQpO1xuICAgIHN0YXRlLndldG5lc3MgPSBNYXRoLm1heCgwLjEsIE1hdGgubWluKDEsIG51bShwYXBlci5hcmdzLndldG5lc3MsIHN0YXRlLndldG5lc3MpKSk7XG4gICAgc3RhdGUuZ3JhaW4gPSBNYXRoLm1heCgwLCBNYXRoLm1pbigxLCBudW0ocGFwZXIuYXJncy5ncmFpbiwgc3RhdGUuZ3JhaW4pKSk7XG4gIH0gZWxzZSBpZiAodHlwZW9mIHNjZW5lLnRva2Vucy5zdXJmYWNlID09PSAnc3RyaW5nJykge1xuICAgIHN0YXRlLnBhcGVyVGludCA9IHNjZW5lLnRva2Vucy5zdXJmYWNlO1xuICB9XG5cbiAgaWYgKHR5cGVvZiBzY2VuZS5kcml2ZXJzLndldG5lc3MgPT09ICdudW1iZXInKSB7XG4gICAgc3RhdGUud2V0bmVzcyA9IE1hdGgubWF4KDAuMSwgTWF0aC5taW4oMSwgc2NlbmUuZHJpdmVycy53ZXRuZXNzKSk7XG4gIH1cblxuICBjb25zdCB3aW5kID0gc2NlbmUuZmlyc3RUYWcoJ1dpbmQnKTtcbiAgaWYgKHdpbmQpIHtcbiAgICBzdGF0ZS53aW5kRHggPSBudW0od2luZC5hcmdzLmR4LCBzdGF0ZS53aW5kRHgpO1xuICAgIHN0YXRlLndpbmREeSA9IG51bSh3aW5kLmFyZ3MuZHksIHN0YXRlLndpbmREeSk7XG4gICAgc3RhdGUud2luZFN0cmVuZ3RoID0gbnVtKHdpbmQuYXJncy5zdHJlbmd0aCwgc3RhdGUud2luZFN0cmVuZ3RoKTtcbiAgfVxuXG4gIGNvbnN0IHdhc2hlcyA9IHNjZW5lLmJ5VGFnKCdXYXNoJyk7XG4gIGlmICh3YXNoZXMubGVuZ3RoID4gMCkge1xuICAgIGNvbnN0IGtleSA9IHdhc2hlc1xuICAgICAgLm1hcCgodywgaSkgPT4gYCR7dy5pZCA/PyBpfToke3cuYXJncy54fToke3cuYXJncy55fToke3cuYXJncy5yYWRpdXN9OiR7dy5hcmdzLmNvbG9yfToke3cuYXJncy5vcGFjaXR5fWApXG4gICAgICAuam9pbignfCcpO1xuICAgIGlmIChrZXkgIT09IHN0YXRlLnN5bmNlZFNjZW5lS2V5KSB7XG4gICAgICBzdGF0ZS5zeW5jZWRTY2VuZUtleSA9IGtleTtcbiAgICAgIHN0YXRlLmJsb2JzID0gd2FzaGVzLm1hcCgodywgaWR4KSA9PiAoe1xuICAgICAgICBpZDogdy5uYW1lID8/IHcuaWQgPz8gYHdhc2gtJHtpZHggKyAxfWAsXG4gICAgICAgIHg6IG51bSh3LmFyZ3MueCwgMC4zNSArIGlkeCAqIDAuMTYpLFxuICAgICAgICB5OiBudW0ody5hcmdzLnksIDAuNDgpLFxuICAgICAgICByYWRpdXM6IG51bSh3LmFyZ3MucmFkaXVzLCAwLjIyKSxcbiAgICAgICAgY29sb3I6IHN0cih3LmFyZ3MuY29sb3IgPz8gc2NlbmUudG9rZW5zLmFjY2VudCwgJyMyYTlkOGYnKSxcbiAgICAgICAgb3BhY2l0eTogbnVtKHcuYXJncy5vcGFjaXR5LCAwLjQpLFxuICAgICAgICBzZWVkOiAoaWR4ICsgMSkgKiAxNyxcbiAgICAgIH0pKTtcbiAgICB9XG4gIH1cbn1cblxuZXhwb3J0IGNvbnN0IHBsdWdpbiA9IGRlZmluZUdwdUVuZ2luZTxXYXRlcmNvbG9yU3RhdGU+KHtcbiAgc2NoZW1hLFxuICBpbnN0YW5jZUxheW91dDogW1xuICAgIHsgbmFtZTogJ3BvcycsIGZvcm1hdDogJ2YzMngyJyB9LFxuICAgIHsgbmFtZTogJ3JhZGl1cycsIGZvcm1hdDogJ2YzMicgfSxcbiAgICB7IG5hbWU6ICdjb2xvcicsIGZvcm1hdDogJ3Vub3JtOHg0JyB9LFxuICAgIHsgbmFtZTogJ3NlZWQnLCBmb3JtYXQ6ICd1MzInIH0sXG4gIF0sXG4gIG1heEluc3RhbmNlczogMTAyNCxcbiAgZml4ZWRTdGVwU2VjczogMSAvIDYwLFxuICBzZWVkOiA0MixcbiAgcGFzc2VzOiBbXG4gICAge1xuICAgICAgaWQ6ICd3YXNoJyxcbiAgICAgIHdnc2w6ICdwYXNzZXMvd2FzaC53Z3NsJyxcbiAgICAgIGJsZW5kOiAncHJlbXVsdGlwbGllZC1hbHBoYScsXG4gICAgICBsb2FkT3A6ICdsb2FkJyxcbiAgICAgIG9uUmVzaXplOiAnY2xlYXInLFxuICAgICAgZHJhd01vZGU6ICdpbnN0YW5jZWQtcXVhZHMnLFxuICAgIH0sXG4gICAge1xuICAgICAgaWQ6ICdwcmVzZW50JyxcbiAgICAgIHdnc2w6ICdwYXNzZXMvcHJlc2VudC53Z3NsJyxcbiAgICAgIGJsZW5kOiAnbm9uZScsXG4gICAgICBsb2FkT3A6ICdjbGVhcicsXG4gICAgICBpc0ZpbmFsUHJlc2VudDogdHJ1ZSxcbiAgICB9LFxuICBdLFxuICBpbml0KCkge1xuICAgIHJldHVybiB7XG4gICAgICBwYXBlclRpbnQ6ICcjZjVmMGU2JyxcbiAgICAgIHdldG5lc3M6IDAuNzIsXG4gICAgICBncmFpbjogMC4zNSxcbiAgICAgIHdpbmREeDogMC4xLFxuICAgICAgd2luZER5OiAtMC4wNCxcbiAgICAgIHdpbmRTdHJlbmd0aDogMC4zNSxcbiAgICAgIGJsb2JzOiBERUZBVUxUX0JMT0JTLm1hcCgoYikgPT4gKHsgLi4uYiB9KSksXG4gICAgICB0aWNrczogMCxcbiAgICAgIHN5bmNlZFNjZW5lS2V5OiAnJyxcbiAgICB9O1xuICB9LFxuICB1cGRhdGUoc3RhdGUsIGRvYywgX2R0LCBjdHgpIHtcbiAgICBzeW5jU3RhdGVGcm9tU2NlbmUoZG9jLCBzdGF0ZSk7XG4gICAgc3RhdGUudGlja3MgKz0gMTtcblxuICAgIC8vIENvYWxlc2NlZCBBcHBsZSBQZW5jaWwgLyBwb2ludGVyIHNhbXBsZXMgc3Bhd24gZnJlc2ggd2V0IHBpZ21lbnQgd2FzaGVzLlxuICAgIGZvciAoY29uc3Qgc2FtcGxlIG9mIGN0eC5wb2ludGVyU2FtcGxlcykge1xuICAgICAgaWYgKHNhbXBsZS5waGFzZSA9PT0gJ2JlZ2FuJyB8fCBzYW1wbGUucGhhc2UgPT09ICdtb3ZlZCcpIHtcbiAgICAgICAgaWYgKHN0YXRlLmJsb2JzLmxlbmd0aCA8IDI1Nikge1xuICAgICAgICAgIHN0YXRlLmJsb2JzLnB1c2goe1xuICAgICAgICAgICAgaWQ6IGBzdHJva2UtJHtzdGF0ZS50aWNrc30tJHtzdGF0ZS5ibG9icy5sZW5ndGh9YCxcbiAgICAgICAgICAgIHg6IHNhbXBsZS54IC8gTWF0aC5tYXgoY3R4LndpZHRoLCAxKSxcbiAgICAgICAgICAgIHk6IHNhbXBsZS55IC8gTWF0aC5tYXgoY3R4LmhlaWdodCwgMSksXG4gICAgICAgICAgICByYWRpdXM6IDAuMDggKyBzYW1wbGUucHJlc3N1cmUgKiAwLjE0LFxuICAgICAgICAgICAgY29sb3I6ICcjNmM1Y2U3JyxcbiAgICAgICAgICAgIG9wYWNpdHk6IDAuMzUsXG4gICAgICAgICAgICBzZWVkOiAoc3RhdGUudGlja3MgKiAzMSArIHN0YXRlLmJsb2JzLmxlbmd0aCkgPj4+IDAsXG4gICAgICAgICAgfSk7XG4gICAgICAgIH1cbiAgICAgIH1cbiAgICB9XG5cbiAgICBjb25zdCBkcmlmdFNjYWxlID0gMC4wMDIgKiBzdGF0ZS53ZXRuZXNzICogTWF0aC5tYXgoMC4xLCBzdGF0ZS53aW5kU3RyZW5ndGgpO1xuICAgIGNvbnN0IG1pbkRpbSA9IE1hdGgubWluKGN0eC53aWR0aCwgY3R4LmhlaWdodCk7XG4gICAgY29uc3QgdmlldyA9IGN0eC5pbnN0YW5jZXMudmlldztcbiAgICBjb25zdCBzdHJpZGUgPSBjdHguaW5zdGFuY2VzLnN0cmlkZUJ5dGVzO1xuICAgIGNvbnN0IGNvdW50ID0gTWF0aC5taW4oc3RhdGUuYmxvYnMubGVuZ3RoLCBjdHguaW5zdGFuY2VzLmNhcGFjaXR5KTtcblxuICAgIGZvciAobGV0IGkgPSAwOyBpIDwgY291bnQ7IGkgKz0gMSkge1xuICAgICAgY29uc3QgYiA9IHN0YXRlLmJsb2JzW2ldITtcbiAgICAgIGIueCA9IChiLnggKyBzdGF0ZS53aW5kRHggKiBkcmlmdFNjYWxlICsgMSkgJSAxO1xuICAgICAgYi55ID0gKGIueSArIHN0YXRlLndpbmREeSAqIGRyaWZ0U2NhbGUgKyAxKSAlIDE7XG4gICAgICBjb25zdCBbciwgZywgYmxdID0gcGFyc2VIZXhSZ2IoYi5jb2xvcik7XG4gICAgICBjb25zdCBiYXNlID0gaSAqIHN0cmlkZTtcbiAgICAgIGNvbnN0IGppdHRlciA9IDAuOTYgKyBjdHgucm5nKCkgKiAwLjA4O1xuICAgICAgdmlldy5zZXRGbG9hdDMyKGJhc2UgKyAwLCBiLnggKiBjdHgud2lkdGgsIHRydWUpO1xuICAgICAgdmlldy5zZXRGbG9hdDMyKGJhc2UgKyA0LCBiLnkgKiBjdHguaGVpZ2h0LCB0cnVlKTtcbiAgICAgIHZpZXcuc2V0RmxvYXQzMihiYXNlICsgOCwgTWF0aC5tYXgoMTIsIGIucmFkaXVzICogbWluRGltICogaml0dGVyKSwgdHJ1ZSk7XG4gICAgICB2aWV3LnNldFVpbnQ4KGJhc2UgKyAxMiwgcik7XG4gICAgICB2aWV3LnNldFVpbnQ4KGJhc2UgKyAxMywgZyk7XG4gICAgICB2aWV3LnNldFVpbnQ4KGJhc2UgKyAxNCwgYmwpO1xuICAgICAgdmlldy5zZXRVaW50OChiYXNlICsgMTUsIE1hdGgubWF4KDAsIE1hdGgubWluKDI1NSwgTWF0aC5yb3VuZChiLm9wYWNpdHkgKiAyNTUpKSkpO1xuICAgICAgdmlldy5zZXRVaW50MzIoYmFzZSArIDE2LCAoYi5zZWVkICsgc3RhdGUudGlja3MpID4+PiAwLCB0cnVlKTtcbiAgICB9XG5cbiAgICBjb25zdCBbcHIsIHBnLCBwYl0gPSBwYXJzZUhleFJnYihzdGF0ZS5wYXBlclRpbnQpO1xuICAgIGN0eC5zZXRVbmlmb3JtcyhbcHIgLyAyNTUsIHBnIC8gMjU1LCBwYiAvIDI1NSwgc3RhdGUuZ3JhaW4sIHN0YXRlLndldG5lc3MsIDAsIDAsIDBdKTtcbiAgICByZXR1cm4gY291bnQ7XG4gIH0sXG4gIGZhbGxiYWNrUGFpbnQyZChjdHgyZCwgc3RhdGUsIF9kb2MsIGZyYW1lKSB7XG4gICAgY29uc3QgW3ByLCBwZywgcGJdID0gcGFyc2VIZXhSZ2Ioc3RhdGUucGFwZXJUaW50KTtcbiAgICBjdHgyZC5maWxsU3R5bGUgPSBgcmdiKCR7cHJ9LCAke3BnfSwgJHtwYn0pYDtcbiAgICBjdHgyZC5maWxsUmVjdCgwLCAwLCBmcmFtZS53aWR0aCwgZnJhbWUuaGVpZ2h0KTtcbiAgICBjb25zdCBtaW5EaW0gPSBNYXRoLm1pbihmcmFtZS53aWR0aCwgZnJhbWUuaGVpZ2h0KTtcbiAgICBmb3IgKGNvbnN0IGIgb2Ygc3RhdGUuYmxvYnMpIHtcbiAgICAgIGNvbnN0IGN4ID0gYi54ICogZnJhbWUud2lkdGg7XG4gICAgICBjb25zdCBjeSA9IGIueSAqIGZyYW1lLmhlaWdodDtcbiAgICAgIGNvbnN0IHIgPSBNYXRoLm1heCgxMiwgYi5yYWRpdXMgKiBtaW5EaW0pO1xuICAgICAgY29uc3QgW3IwLCBnMCwgYjBdID0gcGFyc2VIZXhSZ2IoYi5jb2xvcik7XG4gICAgICBjb25zdCBncmFkID0gY3R4MmQuY3JlYXRlUmFkaWFsR3JhZGllbnQoY3gsIGN5LCByICogMC4xLCBjeCwgY3ksIHIpO1xuICAgICAgZ3JhZC5hZGRDb2xvclN0b3AoMCwgYHJnYigke3IwfSwgJHtnMH0sICR7YjB9KWApO1xuICAgICAgZ3JhZC5hZGRDb2xvclN0b3AoMSwgYHJnYmEoJHtyMH0sICR7ZzB9LCAke2IwfSwgMClgKTtcbiAgICAgIGN0eDJkLmdsb2JhbEFscGhhID0gYi5vcGFjaXR5O1xuICAgICAgY3R4MmQuZmlsbFN0eWxlID0gZ3JhZDtcbiAgICAgIGN0eDJkLmJlZ2luUGF0aCgpO1xuICAgICAgY3R4MmQuYXJjKGN4LCBjeSwgciwgMCwgTWF0aC5QSSAqIDIpO1xuICAgICAgY3R4MmQuZmlsbCgpO1xuICAgIH1cbiAgICBjdHgyZC5nbG9iYWxBbHBoYSA9IDE7XG4gIH0sXG4gIGdldEdpem1vcyhub2RlSWQsIGRvYykge1xuICAgIGNvbnN0IHdhc2hlcyA9IGRvYy5ieVRhZygnV2FzaCcpO1xuICAgIGNvbnN0IGNob3NlbiA9IHdhc2hlcy5maW5kKCh3KSA9PiB3Lm5hbWUgPT09IG5vZGVJZCB8fCB3LmlkID09PSBub2RlSWQpID8/IHdhc2hlc1swXTtcbiAgICBpZiAoIWNob3NlbikgcmV0dXJuIFtdO1xuICAgIHJldHVybiBbXG4gICAgICB7XG4gICAgICAgIGtpbmQ6ICdyYWRpdXMtcmluZycsXG4gICAgICAgIGlkOiBgJHtjaG9zZW4ubmFtZSA/PyBjaG9zZW4uaWR9OnJhZGl1c2AsXG4gICAgICAgIHg6IG51bShjaG9zZW4uYXJncy54LCAwLjUpLFxuICAgICAgICB5OiBudW0oY2hvc2VuLmFyZ3MueSwgMC41KSxcbiAgICAgICAgcmFkaXVzOiBudW0oY2hvc2VuLmFyZ3MucmFkaXVzLCAwLjIyKSxcbiAgICAgICAgbGFiZWw6ICdCbG9vbSBSYWRpdXMnLFxuICAgICAgfSxcbiAgICBdO1xuICB9LFxuICBzbmFwc2hvdChzdGF0ZSkge1xuICAgIHJldHVybiB7XG4gICAgICBwYXBlclRpbnQ6IHN0YXRlLnBhcGVyVGludCxcbiAgICAgIHdldG5lc3M6IHN0YXRlLndldG5lc3MsXG4gICAgICBncmFpbjogc3RhdGUuZ3JhaW4sXG4gICAgICB3aW5kRHg6IHN0YXRlLndpbmREeCxcbiAgICAgIHdpbmREeTogc3RhdGUud2luZER5LFxuICAgICAgd2luZFN0cmVuZ3RoOiBzdGF0ZS53aW5kU3RyZW5ndGgsXG4gICAgICBibG9iczogc3RhdGUuYmxvYnMubWFwKChiKSA9PiAoeyAuLi5iIH0pKSxcbiAgICAgIHRpY2tzOiBzdGF0ZS50aWNrcyxcbiAgICB9O1xuICB9LFxuICByZXN0b3JlKHN0YXRlLCBzYXZlZCkge1xuICAgIGlmICghc2F2ZWQgfHwgdHlwZW9mIHNhdmVkICE9PSAnb2JqZWN0JykgcmV0dXJuO1xuICAgIGNvbnN0IHByZXYgPSBzYXZlZCBhcyBQYXJ0aWFsPFdhdGVyY29sb3JTdGF0ZT47XG4gICAgaWYgKHR5cGVvZiBwcmV2LnBhcGVyVGludCA9PT0gJ3N0cmluZycpIHN0YXRlLnBhcGVyVGludCA9IHByZXYucGFwZXJUaW50O1xuICAgIGlmICh0eXBlb2YgcHJldi53ZXRuZXNzID09PSAnbnVtYmVyJykgc3RhdGUud2V0bmVzcyA9IHByZXYud2V0bmVzcztcbiAgICBpZiAodHlwZW9mIHByZXYuZ3JhaW4gPT09ICdudW1iZXInKSBzdGF0ZS5ncmFpbiA9IHByZXYuZ3JhaW47XG4gICAgaWYgKHR5cGVvZiBwcmV2LndpbmREeCA9PT0gJ251bWJlcicpIHN0YXRlLndpbmREeCA9IHByZXYud2luZER4O1xuICAgIGlmICh0eXBlb2YgcHJldi53aW5kRHkgPT09ICdudW1iZXInKSBzdGF0ZS53aW5kRHkgPSBwcmV2LndpbmREeTtcbiAgICBpZiAodHlwZW9mIHByZXYud2luZFN0cmVuZ3RoID09PSAnbnVtYmVyJykgc3RhdGUud2luZFN0cmVuZ3RoID0gcHJldi53aW5kU3RyZW5ndGg7XG4gICAgaWYgKEFycmF5LmlzQXJyYXkocHJldi5ibG9icykpIHN0YXRlLmJsb2JzID0gcHJldi5ibG9icy5tYXAoKGIpID0+ICh7IC4uLmIgfSkpO1xuICAgIGlmICh0eXBlb2YgcHJldi50aWNrcyA9PT0gJ251bWJlcicpIHN0YXRlLnRpY2tzID0gcHJldi50aWNrcztcbiAgfSxcbn0pO1xuXG5leHBvcnQgZGVmYXVsdCBwbHVnaW47XG4iXSwibWFwcGluZ3MiOiJBQUFBLFNBQVMsdUJBQTRDO0FBQ3JELE9BQU8sWUFBWTtBQXdCbkIsTUFBTSxnQkFBNEI7Q0FDaEM7RUFBRSxJQUFJO0VBQVUsR0FBRztFQUFNLEdBQUc7RUFBTSxRQUFRO0VBQU0sT0FBTztFQUFXLFNBQVM7RUFBTSxNQUFNO0VBQUk7Q0FDM0Y7RUFBRSxJQUFJO0VBQVUsR0FBRztFQUFNLEdBQUc7RUFBTSxRQUFRO0VBQU0sT0FBTztFQUFXLFNBQVM7RUFBTSxNQUFNO0VBQUk7Q0FDM0Y7RUFBRSxJQUFJO0VBQVUsR0FBRztFQUFNLEdBQUc7RUFBTSxRQUFRO0VBQUssT0FBTztFQUFXLFNBQVM7RUFBTSxNQUFNO0VBQUk7Q0FDM0Y7QUFFRCxTQUFTLElBQUksR0FBWSxVQUEwQjtBQUNqRCxRQUFPLE9BQU8sTUFBTSxZQUFZLE9BQU8sU0FBUyxFQUFFLEdBQUcsSUFBSTs7QUFHM0QsU0FBUyxJQUFJLEdBQVksVUFBMEI7QUFDakQsUUFBTyxPQUFPLE1BQU0sWUFBWSxFQUFFLE1BQU0sQ0FBQyxTQUFTLElBQUksSUFBSTs7QUFHNUQsU0FBUyxZQUFZLEtBQXVDO0NBQzFELE1BQU0sUUFBUSxJQUFJLFFBQVEsS0FBSyxHQUFHLENBQUMsTUFBTTtBQUN6QyxLQUFJLE1BQU0sV0FBVyxHQUFHO0VBQ3RCLE1BQU0sSUFBSSxTQUFTLE9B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\n"
+    }
+  ],
+  "title": "Watercolor Pigment Sim",
+  "version": 1
+}

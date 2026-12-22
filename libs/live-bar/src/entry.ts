@@ -1,14 +1,12 @@
-import React from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { LiveDesignBarApp } from './LiveDesignBarApp.tsx';
+import { mountLiveDesignBarApp, type LiveDesignBarHandle } from './LiveDesignBarApp.ts';
 
-// Injected at bundle time by `scripts/build-live-bar.mjs` from `@dotwork/ui/styles.css`.
+// Injected at bundle time by `scripts/build-live-bar.mjs` from `@dotwork/ui/live-bar.css` + `.pc.css`.
 declare const __DOTWORK_LIVE_BAR_CSS__: string;
 
 const TAG_NAME = 'dotwork-design-bar';
 
 class DotworkDesignBarElement extends HTMLElement {
-  private root: Root | null = null;
+  private handle: LiveDesignBarHandle | null = null;
   private shadow: ShadowRoot;
 
   constructor() {
@@ -17,7 +15,7 @@ class DotworkDesignBarElement extends HTMLElement {
   }
 
   connectedCallback() {
-    if (this.root) return;
+    if (this.handle) return;
     const style = document.createElement('style');
     style.textContent = `:host { all: initial; position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; }\n.dw-toast { right: auto !important; left: 50% !important; bottom: 64px !important; transform: translateX(-50%) !important; }\n${
       typeof __DOTWORK_LIVE_BAR_CSS__ === 'string' ? __DOTWORK_LIVE_BAR_CSS__ : ''
@@ -27,13 +25,13 @@ class DotworkDesignBarElement extends HTMLElement {
     this.shadow.appendChild(style);
     this.shadow.appendChild(mount);
 
-    this.root = createRoot(mount);
-    this.root.render(React.createElement(LiveDesignBarApp, { hostElement: this }));
+    this.handle = mountLiveDesignBarApp(mount, this);
   }
 
   disconnectedCallback() {
-    this.root?.unmount();
-    this.root = null;
+    this.handle?.destroy();
+    this.handle = null;
+    this.shadow.replaceChildren();
   }
 }
 

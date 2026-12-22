@@ -668,4 +668,32 @@ describe('portable-gpu bundle contract parity', () => {
     assert.equal(iface.engine, 'portable-gpu');
     assert.deepEqual(iface.capabilities.required, ['portable-gpu', 'gpu-engine-js']);
   });
+
+  it('decodes the shared compiler-emitted golden portable-gpu fixture identically to Rust, Swift, and Android', async () => {
+    const { readFileSync } = await import('node:fs');
+    const fixtureUrl = new URL(
+      '../../rust/dotwork-compiler/tests/fixtures/golden_portable_gpu.dotwork.json',
+      import.meta.url,
+    );
+    const bytes = readFileSync(fixtureUrl);
+    const loaded = openBytes(new Uint8Array(bytes));
+    assert.equal(loaded.bundle.format, 'dotwork.bundle');
+    assert.equal(loaded.bundle.runtimeClass, 'portable-gpu');
+    assert.equal(loaded.bundle.id, 'custom/watercolor');
+    assert.deepEqual(bundleProblems(loaded.bundle), []);
+    assert.equal(engineKind(loaded.bundle), 'portable-gpu');
+    assert.ok(requiredCapabilities(loaded.bundle).includes('portable-gpu'));
+    const pg = loaded.bundle.portableGpu as {
+      strideBytes: number;
+      maxInstances: number;
+      passes: Array<{ id: string; wgsl?: string; metalMsl?: string; glslEs300Vs?: string; glslEs300Fs?: string }>;
+      scene?: { tokens?: Record<string, string>; nodes?: Array<{ tag: string }> };
+    };
+    assert.equal(pg.strideBytes, 20);
+    assert.ok(pg.passes.length >= 2);
+    assert.ok(pg.passes.every((p) => p.wgsl?.includes('vs_main') && p.metalMsl?.includes('vs_main')));
+    assert.ok(pg.passes.every((p) => p.glslEs300Vs?.includes('#version 300 es') && p.glslEs300Fs?.includes('#version 300 es')));
+    assert.equal(pg.scene?.tokens?.accent, '#52ffd8');
+    assert.equal(pg.scene?.nodes?.[0]?.tag, 'Paper');
+  });
 });

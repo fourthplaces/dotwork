@@ -1,0 +1,1773 @@
+import {
+  createIconArrowUpRight,
+  createIconClose,
+  createIconComment,
+  createIconSparkles,
+  createIconSplit,
+  createIconUndo,
+  createKitButton,
+  createKitDot,
+  createKitFloatingPill,
+  createKitIconButton,
+  createKitText,
+  createStatusToast,
+  mountAttentionOverlayView,
+  mountImpactGalleryView,
+  mountPinOverlayStandalone,
+  type AttentionHaloSpec,
+  type ImpactGalleryCardItem,
+  type ImpactGateBanner,
+  type ImpactGraftStrategy,
+  type PcDomHandle,
+  type PinOverlayData,
+  type PinOverlayStandaloneCtx,
+  type StageDraftPin,
+  type StagePinItem,
+} from '@dotwork/ui/live-bar';
+import {
+  resolveEditorHandoffUrl,
+  type EditorHandoffSpec,
+} from '@dotwork/stage-protocol';
+import {
+  applyFlightCssPatch,
+  buildHitForElement,
+  clearFlightCssPatch,
+  inspectElementAtPoint,
+  isEditableElement,
+  toLiveHitTarget,
+  type LiveDomHit,
+  type PcSourceMap,
+} from './domTarget.ts';
+
+interface LiveDraftManifest {
+  sessionId: string;
+  refName: string;
+  hasDraft: boolean;
+  unsavedBeats: number;
+  mainTreeSha256: string;
+  draftTreeSha256?: string | null;
+  changedPaths: Array<{ path: string; changeKind: string; sha256: string }>;
+  designerReady: boolean;
+  designerProvider: string;
+  designerModel: string;
+}
+
+interface BarConfigResponse {
+  sessionId: string;
+  refName: string;
+  mode: 'draft' | 'disk';
+  projectRoot?: string;
+  mcpEndpoint?: string;
+  editorHandoff?: EditorHandoffSpec | null;
+  manifest: LiveDraftManifest;
+}
+
+interface LivePinEntry {
+  id: string;
+  author: 'user' | 'designer';
+  text: string;
+  atMs: number;
+}
+
+interface LivePinRecord {
+  id: string;
+  threadId?: string;
+  hit: LiveDomHit;
+  prompt: string;
+  status: 'working' | 'applied' | 'mcp_queued' | 'error';
+  reply?: string;
+  entries?: LivePinEntry[];
+  resolved?: boolean;
+  createdAt: number;
+}
+
+interface PreparedSaveState {
+  open: boolean;
+  preparing: boolean;
+  compatibility: 'clean' | 'needsDependencies' | 'blockedByLock' | 'hasConflicts' | 'hasDiagnostics';
+  changedPaths: string[];
+  affectedComponentCount: number;
+  strategy: ImpactGraftStrategy;
+  gateVerdict: ImpactGateBanner | null;
+  cards: ImpactGalleryCardItem[];
+  lockedConflicts: string[];
+  compositionConflicts: Array<{ path: string; reason: string }>;
+  missingDependencyPaths: string[];
+  diagnostics: Array<{ message: string; file?: string }>;
+  elementScopeLabel?: string | null;
+  scopeFile?: string;
+  scopeElementId?: string;
+}
+
+export interface LiveDesignBarHandle {
+  destroy(): void;
+}
+
+const IDENTITY_TRANSFORM = { x: 0, y: 0, z: 1 } as const;
+
+const LIVE_BAR_IMPACT_STRATEGIES: ReadonlyArray<{
+  readonly id: string;
+  readonly label: string;
+  readonly hint: string;
+  readonly value: ImpactGraftStrategy;
+}> = [
+  {
+    id: 'detach',
+    label: 'Detach',
+    hint: 'Isolate changes onto this instance only (zero blast radius)',
+    value: { kind: 'detach', preserveHeadProps: true },
+  },
+  {
+    id: 'fork',
+    label: 'Fork Component',
+    hint: 'Create a sibling variant component and swap only this instance',
+    value: { kind: 'fork' },
+  },
+  {
+    id: 'upstream',
+    label: 'Upstream',
+    hint: 'Update the shared component definition for all callers',
+    value: { kind: 'upstream', includeSharedTokens: false },
+  },
+  {
+    id: 'upstream-tokens',
+    label: 'Upstream + Tokens',
+    hint: 'Update the shared component and its referenced design tokens',
+    value: { kind: 'upstream', includeSharedTokens: true },
+  },
+];
+
+const LIVE_BAR_COMPAT_LABELS: Readonly<Record<string, string>> = {
+  clean: 'Clean',
+  needsDependencies: 'Needs Dependencies',
+  blockedByLock: 'Blocked by Lock',
+  hasConflicts: 'Symbol Conflicts',
+  hasDiagnostics: 'Validation Warnings',
+};
+
+function makeDivider(): HTMLSpanElement {
+  const el = document.createElement('span');
+  el.style.width = '1px';
+  el.style.height = '16px';
+  el.style.background = 'var(--dw-borderHairline, rgba(255,255,255,0.08))';
+  return el;
+}
+
+function makeIconButton(
+  iconFactory: (props: Record<string, unknown>) => PcDomHandle,
+  opts: {
+    size?: string;
+    iconSize?: string;
+    tone?: string;
+    title: string;
+    ariaLabel: string;
+    onClick: (e: MouseEvent) => void;
+  },
+): { handle: PcDomHandle; icon: PcDomHandle; button: HTMLButtonElement; destroy(): void } {
+  const icon = iconFactory({ size: opts.iconSize ?? 'sm' });
+  const handle = createKitIconButton({
+    size: opts.size ?? 'pill',
+    tone: opts.tone ?? 'ghost',
+    children: icon.root,
+  });
+  const button = handle.root as HTMLButtonElement;
+  button.title = opts.title;
+  button.setAttribute('aria-label', opts.ariaLabel);
+  button.addEventListener('click', opts.onClick);
+  return {
+    handle,
+    icon,
+    button,
+    destroy() {
+      button.removeEventListener('click', opts.onClick);
+      icon.destroy();
+      handle.destroy();
+    },
+  };
+}
+
+function makeButton(opts: {
+  tone?: string;
+  size?: string;
+  label: string;
+  title?: string;
+  disabled?: boolean;
+  onClick: (e: MouseEvent) => void;
+}): { handle: PcDomHandle; button: HTMLButtonElement; setLabel(text: string): void; destroy(): void } {
+  const textNode = document.createTextNode(opts.label);
+  const handle = createKitButton({
+    tone: opts.tone ?? 'solid',
+    size: opts.size ?? 'bar',
+    children: textNode,
+  });
+  const button = handle.root as HTMLButtonElement;
+  if (opts.title) button.title = opts.title;
+  if (opts.disabled !== undefined) button.disabled = opts.disabled;
+  button.addEventListener('click', opts.onClick);
+  return {
+    handle,
+    button,
+    setLabel(text: string) {
+      if (textNode.data !== text) textNode.data = text;
+    },
+    destroy() {
+      button.removeEventListener('click', opts.onClick);
+      handle.destroy();
+    },
+  };
+}
+
+function mountLiveBarPinThreadCard(
+  hostEl: Element,
+  initialPin: StagePinItem,
+  callbacks: {
+    onReply?: (text: string) => void;
+    onToggleResolve?: (nextResolved: boolean) => void;
+    onClose?: () => void;
+  },
+): { update(nextPin: StagePinItem): void; destroy(): void } {
+  let currentPin = initialPin;
+
+  const card = document.createElement('div');
+  card.setAttribute('data-testid', 'live-bar-pin-thread');
+  card.style.cssText = [
+    'display:flex',
+    'flex-direction:column',
+    'gap:8px',
+    'padding:11px',
+    'border-radius:var(--dw-radiusMd, 12px)',
+    'background:var(--dw-bgPanel, #151920)',
+    'border:1px solid var(--dw-borderStrong, rgba(255,255,255,0.16))',
+    'box-shadow:0 14px 36px var(--dw-shadowOverlay, rgba(0,0,0,0.58))',
+    'color:var(--dw-inkPrimary, #eef2f6)',
+  ].join(';');
+  const stopProp = (e: Event) => e.stopPropagation();
+  card.addEventListener('click', stopProp);
+  card.addEventListener('pointerdown', stopProp);
+
+  // Header
+  const header = document.createElement('div');
+  header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;';
+  const headerLeft = document.createElement('div');
+  headerLeft.style.cssText = 'display:inline-flex;align-items:center;gap:6px;min-width:0;';
+  const titleTextNode = document.createTextNode(`Comment #${initialPin.index}`);
+  const titleHandle = createKitText({
+    role: 'caption',
+    tone: 'primary',
+    weight: 'semibold',
+    children: titleTextNode,
+  });
+  headerLeft.appendChild(titleHandle.root);
+
+  const entityChip = document.createElement('span');
+  entityChip.style.cssText = [
+    'padding:1px 6px',
+    'border-radius:4px',
+    'background:var(--dw-bgWell, rgba(255,255,255,0.06))',
+    'color:var(--dw-inkMuted, #84909e)',
+    'font-size:10px',
+    'overflow:hidden',
+    'text-overflow:ellipsis',
+    'white-space:nowrap',
+  ].join(';');
+  headerLeft.appendChild(entityChip);
+
+  const headerRight = document.createElement('div');
+  headerRight.style.cssText = 'display:inline-flex;align-items:center;gap:4px;';
+
+  const resolveBtn = callbacks.onToggleResolve
+    ? makeButton({
+        tone: initialPin.resolved ? 'accent' : 'ghost',
+        size: 'bar',
+        label: initialPin.resolved ? 'Reopen' : 'Resolve',
+        title: initialPin.resolved ? 'Reopen comment' : 'Resolve comment',
+        onClick: (e) => {
+          e.stopPropagation();
+          callbacks.onToggleResolve?.(!currentPin.resolved);
+        },
+      })
+    : null;
+  if (resolveBtn) headerRight.appendChild(resolveBtn.handle.root);
+
+  const closeBtn = callbacks.onClose
+    ? makeIconButton(createIconClose, {
+        size: 'pill',
+        iconSize: 'xs',
+        tone: 'ghost',
+        title: 'Close (Esc)',
+        ariaLabel: 'Close comment thread',
+        onClick: (e) => {
+          e.stopPropagation();
+          callbacks.onClose?.();
+        },
+      })
+    : null;
+  if (closeBtn) headerRight.appendChild(closeBtn.handle.root);
+
+  header.appendChild(headerLeft);
+  header.appendChild(headerRight);
+  card.appendChild(header);
+
+  // Entries list
+  const entriesBox = document.createElement('div');
+  entriesBox.style.cssText = 'display:flex;flex-direction:column;gap:6px;max-height:200px;overflow-y:auto;';
+  card.appendChild(entriesBox);
+
+  const activityRow = document.createElement('div');
+  activityRow.style.cssText =
+    'display:none;align-items:center;gap:6px;font-size:11px;color:var(--dw-accent, #85aed1);';
+  const activityDot = createKitDot({ tone: 'prop' });
+  const activitySpan = document.createElement('span');
+  activityRow.appendChild(activityDot.root);
+  activityRow.appendChild(activitySpan);
+  entriesBox.appendChild(activityRow);
+
+  // Reply composer
+  let replyInput: HTMLInputElement | null = null;
+  let sendBtn: ReturnType<typeof makeButton> | null = null;
+  const submitReply = () => {
+    if (!replyInput) return;
+    const clean = replyInput.value.trim();
+    if (!clean) return;
+    replyInput.value = '';
+    if (sendBtn) sendBtn.button.disabled = true;
+    callbacks.onReply?.(clean);
+  };
+
+  if (callbacks.onReply) {
+    const composer = document.createElement('div');
+    composer.style.cssText = 'display:flex;gap:6px;align-items:center;';
+    replyInput = document.createElement('input');
+    replyInput.type = 'text';
+    replyInput.placeholder = 'Follow up…';
+    replyInput.style.cssText = [
+      'flex:1',
+      'min-width:0',
+      'height:28px',
+      'padding:0 8px',
+      'border-radius:var(--dw-radiusSm, 6px)',
+      'border:1px solid var(--dw-border, rgba(255,255,255,0.1))',
+      'background:var(--dw-bgWell, rgba(255,255,255,0.045))',
+      'color:var(--dw-inkPrimary, #eef2f6)',
+      'font-family:inherit',
+      'font-size:12px',
+      'outline:none',
+    ].join(';');
+    sendBtn = makeButton({
+      tone: 'solid',
+      size: 'bar',
+      label: 'Send',
+      disabled: true,
+      onClick: (e) => {
+        e.stopPropagation();
+        submitReply();
+      },
+    });
+    replyInput.addEventListener('input', () => {
+      if (sendBtn && replyInput) sendBtn.button.disabled = !replyInput.value.trim();
+    });
+    replyInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        submitReply();
+      } else if (e.key === 'Escape') {
+        e.stopPropagation();
+        callbacks.onClose?.();
+      }
+    });
+    composer.appendChild(replyInput);
+    composer.appendChild(sendBtn.handle.root);
+    card.appendChild(composer);
+  }
+
+  let lastEntriesKey = '';
+  const syncPin = (pin: StagePinItem) => {
+    currentPin = pin;
+    titleTextNode.data = `Comment #${pin.index}`;
+    if (pin.entityName) {
+      entityChip.textContent = pin.entityName;
+      entityChip.style.display = '';
+    } else {
+      entityChip.style.display = 'none';
+    }
+    if (resolveBtn) {
+      resolveBtn.handle.update({ tone: pin.resolved ? 'accent' : 'ghost' });
+      resolveBtn.setLabel(pin.resolved ? 'Reopen' : 'Resolve');
+      resolveBtn.button.title = pin.resolved ? 'Reopen comment' : 'Resolve comment';
+    }
+
+    const list = pin.entries ?? [];
+    const key = list.map((e) => `${e.id}:${e.author}:${e.text}`).join('|');
+    if (key !== lastEntriesKey) {
+      lastEntriesKey = key;
+      while (entriesBox.firstChild && entriesBox.firstChild !== activityRow) {
+        entriesBox.removeChild(entriesBox.firstChild);
+      }
+      for (const entry of list) {
+        const bubble = document.createElement('div');
+        bubble.style.cssText = [
+          'padding:6px 8px',
+          'border-radius:var(--dw-radiusSm, 6px)',
+          `background:${
+            entry.author === 'designer'
+              ? 'var(--dw-accentSoft, rgba(133,174,209,0.14))'
+              : 'var(--dw-bgWell, rgba(255,255,255,0.045))'
+          }`,
+          'font-size:12px',
+          'line-height:1.4',
+        ].join(';');
+        const who = document.createElement('div');
+        who.style.cssText = 'font-size:10px;font-weight:600;color:var(--dw-inkMuted, #84909e);margin-bottom:2px;';
+        who.textContent = entry.author === 'designer' ? 'Dotwork' : 'You';
+        const body = document.createElement('div');
+        body.textContent = entry.text;
+        bubble.appendChild(who);
+        bubble.appendChild(body);
+        entriesBox.insertBefore(bubble, activityRow);
+      }
+    }
+
+    if (pin.activityLabel) {
+      activitySpan.textContent = pin.activityLabel;
+      activityRow.style.display = 'inline-flex';
+    } else {
+      activityRow.style.display = 'none';
+    }
+  };
+
+  syncPin(initialPin);
+  hostEl.appendChild(card);
+
+  return {
+    update(nextPin: StagePinItem) {
+      syncPin(nextPin);
+    },
+    destroy() {
+      card.removeEventListener('click', stopProp);
+      card.removeEventListener('pointerdown', stopProp);
+      titleHandle.destroy();
+      resolveBtn?.destroy();
+      closeBtn?.destroy();
+      activityDot.destroy();
+      sendBtn?.destroy();
+      card.remove();
+    },
+  };
+}
+
+export function mountLiveDesignBarApp(
+  container: HTMLElement,
+  hostElement: HTMLElement,
+): LiveDesignBarHandle {
+  // ── Reactive state ──
+  let config: BarConfigResponse | null = null;
+  let sourceMap: PcSourceMap | null = null;
+  let armed = false;
+  let targeting = false;
+  let compareMode: 'draft' | 'disk' = 'draft';
+  let hoverHit: LiveDomHit | null = null;
+  let activeHit: LiveDomHit | null = null;
+  let pins: LivePinRecord[] = [];
+  let activePinId: string | null = null;
+  let viewportSize = {
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 800,
+  };
+  let workingLabel: string | null = null;
+  let halo: AttentionHaloSpec | null = null;
+  let toast: { text: string; tone?: 'info' | 'ok' | 'error' } | null = null;
+  let toastTimer: number | null = null;
+  let haloClearTimer: number | null = null;
+  let saveState: PreparedSaveState | null = null;
+  let saving = false;
+  let destroyed = false;
+
+  // ── Root container ──
+  const root = document.createElement('div');
+  root.style.cssText = [
+    'position:fixed',
+    'inset:0',
+    'z-index:2147483647',
+    'pointer-events:none',
+    'font-family:var(--dw-fontSans, var(--dw-font-sans, -apple-system, BlinkMacSystemFont, "Inter", sans-serif))',
+    'color:var(--dw-inkPrimary, var(--dw-ink, #eef2f6))',
+  ].join(';');
+  const stopKeyDown = (e: Event) => e.stopPropagation();
+  root.addEventListener('keydown', stopKeyDown);
+  container.appendChild(root);
+
+  // ── 1. Hover target outline (2-color discipline) ──
+  const hoverBox = document.createElement('div');
+  hoverBox.style.cssText =
+    'display:none;position:fixed;border-radius:6px;box-sizing:border-box;pointer-events:none;';
+  const hoverBadge = document.createElement('div');
+  hoverBadge.style.cssText = [
+    'position:absolute',
+    'max-width:min(360px, calc(100vw - 24px))',
+    'overflow:hidden',
+    'text-overflow:ellipsis',
+    'color:var(--dw-inkOnSolid, #11151a)',
+    'border-radius:5px',
+    'padding:2px 7px',
+    'font-size:10.5px',
+    'font-weight:600',
+    'white-space:nowrap',
+    'box-shadow:0 4px 12px rgba(0,0,0,0.35)',
+  ].join(';');
+  hoverBox.appendChild(hoverBadge);
+  root.appendChild(hoverBox);
+
+  // ── 2. AttentionOverlay direct mount ──
+  const attentionHost = document.createElement('div');
+  root.appendChild(attentionHost);
+  const attentionListeners = new Set<() => void>();
+  let attentionMounted: { destroy(): void } | null = null;
+  const attentionCtx = {
+    views: {
+      ui: () => {
+        const h = halo;
+        if (!h) {
+          return {
+            arrowX: '0px',
+            arrowY: '0px',
+            arrowText: '',
+            haloX: '0px',
+            haloY: '0px',
+            haloW: '0px',
+            haloH: '0px',
+            haloAuthor: '',
+            haloLabel: '',
+            instanceText: '',
+            showEdgeArrow: false,
+            showHalo: false,
+            isGhost: false,
+            hasMultipleInstances: false,
+          };
+        }
+        return {
+          arrowX: '0px',
+          arrowY: '0px',
+          arrowText: '',
+          haloX: `${Math.round(h.x - 4)}px`,
+          haloY: `${Math.round(h.y - 4)}px`,
+          haloW: `${Math.round(h.width + 8)}px`,
+          haloH: `${Math.round(h.height + 8)}px`,
+          haloAuthor: h.authorName,
+          haloLabel: `· ${h.label}`,
+          instanceText: `${h.instanceIndex + 1}/${h.instanceCount} ›`,
+          showEdgeArrow: false,
+          showHalo: true,
+          isGhost: Boolean(h.hiddenGhost),
+          hasMultipleInstances: h.instanceCount > 1,
+        };
+      },
+    },
+    in: { centerClicked: () => {}, cycleClicked: () => {}, dismissClicked: () => {} },
+    subscribe: (fn: () => void) => {
+      attentionListeners.add(fn);
+      return () => attentionListeners.delete(fn);
+    },
+  };
+
+  // ── 3. PinOverlay direct mount ──
+  const pinOverlayHost = document.createElement('div');
+  root.appendChild(pinOverlayHost);
+  const pinOverlayListeners = new Set<() => void>();
+  let pinOverlayMounted: { destroy(): void } | null = null;
+  let currentPinOverlayData: PinOverlayData;
+
+  const pinOverlayCtx: PinOverlayStandaloneCtx = {
+    getOptions: () => ({
+      data: currentPinOverlayData,
+      mountPinThread: (hostEl: Element, initialPin: StagePinItem) =>
+        mountLiveBarPinThreadCard(hostEl, initialPin, {
+          onReply: (text) => currentPinOverlayData.onPinReply?.(initialPin.id, text),
+          onToggleResolve: (next) =>
+            currentPinOverlayData.onPinToggleResolve?.(initialPin.id, next),
+          onClose: () => currentPinOverlayData.onPinClose?.(),
+        }),
+    }),
+    subscribe: (fn) => {
+      pinOverlayListeners.add(fn);
+      return () => pinOverlayListeners.delete(fn);
+    },
+  };
+
+  // ── 4. ImpactGallery direct mount ──
+  const impactHost = document.createElement('div');
+  impactHost.style.pointerEvents = 'auto';
+  root.appendChild(impactHost);
+  const impactListeners = new Set<() => void>();
+  let impactMounted: { destroy(): void } | null = null;
+  const impactCtx = {
+    views: {
+      ui: () => {
+        const p = saveState;
+        if (!p || !p.open) {
+          return {
+            titleText: '',
+            subtitleText: '',
+            compatLabel: '',
+            gateSummaryText: '',
+            commitBtnLabel: 'Commit to Live',
+            open: false,
+            showStrategies: false,
+            showGateBanner: false,
+            hasAlerts: false,
+            preparing: false,
+            hasCards: false,
+            hasChangedPaths: false,
+            disableCancel: false,
+            disableCommit: true,
+            strategies: [],
+            alerts: [],
+            cards: [],
+            files: [],
+          };
+        }
+        const isHardBlocked =
+          p.compatibility === 'blockedByLock' || p.compatibility === 'hasConflicts';
+        const hasSoftWarnings =
+          p.compatibility === 'needsDependencies' || p.compatibility === 'hasDiagnostics';
+        const activeKey =
+          p.strategy.kind === 'detach'
+            ? 'detach'
+            : p.strategy.kind === 'fork'
+              ? 'fork'
+              : p.strategy.includeSharedTokens
+                ? 'upstream-tokens'
+                : 'upstream';
+        const showStrategies = Boolean(p.elementScopeLabel);
+        const showGateBanner = p.gateVerdict?.status === 'requireReview';
+        const alerts: Array<{ id: string; textVal: string; isError: boolean }> = [];
+        if (p.lockedConflicts.length > 0) {
+          alerts.push({
+            id: 'locks',
+            textVal: `Active FieldLock(s) prevent modifying: ${p.lockedConflicts.join(', ')}`,
+            isError: true,
+          });
+        }
+        p.compositionConflicts.forEach((c, idx) =>
+          alerts.push({ id: `comp-${idx}`, textVal: `${c.path}: ${c.reason}`, isError: true }),
+        );
+        if (p.missingDependencyPaths.length > 0) {
+          alerts.push({
+            id: 'deps',
+            textVal: `Missing dependencies: ${p.missingDependencyPaths.join(', ')}`,
+            isError: false,
+          });
+        }
+        p.diagnostics.slice(0, 4).forEach((d, idx) =>
+          alerts.push({
+            id: `diag-${idx}`,
+            textVal: d.file ? `${d.file}: ${d.message}` : d.message,
+            isError: false,
+          }),
+        );
+        const cards = p.preparing
+          ? []
+          : p.cards.map((card) => {
+              const hasVisualPair = Boolean(card.beforeImageUrl || card.afterImageUrl);
+              const changeBadge =
+                card.changeKind === 'added'
+                  ? 'New'
+                  : card.changeKind === 'removed'
+                    ? 'Removed'
+                    : '';
+              return {
+                id: `${card.targetId ?? 'default'}::${card.file}::${card.componentName}`,
+                componentName: card.componentName,
+                filePath: card.file,
+                changeBadge,
+                targetId: card.targetId ?? '',
+                hopLabel: card.hopDepth === 0 ? 'Direct' : `Hop ${card.hopDepth}`,
+                beforeUrl: card.beforeImageUrl ?? '',
+                afterUrl: card.afterImageUrl ?? '',
+                beforePlaceholder: card.changeKind === 'added' ? 'Not in Live' : 'No preview',
+                afterPlaceholder: card.changeKind === 'removed' ? 'Removed in Draft' : 'No preview',
+                diffSummary: card.diffSummary ?? '',
+                visuallyChanged: card.visuallyChanged,
+                selectable: false,
+                hasChangeBadge: Boolean(changeBadge),
+                hasTargetId: Boolean(card.targetId),
+                hasVisualPair,
+                hasBeforeImg: Boolean(card.beforeImageUrl),
+                hasAfterImg: Boolean(card.afterImageUrl),
+                hasDiffSummary: !hasVisualPair && Boolean(card.diffSummary),
+                hasReasons: card.reasons.length > 0,
+                reasons: card.reasons
+                  .slice(0, 3)
+                  .map((r, i) => ({ id: `${card.componentName}-r-${i}`, reasonText: r })),
+              };
+            });
+        const showChangedPaths = !p.preparing && cards.length === 0 && p.changedPaths.length > 0;
+        const gateTokens = p.gateVerdict?.touchedSharedTokens?.length
+          ? ` Shared tokens: ${p.gateVerdict.touchedSharedTokens.join(', ')}`
+          : '';
+        return {
+          titleText: p.elementScopeLabel
+            ? `Prepare Commit · ${p.elementScopeLabel}`
+            : 'Prepare Commit · Shared Component Review',
+          subtitleText: `${p.changedPaths.length} ${p.changedPaths.length === 1 ? 'file' : 'files'} · ${p.affectedComponentCount} ${p.affectedComponentCount === 1 ? 'component' : 'components'} in blast radius`,
+          compatLabel: LIVE_BAR_COMPAT_LABELS[p.compatibility] ?? p.compatibility,
+          gateSummaryText: showGateBanner
+            ? `Refactor Radar: ${p.gateVerdict?.surpriseReason || 'This edit reaches beyond the local scope.'}${gateTokens}`
+            : '',
+          commitBtnLabel: saving
+            ? 'Committing…'
+            : hasSoftWarnings
+              ? 'Commit with Warnings'
+              : 'Commit to Live',
+          open: p.open,
+          showStrategies,
+          showGateBanner,
+          hasAlerts: alerts.length > 0,
+          preparing: p.preparing,
+          hasCards: !p.preparing && cards.length > 0,
+          hasChangedPaths: showChangedPaths,
+          disableCancel: saving,
+          disableCommit: p.preparing || saving || isHardBlocked,
+          strategies: showStrategies
+            ? LIVE_BAR_IMPACT_STRATEGIES.map((o) => ({
+                id: o.id,
+                label: o.label,
+                hint: o.hint,
+                testId: `impact-strategy-${o.id}`,
+                active: activeKey === o.id,
+                disabled: p.preparing || saving,
+              }))
+            : [],
+          alerts,
+          cards,
+          files: showChangedPaths ? p.changedPaths.map((fp) => ({ id: fp, pathLabel: fp })) : [],
+        };
+      },
+    },
+    in: {
+      strategySelected: (ev: { id: string }) => {
+        const found = LIVE_BAR_IMPACT_STRATEGIES.find((o) => o.id === ev.id);
+        if (found && saveState) {
+          saveState = { ...saveState, strategy: found.value };
+          render();
+        }
+      },
+      cardClicked: () => {},
+      cancelClicked: () => {
+        saveState = null;
+        render();
+      },
+      commitClicked: () => {
+        if (!saveState) return;
+        void commitSaveToDisk(saveState.strategy, saveState.scopeFile, saveState.scopeElementId);
+      },
+    },
+    subscribe: (fn: () => void) => {
+      impactListeners.add(fn);
+      return () => impactListeners.delete(fn);
+    },
+  };
+
+  // ── 5. Calm StatusToast ──
+  const toastWrap = document.createElement('div');
+  toastWrap.style.cssText = 'display:none;position:fixed;right:16px;bottom:72px;pointer-events:auto;';
+  const toastHandle = createStatusToast({ kind: 'info', role: 'status', text: '' });
+  const onDismissToast = () => {
+    toast = null;
+    if (toastTimer !== null) {
+      window.clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    render();
+  };
+  toastHandle.nodes.dismissBtn?.addEventListener('click', onDismissToast);
+  toastWrap.appendChild(toastHandle.root);
+  root.appendChild(toastWrap);
+
+  // ── 6. Concentric KitFloatingPill ──
+  const pillWrap = document.createElement('div');
+  pillWrap.style.cssText = [
+    'position:fixed',
+    'left:50%',
+    'bottom:16px',
+    'transform:translateX(-50%)',
+    'pointer-events:auto',
+    'display:flex',
+    'align-items:center',
+    'gap:8px',
+  ].join(';');
+  const pillHandle = createKitFloatingPill();
+  pillWrap.appendChild(pillHandle.root);
+  root.appendChild(pillWrap);
+
+  // Reusable pill children (zero allocations on state sync!)
+  const openBtn = makeIconButton(createIconSparkles, {
+    size: 'pill',
+    iconSize: 'sm',
+    tone: 'ghost',
+    title: 'Dotwork Live Design (⌘.)',
+    ariaLabel: 'Open Dotwork Live Design',
+    onClick: () => {
+      armed = true;
+      targeting = true;
+      syncTargetingListeners();
+      render();
+    },
+  });
+  const idleWorkingDot = createKitDot({ tone: 'prop' });
+
+  const workingSpan = document.createElement('span');
+  workingSpan.style.cssText =
+    'display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 8px;white-space:nowrap;';
+  const workingDot = createKitDot({ tone: 'prop' });
+  const workingTextNode = document.createTextNode('');
+  const workingTextHandle = createKitText({
+    role: 'caption',
+    tone: 'primary',
+    weight: 'medium',
+    children: workingTextNode,
+  });
+  workingSpan.appendChild(workingDot.root);
+  workingSpan.appendChild(workingTextHandle.root);
+
+  const commentBtn = makeIconButton(createIconComment, {
+    size: 'pill',
+    iconSize: 'sm',
+    tone: 'ghost',
+    title: 'Pick element to comment',
+    ariaLabel: 'Toggle pin targeting',
+    onClick: () => {
+      targeting = !targeting;
+      if (!targeting) hoverHit = null;
+      syncTargetingListeners();
+      render();
+    },
+  });
+  const changesDivider = makeDivider();
+  const compareBtn = makeIconButton(createIconSplit, {
+    size: 'pill',
+    iconSize: 'sm',
+    tone: 'ghost',
+    title: 'Compare against disk',
+    ariaLabel: 'Toggle disk compare',
+    onClick: () => void handleToggleCompare(),
+  });
+  const revertBtn = makeIconButton(createIconUndo, {
+    size: 'pill',
+    iconSize: 'sm',
+    tone: 'ghost',
+    title: 'Revert changes',
+    ariaLabel: 'Revert changes',
+    onClick: () => void handleRevertDraft(),
+  });
+  const keepBtn = makeButton({
+    tone: 'solid',
+    size: 'bar',
+    label: 'Keep',
+    title: 'Apply changes to disk',
+    onClick: () => void commitSaveToDisk({ kind: 'upstream', includeSharedTokens: true }),
+  });
+
+  const editorDivider = makeDivider();
+  const editorBtn = makeIconButton(createIconArrowUpRight, {
+    size: 'pill',
+    iconSize: 'sm',
+    tone: 'ghost',
+    title: 'Open in Studio',
+    ariaLabel: 'Open in Studio',
+    onClick: () => handleOpenEditor(activeHit),
+  });
+
+  const closeDivider = makeDivider();
+  const minimizeBtn = makeIconButton(createIconClose, {
+    size: 'pill',
+    iconSize: 'xs',
+    tone: 'ghost',
+    title: 'Minimize (Esc)',
+    ariaLabel: 'Minimize live bar',
+    onClick: () => {
+      armed = false;
+      targeting = false;
+      hoverHit = null;
+      activeHit = null;
+      activePinId = null;
+      syncTargetingListeners();
+      render();
+    },
+  });
+
+  let lastPillLayoutKey = '';
+
+  // ── Helpers & Actions ──
+  function showToast(text: string, tone: 'info' | 'ok' | 'error' = 'info') {
+    toast = { text, tone };
+    if (toastTimer !== null) window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      toast = null;
+      toastTimer = null;
+      render();
+    }, 3200);
+    render();
+  }
+
+  function handleOpenEditor(hit?: LiveDomHit | null) {
+    const handoff = config?.editorHandoff;
+    if (!handoff || !config?.sessionId) return;
+    const ctx = {
+      sessionId: config.sessionId,
+      refName: config.refName,
+      pcId: hit?.pcId,
+      file: hit?.file,
+      nodeId: hit?.nodeId,
+      componentName: hit?.componentName,
+      layerId: hit?.layerId,
+    };
+    if (handoff.mode === 'event') {
+      window.dispatchEvent(
+        new CustomEvent(handoff.eventName || 'dotwork:open-editor', {
+          detail: { ...ctx, target: hit ? toLiveHitTarget(hit) : null },
+        }),
+      );
+      return;
+    }
+    if (!handoff.urlTemplate) return;
+    const url = resolveEditorHandoffUrl(handoff.urlTemplate, ctx);
+    if (handoff.mode === 'deeplink') {
+      window.location.assign(url);
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  }
+
+  async function refreshConfig() {
+    try {
+      const res = await fetch('/__dotwork/config', { cache: 'no-store' });
+      if (!res.ok || destroyed) return;
+      const data = (await res.json()) as BarConfigResponse;
+      if (destroyed) return;
+      const prevSessionId = config?.sessionId;
+      config = data;
+      compareMode = data.mode;
+      if (data.sessionId && data.sessionId !== prevSessionId) {
+        connectSse(data.sessionId);
+      }
+      render();
+      if (data.sessionId) {
+        const smRes = await fetch(
+          `/__dotwork/api/sessions/${encodeURIComponent(data.sessionId)}/draft/source-map?ref=${encodeURIComponent(data.mode === 'disk' ? 'main' : data.refName)}`,
+          { cache: 'no-store' },
+        );
+        if (smRes.ok && !destroyed) {
+          const smData = (await smRes.json()) as { sourceMap?: PcSourceMap };
+          if (smData.sourceMap) {
+            sourceMap = smData.sourceMap;
+          }
+        }
+      }
+    } catch {
+      // Daemon offline / restarting
+    }
+  }
+
+  async function dispatchPinTurn(pinId: string, hit: LiveDomHit, prompt: string) {
+    if (!config?.sessionId) return;
+    workingLabel = `Editing ${hit.label}`;
+    halo = {
+      x: hit.rect.x,
+      y: hit.rect.y,
+      width: hit.rect.width,
+      height: hit.rect.height,
+      authorName: 'Dotwork AI',
+      authorColor: '#c2ade0',
+      label: `Editing ${hit.label}…`,
+      instanceIndex: 0,
+      instanceCount: Math.max(1, hit.visibleInstances),
+    };
+    pins = pins.map((p) => (p.id === pinId ? { ...p, status: 'working' } : p));
+    render();
+
+    try {
+      const res = await fetch(
+        `/__dotwork/api/sessions/${encodeURIComponent(config.sessionId)}/draft/pin-turn`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            refName: config.refName,
+            target: {
+              pcId: hit.pcId,
+              instId: hit.instId,
+              layerId: hit.layerId,
+              layerLabel: hit.layerLabel,
+              engineKind: hit.engineKind,
+              file: hit.file,
+              nodeId: hit.nodeId,
+              componentName: hit.componentName,
+              elementName: hit.elementName,
+              instancePath: hit.instancePath,
+              srcHint: hit.srcHint,
+              tagName: hit.tagName,
+              textPreview: hit.textPreview,
+              x: hit.rect.x,
+              y: hit.rect.y,
+            },
+          }),
+        },
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        mode?: 'applied' | 'mcp_queued' | 'error';
+        threadId?: string;
+        reply?: string;
+        error?: string;
+        treeSha256?: string;
+        liveCssPatch?: Record<string, string>;
+        gateVerdict?: ImpactGateBanner;
+        impactGallery?: ImpactGalleryCardItem[];
+        changedPaths?: Array<{ path: string }>;
+        affectedComponentCount?: number;
+        compatibility?: PreparedSaveState['compatibility'];
+      };
+
+      if (destroyed) return;
+      if (data.liveCssPatch && data.treeSha256) {
+        applyFlightCssPatch(data.treeSha256, data.liveCssPatch);
+      }
+
+      const appendPinReply = (
+        p: LivePinRecord,
+        nextStatus: LivePinRecord['status'],
+        replyText: string | undefined,
+      ): LivePinRecord => {
+        const baseEntries: LivePinEntry[] = p.entries ?? [
+          { id: `${p.id}-u`, author: 'user', text: p.prompt, atMs: p.createdAt },
+        ];
+        const nextEntries = replyText
+          ? [
+              ...baseEntries,
+              {
+                id: `${p.id}-r-${baseEntries.length}`,
+                author: 'designer' as const,
+                text: replyText,
+                atMs: Date.now(),
+              },
+            ]
+          : baseEntries;
+        return {
+          ...p,
+          threadId: data.threadId ?? p.threadId,
+          status: nextStatus,
+          reply: replyText ?? p.reply,
+          entries: nextEntries,
+        };
+      };
+
+      if (data.mode === 'mcp_queued') {
+        pins = pins.map((p) => (p.id === pinId ? appendPinReply(p, 'mcp_queued', data.reply) : p));
+        showToast(data.reply ?? 'Sent to connected agent (MCP).', 'info');
+      } else if (data.ok === false) {
+        pins = pins.map((p) => (p.id === pinId ? appendPinReply(p, 'error', data.error) : p));
+        showToast(data.error ?? 'Edit failed pre-flight validation.', 'error');
+      } else {
+        pins = pins.map((p) => (p.id === pinId ? appendPinReply(p, 'applied', data.reply) : p));
+        showToast(data.reply ?? 'Updated live.', 'ok');
+        await refreshConfig();
+
+        if (
+          data.gateVerdict?.status === 'requireReview' &&
+          (data.impactGallery?.length ?? 0) > 0
+        ) {
+          saveState = {
+            open: true,
+            preparing: false,
+            compatibility: data.compatibility ?? 'clean',
+            changedPaths: (data.changedPaths ?? []).map((c) => c.path),
+            affectedComponentCount: data.affectedComponentCount ?? data.impactGallery?.length ?? 0,
+            strategy: { kind: 'upstream', includeSharedTokens: true },
+            gateVerdict: data.gateVerdict,
+            cards: data.impactGallery ?? [],
+            lockedConflicts: [],
+            compositionConflicts: [],
+            missingDependencyPaths: [],
+            diagnostics: [],
+            elementScopeLabel: hit.badge,
+            scopeFile: hit.file,
+            scopeElementId: hit.nodeId,
+          };
+        }
+      }
+    } catch (err) {
+      if (destroyed) return;
+      showToast(err instanceof Error ? err.message : 'Request failed', 'error');
+      pins = pins.map((p) => (p.id === pinId ? { ...p, status: 'error' } : p));
+    } finally {
+      if (!destroyed) {
+        workingLabel = null;
+        render();
+        if (haloClearTimer !== null) window.clearTimeout(haloClearTimer);
+        haloClearTimer = window.setTimeout(() => {
+          halo = null;
+          haloClearTimer = null;
+          render();
+        }, 900);
+      }
+    }
+  }
+
+  function handleSubmitDraftPin(text: string) {
+    if (!activeHit || !text.trim()) return;
+    const hit = activeHit;
+    const clean = text.trim();
+    const pinId = `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    pins = [
+      ...pins,
+      {
+        id: pinId,
+        hit,
+        prompt: clean,
+        status: 'working',
+        createdAt: Date.now(),
+      },
+    ];
+    activeHit = null;
+    activePinId = pinId;
+    render();
+    void dispatchPinTurn(pinId, hit, clean);
+  }
+
+  async function handleToggleCompare() {
+    const nextMode: 'draft' | 'disk' = compareMode === 'draft' ? 'disk' : 'draft';
+    clearFlightCssPatch();
+    compareMode = nextMode;
+    render();
+    try {
+      await fetch('/__dotwork/compare', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: nextMode }),
+      });
+      showToast(nextMode === 'disk' ? 'Showing original disk files' : 'Showing live state', 'info');
+    } catch {
+      showToast('Failed to switch compare mode', 'error');
+    }
+  }
+
+  async function commitSaveToDisk(
+    strategy?: ImpactGraftStrategy,
+    scopeFile?: string,
+    scopeElementId?: string,
+  ) {
+    if (!config?.sessionId) return;
+    saving = true;
+    render();
+    try {
+      const res = await fetch(
+        `/__dotwork/api/sessions/${encodeURIComponent(config.sessionId)}/draft/save`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            refName: config.refName,
+            regenerateCompiled: true,
+            strategy:
+              strategy && scopeFile && scopeElementId
+                ? {
+                    kind: strategy.kind,
+                    file: scopeFile,
+                    elementId: scopeElementId,
+                    preserveHeadProps:
+                      strategy.kind === 'detach' ? strategy.preserveHeadProps : undefined,
+                    componentName: strategy.kind === 'fork' ? strategy.componentName : undefined,
+                    includeSharedTokens:
+                      strategy.kind === 'upstream' ? strategy.includeSharedTokens : undefined,
+                  }
+                : undefined,
+          }),
+        },
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        diskWrittenPaths?: string[];
+      };
+      if (!res.ok || data.ok === false) {
+        showToast(data.error ?? 'Save failed', 'error');
+        return;
+      }
+      clearFlightCssPatch();
+      saveState = null;
+      compareMode = 'draft';
+      await refreshConfig();
+      const count = data.diskWrittenPaths?.length ?? 1;
+      showToast(`Saved ${count} file${count === 1 ? '' : 's'}`, 'ok');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Save failed', 'error');
+    } finally {
+      saving = false;
+      render();
+    }
+  }
+
+  async function handleRevertDraft() {
+    if (!config?.sessionId) return;
+    try {
+      await fetch(
+        `/__dotwork/api/sessions/${encodeURIComponent(config.sessionId)}/draft/discard`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ refName: config.refName }),
+        },
+      );
+      clearFlightCssPatch();
+      saveState = null;
+      pins = [];
+      activePinId = null;
+      compareMode = 'draft';
+      await refreshConfig();
+      showToast('Reverted changes', 'info');
+    } catch {
+      showToast('Failed to revert changes', 'error');
+    }
+  }
+
+  // ── Render projection (pure imperative sync onto Direct-DOM handles) ──
+  function projectStagePins(): StagePinItem[] {
+    return pins.map((pin, idx) => {
+      const liveRect = pin.hit.element.isConnected
+        ? pin.hit.element.getBoundingClientRect()
+        : pin.hit.rect;
+      const worldX = liveRect.x + Math.min(liveRect.width - 14, Math.max(14, liveRect.width * 0.85));
+      const worldY = liveRect.y + Math.min(20, Math.max(12, liveRect.height * 0.3));
+      const entries: LivePinEntry[] =
+        pin.entries && pin.entries.length > 0
+          ? pin.entries
+          : [
+              {
+                id: `${pin.id}-u`,
+                author: 'user' as const,
+                text: pin.prompt,
+                atMs: pin.createdAt,
+              },
+              ...(pin.reply
+                ? [
+                    {
+                      id: `${pin.id}-a`,
+                      author: 'designer' as const,
+                      text: pin.reply,
+                      atMs: pin.createdAt + 1,
+                    },
+                  ]
+                : []),
+            ];
+      return {
+        id: pin.id,
+        index: idx + 1,
+        x: 0,
+        y: 0,
+        worldX,
+        worldY,
+        active: activePinId === pin.id,
+        label: pin.prompt,
+        entityName: pin.hit.label,
+        activityLabel: pin.status === 'working' ? `Editing ${pin.hit.label}…` : null,
+        replyCount: Math.max(0, entries.length - 1),
+        resolved: pin.resolved,
+        entries,
+      };
+    });
+  }
+
+  function projectDraftPin(): StageDraftPin | null {
+    if (!activeHit) return null;
+    const hit = activeHit;
+    const rect = hit.element.isConnected ? hit.element.getBoundingClientRect() : hit.rect;
+    const parentToChild = hit.breadcrumbs.slice(0, 3).reverse();
+    return {
+      x: 0,
+      y: 0,
+      worldX: rect.x + Math.min(rect.width, 240),
+      worldY: rect.y + Math.min(rect.height, 28),
+      entityName: hit.label,
+      breadcrumbs: parentToChild.map((crumb) => ({
+        label: crumb.label,
+        onSelect: () => {
+          activeHit = buildHitForElement(crumb.element, sourceMap);
+          render();
+        },
+      })),
+      headerActionLabel: config?.editorHandoff ? (config.editorHandoff.label ?? 'Studio') : undefined,
+      onHeaderAction: config?.editorHandoff ? () => handleOpenEditor(hit) : undefined,
+      submitLabel: 'Pin',
+    };
+  }
+
+  function render() {
+    if (destroyed) return;
+
+    // 1. Hover target box
+    if (targeting && hoverHit && !activeHit) {
+      const r = hoverHit.rect;
+      hoverBox.style.display = 'block';
+      hoverBox.style.left = `${r.x}px`;
+      hoverBox.style.top = `${r.y}px`;
+      hoverBox.style.width = `${r.width}px`;
+      hoverBox.style.height = `${r.height}px`;
+      hoverBox.style.border = `1.5px solid ${
+        hoverHit.isPaperclip ? 'var(--dw-accent, #85aed1)' : 'var(--dw-prop, #c2ade0)'
+      }`;
+      hoverBox.style.background = hoverHit.isPaperclip
+        ? 'var(--dw-accentSoft, rgba(133, 174, 209, 0.14))'
+        : 'var(--dw-propSoft, rgba(194, 173, 224, 0.14))';
+      hoverBadge.textContent = hoverHit.badge;
+      hoverBadge.style.background = hoverHit.isPaperclip
+        ? 'var(--dw-accent, #85aed1)'
+        : 'var(--dw-prop, #c2ade0)';
+      if (r.x + 280 > window.innerWidth) {
+        hoverBadge.style.left = '';
+        hoverBadge.style.right = '0px';
+      } else {
+        hoverBadge.style.right = '';
+        hoverBadge.style.left = '0px';
+      }
+      hoverBadge.style.top = r.y > 28 ? '-24px' : `${r.height + 4}px`;
+    } else {
+      hoverBox.style.display = 'none';
+    }
+
+    // 2. AttentionOverlay
+    if (halo) {
+      if (!attentionMounted) {
+        attentionMounted = mountAttentionOverlayView(attentionHost, attentionCtx as never);
+      }
+      for (const fn of attentionListeners) fn();
+    } else if (attentionMounted) {
+      attentionMounted.destroy();
+      attentionMounted = null;
+    }
+
+    // 3. PinOverlay
+    if (armed || pins.length > 0) {
+      currentPinOverlayData = {
+        stageSize: viewportSize,
+        transform: IDENTITY_TRANSFORM,
+        pins: projectStagePins(),
+        draftPin: projectDraftPin(),
+        onPinClick: (pinId) => {
+          activeHit = null;
+          activePinId = activePinId === pinId ? null : pinId;
+          render();
+        },
+        onPinClose: () => {
+          activePinId = null;
+          render();
+        },
+        onPinReply: (pinId, text) => {
+          const targetPin = pins.find((p) => p.id === pinId);
+          if (!targetPin) return;
+          const clean = text.trim();
+          if (!clean) return;
+          pins = pins.map((p) => {
+            if (p.id !== pinId) return p;
+            const baseEntries: LivePinEntry[] = p.entries ?? [
+              { id: `${p.id}-u`, author: 'user', text: p.prompt, atMs: p.createdAt },
+              ...(p.reply
+                ? [{ id: `${p.id}-a`, author: 'designer' as const, text: p.reply, atMs: p.createdAt + 1 }]
+                : []),
+            ];
+            return {
+              ...p,
+              status: 'working',
+              entries: [
+                ...baseEntries,
+                {
+                  id: `${p.id}-u-${baseEntries.length}`,
+                  author: 'user',
+                  text: clean,
+                  atMs: Date.now(),
+                },
+              ],
+            };
+          });
+          render();
+          void dispatchPinTurn(pinId, targetPin.hit, clean);
+        },
+        onPinToggleResolve: (pinId, nextResolved) => {
+          pins = pins.map((p) => (p.id === pinId ? { ...p, resolved: nextResolved } : p));
+          render();
+        },
+        onDraftPinSubmit: (text) => handleSubmitDraftPin(text),
+        onDraftPinDismiss: () => {
+          activeHit = null;
+          render();
+        },
+      };
+      if (!pinOverlayMounted) {
+        pinOverlayMounted = mountPinOverlayStandalone(pinOverlayHost, pinOverlayCtx);
+      }
+      for (const fn of pinOverlayListeners) fn();
+    } else if (pinOverlayMounted) {
+      pinOverlayMounted.destroy();
+      pinOverlayMounted = null;
+    }
+
+    // 4. ImpactGallery
+    if (saveState?.open) {
+      if (!impactMounted) {
+        impactMounted = mountImpactGalleryView(impactHost, impactCtx as never);
+      }
+      for (const fn of impactListeners) fn();
+    } else if (impactMounted) {
+      impactMounted.destroy();
+      impactMounted = null;
+    }
+
+    // 5. StatusToast
+    if (toast) {
+      toastHandle.update({
+        kind: toast.tone === 'error' ? 'error' : 'info',
+        role: toast.tone === 'error' ? 'alert' : 'status',
+        text: toast.text,
+      });
+      toastWrap.style.display = '';
+    } else {
+      toastWrap.style.display = 'none';
+    }
+
+    // 6. Floating Pill
+    const hasChanges = Boolean(config?.manifest?.hasDraft);
+    const hasEditor = Boolean(config?.editorHandoff);
+    const layoutKey = !armed
+      ? `idle:${workingLabel ? 1 : 0}`
+      : workingLabel
+        ? 'working'
+        : `armed:${hasChanges ? 1 : 0}:${hasEditor ? 1 : 0}`;
+
+    if (layoutKey !== lastPillLayoutKey) {
+      lastPillLayoutKey = layoutKey;
+      const children: Node[] = [];
+      if (!armed) {
+        children.push(openBtn.handle.root);
+        if (workingLabel) children.push(idleWorkingDot.root);
+      } else if (workingLabel) {
+        children.push(workingSpan);
+      } else {
+        children.push(commentBtn.handle.root);
+        if (hasChanges) {
+          children.push(changesDivider, compareBtn.handle.root, revertBtn.handle.root, keepBtn.handle.root);
+        }
+        if (hasEditor) {
+          children.push(editorDivider, editorBtn.handle.root);
+        }
+        children.push(closeDivider, minimizeBtn.handle.root);
+      }
+      pillHandle.update({ children });
+    }
+
+    // Update dynamic pill button states in place
+    if (workingLabel) {
+      workingTextNode.data = workingLabel;
+    }
+    commentBtn.handle.update({ tone: targeting ? 'accent' : 'ghost' });
+    commentBtn.button.title = targeting
+      ? 'Click any element to comment (Esc)'
+      : 'Pick element to comment';
+    compareBtn.handle.update({ tone: compareMode === 'disk' ? 'accent' : 'ghost' });
+    compareBtn.button.title =
+      compareMode === 'disk' ? 'Back to live changes' : 'Compare against disk';
+    keepBtn.button.disabled = saving;
+    keepBtn.setLabel(saving ? 'Applying…' : 'Keep');
+    if (config?.editorHandoff) {
+      editorBtn.button.title = `Open in ${config.editorHandoff.label ?? 'Studio'}`;
+    }
+  }
+
+  // ── SSE subscription ──
+  let eventSource: EventSource | null = null;
+  function connectSse(sessionId: string) {
+    eventSource?.close();
+    const es = new EventSource(
+      `/__dotwork/api/sessions/${encodeURIComponent(sessionId)}/events`,
+    );
+    const onMsg = (ev: MessageEvent<string>) => {
+      try {
+        const parsed = JSON.parse(ev.data) as {
+          eventType?: string;
+          payload?: {
+            treeSha256?: string;
+            liveCssPatch?: Record<string, string>;
+            threadId?: string;
+            message?: {
+              id?: string;
+              threadId?: string;
+              actor?: { kind?: string; name?: string };
+              author?: { kind?: string; name?: string };
+              text?: string;
+              atMs?: number;
+              blocks?: Array<{ kind?: string; text?: string }>;
+            };
+          };
+        };
+        if (parsed.eventType === 'live_draft_updated') {
+          if (parsed.payload?.liveCssPatch && parsed.payload.treeSha256) {
+            applyFlightCssPatch(parsed.payload.treeSha256, parsed.payload.liveCssPatch);
+          }
+          void refreshConfig();
+        } else if (
+          parsed.eventType === 'live_draft_saved' ||
+          parsed.eventType === 'live_draft_discarded'
+        ) {
+          clearFlightCssPatch();
+          void refreshConfig();
+        } else if (
+          parsed.eventType === 'room_message_appended' ||
+          parsed.eventType === 'room_message'
+        ) {
+          const msg = parsed.payload?.message;
+          const actor = msg?.actor ?? msg?.author;
+          if (actor?.kind === 'agent') {
+            const replyText =
+              (typeof msg?.text === 'string' ? msg.text.trim() : '') ||
+              (msg?.blocks ?? [])
+                .map((b) => b.text ?? '')
+                .filter(Boolean)
+                .join(' ')
+                .trim();
+            const evThreadId = parsed.payload?.threadId ?? msg?.threadId;
+            if (replyText) {
+              let idx = evThreadId
+                ? pins.findIndex((p) => p.threadId && p.threadId === evThreadId)
+                : -1;
+              if (idx === -1 && !evThreadId) {
+                idx = pins.findIndex((p) => p.status === 'mcp_queued' || p.status === 'working');
+              }
+              if (idx !== -1) {
+                pins = pins.map((p, i) => {
+                  if (i !== idx) return p;
+                  const entryId = msg?.id ?? `${p.id}-agent-${Date.now()}`;
+                  const existingEntries = p.entries ?? [
+                    { id: `${p.id}-u`, author: 'user' as const, text: p.prompt, atMs: p.createdAt },
+                    ...(p.reply
+                      ? [{ id: `${p.id}-a`, author: 'designer' as const, text: p.reply, atMs: p.createdAt + 1 }]
+                      : []),
+                  ];
+                  if (existingEntries.some((e) => e.id === entryId)) return p;
+                  return {
+                    ...p,
+                    status: 'applied',
+                    reply: replyText,
+                    entries: [
+                      ...existingEntries,
+                      {
+                        id: entryId,
+                        author: 'designer' as const,
+                        text: replyText,
+                        atMs: msg?.atMs ?? Date.now(),
+                      },
+                    ],
+                  };
+                });
+                render();
+              }
+              showToast(`${actor.name ?? 'Agent'}: ${replyText.slice(0, 96)}`, 'ok');
+            }
+          }
+        }
+      } catch {
+        // ignore keepalive
+      }
+    };
+    es.addEventListener('message', onMsg);
+    es.addEventListener('live_draft_updated', onMsg as EventListener);
+    es.addEventListener('live_draft_saved', onMsg as EventListener);
+    es.addEventListener('live_draft_discarded', onMsg as EventListener);
+    es.addEventListener('room_message_appended', onMsg as EventListener);
+    es.addEventListener('room_message', onMsg as EventListener);
+    eventSource = es;
+  }
+
+  // ── Window listeners ──
+  const isInsideBar = (e: Event): boolean => {
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    return path.includes(hostElement) || hostElement.contains(e.target as Node);
+  };
+
+  let layoutRaf = 0;
+  const onViewportChange = () => {
+    cancelAnimationFrame(layoutRaf);
+    layoutRaf = requestAnimationFrame(() => {
+      viewportSize = { width: window.innerWidth, height: window.innerHeight };
+      render();
+    });
+  };
+  window.addEventListener('resize', onViewportChange, { passive: true });
+  window.addEventListener('scroll', onViewportChange, { passive: true, capture: true });
+
+  const onHmrSettled = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ kind?: string }>).detail;
+    requestAnimationFrame(() => clearFlightCssPatch());
+    if (detail?.kind) void refreshConfig();
+  };
+  window.addEventListener('dotwork:hmr-settled', onHmrSettled);
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey || e.altKey) && e.key === '.') {
+      if (isEditableElement(document.activeElement)) return;
+      e.preventDefault();
+      armed = !armed;
+      targeting = armed;
+      if (!armed) {
+        hoverHit = null;
+        activeHit = null;
+        activePinId = null;
+      }
+      syncTargetingListeners();
+      render();
+    } else if (
+      e.key === 'Escape' &&
+      (armed || targeting || activeHit || activePinId || saveState?.open)
+    ) {
+      if (saveState?.open) {
+        saveState = null;
+        render();
+        return;
+      }
+      if (activeHit) {
+        activeHit = null;
+        render();
+        return;
+      }
+      if (activePinId) {
+        activePinId = null;
+        render();
+        return;
+      }
+      targeting = false;
+      hoverHit = null;
+      syncTargetingListeners();
+      render();
+    }
+  };
+  window.addEventListener('keydown', onKeyDown, true);
+
+  // Open-state shield: keep host dropdowns/menus open when clicking non-editable bar controls.
+  const onBarPointerOrMouseDown = (e: Event) => {
+    if (!isInsideBar(e)) return;
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    const leaf = path[0] as Element | undefined;
+    if (leaf && isEditableElement(leaf)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  const stopBubbleToHost = (e: Event) => e.stopPropagation();
+  const bubbleEvents = [
+    'pointerdown',
+    'mousedown',
+    'pointerup',
+    'mouseup',
+    'click',
+    'contextmenu',
+  ] as const;
+  window.addEventListener('pointerdown', onBarPointerOrMouseDown, true);
+  window.addEventListener('mousedown', onBarPointerOrMouseDown, true);
+  for (const ev of bubbleEvents) {
+    hostElement.addEventListener(ev, stopBubbleToHost, false);
+  }
+
+  // Hover & click targeting listeners (0 overhead when dormant)
+  let targetingAttached = false;
+  let hoverRaf = 0;
+  const onTargetMove = (e: PointerEvent) => {
+    if (isInsideBar(e)) return;
+    cancelAnimationFrame(hoverRaf);
+    hoverRaf = requestAnimationFrame(() => {
+      hoverHit = inspectElementAtPoint(e.clientX, e.clientY, hostElement, sourceMap);
+      render();
+    });
+  };
+  const onTargetSuppress = (e: Event) => {
+    if (isInsideBar(e)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  const onTargetClick = (e: MouseEvent) => {
+    if (isInsideBar(e)) return;
+    const hit = inspectElementAtPoint(e.clientX, e.clientY, hostElement, sourceMap);
+    if (!hit) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    activePinId = null;
+    activeHit = hit;
+    render();
+  };
+
+  function syncTargetingListeners() {
+    if (targeting && !targetingAttached) {
+      targetingAttached = true;
+      window.addEventListener('pointermove', onTargetMove, { passive: true });
+      window.addEventListener('pointerdown', onTargetSuppress, true);
+      window.addEventListener('mousedown', onTargetSuppress, true);
+      window.addEventListener('pointerup', onTargetSuppress, true);
+      window.addEventListener('mouseup', onTargetSuppress, true);
+      window.addEventListener('click', onTargetClick, true);
+    } else if (!targeting && targetingAttached) {
+      targetingAttached = false;
+      cancelAnimationFrame(hoverRaf);
+      window.removeEventListener('pointermove', onTargetMove);
+      window.removeEventListener('pointerdown', onTargetSuppress, true);
+      window.removeEventListener('mousedown', onTargetSuppress, true);
+      window.removeEventListener('pointerup', onTargetSuppress, true);
+      window.removeEventListener('mouseup', onTargetSuppress, true);
+      window.removeEventListener('click', onTargetClick, true);
+    }
+  }
+
+  // Initial render + config fetch
+  render();
+  void refreshConfig();
+
+  return {
+    destroy() {
+      destroyed = true;
+      if (toastTimer !== null) window.clearTimeout(toastTimer);
+      if (haloClearTimer !== null) window.clearTimeout(haloClearTimer);
+      cancelAnimationFrame(layoutRaf);
+      cancelAnimationFrame(hoverRaf);
+      eventSource?.close();
+      eventSource = null;
+
+      targeting = false;
+      syncTargetingListeners();
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
+      window.removeEventListener('dotwork:hmr-settled', onHmrSettled);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerdown', onBarPointerOrMouseDown, true);
+      window.removeEventListener('mousedown', onBarPointerOrMouseDown, true);
+      for (const ev of bubbleEvents) {
+        hostElement.removeEventListener(ev, stopBubbleToHost, false);
+      }
+
+      attentionMounted?.destroy();
+      pinOverlayMounted?.destroy();
+      impactMounted?.destroy();
+      toastHandle.nodes.dismissBtn?.removeEventListener('click', onDismissToast);
+      toastHandle.destroy();
+
+      openBtn.destroy();
+      idleWorkingDot.destroy();
+      workingDot.destroy();
+      workingTextHandle.destroy();
+      commentBtn.destroy();
+      compareBtn.destroy();
+      revertBtn.destroy();
+      keepBtn.destroy();
+      editorBtn.destroy();
+      minimizeBtn.destroy();
+      pillHandle.destroy();
+
+      root.removeEventListener('keydown', stopKeyDown);
+      root.remove();
+    },
+  };
+}

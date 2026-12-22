@@ -1277,7 +1277,7 @@ pub fn compile_portable_gpu_engine_files(
         "scripts": [
             {
                 "role": "gpu-engine",
-                "path": "engine.js",
+                "entry": "engine.js",
                 "sha256": script_sha,
                 "source": bundled.js,
             }
@@ -1651,5 +1651,77 @@ struct Frame { res: vec2<f32>, time: f32, dt: f32 };
             assert_eq!(bundle["portableGpu"]["scene"]["nodes"][0]["tag"], "Paper");
             assert_eq!(bundle["portableGpu"]["scene"]["params"]["wetness"], 0.8);
         }
+    }
+
+    #[test]
+    fn golden_portable_gpu_fixture_matches_live_compiler_and_runtime_schema() {
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .expect("repo root");
+        let engine_dir = repo_root
+            .join("examples")
+            .join("paperclip")
+            .join("engines")
+            .join("watercolor-sim");
+        let mut live = compile_portable_gpu_engine_dir(&engine_dir)
+            .expect("compile watercolor-sim portable-gpu engine");
+        let scene_doc = serde_json::json!({
+            "tokens": { "accent": "#52ffd8", "surface": "#f5f0e6" },
+            "components": [{
+                "name": "Demo",
+                "isPublic": true,
+                "props": { "wetness": 0.72 },
+                "root": {
+                    "tag": "Paper",
+                    "args": { "tint": "#f5f0e6", "wetness": 0.72 },
+                    "children": [
+                        {
+                            "tag": "Wash",
+                            "args": { "x": 0.5, "y": 0.5, "radius": 0.25, "color": "#52ffd8" }
+                        }
+                    ]
+                }
+            }]
+        });
+        attach_portable_gpu_scene(&mut live, &scene_doc, Some("Demo"));
+
+        // Must parse & validate cleanly through dotwork-runtime's canonical bundle schema.
+        let live_json = serde_json::to_string_pretty(&live).expect("serialize live bundle");
+        let parsed: dotwork_runtime::schema::DotworkBundle =
+            serde_json::from_str(&live_json).expect("deserialize DotworkBundle");
+        assert_eq!(
+            parsed.runtime_class,
+            dotwork_runtime::schema::RuntimeClass::PortableGpu
+        );
+        assert!(parsed.portable_gpu.is_some());
+        let issues = parsed.problems();
+        assert!(
+            issues.is_empty(),
+            "golden portable-gpu bundle must pass DotworkBundle::problems() cleanly: {issues:?}"
+        );
+
+        let fixture_path = manifest_dir
+            .join("tests")
+            .join("fixtures")
+            .join("golden_portable_gpu.dotwork.json");
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            std::fs::create_dir_all(fixture_path.parent().unwrap()).expect("create fixtures dir");
+            std::fs::write(&fixture_path, format!("{live_json}\n")).expect("write golden fixture");
+        }
+        let disk_raw = std::fs::read_to_string(&fixture_path).unwrap_or_else(|e| {
+            panic!(
+                "missing golden fixture {} ({e}); run UPDATE_GOLDEN=1 cargo test -p dotwork-compiler golden_portable_gpu",
+                fixture_path.display()
+            )
+        });
+        let disk_val: serde_json::Value =
+            serde_json::from_str(&disk_raw).expect("parse golden fixture JSON");
+        assert_eq!(
+            live, disk_val,
+            "golden_portable_gpu.dotwork.json drifted from live compiler output (re-run with UPDATE_GOLDEN=1)"
+        );
     }
 }

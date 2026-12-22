@@ -1,7 +1,6 @@
-// Narrow `@dotwork/ui/live-bar` entry point so `@dotwork/live-bar` bundles only
-// the UI primitives and overlays it renders instead of the full Studio IDE surface.
-export { StatusToast, type StatusToastProps } from './primitives/StatusToast.tsx';
-export { MetalMount } from './primitives/MetalMount.tsx';
+// Narrow zero-React `@dotwork/ui/live-bar` entry point so `@dotwork/live-bar` bundles only
+// the Direct-DOM Paperclip Metal primitives and stage overlays it renders (0 React).
+export { createStatusToast, type PcDomHandle } from './primitives/StatusToast.pc.dom.ts';
 export { mountImpactGalleryView } from './mounts/impactGallery/index.ts';
 export { mountAttentionOverlayView } from './mounts/attentionOverlay/index.ts';
 export {
@@ -10,20 +9,20 @@ export {
   type PinOverlayWidgetOptions,
 } from './widgets/pinOverlay.ts';
 export {
-  KitButton,
-  KitDot,
-  KitIconButton,
-  KitText,
-} from './studio-ui.dotproj/pc/kit-atoms.pc.tsx';
-export { KitFloatingPill } from './studio-ui.dotproj/pc/kit-chrome.pc.tsx';
+  createKitButton,
+  createKitDot,
+  createKitIconButton,
+  createKitText,
+} from './studio-ui.dotproj/pc/kit-atoms.pc.dom.ts';
+export { createKitFloatingPill } from './studio-ui.dotproj/pc/kit-chrome.pc.dom.ts';
 export {
-  IconArrowUpRight,
-  IconClose,
-  IconComment,
-  IconSparkles,
-  IconSplit,
-  IconUndo,
-} from './studio-ui.dotproj/pc/kit-icons.pc.tsx';
+  createIconArrowUpRight,
+  createIconClose,
+  createIconComment,
+  createIconSparkles,
+  createIconSplit,
+  createIconUndo,
+} from './studio-ui.dotproj/pc/kit-icons.pc.dom.ts';
 export {
   type AttentionHaloSpec,
   type ImpactGalleryCardItem,

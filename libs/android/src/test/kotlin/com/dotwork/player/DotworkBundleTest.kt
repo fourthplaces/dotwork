@@ -173,4 +173,80 @@ class DotworkBundleTest {
         assertEquals(0.5, spec.passes[0].scale, 1e-6)
         assertEquals("globalThis.__test = 1;", spec.scriptSource)
     }
+
+    @Test
+    fun decodesSharedGoldenPortableGpuFixtureJsonAndZipParity() {
+        val candidates = listOf(
+            java.io.File("../rust/dotwork-compiler/tests/fixtures/golden_portable_gpu.dotwork.json"),
+            java.io.File("libs/rust/dotwork-compiler/tests/fixtures/golden_portable_gpu.dotwork.json"),
+        )
+        val fixture = candidates.firstOrNull { it.isFile }
+            ?: error("Could not locate golden_portable_gpu.dotwork.json from ${java.io.File(".").absolutePath}")
+        val rawJson = fixture.readBytes()
+
+        // 1. Direct JSON decode matches Rust, Web, and Swift golden contract.
+        val bundle = DotworkBundle.fromBytes(rawJson)
+        assertEquals(DotworkBundleKind.PORTABLE_GPU, bundle.kind)
+        assertTrue(bundle.capabilities.contains("portable-gpu"))
+        val spec = bundle.portableGpuSpec
+        assertNotNull(spec)
+        assertEquals("custom/watercolor", spec!!.id)
+        assertEquals(20, spec.strideBytes)
+        assertTrue(spec.passes.size >= 2)
+        assertTrue(spec.passes.all { it.glslEs300Vs.contains("#version 300 es") })
+        assertTrue(spec.passes.all { it.glslEs300Fs.contains("#version 300 es") })
+        assertTrue(spec.passes.any { it.isFinalPresent })
+        assertTrue(spec.scriptSource.contains("__dotworkGpuEngine"))
+
+        // 2. ZIP-packed `.dotwork` roundtrip produces identical decoded spec.
+        val zipBytes = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(ZipEntry("bundle.json"))
+                zos.write(rawJson)
+                zos.closeEntry()
+            }
+            baos.toByteArray()
+        }
+        val fromZip = DotworkBundle.fromBytes(zipBytes)
+        assertEquals(DotworkBundleKind.PORTABLE_GPU, fromZip.kind)
+        assertEquals(spec.id, fromZip.portableGpuSpec?.id)
+        assertEquals(spec.strideBytes, fromZip.portableGpuSpec?.strideBytes)
+        assertEquals(spec.passes.size, fromZip.portableGpuSpec?.passes?.size)
+        assertEquals(spec.scriptSource, fromZip.portableGpuSpec?.scriptSource)
+    }
+
+    @Test
+    fun rejectsMalformedZipAndDetectsBrushworkJsFallbackBoundary() {
+        // Corrupt ZIP missing bundle.json must fail closed.
+        val emptyZip = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(ZipEntry("README.txt"))
+                zos.write("not a bundle".toByteArray(StandardCharsets.UTF_8))
+                zos.closeEntry()
+            }
+            baos.toByteArray()
+        }
+        var failedMissingManifest = false
+        try {
+            DotworkBundle.fromBytes(emptyZip)
+        } catch (_: IllegalArgumentException) {
+            failedMissingManifest = true
+        }
+        assertTrue("ZIP without bundle.json must throw IllegalArgumentException", failedMissingManifest)
+
+        // Brushwork bundle carrying brushwork-js without brushwork-gpu flags requiresJsFallback honestly.
+        val jsOnlyBrushwork = """
+            {
+              "format": "dotwork.bundle",
+              "version": 1,
+              "runtimeClass": "brushwork",
+              "title": "JS Only",
+              "capabilities": ["brushwork-js"],
+              "skin": { "book": { "scenes": [] } }
+            }
+        """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+        val parsed = DotworkBundle.fromBytes(jsOnlyBrushwork)
+        assertEquals(DotworkBundleKind.BRUSHWORK, parsed.kind)
+        assertTrue("brushwork-js without brushwork-gpu must flag requiresJsFallback", parsed.requiresJsFallback)
+    }
 }

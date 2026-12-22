@@ -165,6 +165,7 @@ open_enum! {
 pub struct ScriptArtifact {
     pub role: ScriptRole,
     /// Relative ZIP entry path or identifier (e.g. `"behavior.js"` or `"engines/watercolor/engine.js"`).
+    #[serde(alias = "path")]
     pub entry: String,
     /// Content hash (`sha256:<hex>`) over the compiled JS bytes.
     pub sha256: String,
