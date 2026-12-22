@@ -64,6 +64,7 @@ impl GraphHistoryStore {
         }
         write_file_atomic(&dir.join("journal.jsonl"), journal.as_bytes())
             .map_err(|e| format!("write journal: {e}"))?;
+        let committed_journal_bytes = journal.len() as u64;
 
         #[derive(Serialize)]
         struct HeadMeta<'a> {
@@ -74,6 +75,7 @@ impl GraphHistoryStore {
             undo_cursor: usize,
             rev: u64,
             next_seq: u64,
+            committed_journal_bytes: u64,
         }
         let head_json = serde_json::to_vec_pretty(&HeadMeta {
             live_beat_id: &self.live_beat_id,
@@ -83,6 +85,7 @@ impl GraphHistoryStore {
             undo_cursor: self.undo_cursor,
             rev: self.rev,
             next_seq: self.next_seq,
+            committed_journal_bytes,
         })
         .map_err(|e| format!("serialize head.json: {e}"))?;
         write_file_atomic(&dir.join("head.json"), &head_json)
@@ -173,6 +176,10 @@ impl GraphHistoryStore {
             .map_err(|e| format!("open journal for append: {e}"))?;
         f.write_all(line.as_bytes())
             .map_err(|e| format!("append journal: {e}"))?;
+        let committed_journal_bytes = f
+            .metadata()
+            .map_err(|e| format!("stat journal: {e}"))?
+            .len();
 
         #[derive(Serialize)]
         struct HeadMeta<'a> {
@@ -183,6 +190,7 @@ impl GraphHistoryStore {
             undo_cursor: usize,
             rev: u64,
             next_seq: u64,
+            committed_journal_bytes: u64,
         }
         let head_json = serde_json::to_vec_pretty(&HeadMeta {
             live_beat_id: &self.live_beat_id,
@@ -192,6 +200,7 @@ impl GraphHistoryStore {
             undo_cursor: self.undo_cursor,
             rev: self.rev,
             next_seq: self.next_seq,
+            committed_journal_bytes,
         })
         .map_err(|e| format!("serialize head.json: {e}"))?;
         write_file_atomic(&dir.join("head.json"), &head_json)
@@ -210,6 +219,8 @@ impl GraphHistoryStore {
             undo_cursor: usize,
             rev: u64,
             next_seq: u64,
+            #[serde(default)]
+            committed_journal_bytes: Option<u64>,
         }
         let head_raw = fs::read(dir.join("head.json")).map_err(|e| format!("read head.json: {e}"))?;
         let mut head: HeadMeta =
@@ -218,8 +229,17 @@ impl GraphHistoryStore {
             .entry(MAIN_REF.to_string())
             .or_insert_with(|| head.live_beat_id.clone());
 
-        let journal_raw =
-            fs::read_to_string(dir.join("journal.jsonl")).map_err(|e| format!("read journal: {e}"))?;
+        let mut journal_bytes =
+            fs::read(dir.join("journal.jsonl")).map_err(|e| format!("read journal: {e}"))?;
+        if let Some(committed_len) = head.committed_journal_bytes {
+            let max_len = committed_len as usize;
+            if journal_bytes.len() > max_len {
+                // Truncate any torn/uncommitted tail appended after the last atomic `head.json`.
+                journal_bytes.truncate(max_len);
+            }
+        }
+        let journal_raw = String::from_utf8(journal_bytes)
+            .map_err(|e| format!("decode journal utf8: {e}"))?;
         let mut beats = Vec::new();
         let mut beat_index = HashMap::new();
         for (line_no, line) in journal_raw.lines().enumerate() {

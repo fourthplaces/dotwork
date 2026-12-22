@@ -274,7 +274,8 @@ pub fn coding_tools_list() -> Vec<Value> {
                     "strategy": { "type": "string", "enum": ["upstream", "detach", "fork"] },
                     "file": { "type": "string" },
                     "elementId": { "type": "string" },
-                    "allowWarnings": { "type": "boolean" }
+                    "allowWarnings": { "type": "boolean" },
+                    "allowDiskOverwrite": { "type": "boolean" }
                 },
                 "required": ["sessionId", "action"]
             }

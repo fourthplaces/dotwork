@@ -529,10 +529,14 @@ fn draft_baselines_path(dir: &Path) -> PathBuf {
 
 fn write_draft_baselines_atomic(
     dir: &Path,
-    baselines: &BTreeMap<String, String>,
+    baselines: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> Result<(), String> {
     let path = draft_baselines_path(dir);
-    if baselines.is_empty() {
+    let non_empty: BTreeMap<&String, &BTreeMap<String, String>> = baselines
+        .iter()
+        .filter(|(_, m)| !m.is_empty())
+        .collect();
+    if non_empty.is_empty() {
         if path.exists() {
             std::fs::remove_file(&path)
                 .map_err(|e| format!("remove {}: {e}", path.display()))?;
@@ -541,7 +545,7 @@ fn write_draft_baselines_atomic(
     }
     std::fs::create_dir_all(dir)
         .map_err(|e| format!("create_dir_all {}: {e}", dir.display()))?;
-    let bytes = serde_json::to_vec_pretty(baselines)
+    let bytes = serde_json::to_vec_pretty(&non_empty)
         .map_err(|e| format!("serialize draft baselines: {e}"))?;
     let tmp = dir.join(format!(".draft_baselines.tmp-{}", std::process::id()));
     std::fs::write(&tmp, &bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
@@ -552,12 +556,24 @@ fn write_draft_baselines_atomic(
     Ok(())
 }
 
-fn load_draft_baselines(dir: &Path) -> BTreeMap<String, String> {
+fn load_draft_baselines(dir: &Path) -> BTreeMap<String, BTreeMap<String, String>> {
     let path = draft_baselines_path(dir);
-    std::fs::read(&path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, String>>(&bytes).ok())
-        .unwrap_or_default()
+    let Ok(bytes) = std::fs::read(&path) else {
+        return BTreeMap::new();
+    };
+    if let Ok(nested) = serde_json::from_slice::<BTreeMap<String, BTreeMap<String, String>>>(&bytes)
+    {
+        return nested;
+    }
+    // Backwards compatibility with legacy flat `{ path: sha }` baseline files.
+    if let Ok(flat) = serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
+        let mut out = BTreeMap::new();
+        if !flat.is_empty() {
+            out.insert(LIVE_BAR_DEFAULT_REF.to_string(), flat);
+        }
+        return out;
+    }
+    BTreeMap::new()
 }
 
 fn resolve_ws_path_on_disk(s: &super::Session, ws_path: &str) -> Option<PathBuf> {
@@ -603,6 +619,14 @@ impl SessionStore {
         let rel = normalize_pc_rel(rel_path);
         let ws_path = format!("pc/{rel}");
         if let Some(ref_key) = ref_name.map(str::trim).filter(|s| !s.is_empty()) {
+            let needs_hydrate = {
+                let guard = self.read_session(session_id)?;
+                !guard.persisted_drafts_hydrated
+            };
+            if needs_hydrate {
+                let mut guard = self.write_session(session_id)?;
+                self.hydrate_persisted_live_draft_if_present(&mut guard, ref_key);
+            }
             let guard = self.read_session(session_id)?;
             if let Some(view) = guard.workspace.history().project_ref(ref_key) {
                 if let Some(text) = view.read_text(&ws_path) {
@@ -634,12 +658,13 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Rehydrate a previously persisted unsaved live-bar draft Take if one exists in
-    /// `~/.dotwork/history/<project_hash>/live-draft/` and the live session has no active draft yet.
-    fn hydrate_persisted_live_draft_if_present(&self, s: &mut super::Session, ref_name: &str) {
-        if s.workspace.history().resolve_ref(ref_name).is_some() {
+    /// Rehydrate ALL previously persisted unsaved Takes from `~/.dotwork/history/<project_hash>/live-draft/`
+    /// once per session so touching one Take after a restart never erases sibling Takes in `head.json`.
+    fn hydrate_persisted_live_draft_if_present(&self, s: &mut super::Session, _ref_name: &str) {
+        if s.persisted_drafts_hydrated {
             return;
         }
+        s.persisted_drafts_hydrated = true;
         let Some(ref root) = s.project_root.as_ref().or(s.source_path.as_ref()) else {
             return;
         };
@@ -657,90 +682,101 @@ impl SessionStore {
                 return;
             }
         };
-        let Some(persisted_draft_beat) = persisted.resolve_ref(ref_name).map(str::to_string) else {
-            return;
-        };
-        let Some(persisted_draft_view) = persisted.project_ref(ref_name) else {
-            return;
-        };
-        // Diff against the TRUE fork ancestor (LCA of persisted `main` and the draft Take) so
-        // unrelated collaborator edits on `main` are NEVER misclassified as draft changes!
-        let persisted_base_view = persisted
-            .lca_beat(persisted.live_beat_id(), &persisted_draft_beat)
-            .and_then(|lca| persisted.project_beat(&lca))
-            .unwrap_or_else(|| persisted.live_view());
-        let persisted_diff = diff_tree_paths(&persisted_base_view, &persisted_draft_view);
-        if persisted_diff.is_empty() {
-            return;
-        }
-
-        // Restore persisted disk baselines (and backfill from `persisted_base_view` for any
-        // touched path whose baseline wasn't previously recorded) so same-file disk edits made
-        // while the server was stopped trigger optimistic concurrency protection on Keep.
         let loaded_baselines = load_draft_baselines(&dir);
-        for (k, v) in loaded_baselines {
-            s.draft_disk_baselines.entry(k).or_insert(v);
+        for (ref_k, map) in loaded_baselines {
+            let dst = s.draft_disk_baselines.entry(ref_k).or_default();
+            for (k, v) in map {
+                dst.entry(k).or_insert(v);
+            }
         }
 
-        let mut ops: Vec<DocOp> = Vec::new();
-        for item in &persisted_diff {
-            let Some(path) = item.get("path").and_then(Value::as_str) else {
+        let persisted_take_refs: Vec<(String, String)> = persisted
+            .refs()
+            .iter()
+            .filter(|(name, _)| name.as_str() != MAIN_REF)
+            .map(|(name, beat)| (name.clone(), beat.clone()))
+            .collect();
+
+        for (take_ref, persisted_draft_beat) in persisted_take_refs {
+            if s.workspace.history().resolve_ref(&take_ref).is_some() {
+                continue;
+            }
+            let Some(persisted_draft_view) = persisted.project_ref(&take_ref) else {
                 continue;
             };
-            if !s.draft_disk_baselines.contains_key(path) {
-                let fp = match persisted_base_view.read_bytes(path) {
-                    Some(base_bytes) => super::sha256_hex(base_bytes.as_ref()),
-                    None => MISSING_BASELINE_SENTINEL.to_string(),
+            // Diff against the TRUE fork ancestor (LCA of persisted `main` and the draft Take) so
+            // unrelated collaborator edits on `main` are NEVER misclassified as draft changes!
+            let persisted_base_view = persisted
+                .lca_beat(persisted.live_beat_id(), &persisted_draft_beat)
+                .and_then(|lca| persisted.project_beat(&lca))
+                .unwrap_or_else(|| persisted.live_view());
+            let persisted_diff = diff_tree_paths(&persisted_base_view, &persisted_draft_view);
+            if persisted_diff.is_empty() {
+                continue;
+            }
+
+            let ref_baselines = s.draft_disk_baselines.entry(take_ref.clone()).or_default();
+            let mut ops: Vec<DocOp> = Vec::new();
+            for item in &persisted_diff {
+                let Some(path) = item.get("path").and_then(Value::as_str) else {
+                    continue;
                 };
-                s.draft_disk_baselines.insert(path.to_string(), fp);
-            }
-            let kind = item
-                .get("changeKind")
-                .and_then(Value::as_str)
-                .unwrap_or("modified");
-            if kind == "removed" {
-                ops.push(DocOp::Delete {
-                    path: path.to_string(),
-                });
-            } else if let Some(text) = persisted_draft_view.read_text(path) {
-                ops.push(DocOp::PutText {
-                    path: path.to_string(),
-                    content: text,
-                    media_type: None,
-                    retention: None,
-                });
-            } else if let Some(bytes) = persisted_draft_view.read_bytes(path) {
-                let media = item
-                    .get("mediaType")
+                if !ref_baselines.contains_key(path) {
+                    let fp = match persisted_base_view.read_bytes(path) {
+                        Some(base_bytes) => super::sha256_hex(base_bytes.as_ref()),
+                        None => MISSING_BASELINE_SENTINEL.to_string(),
+                    };
+                    ref_baselines.insert(path.to_string(), fp);
+                }
+                let kind = item
+                    .get("changeKind")
                     .and_then(Value::as_str)
-                    .map(str::to_string);
-                ops.push(DocOp::PutBlob {
-                    path: path.to_string(),
-                    media_type: media,
-                    bytes: bytes.to_vec(),
-                    retention: None,
-                });
+                    .unwrap_or("modified");
+                if kind == "removed" {
+                    ops.push(DocOp::Delete {
+                        path: path.to_string(),
+                    });
+                } else if let Some(text) = persisted_draft_view.read_text(path) {
+                    ops.push(DocOp::PutText {
+                        path: path.to_string(),
+                        content: text,
+                        media_type: None,
+                        retention: None,
+                    });
+                } else if let Some(bytes) = persisted_draft_view.read_bytes(path) {
+                    let media = item
+                        .get("mediaType")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    ops.push(DocOp::PutBlob {
+                        path: path.to_string(),
+                        media_type: media,
+                        bytes: bytes.to_vec(),
+                        retention: None,
+                    });
+                }
             }
-        }
-        if ops.is_empty() {
-            return;
-        }
-        if s.workspace
-            .history_mut()
-            .create_take(ref_name, None)
-            .is_ok()
-        {
-            let mut tx = WorkspaceTransaction::new("live-bar", "user", "Restored unsaved draft");
-            tx.ops = ops;
-            let _ = s.workspace.history_mut().commit_tx_on(
-                ref_name,
-                tx,
-                crate::history_engine::BeatKind::Edit,
-                true,
-                None,
-                Vec::new(),
-                None,
-            );
+            if ops.is_empty() {
+                continue;
+            }
+            if s.workspace
+                .history_mut()
+                .create_take(&take_ref, None)
+                .is_ok()
+            {
+                let mut tx =
+                    WorkspaceTransaction::new("live-bar", "user", "Restored unsaved draft");
+                tx.ops = ops;
+                let _ = s.workspace.history_mut().commit_tx_on(
+                    &take_ref,
+                    tx,
+                    crate::history_engine::BeatKind::Edit,
+                    true,
+                    None,
+                    Vec::new(),
+                    None,
+                );
+            }
         }
     }
 
@@ -946,6 +982,30 @@ impl SessionStore {
         label: &str,
         requested_scope: Option<&RequestedScope>,
     ) -> Result<Value, String> {
+        self.live_draft_stage_files_checked(
+            session_id,
+            ref_name,
+            writes,
+            deletes,
+            author,
+            label,
+            requested_scope,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn live_draft_stage_files_checked(
+        &self,
+        session_id: &str,
+        ref_name: Option<&str>,
+        writes: Vec<(String, String)>,
+        deletes: Vec<String>,
+        author: &str,
+        label: &str,
+        requested_scope: Option<&RequestedScope>,
+        expected_base_hashes: Option<&BTreeMap<String, String>>,
+    ) -> Result<Value, String> {
         let ref_key = ref_name
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -985,6 +1045,32 @@ impl SessionStore {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
             self.hydrate_persisted_live_draft_if_present(s, &ref_key);
+
+            // Atomic optimistic base check under the write lock (prevents overlapping AI pin
+            // turns or mid-flight IDE edits from silently clobbering each other!).
+            if let Some(expected_map) = expected_base_hashes {
+                let h = s.workspace.history();
+                let cur_view = h.project_ref(&ref_key).unwrap_or_else(|| h.live_view());
+                for (ws_path, expected_sha) in expected_map {
+                    let cur_text = cur_view.read_text(ws_path).or_else(|| {
+                        if ws_path.starts_with("pc/") {
+                            None
+                        } else {
+                            resolve_ws_path_on_disk(s, ws_path)
+                                .and_then(|dst| std::fs::read_to_string(dst).ok())
+                        }
+                    });
+                    let actual_fp = match cur_text {
+                        Some(src) => super::sha256_hex(src.as_bytes()),
+                        None => MISSING_BASELINE_SENTINEL.to_string(),
+                    };
+                    if actual_fp != *expected_sha {
+                        return Err(format!(
+                            "Draft or disk file `{ws_path}` changed while this turn was in flight. Please retry on the latest draft."
+                        ));
+                    }
+                }
+            }
 
             // 1. Pre-flight validate every touched `.pc` AND host `.tsx`/`.jsx`/`.ts`/`.js` file
             //    BEFORE mutating the draft Take (100% red-screen immunity on both Paperclip and plain React/Vite!).
@@ -1031,24 +1117,41 @@ impl SessionStore {
             let prev_ref_head = s.workspace.history().resolve_ref(&ref_key).map(str::to_string);
             let prev_baselines = s.draft_disk_baselines.clone();
 
-            // Record baseline disk state (`Missing` or `sha256`) for ALL touched files (both `.pc`
-            // and host files) on first touch in this draft so `live_draft_save` enforces optimistic
-            // concurrency even for newly created or externally deleted files and across restarts.
-            for (ws_path, _) in &normalized_writes {
-                if !s.draft_disk_baselines.contains_key(ws_path) {
-                    if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
-                        if let Ok(fp) = disk_baseline_fingerprint(&dst) {
-                            s.draft_disk_baselines.insert(ws_path.clone(), fp);
+            // Record per-Take baseline disk state (`Missing` or `sha256`) for ALL touched files
+            // (both `.pc` and host files) on first touch in THIS Take so saving/discarding one Take
+            // never clears another Take's optimistic concurrency guard.
+            {
+                let mut disk_fps: Vec<(String, String)> = Vec::new();
+                for (ws_path, _) in &normalized_writes {
+                    let already = s
+                        .draft_disk_baselines
+                        .get(&ref_key)
+                        .is_some_and(|m| m.contains_key(ws_path));
+                    if !already {
+                        if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
+                            if let Ok(fp) = disk_baseline_fingerprint(&dst) {
+                                disk_fps.push((ws_path.clone(), fp));
+                            }
                         }
                     }
                 }
-            }
-            for ws_path in &normalized_deletes {
-                if !s.draft_disk_baselines.contains_key(ws_path) {
-                    if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
-                        if let Ok(fp) = disk_baseline_fingerprint(&dst) {
-                            s.draft_disk_baselines.insert(ws_path.clone(), fp);
+                for ws_path in &normalized_deletes {
+                    let already = s
+                        .draft_disk_baselines
+                        .get(&ref_key)
+                        .is_some_and(|m| m.contains_key(ws_path));
+                    if !already {
+                        if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
+                            if let Ok(fp) = disk_baseline_fingerprint(&dst) {
+                                disk_fps.push((ws_path.clone(), fp));
+                            }
                         }
+                    }
+                }
+                if !disk_fps.is_empty() {
+                    let entry = s.draft_disk_baselines.entry(ref_key.clone()).or_default();
+                    for (ws_path, fp) in disk_fps {
+                        entry.entry(ws_path).or_insert(fp);
                     }
                 }
             }
@@ -1235,6 +1338,7 @@ impl SessionStore {
             ref_name,
             strategy,
             allow_warnings,
+            false,
             regenerate_compiled,
             None,
             author,
@@ -1242,7 +1346,9 @@ impl SessionStore {
         )
     }
 
-    /// Phase 2 Explicit Save with optional `expected_beat_id` binding from `draft/prepare`.
+    /// Phase 2 Explicit Save with separate `allow_warnings` (diagnostics/dependencies) vs
+    /// `allow_disk_overwrite` (explicit disk-conflict override) and optional `expected_beat_id`
+    /// binding from `draft/prepare`.
     #[allow(clippy::too_many_arguments)]
     pub fn live_draft_save_checked(
         &self,
@@ -1250,6 +1356,7 @@ impl SessionStore {
         ref_name: Option<&str>,
         strategy: Option<&LiveDraftStrategyInput>,
         allow_warnings: bool,
+        allow_disk_overwrite: bool,
         regenerate_compiled: bool,
         expected_beat_id: Option<&str>,
         author: &str,
@@ -1324,14 +1431,27 @@ impl SessionStore {
                 _ => {}
             }
 
-            // Optimistic concurrency guard: verify no staged file changed on disk since this draft
-            // started (`Missing` vs `sha256`). Skip a `.pc` path ONLY when a real diverged DAG LCA
-            // exists whose exact document fingerprint matches the recorded baseline (proving the
-            // 3-way AST merge genuinely reconciled the disk advance rather than losing ancestry on
-            // restart).
-            let diverged_lca_fps: BTreeMap<String, String> = {
+            // Optimistic concurrency guard (governed strictly by `allow_disk_overwrite`, NEVER
+            // disabled by accepting diagnostics via `allow_warnings`!):
+            // Always fingerprint the actual disk destination. Accept a changed baseline ONLY when
+            // a real diverged DAG LCA matches the recorded baseline AND disk still matches the
+            // exact `main` tree version consumed by the 3-way AST merge (so an uningested external
+            // IDE edit on disk can NEVER be overwritten!).
+            let (diverged_lca_fps, main_head_fps): (
+                BTreeMap<String, String>,
+                BTreeMap<String, String>,
+            ) = {
                 let h = s.workspace.history();
-                let mut map = BTreeMap::new();
+                let mut lca_map = BTreeMap::new();
+                let mut head_map = BTreeMap::new();
+                let live_view = h.live_view();
+                for ws_path in &prepared.changed_paths {
+                    let hfp = match live_view.read_bytes(ws_path) {
+                        Some(b) => super::sha256_hex(b.as_ref()),
+                        None => MISSING_BASELINE_SENTINEL.to_string(),
+                    };
+                    head_map.insert(ws_path.clone(), hfp);
+                }
                 if let Some(draft_beat) = h.resolve_ref(&ref_key) {
                     if let Some(lca) = h
                         .lca_beat(h.live_beat_id(), draft_beat)
@@ -1343,36 +1463,49 @@ impl SessionStore {
                                     Some(b) => super::sha256_hex(b.as_ref()),
                                     None => MISSING_BASELINE_SENTINEL.to_string(),
                                 };
-                                map.insert(ws_path.clone(), fp);
+                                lca_map.insert(ws_path.clone(), fp);
                             }
                         }
                     }
                 }
-                map
+                (lca_map, head_map)
             };
-            if !allow_warnings {
+            if !allow_disk_overwrite {
+                let ref_baselines = s.draft_disk_baselines.get(&ref_key);
                 for ws_path in &prepared.changed_paths {
-                    if let Some(expected_fp) = s.draft_disk_baselines.get(ws_path) {
-                        if ws_path.starts_with("pc/")
-                            && diverged_lca_fps.get(ws_path).map(String::as_str)
-                                == Some(expected_fp.as_str())
-                        {
-                            continue;
+                    let Some(dst) = resolve_ws_path_on_disk(s, ws_path) else {
+                        continue;
+                    };
+                    let actual_fp = disk_baseline_fingerprint(&dst).map_err(|e| {
+                        format!("Optimistic concurrency check failed for `{ws_path}`: {e}")
+                    })?;
+                    let expected_fp = match ref_baselines.and_then(|m| m.get(ws_path)) {
+                        Some(fp) => fp.as_str(),
+                        None => {
+                            // If a Take was created via generic history API without a recorded disk
+                            // baseline, anchor against `main`'s tree fingerprint so uningested disk
+                            // edits still fail closed!
+                            main_head_fps
+                                .get(ws_path)
+                                .map(String::as_str)
+                                .unwrap_or(MISSING_BASELINE_SENTINEL)
                         }
-                        if let Some(dst) = resolve_ws_path_on_disk(s, ws_path) {
-                            let actual_fp = disk_baseline_fingerprint(&dst).map_err(|e| {
-                                format!("Optimistic concurrency check failed for `{ws_path}`: {e}")
-                            })?;
-                            if actual_fp != *expected_fp {
-                                let rel_label = ws_path
-                                    .strip_prefix("code/")
-                                    .unwrap_or(ws_path.as_str());
-                                return Err(format!(
-                                    "Optimistic concurrency conflict: `{rel_label}` changed on disk since draft started (expected {}, found {}). Re-stage or pass allowWarnings: true to overwrite.",
-                                    &expected_fp[..12.min(expected_fp.len())],
-                                    &actual_fp[..12.min(actual_fp.len())]
-                                ));
-                            }
+                    };
+                    if actual_fp != expected_fp {
+                        let merged_against_exact_disk = ws_path.starts_with("pc/")
+                            && diverged_lca_fps.get(ws_path).map(String::as_str)
+                                == Some(expected_fp)
+                            && main_head_fps.get(ws_path).map(String::as_str)
+                                == Some(actual_fp.as_str());
+                        if !merged_against_exact_disk {
+                            let rel_label = ws_path
+                                .strip_prefix("code/")
+                                .unwrap_or(ws_path.as_str());
+                            return Err(format!(
+                                "Optimistic concurrency conflict: `{rel_label}` changed on disk since draft started (expected {}, found {}). Re-stage or pass allowDiskOverwrite: true to overwrite.",
+                                &expected_fp[..12.min(expected_fp.len())],
+                                &actual_fp[..12.min(actual_fp.len())]
+                            ));
                         }
                     }
                 }
@@ -1547,32 +1680,30 @@ impl SessionStore {
                     }
                 }
 
-                // Clear baselines & draft Take ref ONLY AFTER disk persistence succeeded!
-                // On scoped (`Detach`/`Fork`) commits that leave other staged files unsaved,
-                // preserve the Take ref and remaining baselines so zero staged work is dropped.
+                // Clear baselines & draft Take ref ONLY FOR `ref_key` and ONLY AFTER disk
+                // persistence succeeded! On scoped (`Detach`/`Fork`) commits, compare the new
+                // `live_view` directly against `draft_view` WITHOUT skipping saved files so even
+                // partial same-file edits stay recoverable in the Take!
                 let mut remaining_unsaved_paths: Vec<String> = Vec::new();
                 if is_full_graph_save {
-                    s.draft_disk_baselines.clear();
+                    s.draft_disk_baselines.remove(&ref_key);
                     let _ = s.workspace.history_mut().delete_take(&ref_key);
                 } else {
-                    for p in &res.changed_paths {
-                        s.draft_disk_baselines.remove(p);
-                    }
-                    let saved_set: std::collections::BTreeSet<&str> =
-                        res.changed_paths.iter().map(String::as_str).collect();
                     if let Some(draft_view) = s.workspace.history().project_ref(&ref_key) {
                         for item in diff_tree_paths(&s.workspace.history().live_view(), &draft_view)
                         {
                             if let Some(p) = item.get("path").and_then(Value::as_str) {
-                                if !saved_set.contains(p) {
-                                    remaining_unsaved_paths.push(p.to_string());
-                                }
+                                remaining_unsaved_paths.push(p.to_string());
                             }
                         }
                     }
                     if remaining_unsaved_paths.is_empty() {
-                        s.draft_disk_baselines.clear();
+                        s.draft_disk_baselines.remove(&ref_key);
                         let _ = s.workspace.history_mut().delete_take(&ref_key);
+                    } else if let Some(ref_map) = s.draft_disk_baselines.get_mut(&ref_key) {
+                        let remain_set: std::collections::BTreeSet<&str> =
+                            remaining_unsaved_paths.iter().map(String::as_str).collect();
+                        ref_map.retain(|k, _| remain_set.contains(k.as_str()));
                     }
                 }
                 let persistence_warning = self.persist_live_draft_store_full(s).err();
@@ -1607,8 +1738,21 @@ impl SessionStore {
                 });
                 (s.rev, out, events, restored_payload)
             } else {
-                s.draft_disk_baselines.clear();
-                let _ = s.workspace.history_mut().delete_take(&ref_key);
+                let mut remaining_unsaved_paths: Vec<String> = Vec::new();
+                if is_full_graph_save {
+                    s.draft_disk_baselines.remove(&ref_key);
+                    let _ = s.workspace.history_mut().delete_take(&ref_key);
+                } else if let Some(draft_view) = s.workspace.history().project_ref(&ref_key) {
+                    for item in diff_tree_paths(&s.workspace.history().live_view(), &draft_view) {
+                        if let Some(p) = item.get("path").and_then(Value::as_str) {
+                            remaining_unsaved_paths.push(p.to_string());
+                        }
+                    }
+                    if remaining_unsaved_paths.is_empty() {
+                        s.draft_disk_baselines.remove(&ref_key);
+                        let _ = s.workspace.history_mut().delete_take(&ref_key);
+                    }
+                }
                 let persistence_warning = self.persist_live_draft_store_full(s).err();
                 let out = json!({
                     "ok": true,
@@ -1618,6 +1762,7 @@ impl SessionStore {
                     "treeSha256": res.tree_sha256,
                     "changedPaths": res.changed_paths,
                     "diskWrittenPaths": disk_written_paths,
+                    "remainingUnsavedPaths": remaining_unsaved_paths,
                     "mutated": res.mutated,
                     "regenerationWarnings": Vec::<String>::new(),
                     "persistenceWarning": persistence_warning,
@@ -1650,6 +1795,7 @@ impl SessionStore {
         let (rev, out_val) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            self.hydrate_persisted_live_draft_if_present(s, &ref_key);
             let prev_ref_head = s.workspace.history().resolve_ref(&ref_key).map(str::to_string);
             let prev_baselines = s.draft_disk_baselines.clone();
             let discarded_paths: Vec<String> = {
@@ -1664,7 +1810,7 @@ impl SessionStore {
                 }
             };
             let deleted = s.workspace.history_mut().delete_take(&ref_key)?;
-            s.draft_disk_baselines.clear();
+            s.draft_disk_baselines.remove(&ref_key);
             if let Err(err) = self.persist_live_draft_store_full(s) {
                 s.draft_disk_baselines = prev_baselines;
                 if let Some(old_beat) = prev_ref_head {
@@ -2055,35 +2201,12 @@ impl SessionStore {
             _ => Some(RequestedScope::SystemWide),
         };
 
-        // Guard against overlapping AI pin turns or mid-flight IDE edits: verify the base file
-        // hash read before the model call still matches current draft/main before staging!
-        let read_base_sha = super::sha256_hex(file_content.as_bytes());
-        {
-            let guard = self.read_session(session_id)?;
-            let h = guard.workspace.history();
-            let cur_view = h.project_ref(&ref_key).unwrap_or_else(|| h.live_view());
-            let cur_text = cur_view.read_text(&ws_path).or_else(|| {
-                if ws_path.starts_with("pc/") {
-                    None
-                } else {
-                    resolve_ws_path_on_disk(&guard, &ws_path)
-                        .and_then(|dst| std::fs::read_to_string(dst).ok())
-                }
-            });
-            if let Some(cur_src) = cur_text {
-                if super::sha256_hex(cur_src.as_bytes()) != read_base_sha {
-                    return Ok(json!({
-                        "ok": false,
-                        "mode": "error",
-                        "threadId": thread_id,
-                        "refName": ref_key,
-                        "error": format!("Draft or disk file `{ws_path}` changed while this AI turn was in flight. Please retry on the latest draft."),
-                    }));
-                }
-            }
-        }
+        // Guard against overlapping AI pin turns or mid-flight IDE edits atomically under the
+        // staging write lock (zero TOCTOU window; treats deleted source as changed).
+        let mut expected_base_hashes = BTreeMap::new();
+        expected_base_hashes.insert(ws_path.clone(), super::sha256_hex(file_content.as_bytes()));
 
-        let staged = self.live_draft_stage_files(
+        let staged = match self.live_draft_stage_files_checked(
             session_id,
             Some(&ref_key),
             vec![(ws_path.clone(), updated_src)],
@@ -2091,7 +2214,19 @@ impl SessionStore {
             "designer",
             &format!("Pin: {}", clean_prompt.chars().take(48).collect::<String>()),
             req_scope.as_ref(),
-        )?;
+            Some(&expected_base_hashes),
+        ) {
+            Ok(v) => v,
+            Err(err) => {
+                return Ok(json!({
+                    "ok": false,
+                    "mode": "error",
+                    "threadId": thread_id,
+                    "refName": ref_key,
+                    "error": err,
+                }));
+            }
+        };
 
         // Mirror assistant reply into the pin thread.
         {

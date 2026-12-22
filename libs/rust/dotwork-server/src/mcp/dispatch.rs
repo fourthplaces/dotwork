@@ -1906,7 +1906,7 @@ pub async fn dispatch_session_tool(
         "dotwork_take_delete" => {
             let sid = str_arg("sessionId")?;
             let ref_name = str_arg("refName")?;
-            let res = store.history_delete_take(&sid, &ref_name)?;
+            let res = store.live_draft_discard(&sid, Some(&ref_name))?;
             Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "take": res })))
         }
         "dotwork_take_overlap" => {
@@ -2966,6 +2966,10 @@ pub async fn dispatch_session_tool(
                         .get("allowWarnings")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
+                    let allow_disk_overwrite = args
+                        .get("allowDiskOverwrite")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     let strategy_file = args.get("file").and_then(Value::as_str).map(str::to_string);
                     let strategy_elem = args
                         .get("elementId")
@@ -2981,19 +2985,21 @@ pub async fn dispatch_session_tool(
                             include_shared_tokens: None,
                         }
                     });
-                    let saved = store.live_draft_save(
+                    let saved = store.live_draft_save_checked(
                         &sid,
                         Some(ref_name),
                         strategy.as_ref(),
                         allow_warnings,
+                        allow_disk_overwrite,
                         true,
+                        None,
                         &ctx.actor.name,
                         message,
                     )?;
                     Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "saved": saved })))
                 }
                 "discard" => {
-                    let res = store.history_delete_take(&sid, ref_name)?;
+                    let res = store.live_draft_discard(&sid, Some(ref_name))?;
                     Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "discarded": res })))
                 }
                 "status" => {

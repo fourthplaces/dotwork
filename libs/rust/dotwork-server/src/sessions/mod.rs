@@ -377,9 +377,13 @@ pub struct Session {
     pub durable_log: CloneableMutex<std::collections::VecDeque<SessionEvent>>,
     /// Bounded ring buffer (last 20) of dev-only browser/HMR/console/WebGL runtime errors.
     pub runtime_errors: std::collections::VecDeque<RuntimeErrorEntry>,
-    /// Baseline disk SHA-256 digests for non-`.pc` host files staged into a Live Design Bar draft
-    /// (enforces optimistic concurrency on `live_draft_save` so concurrent IDE edits are never clobbered).
-    pub draft_disk_baselines: BTreeMap<String, String>,
+    /// Baseline disk fingerprints (`Missing` or SHA-256) keyed by `(take_ref -> ws_path -> fp)`
+    /// for files staged into any Live Design Bar or Agent Take (enforces per-Take optimistic
+    /// concurrency on `live_draft_save` so one Take never drops another Take's disk guard).
+    pub draft_disk_baselines: BTreeMap<String, BTreeMap<String, String>>,
+    /// True once all persisted Takes in `~/.dotwork/history/<project>/live-draft/` have been
+    /// hydrated into memory for this session (prevents touching Take A from erasing Take B).
+    pub persisted_drafts_hydrated: bool,
     /// Managed web stage subprocess spawned for encapsulated `[surface.web]` projects
     /// (automatically terminated when the session closes).
     pub managed_web_stage: Option<Arc<dotwork_env::ManagedWebStage>>,
@@ -2169,6 +2173,7 @@ impl SessionStore {
             durable_log: CloneableMutex::new(std::collections::VecDeque::new()),
             runtime_errors: std::collections::VecDeque::new(),
             draft_disk_baselines: BTreeMap::new(),
+            persisted_drafts_hydrated: false,
             managed_web_stage: None,
             last_style_id: None,
         };

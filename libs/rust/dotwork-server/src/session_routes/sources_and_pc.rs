@@ -892,6 +892,8 @@ pub(super) struct LiveDraftSaveRequest {
     pub(super) strategy: Option<crate::sessions::LiveDraftStrategyInput>,
     #[serde(default)]
     pub(super) allow_warnings: bool,
+    #[serde(default)]
+    pub(super) allow_disk_overwrite: bool,
     #[serde(default = "default_true")]
     pub(super) regenerate_compiled: bool,
     #[serde(default)]
@@ -913,6 +915,7 @@ pub(super) async fn post_live_draft_save(
             body.ref_name.as_deref(),
             body.strategy.as_ref(),
             body.allow_warnings,
+            body.allow_disk_overwrite,
             body.regenerate_compiled,
             body.expected_beat_id.as_deref(),
             body.author.as_deref().unwrap_or("live-bar"),

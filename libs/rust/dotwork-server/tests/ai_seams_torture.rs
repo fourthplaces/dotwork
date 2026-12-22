@@ -1003,9 +1003,33 @@ async fn terrain_i_plain_react_vite_live_bar_oxc_sha256_and_runtime_errors() {
         "concurrent IDE edit on disk must stay untouched on conflict"
     );
 
-    // Explicit override (`allow_warnings: true`) succeeds cleanly when user confirms overwrite.
+    // `allow_warnings: true` alone MUST NOT bypass the disk concurrency guard!
+    let warn_only_err = store
+        .live_draft_save(&sid, None, None, true, false, "human", "Confirm warnings only")
+        .expect_err("allow_warnings alone must NOT overwrite concurrent IDE disk edit");
+    assert!(
+        warn_only_err.contains("Optimistic concurrency conflict"),
+        "expected SHA-256 concurrency error, got: {warn_only_err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&app_tsx_path).unwrap(),
+        ide_tsx,
+        "concurrent IDE edit on disk must stay untouched when only allow_warnings is set"
+    );
+
+    // Explicit `allow_disk_overwrite: true` succeeds cleanly when user confirms overwrite.
     let saved = store
-        .live_draft_save(&sid, None, None, true, false, "human", "Confirm save")
+        .live_draft_save_checked(
+            &sid,
+            None,
+            None,
+            false,
+            true,
+            false,
+            None,
+            "human",
+            "Confirm disk overwrite",
+        )
         .unwrap();
     assert_eq!(saved["ok"], true, "{saved}");
     assert_eq!(std::fs::read_to_string(&app_tsx_path).unwrap(), updated_tsx);

@@ -1,8 +1,8 @@
 {
-  "estimatedTokens": 2130,
+  "estimatedTokens": 2162,
   "profile": "coding",
   "schemaVersion": 1,
-  "surfaceDigest": "8dbf2f47c86e66f2184b42d2fc1ee0fa3d007f207e71915269188c7309e8f14c",
+  "surfaceDigest": "637981feed56019978bf10b12f049d6778414636c9761413a7086fac987a51a7",
   "toolCount": 13,
   "tools": [
     {
@@ -381,6 +381,18 @@
             ],
             "type": "string"
           },
+          "allowDiskOverwrite": {
+            "type": "boolean"
+          },
+          "allowWarnings": {
+            "type": "boolean"
+          },
+          "elementId": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
           "fromRef": {
             "type": "string"
           },
@@ -620,5 +632,5 @@
       "name": "dotwork_reply"
     }
   ],
-  "wireBytes": 8518
+  "wireBytes": 8648
 }
