@@ -27,8 +27,26 @@ impl<'a> SwiftCtx<'a> {
                                 .map(|s| escape_swift_ident(s))
                                 .collect::<Vec<_>>()
                                 .join(".");
+                            let is_bool = r.segments.len() == 1
+                                && prop.is_some_and(|(_, p)| {
+                                    matches!(
+                                        p.type_expr.as_ref(),
+                                        Some(TypeExpr::Primitive { primitive: PrimitiveType::Bool })
+                                    ) || matches!(
+                                        p.type_expr.as_ref(),
+                                        Some(TypeExpr::Optional { inner })
+                                            if matches!(
+                                                inner.as_ref(),
+                                                TypeExpr::Primitive { primitive: PrimitiveType::Bool }
+                                            )
+                                    ) || matches!(p.default.as_ref(), Some(Expr::Bool(_)))
+                                });
                             if prop.is_some_and(|(_, p)| p.optional) {
-                                Some(format!("{path_s} != nil"))
+                                if is_bool {
+                                    Some(format!("{path_s} == true"))
+                                } else {
+                                    Some(format!("{path_s} != nil"))
+                                }
                             } else {
                                 Some(path_s)
                             }

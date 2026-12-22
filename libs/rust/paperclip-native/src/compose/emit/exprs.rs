@@ -477,13 +477,35 @@ pub(in crate::compose) fn kotlin_trigger_expr(comp: &ComponentDecl, triggers: &[
                     match a {
                     TriggerAtom::Reference(r) => {
                         let head = r.segments.first()?;
-                        let is_opt = comp
+                        let prop = comp
                             .all_props()
                             .into_iter()
-                            .find(|(_, p)| p.name == *head)
-                            .is_some_and(|(_, p)| p.optional);
+                            .find(|(_, p)| p.name == *head);
+                        let is_opt = prop.is_some_and(|(_, p)| p.optional);
+                        let is_bool = r.segments.len() == 1
+                            && prop.is_some_and(|(_, p)| {
+                                matches!(
+                                    p.type_expr.as_ref(),
+                                    Some(TypeExpr::Primitive { primitive: PrimitiveType::Bool })
+                                ) || matches!(
+                                    p.type_expr.as_ref(),
+                                    Some(TypeExpr::Optional { inner })
+                                        if matches!(
+                                            inner.as_ref(),
+                                            TypeExpr::Primitive { primitive: PrimitiveType::Bool }
+                                        )
+                                ) || matches!(p.default.as_ref(), Some(Expr::Bool(_)))
+                            });
                         let p = r.segments.join(".");
-                        Some(if is_opt { format!("{p} != null") } else { p })
+                        Some(if is_opt {
+                            if is_bool {
+                                format!("{p} == true")
+                            } else {
+                                format!("{p} != null")
+                            }
+                        } else {
+                            p
+                        })
                     }
                     TriggerAtom::Compare { left, op, right } => {
                         let op_s = op.as_str();

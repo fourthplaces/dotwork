@@ -741,6 +741,7 @@ pub(super) fn collect_trigger_referenced_props(triggers: &[Vec<TriggerAtom>], ou
 pub(super) fn trigger_combos_to_ts_expr(
     triggers: &[Vec<TriggerAtom>],
     non_null_props: &BTreeSet<String>,
+    bool_props: &BTreeSet<String>,
 ) -> String {
     let branches: Vec<String> = triggers
         .iter()
@@ -773,11 +774,21 @@ pub(super) fn trigger_combos_to_ts_expr(
                     TriggerAtom::Reference(path) => {
                         let head = path.segments.first()?;
                         if path.segments.len() == 1 {
-                            Some(format!("_p_{head} !== undefined"))
+                            if bool_props.contains(head) {
+                                if non_null_props.contains(head) {
+                                    Some(format!("_p_{head}"))
+                                } else {
+                                    Some(format!("_p_{head} === true"))
+                                }
+                            } else {
+                                Some(format!(
+                                    "_p_{head} !== undefined && _p_{head} !== null && (_p_{head} as unknown) !== false"
+                                ))
+                            }
                         } else {
                             let tail = path.segments[1..].join(".");
                             Some(format!(
-                                "_p_{head} !== undefined && _p_{head}.{tail} !== undefined"
+                                "_p_{head} !== undefined && _p_{head} !== null && _p_{head}.{tail} !== undefined && _p_{head}.{tail} !== null && (_p_{head}.{tail} as unknown) !== false"
                             ))
                         }
                     }
@@ -1469,12 +1480,29 @@ pub fn emit_react_tsx_with_options(
             }
         }
         let mut non_null_local_props = BTreeSet::new();
+        let mut bool_local_props = BTreeSet::new();
         for pname in &needed_local_props {
             let pdecl = comp
                 .props
                 .iter()
                 .find(|(_, p, _)| p.name == *pname)
                 .map(|(_, p, _)| p);
+            let is_bool_prop = pdecl
+                .and_then(|p| p.type_expr.as_ref())
+                .is_some_and(|te| matches!(
+                    te,
+                    TypeExpr::Primitive { primitive: PrimitiveType::Bool }
+                ) || matches!(
+                    te,
+                    TypeExpr::Optional { inner } if matches!(
+                        inner.as_ref(),
+                        TypeExpr::Primitive { primitive: PrimitiveType::Bool }
+                    )
+                ))
+                || matches!(comp.resolved_prop_defaults.get(pname), Some(Expr::Bool(_)));
+            if is_bool_prop {
+                bool_local_props.insert(pname.clone());
+            }
             let ts_ann = pdecl
                 .and_then(|p| p.type_expr.as_ref())
                 .map(type_expr_to_react_ts);
@@ -1496,7 +1524,8 @@ pub fn emit_react_tsx_with_options(
             }
         }
         for (vname, triggers) in &comp.derived_variants {
-            let cond = trigger_combos_to_ts_expr(triggers, &non_null_local_props);
+            let cond =
+                trigger_combos_to_ts_expr(triggers, &non_null_local_props, &bool_local_props);
             out_prev.push_str(&format!("  const _v_{} = {cond};\n", sanitize_ident(vname)));
         }
 
@@ -1538,8 +1567,11 @@ pub fn emit_react_tsx_with_options(
                     let access = format!("_p_{head}.{tail}");
                     let val_expr = wrap_css_var_fmt(&access, fmt);
                     if let Some(guard_triggers) = comp.dynamic_var_guards.get(prop_path) {
-                        let guard_ts =
-                            trigger_combos_to_ts_expr(guard_triggers, &non_null_local_props);
+                        let guard_ts = trigger_combos_to_ts_expr(
+                            guard_triggers,
+                            &non_null_local_props,
+                            &bool_local_props,
+                        );
                         let wrapped_guard =
                             if guard_triggers.len() > 1 && !guard_ts.starts_with('(') {
                                 format!("({guard_ts})")

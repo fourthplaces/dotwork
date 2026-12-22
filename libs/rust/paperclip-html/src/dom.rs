@@ -2866,7 +2866,9 @@ fn triggers_to_js(triggers: &[Vec<TriggerAtom>]) -> String {
                         } else {
                             format!("_lp_{}?.{}", sanitize_ident(head), path.segments[1..].join("."))
                         };
-                        and_parts.push(format!("({lhs} !== undefined)"));
+                        and_parts.push(format!(
+                            "({lhs} !== undefined && {lhs} !== null && {lhs} !== false)"
+                        ));
                     }
                 }
                 _ => {}
@@ -3279,6 +3281,48 @@ public component ListPanel {
         assert!(
             ts.contains("createListPanel.slotGaps = _sg_ListPanel;"),
             "ListPanel factory must expose slotGaps:\n{ts}"
+        );
+    }
+
+    #[test]
+    fn boolean_prop_variant_triggers_respect_false_in_react_and_dom() {
+        let src = r##"
+target html
+public type Border = { width: length }
+public component PricingCard {
+  prop featured: bool = false
+  prop optFlag?: bool
+  prop border?: Border
+  variant isFeatured trigger { featured }
+  variant hasOptFlag trigger { optFlag }
+  variant hasBorder trigger { border }
+  render article card {
+    style { color: #ffffff }
+    style variant isFeatured { color: #3b82f6 }
+    style variant hasOptFlag { color: #10b981 }
+    style variant hasBorder { borderWidth: border.width }
+  }
+}
+"##;
+        let out = lower_single(src);
+        let tsx = crate::css::emit_react_tsx(&out, "pricing.pc.css");
+        assert!(
+            tsx.contains("const _v_isFeatured = _p_featured;"),
+            "non-optional bool trigger must evaluate boolean value, not !== undefined:\n{tsx}"
+        );
+        assert!(
+            tsx.contains("const _v_hasOptFlag = _p_optFlag === true;"),
+            "optional bool trigger must compare === true:\n{tsx}"
+        );
+        assert!(
+            tsx.contains("const _v_hasBorder = _p_border !== undefined && _p_border !== null"),
+            "optional object trigger must check !== undefined && !== null:\n{tsx}"
+        );
+
+        let dom_ts = emit_dom_ts(&out, &DomCodegenOptions::default());
+        assert!(
+            dom_ts.contains("_lp_featured !== undefined && _lp_featured !== null && _lp_featured !== false"),
+            "pc-dom derived variant trigger must exclude false and null:\n{dom_ts}"
         );
     }
 }
