@@ -315,7 +315,8 @@ public component ActionButton {
     const viteEntry = fs.existsSync(pnpmStore)
       ? fs.readdirSync(pnpmStore).find((e) => e.startsWith('vite@'))
       : undefined;
-    if (viteEntry) {
+    assert.ok(viteEntry, 'P2-6: vite@* must be present in pnpm store so real Vite build test never silently skips');
+    {
       const viteMod = (await import(path.join(pnpmStore, viteEntry, 'node_modules/vite/dist/node/index.js'))) as {
         build: (cfg: Record<string, unknown>) => Promise<unknown>;
       };
@@ -363,7 +364,7 @@ test('dotworkServe real Vite 7 HMR: canonical paths, virtual dev-bridge with imp
   const viteEntry = fs.existsSync(pnpmStore)
     ? fs.readdirSync(pnpmStore).find((e) => e.startsWith('vite@'))
     : undefined;
-  if (!viteEntry) return;
+  assert.ok(viteEntry, 'P2-6: vite@* must be present in pnpm store so real Vite HMR test never silently skips');
 
   const viteMod = (await import(path.join(pnpmStore, viteEntry, 'node_modules/vite/dist/node/index.js'))) as {
     createServer: (cfg: Record<string, unknown>) => Promise<{
@@ -382,7 +383,7 @@ test('dotworkServe real Vite 7 HMR: canonical paths, virtual dev-bridge with imp
   const nmDir = path.join(work, 'node_modules');
   fs.mkdirSync(nmDir, { recursive: true });
   const reactEntry = fs.readdirSync(pnpmStore).find((e) => e.startsWith('react@'));
-  if (!reactEntry) return;
+  assert.ok(reactEntry, 'P2-6: react@* must be present in pnpm store so real Vite HMR test never silently skips');
   fs.symlinkSync(path.join(pnpmStore, reactEntry, 'node_modules/react'), path.join(nmDir, 'react'));
 
   const pcDir = path.join(work, 'pc');
@@ -1134,6 +1135,7 @@ test('M26 P1-14 + P1-15 + P1-17: host overlay 500 fails closed, ?take=B invalida
   });
   let pushSse!: (chunk: string) => void;
   let dropSyncConnection = false;
+  let altTree = 'alt-tree-1';
 
   const sseServer = http.createServer((req, res) => {
     const url = req.url ?? '';
@@ -1154,18 +1156,21 @@ test('M26 P1-14 + P1-15 + P1-17: host overlay 500 fails closed, ?take=B invalida
       return;
     }
     if (url.includes('/draft/manifest')) {
+      const isAlt = url.includes(encodeURIComponent('take/alt'));
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(
         JSON.stringify({
           sessionId: 's-m26-vite',
-          refName: 'take/live-bar/default',
+          refName: isAlt ? 'take/alt' : 'take/live-bar/default',
           hasDraft: true,
           unsavedBeats: 1,
           mainBeatId: 'b-0',
           mainTreeSha256: 'main-0',
-          draftBeatId: 'b-1',
-          draftTreeSha256: 'tree-1',
-          changedPaths: [{ path: 'code/src/App.tsx', changeKind: 'modified' }],
+          draftBeatId: isAlt ? 'b-alt' : 'b-1',
+          draftTreeSha256: isAlt ? altTree : 'tree-1',
+          changedPaths: isAlt
+            ? [{ path: 'pc/card.pc', changeKind: 'modified' }]
+            : [{ path: 'code/src/App.tsx', changeKind: 'modified' }],
           pcFiles: ['card.pc'],
           designerReady: true,
           designerProvider: 'mock',
@@ -1279,6 +1284,7 @@ test('M26 P1-14 + P1-15 + P1-17: host overlay 500 fails closed, ?take=B invalida
     // P1-15: Load `?take=take/alt`, emit SSE update for `take/alt`, verify ONLY `?take=take/alt` invalidates!
     const altCode = await plugin.load?.(`${cardAbs}?take=${encodeURIComponent('take/alt')}`);
     assert.ok(typeof altCode === 'string' && altCode.includes('take/alt'));
+    altTree = 'alt-tree-2';
     pushSse(
       `data: ${JSON.stringify({
         eventType: 'live_draft_updated',
@@ -1300,6 +1306,17 @@ test('M26 P1-14 + P1-15 + P1-17: host overlay 500 fails closed, ?take=B invalida
       syncErrors.length,
       1,
       `P1-17: network failure in handleHotUpdate must emit dotwork:sync-error, got: ${JSON.stringify(wsSent)}`,
+    );
+
+    // M27 P2-1 + P2-2: VIRTUAL_DEV_BRIDGE_ID waits for `vite:afterUpdate` when `awaitsBrowserApply: true`,
+    // cancels pending settlement on `vite:error`, and emits scoped `epoch`/`sessionId`/`refName`!
+    const devBridgeCode = await plugin.load?.(VIRTUAL_DEV_BRIDGE_ID);
+    assert.ok(
+      typeof devBridgeCode === 'string' &&
+        devBridgeCode.includes('vite:afterUpdate') &&
+        devBridgeCode.includes('awaitsBrowserApply') &&
+        devBridgeCode.includes('dotwork:hmr-error'),
+      'M27 P2-1: dev-bridge must confirm settlement via vite:afterUpdate and cancel on vite:error',
     );
   } finally {
     httpCloseEmitter.emit('close');

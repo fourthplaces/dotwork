@@ -364,7 +364,12 @@ fn compile_pc_from_view(
     extra_fonts: &[paperclip::FontConfig],
     global_styles: &[String],
 ) -> Result<Value, String> {
-    let clean_pc = normalize_pc_rel(pc_path);
+    let raw_trimmed = pc_path.trim().trim_start_matches('/').replace('\\', "/");
+    let clean_pc = if view.read_text(&format!("pc/{raw_trimmed}")).is_some() {
+        raw_trimmed
+    } else {
+        normalize_pc_rel(pc_path)
+    };
     let graph = PcGraph::load(&clean_pc, view)
         .map_err(|e| format!("Compile `{clean_pc}` failed: {e}"))?;
     let inferred_prefix = infer_token_prefix_from_view(view);
@@ -1588,6 +1593,7 @@ pub(super) struct PreparedMainDiskCommit {
     pub batch_ops: Vec<super::DiskBatchOp>,
     pub removed_companions: Vec<(String, String)>,
     pub restored_companions: Vec<(String, String)>,
+    pub flushed_project_manifest: Option<(crate::dotproj::DotprojManifest, String)>,
 }
 
 impl PreparedMainDiskCommit {
@@ -1630,6 +1636,9 @@ impl PreparedMainDiskCommit {
             disk_written_paths.push(ws_path.clone());
             written_non_pc_images.push((ws_path, dst, maybe_bytes));
         }
+        if let Some(updated_manifest) = self.flushed_project_manifest {
+            s.observed_project_manifest = Some(updated_manifest);
+        }
         (
             self.written_pc,
             self.removed_pc,
@@ -1668,15 +1677,47 @@ fn compute_residual_take_meta(
     }
 }
 
-/// M26 (`P0-8`): For directory `.dotproj` projects (`project.json` present), prepare an atomic
-/// `DiskBatchOp::Write` updating `project.json` (paired with its verified prior disk fingerprint)
-/// whenever committed session metadata semantically differs from disk so metadata-only Keeps and
-/// mixed Keeps survive reopen across sessions without churning `project.json` on pure `.pc` Keeps.
-fn prepare_project_json_meta_disk_op(
+/// M27 (`P0-3`, `P1-11`): Convert a `DotprojManifest` into its comparable `ProjectMetaState`
+/// projection so manifest publication applies ONLY the transaction's authored metadata delta
+/// against the observed manifest baseline (3-way merging with concurrent disk changes and
+/// supporting explicit field/collection clearing!).
+pub(super) fn manifest_to_meta_projection(
+    m: &crate::dotproj::DotprojManifest,
+) -> crate::workspace_store::ProjectMetaState {
+    crate::workspace_store::ProjectMetaState {
+        engine: m.engine.clone(),
+        render_module_id: m.render_module_id.clone(),
+        active_design_id: m.active_design_id.clone().unwrap_or_default(),
+        pc_entries: m.pc_entries.clone(),
+        design_states: m.design_states.clone(),
+        last_style_id: None,
+    }
+}
+
+/// M26 (`P0-8`) + M27 (`P0-1`, `P0-3`, `P1-11`): For directory `.dotproj` projects (`project.json`
+/// present), prepare ONE atomic `DiskBatchOp::Write` updating `project.json` (paired with its
+/// verified prior disk fingerprint and resulting manifest snapshot) ONLY when `pre_meta != post_meta`:
+/// - Zero authored metadata delta (`pre_meta == post_meta`) -> returns `Ok(None)` immediately so
+///   unrelated document commits NEVER touch `project.json` or revert another session's metadata!
+/// - When disk `project.json` changed since `s.observed_project_manifest`, runs a strict 3-way
+///   merge against the observed baseline and fails closed on overlapping metadata conflicts!
+/// - Applies explicit clearing (`None`, empty `pc_entries`, removed `design_states`) faithfully.
+pub(super) fn prepare_project_json_meta_disk_op(
     s: &super::Session,
+    pre_meta: &crate::workspace_store::ProjectMetaState,
+    post_meta: &crate::workspace_store::ProjectMetaState,
     allowed_roots: &[PathBuf],
-) -> Result<Option<(super::DiskBatchOp, PathBuf, String)>, String> {
-    if s.is_archive_session() {
+) -> Result<
+    Option<(
+        super::DiskBatchOp,
+        PathBuf,
+        String,
+        crate::dotproj::DotprojManifest,
+        String,
+    )>,
+    String,
+> {
+    if pre_meta == post_meta || s.is_archive_session() {
         return Ok(None);
     }
     let Some(sp) = s.source_path.as_deref() else {
@@ -1702,67 +1743,97 @@ fn prepare_project_json_meta_disk_op(
     }
     let existing_bytes = std::fs::read(&manifest_path)
         .map_err(|e| format!("Failed to read {}: {e}", manifest_path.display()))?;
+    let existing_fp = super::sha256_hex(&existing_bytes);
     let existing_manifest: crate::dotproj::DotprojManifest = serde_json::from_slice(&existing_bytes)
         .map_err(|e| format!("Invalid project.json {}: {e}", manifest_path.display()))?;
-    // Read authoritative committed metadata directly from the live workspace tree snapshot
-    // (already updated by `apply_prepared_commit` / `workspace.commit`, BEFORE `Session` mirror
-    // fields are synced post-disk-flush!).
-    let live_view = s.workspace.history().live_view();
-    let live_meta = &live_view.tree_snapshot().meta;
+    let disk_meta = manifest_to_meta_projection(&existing_manifest);
+
+    // Strip `last_style_id` (not stored in `project.json`) before comparing & 3-way merging.
+    let mut pre_proj = pre_meta.clone();
+    pre_proj.last_style_id = None;
+    let mut post_proj = post_meta.clone();
+    post_proj.last_style_id = None;
+    if pre_proj == post_proj {
+        return Ok(None);
+    }
+
+    // M27 (`P0-3`): If `project.json` changed on disk since this session last observed it, 3-way
+    // merge `(observed_meta, disk_meta, post_proj)` and FAIL CLOSED on overlapping conflicts so
+    // an older session can NEVER silently revert another session's committed metadata!
+    let merged_meta = if let Some((ref obs_manifest, ref obs_fp)) = s.observed_project_manifest {
+        if obs_fp != &existing_fp {
+            let obs_meta = manifest_to_meta_projection(obs_manifest);
+            let (merged, conflicts) =
+                crate::history_engine::compose::three_way_merge_project_meta(
+                    &obs_meta,
+                    &disk_meta,
+                    &post_proj,
+                    "local-meta",
+                    "observed-manifest",
+                );
+            if !conflicts.is_empty() {
+                let paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
+                return Err(format!(
+                    "Optimistic concurrency conflict on project.json metadata ({}): disk manifest changed concurrently since session opened.",
+                    paths.join(", ")
+                ));
+            }
+            merged
+        } else {
+            let (merged, _conflicts) =
+                crate::history_engine::compose::three_way_merge_project_meta(
+                    &pre_proj,
+                    &disk_meta,
+                    &post_proj,
+                    "local-meta",
+                    "pre-tx",
+                );
+            merged
+        }
+    } else {
+        let (merged, _conflicts) = crate::history_engine::compose::three_way_merge_project_meta(
+            &pre_proj,
+            &disk_meta,
+            &post_proj,
+            "local-meta",
+            "pre-tx",
+        );
+        merged
+    };
+
     let mut next_manifest = existing_manifest.clone();
-    if live_meta.engine.is_some() {
-        next_manifest.engine = live_meta.engine.clone();
-    }
-    if live_meta.render_module_id.is_some() {
-        next_manifest.render_module_id = live_meta.render_module_id.clone();
-    }
-    if !live_meta.active_design_id.is_empty() {
-        next_manifest.active_design_id = Some(live_meta.active_design_id.clone());
-    }
-    if !live_meta.pc_entries.is_empty() {
-        next_manifest.pc_entries = live_meta.pc_entries.clone();
-    }
-    if !live_meta.design_states.is_empty() {
-        next_manifest.design_states = live_meta.design_states.clone();
-    }
+    next_manifest.engine = merged_meta.engine;
+    next_manifest.render_module_id = merged_meta.render_module_id;
+    next_manifest.active_design_id = if merged_meta.active_design_id.is_empty() {
+        None
+    } else {
+        Some(merged_meta.active_design_id)
+    };
+    next_manifest.pc_entries = merged_meta.pc_entries;
+    next_manifest.design_states = merged_meta.design_states;
     if next_manifest == existing_manifest {
         return Ok(None);
     }
     let next_bytes = serde_json::to_vec_pretty(&next_manifest)
         .map_err(|e| format!("Serialize project.json metadata: {e}"))?;
-    let prior_fp = super::sha256_hex(&existing_bytes);
+    let next_fp = super::sha256_hex(&next_bytes);
     Ok(Some((
         super::DiskBatchOp::Write {
             dst: manifest_path,
             bytes: next_bytes,
         },
         canon_manifest,
-        prior_fp,
+        existing_fp,
+        next_manifest,
+        next_fp,
     )))
-}
-
-/// M26 (`P0-8`): Flush updated directory-project `project.json` metadata atomically (used by
-/// direct `apply_workspace_transaction` commits on directory projects).
-pub(super) fn flush_project_json_meta_if_changed(
-    s: &super::Session,
-    allowed_roots: &[PathBuf],
-) -> Result<Option<String>, String> {
-    let Some((op, canon_manifest, prior_fp)) = prepare_project_json_meta_disk_op(s, allowed_roots)?
-    else {
-        return Ok(None);
-    };
-    let mut expected = BTreeMap::new();
-    expected.insert(canon_manifest, prior_fp);
-    let tx_dir = s
-        .draft_persist_anchor()
-        .map(|root| live_draft_persist_dir(root).join("disk-tx"));
-    super::apply_disk_batch_atomic_with_journal_checked(&[op], tx_dir.as_deref(), Some(&expected))
 }
 
 /// Phase-1 two-store publication helper: executes complete fingerprint verification, journaled
 /// disk renames/removals, and parent-dir fsyncs while keeping `disk-tx/pending.json` (with
 /// optional `cas_commit` generation marker) intact so paired CAS head persistence can atomically
 /// commit or roll back BOTH stores (P1-1)!
+#[allow(clippy::too_many_arguments)]
 pub(super) fn flush_main_commit_to_disk_two_phase(
     s: &super::Session,
     changed_paths: &[String],
@@ -1774,6 +1845,8 @@ pub(super) fn flush_main_commit_to_disk_two_phase(
     expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
     cas_commit: Option<super::DiskTxCasCommitMarker>,
     pre_mutation_tree_sha: &str,
+    pre_meta: &crate::workspace_store::ProjectMetaState,
+    held_persist_lock: Option<&crate::history_engine::persist::PersistDirLock>,
 ) -> Result<(PreparedMainDiskCommit, super::PreparedDiskTxCommit), String> {
     let mut written_pc: Vec<(String, String)> = Vec::new();
     let mut removed_pc: Vec<String> = Vec::new();
@@ -1839,16 +1912,17 @@ pub(super) fn flush_main_commit_to_disk_two_phase(
             None => batch_ops.push(super::DiskBatchOp::Remove { dst: dst.clone() }),
         }
     }
-    // M26 (`P0-8`): For directory `.dotproj` projects (`project.json` present), atomically include
-    // updated project metadata (`activeDesignId`, `engine`, `renderModuleId`, `pcEntries`,
-    // `designStates`) inside the EXACT SAME physical disk transaction so metadata-only Keeps and
-    // mixed Keeps survive reopen across sessions!
+    // M26 (`P0-8`) + M27 (`P0-3`, `P1-11`): Plan delta-based `project.json` metadata update inside
+    // the EXACT SAME physical disk batch (skipping manifest write on zero metadata delta!).
     let mut proj_meta_prior_fp: Option<(PathBuf, String)> = None;
-    if let Some((proj_meta_op, canon_manifest, prior_fp)) =
-        prepare_project_json_meta_disk_op(s, allowed_roots)?
+    let mut flushed_project_manifest: Option<(crate::dotproj::DotprojManifest, String)> = None;
+    let post_meta = s.workspace.history().live_view().tree_snapshot().meta.clone();
+    if let Some((proj_meta_op, canon_manifest, prior_fp, next_manifest, next_fp)) =
+        prepare_project_json_meta_disk_op(s, pre_meta, &post_meta, allowed_roots)?
     {
         batch_ops.push(proj_meta_op);
         proj_meta_prior_fp = Some((canon_manifest, prior_fp));
+        flushed_project_manifest = Some((next_manifest, next_fp));
     }
     let merged_expected_fps = expected_prior_fps.map(|base| {
         let mut m = base.clone();
@@ -1864,9 +1938,19 @@ pub(super) fn flush_main_commit_to_disk_two_phase(
     let tx_dir = s
         .draft_persist_anchor()
         .map(|root| live_draft_persist_dir(root).join("disk-tx"));
+    let tx_journal = match (tx_dir.as_deref(), held_persist_lock) {
+        (Some(dir), Some(lock)) => Some((dir, lock)),
+        (Some(_), None) if !batch_ops.is_empty() => {
+            return Err(
+                "Internal error: journaled disk publication requires a held PersistDirLock."
+                    .to_string(),
+            );
+        }
+        _ => None,
+    };
     let disk_guard = super::apply_disk_batch_atomic_two_phase(
         &batch_ops,
-        tx_dir.as_deref(),
+        tx_journal,
         merged_expected_fps.as_ref(),
         cas_commit,
     )
@@ -1882,6 +1966,7 @@ pub(super) fn flush_main_commit_to_disk_two_phase(
             batch_ops,
             removed_companions,
             restored_companions,
+            flushed_project_manifest,
         },
         disk_guard,
     ))
@@ -2356,7 +2441,8 @@ impl SessionStore {
             .get(ref_key)
             .map(|set| set.iter().cloned().collect())
             .unwrap_or_default();
-        let (has_draft, meta_changed, draft_beat_id, draft_tree_sha, changed_paths, unsaved_beats) =
+        let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
+        let (has_draft, meta_changed, draft_beat_id, draft_tree_sha, mut changed_paths, unsaved_beats) =
             if let Some(draft_beat) = h.resolve_ref(ref_key).map(str::to_string) {
                 if let Some(draft_view) = h.project_ref(ref_key) {
                     let raw_sha = draft_view.tree_snapshot().compute_hash();
@@ -2406,6 +2492,52 @@ impl SessionStore {
                 (false, false, None, None, Vec::new(), 0)
             };
 
+        // M27 (`P1-19`): Attach server-authoritative canonical `diskPath` to every changed path
+        // so Vite/LiveOverlayController match host files strictly by server resolution instead of
+        // probing multiple physical paths (`projectRoot/code/...`, `projectRoot/...`, etc.).
+        for item in &mut changed_paths {
+            let Some(ws_path) = item.get("path").and_then(Value::as_str).map(str::to_string) else {
+                continue;
+            };
+            let resolved_disk: Option<PathBuf> = if let Some(rel) = ws_path.strip_prefix("pc/") {
+                s.pc_disk_base_dir()
+                    .map(|base| SessionStore::canonical_or_absolute(&base.join(rel)))
+            } else if is_publishable_non_pc_path(&ws_path) {
+                resolve_ws_path_on_disk_checked(s, &ws_path)
+                    .ok()
+                    .flatten()
+                    .map(|p| SessionStore::canonical_or_absolute(&p))
+                    .filter(|p| {
+                        allowed_roots.is_empty()
+                            || allowed_roots
+                                .iter()
+                                .any(|r| p.starts_with(&SessionStore::canonical_or_absolute(r)))
+                    })
+            } else {
+                None
+            };
+            if let (Some(obj), Some(dp)) = (item.as_object_mut(), resolved_disk) {
+                obj.insert("diskPath".to_string(), json!(dp.display().to_string()));
+            }
+        }
+
+        let pc_dirs_rel: Vec<String> = s
+            .project_root
+            .as_ref()
+            .map(|root| {
+                let canon_root = SessionStore::canonical_or_absolute(root);
+                s.pc_allowed_dirs
+                    .iter()
+                    .filter_map(|d| {
+                        let cd = SessionStore::canonical_or_absolute(d);
+                        cd.strip_prefix(&canon_root)
+                            .ok()
+                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let pc_files = main_view.list_pc_rel_paths();
         let open_threads: Vec<Value> = s
             .room
@@ -2436,6 +2568,8 @@ impl SessionStore {
             "draftTreeSha256": draft_tree_sha,
             "changedPaths": changed_paths,
             "pcFiles": pc_files,
+            "pcKeyMode": if s.pc_key_is_project_relative { "project-relative" } else { "dir-relative" },
+            "pcDirs": pc_dirs_rel,
             "threads": open_threads,
             "designerReady": caps.ready,
             "designerProvider": caps.provider,
@@ -2530,9 +2664,10 @@ impl SessionStore {
         let tree_sha =
             effective_ref_revision_hash(s, &effective_ref, &view.tree_snapshot().compute_hash());
 
+        let norm_pc_path = s.normalize_pc_rel(pc_path);
         match compile_pc_from_view(
             &view,
-            pc_path,
+            &norm_pc_path,
             css_import_path,
             emit_dev_provenance,
             token_prefix,
@@ -2548,7 +2683,7 @@ impl SessionStore {
             }
             Err(err) => Ok(json!({
                 "ok": false,
-                "pcPath": normalize_pc_rel(pc_path),
+                "pcPath": norm_pc_path,
                 "refName": effective_ref,
                 "treeSha256": tree_sha,
                 "error": err,
@@ -2596,7 +2731,12 @@ impl SessionStore {
             return Ok(None);
         };
         let Some(bytes) = view.effective_blob(&doc_ref.sha256) else {
-            return Ok(None);
+            // M27 (`P1-18`): NEVER downgrade missing/corrupt blob bytes for an existing tree doc
+            // into HTTP 404 (`Ok(None)`), which clients could misinterpret as "unoverlaid".
+            return Err(format!(
+                "Corrupt/missing blob bytes `{}` for `{ws_path}` in ref `{resolved_ref}`.",
+                doc_ref.sha256
+            ));
         };
         let raw_tree_sha = if resolved_ref == MAIN_REF {
             h.live_tree_sha256().to_string()
@@ -3673,6 +3813,7 @@ impl SessionStore {
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
             let prev_main_beat_id = s.workspace.history().live_beat_id().to_string();
+            let pre_keep_main_meta = s.workspace.meta().clone();
             // Capture original Take authored paths AND metadata BEFORE mutating `main` so a scoped
             // Keep can construct a clean residual Take against the NEW `main` without pulling in
             // unrelated main-only edits, resurrecting already-published files, OR dropping residual
@@ -3992,6 +4133,8 @@ impl SessionStore {
                     },
                     cas_commit_marker,
                     &pre_mutation_tree_sha,
+                    &pre_keep_main_meta,
+                    held_persist_lock.as_ref().map(|(_, lock)| lock),
                 ) {
                     Ok(pair) => pair,
                     Err(err) => {
@@ -4342,38 +4485,15 @@ impl SessionStore {
         session_id: &str,
         pc_path: &str,
     ) -> Result<Value, String> {
-        let rel = normalize_pc_rel(pc_path);
-        let rel_path = Path::new(&rel);
-        if rel.is_empty()
-            || rel_path.is_absolute()
-            || rel_path
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
-            return Err(format!("Invalid .pc path \"{pc_path}\"."));
-        }
-
-        let disk_path = {
+        let allowed = self.allowed_roots.read().clone().unwrap_or_default();
+        let (rel, disk_path) = {
             let guard = self.read_session(session_id)?;
             let s = &*guard;
-            let allowed = self.allowed_roots.read().clone().unwrap_or_default();
-            let Some(pc_base) = s.pc_disk_base_dir() else {
+            let rel = s.normalize_pc_rel(pc_path);
+            let Some(canon_full) = s.validate_pc_disk_admission(&rel, &allowed)? else {
                 return Ok(json!({ "ok": true, "pcPath": rel, "ingested": false }));
             };
-            let full = pc_base.join(&rel);
-            let canon_base = SessionStore::canonical_or_absolute(&pc_base);
-            let canon_full = SessionStore::canonical_or_absolute(&full);
-            if !canon_full.starts_with(&canon_base) {
-                return Err(format!("Path \"{pc_path}\" escapes project pc directory."));
-            }
-            if !allowed.is_empty()
-                && !allowed
-                    .iter()
-                    .any(|r| canon_full.starts_with(&SessionStore::canonical_or_absolute(r)))
-            {
-                return Err(format!("Path \"{pc_path}\" is outside allowed workspace roots."));
-            }
-            canon_full
+            (rel, canon_full)
         };
 
         if !disk_path.is_file() {

@@ -581,9 +581,10 @@ impl SessionStore {
             let now = now_epoch_ms();
             let first_live_frame = s.live_html_cache.is_none();
             s.evict_expired_streams(now);
-            let is_new_stream = !s.streaming_pc_buffers.contains_key(stream_id);
+            let buf_key = (actor.id.clone(), stream_id.to_string());
+            let is_new_stream = !s.streaming_pc_buffers.contains_key(&buf_key);
             s.streaming_pc_buffers.insert(
-                stream_id.to_string(),
+                buf_key,
                 StreamPcBuffer {
                     stream_id: stream_id.to_string(),
                     path: clean.to_string(),

@@ -93,6 +93,26 @@ impl PersistDirLock {
         }
         Ok(())
     }
+
+    /// M27 (`P0-2`): Verify this held `PersistDirLock` owns the parent persist directory of a
+    /// `disk-tx` journal directory, making unlocked journal writes impossible at the type boundary!
+    pub(crate) fn assert_matches_tx_dir(&self, tx_dir: &Path) -> Result<(), String> {
+        let Some(parent) = tx_dir.parent() else {
+            return Err(format!(
+                "Invalid disk-tx directory `{}` (missing parent persist directory).",
+                tx_dir.display()
+            ));
+        };
+        let target = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        if self.canon_dir != target {
+            return Err(format!(
+                "PersistDirLock mismatch for disk-tx journal: lock protects `{}` but journal parent is `{}`.",
+                self.canon_dir.display(),
+                target.display()
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub fn acquire_persist_lock(dir: &Path) -> Result<PersistDirLock, String> {
@@ -189,24 +209,42 @@ pub(crate) fn create_dir_all_durable(dir: &Path) -> std::io::Result<()> {
             Err(e) => return Err(e),
         }
     }
+    let first_existing_parent_canon: Option<PathBuf> = if !missing.is_empty() {
+        missing
+            .last()
+            .and_then(|top_missing| top_missing.parent())
+            .filter(|p| !p.as_os_str().is_empty())
+            .and_then(|p| fs::canonicalize(p).ok())
+    } else {
+        None
+    };
     if !missing.is_empty() {
         fs::create_dir_all(dir)?;
     }
 
     // Collect EVERY unconfirmed directory from `dir` upward until hitting a confirmed directory
-    // identity (`(dev, ino)`) or the filesystem root (NO arbitrary depth cap!), then sync strictly
-    // top-down and record each identity ONLY AFTER `sync_dir` succeeds!
+    // identity (`(dev, ino)`) or the filesystem root (NO arbitrary depth cap!).
+    // M27 (`P0-4`): Whenever `!missing.is_empty()`, ALWAYS include `first_existing_parent_canon`
+    // even if its `(dev, ino)` was previously confirmed, because creating a new child directory
+    // mutated its directory entries!
     let canon_leaf = fs::canonicalize(dir)?;
     let mut to_sync: Vec<(PathBuf, DirIdentity)> = Vec::new();
     {
         let guard = confirmed.lock().unwrap_or_else(|p| p.into_inner());
         let mut walk: Option<&Path> = Some(&canon_leaf);
+        let mut passed_first_existing_parent = first_existing_parent_canon.is_none();
         while let Some(p) = walk {
             let ident = dir_identity(p)?;
-            if guard.contains(&ident) {
+            let is_mutated_parent = first_existing_parent_canon
+                .as_deref()
+                .is_some_and(|parent| parent == p);
+            if passed_first_existing_parent && !is_mutated_parent && guard.contains(&ident) {
                 break;
             }
             to_sync.push((p.to_path_buf(), ident));
+            if is_mutated_parent {
+                passed_first_existing_parent = true;
+            }
             walk = p
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty() && *parent != p);

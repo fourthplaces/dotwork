@@ -331,12 +331,31 @@ if (!window.__dwDevBridgeInstalled) {
     reportError({ kind: 'webgl', message: (ev && ev.statusMessage) || 'WebGL context creation failed' });
   }, true);
   if (import.meta.hot) {
+    let pendingSettlement = null;
     import.meta.hot.on('dotwork:hmr-settled', (detail) => {
+      if (detail && detail.awaitsBrowserApply === true) {
+        pendingSettlement = detail;
+        return;
+      }
+      pendingSettlement = null;
       sentCount = 0;
       window.dispatchEvent(new CustomEvent('dotwork:hmr-settled', { detail }));
     });
+    import.meta.hot.on('vite:afterUpdate', () => {
+      if (!pendingSettlement) return;
+      const d = pendingSettlement;
+      pendingSettlement = null;
+      sentCount = 0;
+      window.dispatchEvent(
+        new CustomEvent('dotwork:hmr-settled', { detail: Object.assign({}, d, { browserApplied: true }) }),
+      );
+    });
     import.meta.hot.on('vite:error', (payload) => {
+      pendingSettlement = null;
       const err = payload && payload.err ? payload.err : {};
+      try {
+        window.dispatchEvent(new CustomEvent('dotwork:hmr-error', { detail: { message: err.message || 'Vite HMR transform error' } }));
+      } catch {}
       reportError({
         kind: 'vite:error',
         message: err.message || 'Vite HMR transform error',
@@ -689,6 +708,7 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     return result;
   };
 
+  const hmrProducerEpoch = crypto.randomUUID();
   let hmrGeneration = 0;
   let hmrDraining = false;
   let hmrDrainPromise: Promise<void> | null = null;
@@ -874,16 +894,25 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     }
 
     if (!isOverrideRefEvent) {
+      const diskPathByWsPath = new Map<string, string>();
+      for (const item of overlay.getManifest()?.changedPaths ?? []) {
+        if (typeof item.diskPath === 'string' && item.diskPath.trim().length > 0) {
+          diskPathByWsPath.set(item.path, item.diskPath);
+        }
+      }
       for (const wsPath of changedHostPaths) {
+        const authoritativeDisk = diskPathByWsPath.get(wsPath);
         const stripped = wsPath.startsWith('code/') ? wsPath.slice(5) : wsPath;
-        // P1-11: Include BOTH canonical `<project>/code/<rel>` (`wsPath`) AND stripped paths so
-        // canonical `project.json` projects invalidate their real Vite module graph entries!
-        const hostMods = collectModulesForAbsPaths(server, [
-          path.join(overlay.daemon.projectRoot, wsPath),
-          path.join(overlay.daemon.projectRoot, stripped),
-          path.join(path.dirname(overlay.daemon.projectRoot), stripped),
-          path.join(rootDir, stripped),
-        ]);
+        // M27 (`P1-19`): Use ONLY server-authoritative `diskPath` when present; fallback stays
+        // strictly confined inside `projectRoot` / `rootDir` (never `path.dirname(projectRoot)`).
+        const candidates = authoritativeDisk
+          ? [authoritativeDisk]
+          : [
+              path.join(overlay.daemon.projectRoot, wsPath),
+              path.join(overlay.daemon.projectRoot, stripped),
+              path.join(rootDir, stripped),
+            ];
+        const hostMods = collectModulesForAbsPaths(server, candidates);
         for (const m of hostMods) {
           if (propagateHmr(m, new Set())) {
             needFullReload = true;
@@ -894,12 +923,12 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
 
     // P1.8 + P1.12: Final generation fence before emitting Vite WS updates or `dotwork:hmr-settled`!
     if (myGen !== (latestGenByRef.get(refBucket) ?? hmrGeneration)) return false;
-    if (needFullReload) {
-      server.ws.send({ type: 'full-reload', path: '*' });
-    } else if (updates.length > 0) {
-      server.ws.send({ type: 'update', updates });
-    }
-    if (!isOverrideRefEvent) {
+    const hasHotModuleUpdates = updates.length > 0 && !needFullReload;
+    // M27 (`P2-1`): When hot module updates are being sent, arm the browser bridge BEFORE the
+    // Vite `update` frame (strict single-WS FIFO ordering) so `dev-bridge` ALWAYS holds
+    // `pendingSettlement` before Vite applies the update and dispatches `dotwork:hmr-settled`
+    // strictly inside `vite:afterUpdate` (or cancels on `vite:error`)!
+    if (!isOverrideRefEvent && hasHotModuleUpdates) {
       server.ws.send({
         type: 'custom',
         event: 'dotwork:hmr-settled',
@@ -909,7 +938,34 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
           mode: ev.mode,
           changedPaths: ev.changedPaths,
           liveCssPatch: ev.liveCssPatch,
+          sessionId: ev.sessionId ?? overlay.daemon.sessionId,
+          refName: ev.refName ?? overlay.refName,
+          epoch: hmrProducerEpoch,
           generation: myGen,
+          awaitsBrowserApply: true,
+        },
+      });
+    }
+    if (needFullReload) {
+      server.ws.send({ type: 'full-reload', path: '*' });
+    } else if (updates.length > 0) {
+      server.ws.send({ type: 'update', updates });
+    }
+    if (!isOverrideRefEvent && !hasHotModuleUpdates) {
+      server.ws.send({
+        type: 'custom',
+        event: 'dotwork:hmr-settled',
+        data: {
+          kind: ev.kind,
+          treeSha256: ev.treeSha256,
+          mode: ev.mode,
+          changedPaths: ev.changedPaths,
+          liveCssPatch: ev.liveCssPatch,
+          sessionId: ev.sessionId ?? overlay.daemon.sessionId,
+          refName: ev.refName ?? overlay.refName,
+          epoch: hmrProducerEpoch,
+          generation: myGen,
+          awaitsBrowserApply: false,
         },
       });
     }

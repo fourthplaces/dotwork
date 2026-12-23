@@ -285,6 +285,37 @@ pub fn principal_from_proxy(proxy: &collab_guard::ProxyPrincipal) -> Principal {
     }
 }
 
+/// M27 (`P0-5`): Returns `true` when a verified proxy principal is read-only (`ChannelPolicy::Viewer`).
+pub fn is_proxy_read_only(proxy: Option<&collab_guard::ProxyPrincipal>) -> bool {
+    proxy.is_some_and(|p| principal_from_proxy(p).policy == ChannelPolicy::Viewer)
+}
+
+/// M27 (`P0-5`): Single verified HTTP write-principal authority shared across all mutating
+/// session HTTP routes. Rejects verified read-only `Viewer` principals with `403 Forbidden`,
+/// matching `/channel` `ChannelPolicy` enforcement.
+pub fn require_http_write_principal(
+    headers: &HeaderMap,
+    proxy_ext: Option<&collab_guard::ProxyPrincipal>,
+    default_local_id: &str,
+) -> Result<String, (axum::http::StatusCode, String)> {
+    let verified = proxy_ext
+        .cloned()
+        .or_else(|| resolve_verified_proxy_principal(headers));
+    if let Some(p) = verified {
+        if principal_from_proxy(&p).policy == ChannelPolicy::Viewer {
+            return Err((
+                axum::http::StatusCode::FORBIDDEN,
+                "Forbidden: Viewer role is read-only and cannot mutate this session.".to_string(),
+            ));
+        }
+        let pid = dotwork_principal_id(&p.principal_id);
+        if !pid.trim().is_empty() {
+            return Ok(pid);
+        }
+    }
+    Ok(default_local_id.to_string())
+}
+
 async fn drive_workspace_channel(
     mut socket: WebSocket,
     store: Arc<SessionStore>,

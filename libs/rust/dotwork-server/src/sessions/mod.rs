@@ -346,7 +346,7 @@ pub struct Session {
     pub mount_index: crate::engine_policy::MountDependencyIndex,
     /// Ephemeral live-streaming `.pc` buffers keyed by `stream_id` so concurrent agents streaming
     /// the same file never overwrite or commit each other's partial buffers.
-    pub streaming_pc_buffers: BTreeMap<String, StreamPcBuffer>,
+    pub streaming_pc_buffers: BTreeMap<(String, String), StreamPcBuffer>,
     /// Per-file last streaming overlay emit timestamp (ms) so N parallel workers streaming into
     /// the same `.pc` file coalesce HTML diff projection to one 30fps cadence instead of N×30fps.
     pub last_streaming_overlay_emit_ms: BTreeMap<String, u64>,
@@ -443,6 +443,17 @@ pub struct Session {
     /// holds the common ancestor across entry + transitive imports (`common_root`) so `../`
     /// imports and same-basename files resolve identically on load, fingerprint, write, and delete.
     pub pc_root_dir: Option<PathBuf>,
+    /// M27 (`P1-7`, `P1-8`): Explicit list of authorized `.pc` source directories configured in
+    /// `dotwork.toml` (or default `pc/` dir), stored independently of `pc_root_dir` so multi-dir
+    /// workspaces never admit arbitrary non-`.pc` project files outside configured dirs!
+    pub pc_allowed_dirs: Vec<PathBuf>,
+    /// True when `pc/*` workspace keys are project-root-relative (`dirs.len() > 1`) so
+    /// `pc_disk_base_dir()` is `project_root` while `pc_allowed_dirs` confines admission.
+    pub pc_key_is_project_relative: bool,
+    /// M27 (`P0-3`): Last observed or published `project.json` manifest + SHA-256 fingerprint for
+    /// directory `.dotproj` projects so concurrent metadata edits across sessions 3-way merge and
+    /// fail closed on conflict instead of silently reverting!
+    pub observed_project_manifest: Option<(crate::dotproj::DotprojManifest, String)>,
     /// Canonical filesystem root for `code/*` workspace keys: `<project>/code` for `project.json`
     /// and single-file `.pc` sessions, or `<project_root>` for implicit Vite/React folder sessions.
     pub code_root_dir: Option<PathBuf>,
@@ -698,6 +709,9 @@ pub struct WatchedPcTarget {
     pub root_dir: PathBuf,
     pub canonical_root_dir: PathBuf,
     pub only_rel_paths: Option<Vec<String>>,
+    /// Optional prefix (e.g. `"pc"` or `"ui"`) prepended to scanned relative paths when a project
+    /// configures multiple `paperclip.dirs` under a shared project root (`P1-8`).
+    pub rel_prefix: Option<String>,
 }
 
 /// Disk watching target for sibling `code/*` and `engines/*` directories of a session.
@@ -1764,7 +1778,21 @@ impl SessionStore {
 
         let mut persisted_design_states: BTreeMap<String, crate::workspace_store::DesignMetaState> =
             BTreeMap::new();
+        let mut observed_project_manifest: Option<(crate::dotproj::DotprojManifest, String)> = None;
+        let mut pc_allowed_dirs: Vec<PathBuf> = Vec::new();
+        let mut pc_key_is_project_relative = false;
         if let Some(proj) = loaded_proj {
+            if let Some(ref sp) = normalized_source_path {
+                if sp.is_dir() && sp.join("project.json").is_file() {
+                    if let Ok(raw_manifest_bytes) = std::fs::read(sp.join("project.json")) {
+                        observed_project_manifest = Some((
+                            proj.manifest.clone(),
+                            sha256_hex(&raw_manifest_bytes),
+                        ));
+                    }
+                    pc_allowed_dirs.push(Self::canonical_or_absolute(&sp.join("pc")));
+                }
+            }
             if input.title.is_none() {
                 title = proj.manifest.title.clone();
             }
@@ -2065,15 +2093,22 @@ impl SessionStore {
                 // - Default (no `dirs`): `canon_dir/pc` with dir-relative keys.
                 let (scan_dirs, strip_base): (Vec<PathBuf>, PathBuf) = if configured_dirs.len() > 1 {
                     pc_root_dir = Some(canon_dir.clone());
+                    pc_key_is_project_relative = true;
+                    pc_allowed_dirs = configured_dirs
+                        .iter()
+                        .map(|d| Self::canonical_or_absolute(d))
+                        .collect();
                     (configured_dirs, canon_dir.clone())
                 } else if configured_dirs.len() == 1 {
                     let only = configured_dirs[0].clone();
                     if only != canon_dir.join("pc") {
                         pc_root_dir = Some(only.clone());
                     }
+                    pc_allowed_dirs = vec![Self::canonical_or_absolute(&only)];
                     (vec![only.clone()], only)
                 } else {
                     let pc_sub = canon_dir.join("pc");
+                    pc_allowed_dirs = vec![Self::canonical_or_absolute(&pc_sub)];
                     (vec![pc_sub.clone()], pc_sub)
                 };
                 let configured_entries: Vec<String> = dw_dir_cfg
@@ -2427,6 +2462,9 @@ impl SessionStore {
             persisted_draft_generation: 0,
             persisted_draft_head_exists: false,
             pc_root_dir,
+            pc_allowed_dirs,
+            pc_key_is_project_relative,
+            observed_project_manifest,
             code_root_dir,
             engines_root_dir,
             is_inline_archive,
@@ -2438,41 +2476,111 @@ impl SessionStore {
         );
         let mut initial_pc_files = session.workspace.text_map_under("pc/");
         if let Some(pc_base) = session.pc_disk_base_dir() {
-            // P1-2 + P1-3: Acquire sorted `PhysicalDestLocks` across all discovered `.pc` files
-            // during startup so cross-anchor writers cannot produce a mixed half-V1/half-V2 initial
-            // load, perform read-only unresolved-owner checks, and refresh any file that changed
-            // consistently under one locked read!
+            // P1-2 + P1-3 + M27 (`P1-1`): Re-scan configured `.pc` directories AND acquire sorted
+            // `PhysicalDestLocks` across ALL discovered + fresh `.pc` files so concurrent first
+            // publications cannot leave a mixed inventory, propagating read/UTF-8/commit failures!
             let mut startup_dsts: std::collections::BTreeSet<PathBuf> =
                 std::collections::BTreeSet::new();
-            let mut rel_to_canon: Vec<(String, PathBuf)> = Vec::new();
+            let mut rel_to_canon: BTreeMap<String, PathBuf> = BTreeMap::new();
             for rel in initial_pc_files.keys() {
                 let canon_pc = Self::canonical_or_absolute(&pc_base.join(rel));
                 startup_dsts.insert(canon_pc.clone());
-                rel_to_canon.push((rel.clone(), canon_pc));
+                rel_to_canon.insert(rel.clone(), canon_pc);
+            }
+            // Re-discover any newly added `.pc` files inside authorized scan dirs before locking.
+            if !session.pc_allowed_dirs.is_empty() && session.source_path.as_ref().is_some_and(|p| p.is_dir()) {
+                let canon_base = Self::canonical_or_absolute(&pc_base);
+                for scan_dir in &session.pc_allowed_dirs {
+                    let safe = std::fs::symlink_metadata(scan_dir)
+                        .map(|m| !m.file_type().is_symlink() && m.is_dir())
+                        .unwrap_or(false);
+                    if !safe || self.check_path_allowed(scan_dir).is_err() {
+                        continue;
+                    }
+                    let mut stack = vec![scan_dir.clone()];
+                    while let Some(d) = stack.pop() {
+                        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+                        for entry in rd.flatten() {
+                            let p = entry.path();
+                            let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+                            if meta.file_type().is_symlink() || self.check_path_allowed(&p).is_err() {
+                                continue;
+                            }
+                            if meta.is_dir() {
+                                stack.push(p);
+                            } else if meta.is_file() && p.extension().and_then(OsStr::to_str) == Some("pc") {
+                                let canon_p = Self::canonical_or_absolute(&p);
+                                if let Ok(rel_os) = canon_p.strip_prefix(&canon_base) {
+                                    let rel_key = rel_os.to_string_lossy().replace('\\', "/");
+                                    startup_dsts.insert(canon_p.clone());
+                                    rel_to_canon.entry(rel_key).or_insert(canon_p);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             let _startup_dest_locks = disk_tx::acquire_physical_dest_locks(&startup_dsts)?;
+            let mut refresh_ops: Vec<DocOp> = Vec::new();
+            let mut next_initial_pc = initial_pc_files.clone();
             for (rel, canon_pc) in &rel_to_canon {
                 disk_tx::check_no_unresolved_dest_owner_readonly(canon_pc)?;
-                if let Ok(fresh_bytes) = std::fs::read(canon_pc) {
-                    if let Ok(fresh_text) = String::from_utf8(fresh_bytes) {
+                match std::fs::symlink_metadata(canon_pc) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        return Err(format!(
+                            "Refusing symlink .pc file during startup load: {}",
+                            canon_pc.display()
+                        ));
+                    }
+                    Ok(meta) if meta.is_file() => {
+                        let fresh_bytes = std::fs::read(canon_pc).map_err(|e| {
+                            format!("Failed to read .pc file {} during startup: {e}", canon_pc.display())
+                        })?;
+                        let fresh_text = String::from_utf8(fresh_bytes).map_err(|e| {
+                            format!("Non-UTF-8 .pc file {} during startup: {e}", canon_pc.display())
+                        })?;
                         if initial_pc_files.get(rel).map(String::as_str) != Some(fresh_text.as_str()) {
-                            let mut refresh_tx = WorkspaceTransaction::new(
-                                "system",
-                                "user",
-                                "Consistent startup snapshot",
-                            );
-                            refresh_tx.record_history = false;
-                            refresh_tx.ops.push(DocOp::PutText {
+                            refresh_ops.push(DocOp::PutText {
                                 path: format!("pc/{rel}"),
                                 content: fresh_text.clone(),
                                 media_type: Some("text/plain".to_string()),
                                 retention: Some(RetentionPolicy::Versioned),
                             });
-                            let _ = session.workspace.commit(refresh_tx);
-                            initial_pc_files.insert(rel.clone(), fresh_text);
+                            next_initial_pc.insert(rel.clone(), fresh_text);
                         }
                     }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if initial_pc_files.contains_key(rel) {
+                            refresh_ops.push(DocOp::Delete {
+                                path: format!("pc/{rel}"),
+                            });
+                            next_initial_pc.remove(rel);
+                        }
+                    }
+                    Ok(_) => {
+                        return Err(format!(
+                            "Unexpected non-regular .pc target during startup: {}",
+                            canon_pc.display()
+                        ));
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "Failed to stat .pc file {} during startup: {e}",
+                            canon_pc.display()
+                        ));
+                    }
                 }
+            }
+            if !refresh_ops.is_empty() {
+                let mut refresh_tx = WorkspaceTransaction::new(
+                    "system",
+                    "user",
+                    "Consistent startup snapshot",
+                );
+                refresh_tx.record_history = false;
+                refresh_tx.ops = refresh_ops;
+                session.workspace.commit(refresh_tx)?;
+                initial_pc_files = next_initial_pc;
             }
         }
         for (rel, src) in initial_pc_files {
@@ -2782,6 +2890,7 @@ impl Session {
         allowed_roots: &[PathBuf],
         expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
         pre_mutation_tree_sha: &str,
+        held_persist_lock: Option<&crate::history_engine::persist::PersistDirLock>,
     ) -> Result<(Vec<String>, Option<String>), String> {
         if written.is_empty() && removed.is_empty() {
             return Ok((Vec::new(), None));
@@ -2826,9 +2935,19 @@ impl Session {
         let tx_dir = self
             .draft_persist_anchor()
             .map(|root| live_draft::live_draft_persist_dir(root).join("disk-tx"));
+        let tx_journal = match (tx_dir.as_deref(), held_persist_lock) {
+            (Some(dir), Some(lock)) => Some((dir, lock)),
+            (Some(_), None) if !ops.is_empty() => {
+                return Err(
+                    "Internal error: journaled .pc persistence requires a held PersistDirLock."
+                        .to_string(),
+                );
+            }
+            _ => None,
+        };
         let durability_warning = apply_disk_batch_atomic_with_journal_checked(
             &ops,
-            tx_dir.as_deref(),
+            tx_journal,
             merged_expected_fps.as_ref(),
         )?;
         self.record_persisted_companion_fps(&ops);
@@ -2859,6 +2978,102 @@ impl Session {
                     .source_path
                     .as_ref()
                     .is_some_and(|p| !p.is_dir()))
+    }
+
+    /// M27 (`P1-7`, `P1-8`): Normalize a `.pc` path (either workspace key `pc/<rel>` or
+    /// disk-relative path `<rel>`) to the session's canonical `pc_rel` key WITHOUT looping
+    /// `trim_start_matches("pc/")`, so multi-dir projects (`dirs = ["pc", "ui"]`) preserve the
+    /// physical `"pc/"` directory segment in `pc/pc/card.pc` <-> `"pc/card.pc"`.
+    pub(crate) fn normalize_pc_rel(&self, raw: &str) -> String {
+        let clean = raw.trim().trim_start_matches('/').replace('\\', "/");
+        if clean.is_empty() {
+            return clean;
+        }
+        if !self.pc_key_is_project_relative {
+            return clean.strip_prefix("pc/").unwrap_or(&clean).to_string();
+        }
+        if let Some(stripped) = clean.strip_prefix("pc/") {
+            // Check configured `pc_allowed_dirs` prefixes relative to `pc_disk_base_dir`.
+            let prefixes: Vec<String> = self
+                .pc_disk_base_dir()
+                .map(|base| {
+                    let canon_base = SessionStore::canonical_or_absolute(&base);
+                    self.pc_allowed_dirs
+                        .iter()
+                        .filter_map(|d| {
+                            let cd = SessionStore::canonical_or_absolute(d);
+                            cd.strip_prefix(&canon_base)
+                                .ok()
+                                .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                                .filter(|s| !s.is_empty())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let stripped_matches_dir = prefixes
+                .iter()
+                .any(|p| stripped.starts_with(&format!("{p}/")));
+            if stripped_matches_dir {
+                return stripped.to_string();
+            }
+            let clean_matches_dir = prefixes
+                .iter()
+                .any(|p| clean.starts_with(&format!("{p}/")));
+            if clean_matches_dir {
+                return clean;
+            }
+            return stripped.to_string();
+        }
+        clean
+    }
+
+    /// M27 (`P1-8`): Single canonical disk admission gate for `.pc` files across watcher and
+    /// `live_draft_sync_disk_pc`: requires `.pc` extension, rejects traversal, confines to
+    /// `pc_disk_base_dir`, `pc_allowed_dirs` (when configured), and server `allowed_roots`.
+    pub(crate) fn validate_pc_disk_admission(
+        &self,
+        rel: &str,
+        allowed_roots: &[PathBuf],
+    ) -> Result<Option<PathBuf>, String> {
+        let rel_path = Path::new(rel);
+        if rel.is_empty()
+            || rel_path.is_absolute()
+            || has_parent_dir_component(rel_path)
+            || rel_path.extension().and_then(OsStr::to_str) != Some("pc")
+        {
+            return Err(format!("Invalid .pc path \"{rel}\"."));
+        }
+        if self.is_archive_session() {
+            return Ok(None);
+        }
+        let Some(pc_base) = self.pc_disk_base_dir() else {
+            return Ok(None);
+        };
+        let full = pc_base.join(rel);
+        let canon_base = SessionStore::canonical_or_absolute(&pc_base);
+        let canon_full = SessionStore::canonical_or_absolute(&full);
+        if !canon_full.starts_with(&canon_base) {
+            return Err(format!("Path \"{rel}\" escapes project pc directory."));
+        }
+        if !self.pc_allowed_dirs.is_empty() {
+            let inside_configured = self.pc_allowed_dirs.iter().any(|d| {
+                let cd = SessionStore::canonical_or_absolute(d);
+                canon_full.starts_with(&cd)
+            });
+            if !inside_configured {
+                return Err(format!(
+                    "Path \"{rel}\" is outside configured paperclip.dirs."
+                ));
+            }
+        }
+        if !allowed_roots.is_empty()
+            && !allowed_roots
+                .iter()
+                .any(|r| canon_full.starts_with(&SessionStore::canonical_or_absolute(r)))
+        {
+            return Err(format!("Path \"{rel}\" is outside allowed workspace roots."));
+        }
+        Ok(Some(canon_full))
     }
 
     /// Canonical base directory for resolving `pc/<rel>` keys onto real filesystem paths.
@@ -3062,9 +3277,68 @@ impl Session {
             .retain(|beat_id, _| h.get_beat(beat_id).is_some());
     }
 
-    /// Run deferred auto-compaction and prune stale beat-keyed session maps (`P1-8`).
+    /// Run deferred auto-compaction and prune stale beat-keyed session maps (`P1-8`), transferring
+    /// effective host disk-image provenance onto surviving beats BEFORE pruning dropped ancestors
+    /// (`P1-15`) so Restore never misclassifies compacted host beats as memory-only!
     pub(crate) fn maybe_auto_compact_and_prune(&mut self) {
+        // M27 (`P1-15`): Capture effective host disk images across all undo-stack beats BEFORE
+        // `maybe_auto_compact()` removes intermediate beats and recomputes surviving beats' `ops`.
+        let tracked_host_paths: Vec<String> = self
+            .beat_host_disk_images
+            .values()
+            .flat_map(|m| m.keys().cloned())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut pre_compact_effective: Vec<(String, String, PathBuf, Option<Arc<[u8]>>)> =
+            Vec::new();
+        if !tracked_host_paths.is_empty() {
+            let stack_ids: Vec<String> = self.workspace.history().undo_stack().to_vec();
+            for beat_id in &stack_ids {
+                for ws_path in &tracked_host_paths {
+                    if self
+                        .beat_host_disk_images
+                        .get(beat_id)
+                        .is_some_and(|m| m.contains_key(ws_path))
+                    {
+                        continue;
+                    }
+                    if let Some((dst, maybe_bytes)) =
+                        self.resolve_published_non_pc_disk_image(beat_id, ws_path)
+                    {
+                        pre_compact_effective.push((
+                            beat_id.clone(),
+                            ws_path.clone(),
+                            dst,
+                            maybe_bytes.map(Arc::<[u8]>::from),
+                        ));
+                    }
+                }
+            }
+        }
+        let prev_beat_count = self.workspace.history().beats().len();
         self.workspace.history_mut().maybe_auto_compact();
+        let compacted = self.workspace.history().beats().len() < prev_beat_count;
+        if compacted && !pre_compact_effective.is_empty() {
+            let h = self.workspace.history();
+            for (beat_id, ws_path, dst, bytes_opt) in pre_compact_effective {
+                if let Some(beat) = h.get_beat(&beat_id) {
+                    // Preserve provenance on any surviving beat whose recomputed `ops` now touch
+                    // `ws_path` (or whose ancestor was compacted away).
+                    let touched = beat
+                        .ops
+                        .iter()
+                        .any(|op| op.touched_paths().iter().any(|p| p == &ws_path));
+                    if touched || !beat.compacted_ancestors.is_empty() || beat.compacted_parent_hops > 0 {
+                        self.beat_host_disk_images
+                            .entry(beat_id)
+                            .or_default()
+                            .entry(ws_path)
+                            .or_insert((dst, bytes_opt));
+                    }
+                }
+            }
+        }
         self.prune_compacted_beat_maps();
     }
 
@@ -3163,6 +3437,8 @@ impl Session {
         allowed_roots: &[PathBuf],
         expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
         pre_mutation_tree_sha: &str,
+        pre_meta: Option<&crate::workspace_store::ProjectMetaState>,
+        held_persist_lock: Option<&crate::history_engine::persist::PersistDirLock>,
     ) -> Result<(Vec<String>, Option<String>), String> {
         if self.is_archive_session() {
             return Ok((Vec::new(), None));
@@ -3232,7 +3508,25 @@ impl Session {
                 }
             }
         }
-        if written.is_empty() && removed.is_empty() && non_pc_writes.is_empty() {
+        // M27 (`P0-1`, `P0-3`, `P1-11`): Plan any authored `project.json` metadata delta inside
+        // the EXACT SAME atomic disk batch as `.pc`, companion, and host-file writes!
+        let post_meta = self
+            .workspace
+            .history()
+            .live_view()
+            .tree_snapshot()
+            .meta
+            .clone();
+        let proj_meta_planned = if let Some(pre_m) = pre_meta {
+            live_draft::prepare_project_json_meta_disk_op(self, pre_m, &post_meta, allowed_roots)?
+        } else {
+            None
+        };
+        if written.is_empty()
+            && removed.is_empty()
+            && non_pc_writes.is_empty()
+            && proj_meta_planned.is_none()
+        {
             return Ok((Vec::new(), None));
         }
         let (mut batch_ops, persisted_written, persisted_removed, persisted_pc) =
@@ -3258,21 +3552,50 @@ impl Session {
                 None => batch_ops.push(DiskBatchOp::Remove { dst: dst.clone() }),
             }
         }
-        let merged_expected_fps = expected_prior_fps.map(|base| {
-            let mut m = base.clone();
+        let mut flushed_project_manifest: Option<(crate::dotproj::DotprojManifest, String)> = None;
+        let mut proj_meta_prior: Option<(PathBuf, String)> = None;
+        if let Some((op, canon_manifest, prior_fp, next_manifest, next_fp)) = proj_meta_planned {
+            batch_ops.push(op);
+            proj_meta_prior = Some((canon_manifest, prior_fp));
+            flushed_project_manifest = Some((next_manifest, next_fp));
+        }
+        let merged_expected_fps = if expected_prior_fps.is_some()
+            || !companion_expected_fps.is_empty()
+            || proj_meta_prior.is_some()
+        {
+            let mut m = expected_prior_fps.cloned().unwrap_or_default();
             for (k, v) in &companion_expected_fps {
                 m.entry(k.clone()).or_insert_with(|| v.clone());
             }
-            m
-        });
+            if let Some((canon_manifest, prior_fp)) = &proj_meta_prior {
+                m.entry(canon_manifest.clone())
+                    .or_insert_with(|| prior_fp.clone());
+            }
+            Some(m)
+        } else {
+            None
+        };
         let tx_dir = self
             .draft_persist_anchor()
             .map(|root| live_draft::live_draft_persist_dir(root).join("disk-tx"));
+        let tx_journal = match (tx_dir.as_deref(), held_persist_lock) {
+            (Some(dir), Some(lock)) => Some((dir, lock)),
+            (Some(_), None) if !batch_ops.is_empty() => {
+                return Err(
+                    "Internal error: journaled workspace disk persistence requires a held PersistDirLock."
+                        .to_string(),
+                );
+            }
+            _ => None,
+        };
         let durability_warning = apply_disk_batch_atomic_with_journal_checked(
             &batch_ops,
-            tx_dir.as_deref(),
+            tx_journal,
             merged_expected_fps.as_ref(),
         )?;
+        if let Some(updated_manifest) = flushed_project_manifest {
+            self.observed_project_manifest = Some(updated_manifest);
+        }
         self.record_persisted_companion_fps(&batch_ops);
         for (rel, ext) in removed_companions {
             self.removed_pc_companions

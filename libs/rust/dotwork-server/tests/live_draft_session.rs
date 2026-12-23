@@ -11171,11 +11171,19 @@ async fn m25_cross_anchor_identity_metadata_history_and_lock_invariants() {
         use std::process::{Command, Stdio};
         let canon_a = fs::canonicalize(&a_pc).unwrap();
         let lock_key = dotwork_server::dotproj::sha256_hex(canon_a.to_string_lossy().as_bytes());
-        let lock_file = hist_dir
-            .parent()
-            .unwrap()
-            .join("dest-locks")
-            .join(format!("dest-{lock_key}.lock"));
+        // M27 (`P1-4`): Physical dest-locks live in a host-global coordination namespace
+        // (`DOTWORK_DEST_LOCKS_DIR` or `$HOME/.dotwork/dest-locks`), independent of `DOTWORK_HISTORY_DIR`!
+        let dest_locks_dir = std::env::var_os("DOTWORK_DEST_LOCKS_DIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                let home = std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(std::env::temp_dir);
+                home.join(".dotwork").join("dest-locks")
+            });
+        let lock_file = dest_locks_dir.join(format!("dest-{lock_key}.lock"));
         fs::create_dir_all(lock_file.parent().unwrap()).unwrap();
         // Open session BEFORE Python acquires `flock` (since M26 `P1-2` makes `open_session`
         // itself serialize on `PhysicalDestLocks` too!).
@@ -11994,6 +12002,709 @@ fn m26_authority_consolidation_invariants() {
 
     // Keep unused import check clean
     let _ = GraphHistoryStore::new(ProjectMetaState::default());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn m27_single_authority_pipeline_invariants() {
+    use dotwork_server::dotproj::PcEntrypoint;
+    use dotwork_server::history_engine::{
+        three_way_merge_project_meta, CommitScope, DraftPick, GraphHistoryStore, MAIN_REF,
+    };
+    use dotwork_server::observe::ParticipantKind;
+    use dotwork_server::reconciler::{Actor, FieldPath};
+    use dotwork_server::sessions::{OpenSessionInput, SessionStore};
+    use dotwork_server::workspace_store::{
+        DocOp, ProjectMetaState, RetentionPolicy, WorkspaceTransaction,
+    };
+    use dotwork_server::{AutoVisionProvider, LlmDesignerProvider};
+    use std::sync::Arc;
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("dotwork_m27_invariants_{ts}"));
+    let hist_dir = base.join("hist");
+    fs::create_dir_all(&hist_dir).unwrap();
+    let _hist_guard = lock_history_dir(&hist_dir);
+
+    let make_store = || {
+        let s = SessionStore::new(
+            LlmDesignerProvider::from_env(),
+            AutoVisionProvider::disabled(),
+            false,
+        );
+        s.set_allowed_roots(vec![base.clone()]);
+        s
+    };
+    let open_path = |store: &Arc<SessionStore>, path: &std::path::Path| -> String {
+        store
+            .open_session(OpenSessionInput {
+                source_path: Some(path.to_path_buf()),
+                ..Default::default()
+            })
+            .expect("open_session")
+            .0
+    };
+
+    // 1. P0-1 + P0-3 + P1-10 + P1-11 + P1-12: Single-batch `.pc`+`project.json` atomicity,
+    //    zero-delta preservation, concurrent external `project.json` conflict rejection,
+    //    `next_meta` FieldLock enforcement, explicit metadata clear + Undo sync, and post-tx
+    //    `s.apply_meta` cache coherence!
+    {
+        let proj = base.join("p01-meta");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        let manifest_path = proj.join("project.json");
+        let a_pc = proj.join("pc/a.pc");
+        fs::write(
+            &manifest_path,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m27-meta",
+                "title": "M27 Meta",
+                "engine": "html",
+                "renderModuleId": "initial-mod",
+                "designs": [],
+                "pcEntries": [{ "id": "a", "path": "a.pc", "target": "html", "label": "A", "active": true }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            &a_pc,
+            "target html\npublic component A { render div { text \"v1\" } }\n",
+        )
+        .unwrap();
+
+        let store = make_store();
+        let sid = open_path(&store, &proj);
+
+        // P1-10: FieldLock on `design/meta/engine` blocks `next_meta.engine` mutation!
+        store
+            .set_field_lock(
+                &sid,
+                FieldPath::parse("design/meta/engine"),
+                Some("human:locker".to_string()),
+                true,
+            )
+            .unwrap();
+        let mut locked_tx = WorkspaceTransaction::new("human:other", "user", "Mutate locked engine");
+        locked_tx.actor_id = Some("human:other".to_string());
+        let mut bad_meta = ProjectMetaState::default();
+        bad_meta.engine = Some("dotwork/skin".to_string());
+        locked_tx.next_meta = Some(bad_meta);
+        let lock_err = store
+            .apply_workspace_transaction(&sid, locked_tx)
+            .expect_err("P1-10: FieldLock on design/meta/engine must reject next_meta edit");
+        assert!(
+            lock_err.contains("FieldLock") || lock_err.contains("design/meta/engine"),
+            "unexpected lock error: {lock_err}"
+        );
+        store.clear_locks_for_owner(&sid, "human:locker");
+
+        // Zero-delta `.pc` edit must NOT clobber concurrent external `project.json` edits!
+        let external_manifest = serde_json::to_string_pretty(&serde_json::json!({
+            "format": "dotwork.project",
+            "version": 1,
+            "id": "m27-meta",
+            "title": "Externally Renamed",
+            "engine": "html",
+            "renderModuleId": "external-mod",
+            "designs": [],
+            "pcEntries": [{ "id": "a", "path": "a.pc", "target": "html", "label": "A", "active": true }]
+        }))
+        .unwrap();
+        fs::write(&manifest_path, &external_manifest).unwrap();
+        let mut pc_only_tx = WorkspaceTransaction::new("human:designer", "user", "PC only edit");
+        pc_only_tx.ops.push(DocOp::PutText {
+            path: "pc/a.pc".to_string(),
+            content: "target html\npublic component A { render div { text \"v2\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        store
+            .apply_workspace_transaction(&sid, pc_only_tx)
+            .expect("P0-3: zero-meta-delta .pc commit must succeed and leave external project.json untouched");
+        assert!(
+            fs::read_to_string(&manifest_path)
+                .unwrap()
+                .contains("external-mod"),
+            "P0-3: zero-delta commit must NOT overwrite external project.json!"
+        );
+
+        // Now mutating `renderModuleId` when disk ALSO changed `renderModuleId` MUST fail closed!
+        let mut conflict_tx =
+            WorkspaceTransaction::new("human:designer", "user", "Conflicting meta edit");
+        let mut conflict_meta = ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("session-mod".to_string()),
+            active_design_id: String::new(),
+            last_style_id: None,
+            pc_entries: vec![PcEntrypoint {
+                id: "a".to_string(),
+                path: "a.pc".to_string(),
+                target: "html".to_string(),
+                label: "A".to_string(),
+                active: true,
+            }],
+            design_states: Default::default(),
+        };
+        conflict_tx.next_meta = Some(conflict_meta.clone());
+        let conflict_err = store
+            .apply_workspace_transaction(&sid, conflict_tx)
+            .expect_err("P0-3: concurrent conflicting project.json renderModuleId edit must fail closed");
+        assert!(
+            conflict_err.contains("conflict") || conflict_err.contains("renderModuleId"),
+            "unexpected conflict error: {conflict_err}"
+        );
+
+        // Fresh session sees disk's `external-mod`, clears `renderModuleId` to `None`, updates
+        // `s.render_module_id` immediately (`P1-12`), flushes clear to `project.json` (`P1-11`),
+        // and Undo restores `external-mod` back to `project.json` (`P1-11`)!
+        let store2 = make_store();
+        let sid2 = open_path(&store2, &proj);
+        conflict_meta.render_module_id = None;
+        let mut clear_tx = WorkspaceTransaction::new("human:designer", "user", "Clear renderModuleId");
+        clear_tx.next_meta = Some(conflict_meta);
+        let (_, _, snap_after_clear) = store2
+            .apply_workspace_transaction(&sid2, clear_tx)
+            .expect("explicit clear must succeed");
+        assert!(
+            snap_after_clear["renderModuleId"].is_null(),
+            "P1-12: apply_workspace_transaction must sync Session cached metadata immediately"
+        );
+        let disk_after_clear: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        assert!(
+            disk_after_clear.get("renderModuleId").is_none() || disk_after_clear["renderModuleId"].is_null(),
+            "P1-11: explicit None clear must persist to project.json, got: {disk_after_clear}"
+        );
+        store2.undo(&sid2).expect("Undo must succeed");
+        let disk_after_undo: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        assert_eq!(
+            disk_after_undo["renderModuleId"].as_str(),
+            Some("external-mod"),
+            "P1-11: Undo must flush restored project.json metadata back to disk!"
+        );
+    }
+
+    // 2. P0-6: Cross-actor stream isolation, immutable path binding, and buffer preservation on failed commit!
+    {
+        let proj = base.join("p06-stream");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        fs::write(
+            proj.join("pc/a.pc"),
+            "target html\npublic component A { render div { text \"a0\" } }\n",
+        )
+        .unwrap();
+        fs::write(
+            proj.join("pc/b.pc"),
+            "target html\npublic component B { render div { text \"b0\" } }\n",
+        )
+        .unwrap();
+        let store = make_store();
+        let sid = open_path(&store, &proj);
+        let actor_a = Actor::new("p:actor-a", ParticipantKind::Human, "Actor A");
+        let actor_b = Actor::new("p:actor-b", ParticipantKind::Human, "Actor B");
+
+        store
+            .stream_pc_chunk_with_options(
+                &sid,
+                "a.pc",
+                "replace",
+                "target html\npublic component A { render div { text \"from-a\" } }\n",
+                actor_a.clone(),
+                Some("shared-stream-id"),
+                None,
+                false,
+            )
+            .unwrap();
+        // Actor B aborting `shared-stream-id` must NOT destroy Actor A's stream buffer!
+        store
+            .stream_pc_chunk_with_options(
+                &sid,
+                "a.pc",
+                "abort",
+                "",
+                actor_b.clone(),
+                Some("shared-stream-id"),
+                None,
+                false,
+            )
+            .unwrap();
+        // Actor A trying to redirect `shared-stream-id` to `b.pc` MUST be rejected!
+        let redirect_err = store
+            .stream_pc_chunk_with_options(
+                &sid,
+                "b.pc",
+                "append",
+                "\n",
+                actor_a.clone(),
+                Some("shared-stream-id"),
+                None,
+                false,
+            )
+            .expect_err("P0-6: redirecting active stream_id to another path must fail closed");
+        assert!(
+            redirect_err.contains("bound to"),
+            "unexpected redirect error: {redirect_err}"
+        );
+        // Lock `pc/a.pc` by Actor B so Actor A's commit fails -> Actor A's buffer must stay intact!
+        store
+            .set_field_lock(
+                &sid,
+                FieldPath::pc_file("a.pc"),
+                Some("p:actor-b".to_string()),
+                true,
+            )
+            .unwrap();
+        let locked_commit = store.stream_pc_chunk_with_options(
+            &sid,
+            "a.pc",
+            "commit",
+            "",
+            actor_a.clone(),
+            Some("shared-stream-id"),
+            None,
+            false,
+        );
+        assert!(locked_commit.is_err(), "commit under foreign lock must fail");
+        store.clear_locks_for_owner(&sid, "p:actor-b");
+        // Retrying commit with empty chunk now succeeds because Actor A's buffer survived!
+        store
+            .stream_pc_chunk_with_options(
+                &sid,
+                "a.pc",
+                "commit",
+                "",
+                actor_a,
+                Some("shared-stream-id"),
+                None,
+                false,
+            )
+            .unwrap();
+        assert!(
+            store.read_pc_file(&sid, "a.pc").unwrap().unwrap().contains("from-a"),
+            "P0-6: Actor A's buffered content must commit cleanly after retry!"
+        );
+    }
+
+    // 3. P1-6: Genuine external revert on disk (`v1 -> v2 (Studio) -> v1 (external disk write)`)
+    //    MUST be ingested cleanly (never suppressed by historical `recent_studio_pc_hashes`!).
+    {
+        let proj = base.join("p16-revert");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        let a_pc = proj.join("pc/a.pc");
+        let v1 = "target html\npublic component A { render div { text \"v1\" } }\n";
+        let v2 = "target html\npublic component A { render div { text \"v2\" } }\n";
+        fs::write(&a_pc, v1).unwrap();
+        let store = make_store();
+        let sid = open_path(&store, &proj);
+        store.write_pc_file(&sid, "a.pc", v2, "human:designer").unwrap();
+        assert_eq!(fs::read_to_string(&a_pc).unwrap(), v2);
+        // External `git checkout` reverts disk back to v1!
+        fs::write(&a_pc, v1).unwrap();
+        let ingested = store
+            .ingest_external_pc_change(&sid, "a.pc", v1)
+            .expect("external revert must not error");
+        assert!(
+            ingested.is_some(),
+            "P1-6: genuine external revert back to v1 must be ingested, never suppressed as echo!"
+        );
+        assert_eq!(store.read_pc_file(&sid, "a.pc").unwrap().unwrap(), v1);
+    }
+
+    // 4. P1-7 + P1-8 + P1-19: Multi-dir `dirs = ["pc", "ui"]` preserves `pc/card.pc` identity,
+    //    rejects non-`.pc` / out-of-dirs `live_draft_sync_disk_pc`, and emits `diskPath`/`pcKeyMode`!
+    {
+        let proj = base.join("p17-multidir-pc");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        fs::create_dir_all(proj.join("ui")).unwrap();
+        fs::create_dir_all(proj.join("other")).unwrap();
+        fs::write(
+            proj.join("dotwork.toml"),
+            "[paperclip]\ndirs = [\"pc\", \"ui\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            proj.join("pc/card.pc"),
+            "target html\npublic component PcCard { render div { text \"pc-dir\" } }\n",
+        )
+        .unwrap();
+        fs::write(
+            proj.join("ui/btn.pc"),
+            "target html\npublic component UiBtn { render div { text \"ui-dir\" } }\n",
+        )
+        .unwrap();
+        fs::write(
+            proj.join("other/stray.pc"),
+            "target html\npublic component Stray { render div { text \"stray\" } }\n",
+        )
+        .unwrap();
+
+        let store = make_store();
+        let sid = open_path(&store, &proj);
+        assert!(
+            store
+                .read_pc_file(&sid, "pc/card.pc")
+                .unwrap()
+                .expect("P1-7: pc/card.pc must load under pc/pc/card.pc")
+                .contains("pc-dir")
+        );
+        assert!(
+            store
+                .read_pc_file(&sid, "pc/pc/card.pc")
+                .unwrap()
+                .expect("P1-7: workspace key pc/pc/card.pc must also resolve")
+                .contains("pc-dir")
+        );
+        let compiled = store
+            .live_draft_compile_pc(&sid, "pc/card.pc", None, None, false, None)
+            .unwrap();
+        assert_eq!(compiled["ok"].as_bool(), Some(true), "P1-7: compile pc/card.pc failed: {compiled}");
+        // P1-8: Reject non-`.pc` and out-of-dirs `.pc` in `live_draft_sync_disk_pc`!
+        assert!(
+            store.live_draft_sync_disk_pc(&sid, "dotwork.toml").is_err(),
+            "P1-8: non-.pc file must be rejected by live_draft_sync_disk_pc"
+        );
+        assert!(
+            store.live_draft_sync_disk_pc(&sid, "other/stray.pc").is_err(),
+            "P1-8: .pc file outside configured dirs must be rejected by live_draft_sync_disk_pc"
+        );
+        // P1-19: Manifest includes `pcKeyMode: "project-relative"`, `pcDirs`, and `diskPath`!
+        fs::create_dir_all(proj.join("src")).unwrap();
+        fs::write(proj.join("src/App.tsx"), "export const x = 1;\n").unwrap();
+        store
+            .live_draft_stage_files(
+                &sid,
+                None,
+                vec![("code/src/App.tsx".to_string(), "export const x = 2;\n".to_string())],
+                Vec::new(),
+                "human:designer",
+                "Stage host edit",
+                None,
+            )
+            .unwrap();
+        let manifest = store.live_draft_manifest(&sid, None).unwrap();
+        assert_eq!(manifest["pcKeyMode"].as_str(), Some("project-relative"));
+        let disk_path = manifest["changedPaths"][0]["diskPath"]
+            .as_str()
+            .expect("P1-19: changedPaths entry must include server-authoritative diskPath");
+        assert!(
+            disk_path.ends_with("/src/App.tsx"),
+            "unexpected diskPath: {disk_path}"
+        );
+    }
+
+    // 5. P1-13: Generic `history_apply` executes Take pending deletions onto disk and rejects stale `sourceRef`!
+    {
+        let proj = base.join("p113-apply-del");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        fs::create_dir_all(proj.join("src")).unwrap();
+        let del_target = proj.join("src/obsolete.ts");
+        fs::write(&del_target, "export const old = 1;\n").unwrap();
+        fs::write(
+            proj.join("pc/a.pc"),
+            "target html\npublic component A { render div { text \"a\" } }\n",
+        )
+        .unwrap();
+        let store = make_store();
+        let sid = open_path(&store, &proj);
+        // Stage write then delete on `take/del-test` so `code/src/obsolete.ts` becomes a real
+        // disk-only `draft_pending_deletes` tombstone (not in `main`'s tree, present on disk).
+        store
+            .live_draft_stage_files(
+                &sid,
+                Some("take/del-test"),
+                vec![("code/src/obsolete.ts".to_string(), "export const old = 2;\n".to_string())],
+                Vec::new(),
+                "human:designer",
+                "Track obsolete host file on Take",
+                None,
+            )
+            .unwrap();
+        let staged = store
+            .live_draft_stage_files(
+                &sid,
+                Some("take/del-test"),
+                Vec::new(),
+                vec!["code/src/obsolete.ts".to_string()],
+                "human:designer",
+                "Delete obsolete host file",
+                None,
+            )
+            .unwrap();
+        let beat_id = staged["beatId"].as_str().unwrap().to_string();
+        assert!(del_target.exists(), "draft delete must not touch disk yet");
+        store
+            .history_apply(
+                &sid,
+                Some(MAIN_REF),
+                &[DraftPick {
+                    beat_id: beat_id.clone(),
+                    scope: CommitScope::FullGraph,
+                    source_ref: Some("take/del-test".to_string()),
+                }],
+                "human:designer",
+                "Apply deletion via history_apply",
+                false,
+            )
+            .expect("P1-13: history_apply must execute pending delete cleanly");
+        assert!(
+            !del_target.exists(),
+            "P1-13: history_apply(main) MUST delete disk-only pending deletion target!"
+        );
+        // Stale `sourceRef` (no longer pointing to beat) MUST fail even without `expected_pick_trees`!
+        let stale_err = store
+            .history_apply(
+                &sid,
+                Some(MAIN_REF),
+                &[DraftPick {
+                    beat_id,
+                    scope: CommitScope::FullGraph,
+                    source_ref: Some("take/nonexistent".to_string()),
+                }],
+                "human:designer",
+                "Stale sourceRef",
+                false,
+            )
+            .expect_err("P1-13: invalid sourceRef must fail even when expected_pick_trees is None");
+        assert!(stale_err.contains("sourceRef"), "unexpected error: {stale_err}");
+    }
+
+    // 6. P1-14 + P2-3: DAG `lca_beat` traverses `merge_parents`, and `three_way_merge_project_meta`
+    //    never produces two active `pc_entries`!
+    {
+        let mut store = GraphHistoryStore::new(ProjectMetaState::default());
+        let base_beat = store.live_beat_id().to_string();
+        store.create_take("take/a", Some(&base_beat)).unwrap();
+        let mut tx_a = WorkspaceTransaction::new("human", "user", "Edit on A");
+        tx_a.ops.push(DocOp::PutText {
+            path: "pc/a.pc".to_string(),
+            content: "target html\npublic component A { render div { text \"a\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let a_out = store
+            .commit_tx_on("take/a", tx_a, dotwork_server::history_engine::BeatKind::Edit, true, None, Vec::new(), None)
+            .unwrap();
+        let a_beat = a_out.beat_id.unwrap();
+        let mut tx_merge = WorkspaceTransaction::new("human", "user", "Merge A into main");
+        tx_merge.ops.push(DocOp::PutText {
+            path: "pc/a.pc".to_string(),
+            content: "target html\npublic component A { render div { text \"a\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let m_out = store
+            .commit_tx_on(
+                MAIN_REF,
+                tx_merge,
+                dotwork_server::history_engine::BeatKind::Edit,
+                true,
+                None,
+                vec![a_beat.clone()],
+                None,
+            )
+            .unwrap();
+        let main_merge = m_out.beat_id.unwrap();
+        assert_eq!(
+            store.lca_beat(&main_merge, &a_beat).as_deref(),
+            Some(a_beat.as_str()),
+            "P1-14: DAG lca_beat must traverse merge_parents and find a_beat as merge-base!"
+        );
+
+        let base_meta = ProjectMetaState {
+            pc_entries: vec![
+                PcEntrypoint { id: "a".into(), path: "a.pc".into(), target: "html".into(), label: "A".into(), active: true },
+                PcEntrypoint { id: "b".into(), path: "b.pc".into(), target: "html".into(), label: "B".into(), active: false },
+                PcEntrypoint { id: "c".into(), path: "c.pc".into(), target: "html".into(), label: "C".into(), active: false },
+            ],
+            ..Default::default()
+        };
+        let mut left_meta = base_meta.clone();
+        left_meta.pc_entries[0].active = false;
+        left_meta.pc_entries[1].active = true;
+        let mut right_meta = base_meta.clone();
+        right_meta.pc_entries[0].active = false;
+        right_meta.pc_entries[2].active = true;
+        let (merged_meta, merge_conflicts) =
+            three_way_merge_project_meta(&base_meta, &left_meta, &right_meta, "left", "right");
+        assert!(
+            !merge_conflicts.is_empty(),
+            "P2-3: concurrent activation of b.pc vs c.pc must report activePcEntry conflict"
+        );
+        let active_count = merged_meta.pc_entries.iter().filter(|e| e.active).count();
+        assert_eq!(
+            active_count, 1,
+            "P2-3: merged pc_entries must NEVER contain two active entries, got: {:?}",
+            merged_meta.pc_entries
+        );
+    }
+
+    // 7. P0-5: Verified proxy `Viewer` role rejected with 403 Forbidden on legacy HTTP write routes!
+    {
+        let secret = collab_guard::NonEmptySecret::new("m27-proxy-secret-test-key").unwrap();
+        let prev_secret = std::env::var("FOURTHPLACES_PROXY_SECRET").ok();
+        std::env::set_var("FOURTHPLACES_PROXY_SECRET", "m27-proxy-secret-test-key");
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let viewer_principal = collab_guard::ProxyPrincipal {
+            v: collab_guard::PROXY_IDENTITY_VERSION,
+            principal_id: "p:viewer-1".to_string(),
+            kind: collab_guard::PrincipalKind::Human,
+            role: collab_guard::ProxyRole::Viewer,
+            label: "Read-only Viewer".to_string(),
+            on_behalf_of: None,
+            palette_slot: None,
+            avatar_hash: None,
+            surface_id: "surf-dotwork".to_string(),
+            issued_at_ms: now_ms,
+        };
+        let header_val = collab_guard::sign_proxy_identity(&secret, &viewer_principal).unwrap();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            collab_guard::PROXY_IDENTITY_HEADER,
+            axum::http::HeaderValue::from_str(&header_val).unwrap(),
+        );
+        let write_check = dotwork_server::channel_routes::require_http_write_principal(
+            &headers,
+            None,
+            "human:designer",
+        );
+        assert!(
+            matches!(write_check, Err((axum::http::StatusCode::FORBIDDEN, _))),
+            "P0-5: Viewer proxy principal MUST be rejected with 403 Forbidden, got: {write_check:?}"
+        );
+        assert!(
+            dotwork_server::channel_routes::is_proxy_read_only(Some(&viewer_principal)),
+            "P0-5: WS guard must classify Viewer as read-only"
+        );
+        let editor_principal = collab_guard::ProxyPrincipal {
+            role: collab_guard::ProxyRole::Collaborator,
+            ..viewer_principal
+        };
+        let editor_val = collab_guard::sign_proxy_identity(&secret, &editor_principal).unwrap();
+        let mut editor_headers = axum::http::HeaderMap::new();
+        editor_headers.insert(
+            collab_guard::PROXY_IDENTITY_HEADER,
+            axum::http::HeaderValue::from_str(&editor_val).unwrap(),
+        );
+        let editor_ok = dotwork_server::channel_routes::require_http_write_principal(
+            &editor_headers,
+            None,
+            "human:designer",
+        );
+        assert_eq!(editor_ok.unwrap(), "p:viewer-1");
+        if let Some(prev) = prev_secret {
+            std::env::set_var("FOURTHPLACES_PROXY_SECRET", prev);
+        } else {
+            std::env::remove_var("FOURTHPLACES_PROXY_SECRET");
+        }
+    }
+
+    // 8. P1-2 + P1-3: Crash recovery rejects v3 manifest with empty `txId` and refuses symlinks!
+    #[cfg(unix)]
+    {
+        let rec_proj = base.join("p12-rec");
+        fs::create_dir_all(rec_proj.join("pc")).unwrap();
+        let card_pc = rec_proj.join("pc/card.pc");
+        let outside = base.join("outside-secret.txt");
+        fs::write(&outside, "DO_NOT_TOUCH").unwrap();
+        fs::write(&card_pc, "target html\npublic component Card { render div { text \"v1\" } }\n")
+            .unwrap();
+        let dirs_before: std::collections::BTreeSet<std::path::PathBuf> = fs::read_dir(&hist_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        let store_seed = make_store();
+        let sid_seed = open_path(&store_seed, &rec_proj);
+        store_seed
+            .live_draft_stage_files(
+                &sid_seed,
+                None,
+                vec![(
+                    "pc/card.pc".to_string(),
+                    "target html\npublic component Card { render div { text \"v2\" } }\n"
+                        .to_string(),
+                )],
+                Vec::new(),
+                "human:designer",
+                "Seed persist",
+                None,
+            )
+            .unwrap();
+        let persist_parent = fs::read_dir(&hist_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| !dirs_before.contains(p))
+            .expect("persist parent");
+        let tx_dir = persist_parent.join("live-draft").join("disk-tx");
+        fs::create_dir_all(tx_dir.join("pending-priors")).unwrap();
+        fs::write(tx_dir.join("pending-priors/prior-0.bin"), b"corrupt").unwrap();
+        // v3 manifest with empty `txId` MUST fail closed!
+        fs::write(
+            tx_dir.join("pending.json"),
+            serde_json::to_string(&serde_json::json!({
+                "version": 3,
+                "txId": "",
+                "entries": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let store_bad = make_store();
+        let open_res = store_bad.open_session(OpenSessionInput {
+            source_path: Some(rec_proj.clone()),
+            ..Default::default()
+        });
+        assert!(
+            open_res.is_err(),
+            "P1-2: v3 pending disk-tx manifest with empty txId must fail closed!"
+        );
+        // Symlink destination during recovery MUST fail closed without touching symlink target!
+        let sym_dst = rec_proj.join("pc/sym.pc");
+        std::os::unix::fs::symlink(&outside, &sym_dst).unwrap();
+        fs::write(
+            tx_dir.join("pending.json"),
+            serde_json::to_string(&serde_json::json!({
+                "version": 2,
+                "txId": "sym-tx",
+                "entries": [{
+                    "idx": 0,
+                    "dst": sym_dst.to_string_lossy(),
+                    "priorKind": "file",
+                    "priorFile": "prior-0.bin",
+                    "priorSha256": dotwork_server::dotproj::sha256_hex(b"corrupt"),
+                    "opKind": "write",
+                    "expectedAfterSha256": dotwork_server::dotproj::sha256_hex(b"DO_NOT_TOUCH")
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let sym_res = store_bad.open_session(OpenSessionInput {
+            source_path: Some(rec_proj.clone()),
+            ..Default::default()
+        });
+        assert!(
+            sym_res.is_err(),
+            "P1-3: recovery must reject symlink destination!"
+        );
+        assert_eq!(
+            fs::read_to_string(&outside).unwrap(),
+            "DO_NOT_TOUCH",
+            "P1-3: recovery MUST NEVER follow symlink to mutate target outside workspace!"
+        );
+    }
 
     let _ = fs::remove_dir_all(&base);
 }

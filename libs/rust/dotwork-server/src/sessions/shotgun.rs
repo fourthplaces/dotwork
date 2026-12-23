@@ -1068,24 +1068,20 @@ impl Drop for ShotgunStreamCleanupGuard<'_> {
         if !self.armed {
             return;
         }
-        let stale_ids: Vec<String> = {
+        let stale_entries: Vec<(String, String)> = {
             self.store.try_read_session(&self.session_id)
                 .map(|s| {
                     s.streaming_pc_buffers
                         .keys()
-                        .filter(|k| k.starts_with(&self.stream_prefix))
+                        .filter(|(_, sid)| sid.starts_with(&self.stream_prefix))
                         .cloned()
                         .collect()
                 })
                 .unwrap_or_default()
         };
         let files: Vec<String> = self.tracked_files.lock().iter().cloned().collect();
-        let actor = Actor::new(
-            "agent:shotgun-cleanup",
-            ParticipantKind::Agent,
-            "Shotgun Cleanup",
-        );
-        for sid in stale_ids {
+        for (actor_id, sid) in stale_entries {
+            let actor = Actor::new(actor_id, ParticipantKind::Agent, "Shotgun Cleanup");
             // Stream IDs have the format `shotgun:{run_id}:{file}:{comp}` — abort on the matching file
             // (or fallback across tracked files).
             let matched = files

@@ -246,11 +246,12 @@ impl SessionPcWatcher {
         let mut ingested = 0usize;
 
         for target in targets {
-            let is_initial_seed = !self.seeded_sessions.contains(&target.session_id);
-            self.seeded_sessions.insert(target.session_id.clone());
+            let target_seed_key = format!("{}:{}", target.session_id, target.root_dir.display());
+            let is_initial_seed = !self.seeded_sessions.contains(&target_seed_key);
+            self.seeded_sessions.insert(target_seed_key);
 
             let scan_key = (target.session_id.clone(), target.root_dir.clone());
-            let (files, companions): (Vec<(String, PathBuf)>, Vec<(String, PathBuf)>) =
+            let (raw_files, companions): (Vec<(String, PathBuf)>, Vec<(String, PathBuf)>) =
                 match target.only_rel_paths {
                     Some(rels) => {
                         let pc_files = rels
@@ -291,6 +292,13 @@ impl SessionPcWatcher {
                         }
                     }
                 };
+            let files: Vec<(String, PathBuf)> = match target.rel_prefix.as_deref() {
+                Some(prefix) if !prefix.is_empty() => raw_files
+                    .into_iter()
+                    .map(|(r, p)| (format!("{prefix}/{r}"), p))
+                    .collect(),
+                _ => raw_files,
+            };
 
             for (rel, full) in files {
                 let Some(sig) = disk_sig(&full) else {
@@ -328,8 +336,16 @@ impl SessionPcWatcher {
                                 ingested += 1;
                                 keep.insert(key, sig);
                             }
-                            Ok(None) | Err(_) => {
+                            Ok(None) => {
                                 keep.insert(key, sig);
+                            }
+                            Err(_) => {
+                                // M27 (`P1-5`): Do NOT advance `sig` on transient ingest error
+                                // (e.g. unresolved dest-owner / lock timeout) so the next poll
+                                // tick retries ingestion automatically!
+                                if let Some(prev) = self.sigs.get(&key).cloned() {
+                                    keep.insert(key, prev);
+                                }
                             }
                         }
                     }
@@ -412,8 +428,14 @@ impl SessionPcWatcher {
                                 ingested += 1;
                                 keep.insert(key, sig);
                             }
-                            Ok(false) | Err(_) => {
+                            Ok(false) => {
                                 keep.insert(key, sig);
+                            }
+                            Err(_) => {
+                                // M27 (`P1-5`): Preserve previous sig on transient error for retry.
+                                if let Some(prev) = self.sigs.get(&key).cloned() {
+                                    keep.insert(key, prev);
+                                }
                             }
                         }
                     }
@@ -431,7 +453,10 @@ impl SessionPcWatcher {
             let sid = k.split(':').next().unwrap_or(k.as_str());
             open_sessions.contains(sid)
         });
-        self.seeded_sessions.retain(|sid| open_sessions.contains(sid));
+        self.seeded_sessions.retain(|k| {
+            k.split_once(':')
+                .is_some_and(|(sid, _)| open_sessions.contains(sid))
+        });
         self.seeded_code_sessions.retain(|k| {
             k.split_once(':')
                 .is_some_and(|(sid, _)| open_sessions.contains(sid))
@@ -659,12 +684,13 @@ mod tests {
         assert_eq!(store.read_pc_file(&sid, "main.pc").unwrap().as_deref(), Some(v_a));
 
         store.write_pc_file(&sid, "main.pc", v_b, "studio").unwrap();
-        std::fs::write(&main_pc, v_a).unwrap();
-        assert_eq!(watcher.poll(&store), 0);
+        // Stale pre-flush observation of `v_a` while disk holds `v_b` MUST be discarded cleanly!
+        assert!(store.ingest_external_pc_change(&sid, "main.pc", v_a).unwrap().is_none());
         assert_eq!(store.read_pc_file(&sid, "main.pc").unwrap().as_deref(), Some(v_b));
 
-        std::fs::write(&main_pc, v_b).unwrap();
-        assert_eq!(watcher.poll(&store), 0);
+        // M27 (`P1-6`): Because `write_pc_file` flushed `v_b` synchronously under
+        // `PhysicalDestLocks`, a real external disk revert back to `v_a` (e.g. `git checkout` or
+        // IDE undo) MUST be ingested on the very next poll instead of being swallowed as echo!
         std::fs::write(&main_pc, v_a).unwrap();
         assert_eq!(watcher.poll(&store), 1);
         assert_eq!(store.read_pc_file(&sid, "main.pc").unwrap().as_deref(), Some(v_a));

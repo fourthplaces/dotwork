@@ -1056,20 +1056,19 @@ export function mountLiveDesignBarApp(
   let flightSetAtConfigSeq = 0;
   let activeSaveOpSeq = 0;
   let lastSettledHmrGen = 0;
-  const settledTreeShas = new Set<string>();
+  let lastSettledScopeKey = '';
+  let lastSettledTreeSha: string | null = null;
 
-  function recordSettledTreeSha(treeSha: string) {
-    if (!treeSha) return;
-    if (settledTreeShas.size >= 64 && !settledTreeShas.has(treeSha)) {
-      const oldest = settledTreeShas.values().next().value;
-      if (oldest !== undefined) settledTreeShas.delete(oldest);
-    }
-    settledTreeShas.add(treeSha);
+  function resetHmrSettlementScope(nextScopeKey: string) {
+    lastSettledScopeKey = nextScopeKey;
+    lastSettledHmrGen = 0;
+    lastSettledTreeSha = null;
   }
 
   function setFlightCss(treeSha: string, patch: Record<string, string>) {
-    // M26 (`P1-16`): Reject delayed SSE flight CSS for revisions already settled via HMR!
-    if (settledTreeShas.has(treeSha)) return;
+    // M27 (`P2-2`): Only skip flight CSS if this EXACT revision is the currently settled tip in
+    // the active `(sessionId, refName, epoch)` scope (never permanently suppressing a reverted hash!).
+    if (treeSha && lastSettledTreeSha === treeSha) return;
     activeFlightTreeSha = treeSha;
     flightSetAtConfigSeq = configReqSeq;
     applyFlightCssPatch(treeSha, patch);
@@ -1105,6 +1104,14 @@ export function mountLiveDesignBarApp(
         (prevRefName !== undefined && prevRefName !== data.refName) ||
         (prevMode !== undefined && prevMode !== data.mode) ||
         (appliedTreeSha !== null && appliedTreeSha !== nextTreeSha);
+      if (
+        (prevSessionId !== undefined && prevSessionId !== data.sessionId) ||
+        (prevRefName !== undefined && prevRefName !== data.refName)
+      ) {
+        resetHmrSettlementScope(`${data.sessionId}|${data.refName}|`);
+      } else if (appliedTreeSha !== null && appliedTreeSha !== nextTreeSha) {
+        lastSettledTreeSha = null;
+      }
       appliedTreeSha = nextTreeSha;
       config = data;
       compareMode = data.mode;
@@ -1677,7 +1684,11 @@ export function mountLiveDesignBarApp(
         config?.sessionId === targetSessionId &&
         config?.refName === targetRefName
       ) {
-        showToast('Reverted changes', 'info');
+        if (result.durabilityWarnings && result.durabilityWarnings.length > 0) {
+          showToast(`Reverted with warning: ${result.durabilityWarnings[0]}`, 'error');
+        } else {
+          showToast('Reverted changes', 'info');
+        }
       }
     } catch {
       if (isCurrentRevertContext()) {
@@ -2076,25 +2087,51 @@ export function mountLiveDesignBarApp(
 
   const onHmrSettled = (ev: Event) => {
     const detail = (
-      ev as CustomEvent<{ kind?: string; treeSha256?: string; generation?: number }>
+      ev as CustomEvent<{
+        kind?: string;
+        treeSha256?: string;
+        sessionId?: string;
+        refName?: string;
+        epoch?: string;
+        generation?: number;
+      }>
     ).detail;
-    // P1.8: Reject out-of-order HMR settlements and ONLY clear in-flight CSS when the settled
-    // tree matches the active flight patch (so delayed update A never wipes update B's live CSS!).
+    // M27 (`P2-2`): Scope HMR settlement tracking by `(sessionId, refName, epoch)` and ignore
+    // foreign session/ref settlements; reset generation fence when producer epoch restarts.
+    if (
+      config &&
+      ((typeof detail?.sessionId === 'string' &&
+        detail.sessionId &&
+        detail.sessionId !== config.sessionId) ||
+        (typeof detail?.refName === 'string' &&
+          detail.refName &&
+          detail.refName !== config.refName))
+    ) {
+      return;
+    }
+    const evSession =
+      (typeof detail?.sessionId === 'string' && detail.sessionId) || config?.sessionId || '';
+    const evRef = (typeof detail?.refName === 'string' && detail.refName) || config?.refName || '';
+    const evEpoch = typeof detail?.epoch === 'string' ? detail.epoch : '';
+    const scopeKey = `${evSession}|${evRef}|${evEpoch}`;
+    if (scopeKey !== lastSettledScopeKey) {
+      resetHmrSettlementScope(scopeKey);
+    }
+    // P1.8: Reject out-of-order HMR settlements within the same producer epoch.
     if (typeof detail?.generation === 'number') {
       if (detail.generation < lastSettledHmrGen) return;
       lastSettledHmrGen = detail.generation;
     }
     const settledTree = typeof detail?.treeSha256 === 'string' ? detail.treeSha256 : '';
     if (settledTree.length > 0) {
-      recordSettledTreeSha(settledTree);
+      lastSettledTreeSha = settledTree;
     }
     requestAnimationFrame(() => {
-      // P2.4 + M26 (`P1-16`): Clear flight CSS when settled tree matches active flight OR active
-      // flight was already superseded/settled, while never clearing on empty `settledTree`.
+      // M27 (`P2-1`, `P2-2`): Only clear in-flight CSS when the confirmed settled tree matches
+      // the active flight patch (or no flight patch is active).
       if (
         activeFlightTreeSha === null ||
-        (settledTree.length > 0 &&
-          (settledTree === activeFlightTreeSha || settledTreeShas.has(activeFlightTreeSha)))
+        (settledTree.length > 0 && settledTree === activeFlightTreeSha)
       ) {
         dropFlightCss();
       }

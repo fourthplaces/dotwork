@@ -144,6 +144,7 @@ pub(super) async fn drive_session_ws(
         .map(|p| crate::channel_routes::dotwork_principal_id(&p.principal_id))
         .filter(|id| !id.trim().is_empty())
         .unwrap_or_else(|| participant_id.clone());
+    let is_read_only_viewer = crate::channel_routes::is_proxy_read_only(verified_proxy.as_ref());
     let mut rx = store.subscribe();
     let mut cap_rx = store.live_bridge().attach_client(&session_id, &participant_id);
     let initial_awareness = store.awareness(&session_id).unwrap_or_default();
@@ -273,6 +274,18 @@ pub(super) async fn drive_session_ws(
                                 continue;
                             }
                             let req_id = req.get("id").cloned().unwrap_or(Value::Null);
+                            if is_read_only_viewer {
+                                let reply = json!({
+                                    "type": "reply",
+                                    "id": req_id,
+                                    "ok": false,
+                                    "error": "Forbidden: Viewer role is read-only and cannot execute mutating commands."
+                                });
+                                if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
                             let cmd = req.get("command").and_then(Value::as_str).unwrap_or("");
                             let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
                             let origin = req.get("origin").and_then(Value::as_str).unwrap_or("designer");
@@ -343,10 +356,12 @@ pub(super) async fn drive_bridge_ws(
         .map(|p| crate::channel_routes::dotwork_principal_id(&p.principal_id))
         .filter(|id| !id.trim().is_empty())
         .unwrap_or_else(|| format!("ws:bridge-{bridge_num}"));
+    let is_read_only_viewer = crate::channel_routes::is_proxy_read_only(verified_proxy.as_ref());
     let mut active_streams: std::collections::HashMap<
         (String, String, String),
         crate::reconciler::Actor,
     > = std::collections::HashMap::new();
+    let mut touched_sessions: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     while let Some(msg) = socket.recv().await {
         let text = match msg {
@@ -388,11 +403,22 @@ pub(super) async fn drive_bridge_ws(
                 })
             }
             "stream_pc" => {
+                if is_read_only_viewer {
+                    json!({
+                        "type": "stream_pc_ack",
+                        "id": req_id,
+                        "ok": false,
+                        "error": "Forbidden: Viewer role is read-only and cannot stream .pc writes.",
+                    })
+                } else {
                 let session_id = req
                     .get("sessionId")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                if !session_id.is_empty() {
+                    touched_sessions.insert(session_id.clone());
+                }
                 let path = req
                     .get("path")
                     .and_then(Value::as_str)
@@ -498,13 +524,25 @@ pub(super) async fn drive_bridge_ws(
                         "error": e.to_string(),
                     }),
                 }
+                }
             }
             "refactor_pc" => {
+                if is_read_only_viewer {
+                    json!({
+                        "type": "refactor_pc_reply",
+                        "id": req_id,
+                        "ok": false,
+                        "error": "Forbidden: Viewer role is read-only and cannot refactor .pc files.",
+                    })
+                } else {
                 let session_id = req
                     .get("sessionId")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                if !session_id.is_empty() {
+                    touched_sessions.insert(session_id.clone());
+                }
                 let op_val = req.get("op").cloned().unwrap_or(Value::Null);
                 let op_res: Result<paperclip::GraphMutationOp, String> =
                     serde_json::from_value(op_val).map_err(|e| format!("Invalid op: {e}"));
@@ -613,13 +651,25 @@ pub(super) async fn drive_bridge_ws(
                         }
                     }
                 }
+                }
             }
             _ => {
+                if is_read_only_viewer {
+                    json!({
+                        "type": "reply",
+                        "id": req_id,
+                        "ok": false,
+                        "error": "Forbidden: Viewer role is read-only and cannot execute mutating commands.",
+                    })
+                } else {
                 let session_id = req
                     .get("sessionId")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                if !session_id.is_empty() {
+                    touched_sessions.insert(session_id.clone());
+                }
                 let cmd = req.get("command").and_then(Value::as_str).unwrap_or("");
                 let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
                 let origin = req.get("origin").and_then(Value::as_str).unwrap_or("designer");
@@ -644,6 +694,7 @@ pub(super) async fn drive_bridge_ws(
                     Ok((rev, snapshot)) => json!({ "type": "reply", "id": req_id, "ok": true, "rev": rev, "snapshot": snapshot }),
                     Err(error) => json!({ "type": "reply", "id": req_id, "ok": false, "error": error }),
                 }
+                }
             }
         };
         if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
@@ -667,6 +718,14 @@ pub(super) async fn drive_bridge_ws(
             );
         })
         .await;
+    }
+    // M27 (`P1-9`): Ephemeral per-connection `ws:bridge-N` actors cannot be reclaimed after
+    // disconnect, so release their FieldLocks across all touched sessions on close while
+    // preserving verified proxy principal locks across reconnects.
+    if verified_proxy.is_none() {
+        for sid in touched_sessions {
+            store.clear_locks_for_owner(&sid, &bridge_actor_id);
+        }
     }
 }
 

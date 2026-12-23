@@ -609,7 +609,7 @@ impl SessionStore {
             };
 
             let commit = if merged_with_studio_head {
-                let _held_persist_lock = if let Some(root) =
+                let held_persist_lock = if let Some(root) =
                     s.draft_persist_anchor().map(std::path::Path::to_path_buf)
                 {
                     let dir = super::super::live_draft::live_draft_persist_dir(&root);
@@ -652,6 +652,7 @@ impl SessionStore {
                     &allowed,
                     expected_disk_fps.as_ref(),
                     &pre_mutation_tree_sha,
+                    held_persist_lock.as_ref(),
                 ) {
                     Ok((_, warn)) => {
                         durability_warning = warn;

@@ -8,6 +8,7 @@ export type FetchLike = (
 export interface DraftActionResult {
   ok: boolean;
   error?: string;
+  durabilityWarnings?: string[];
 }
 
 export interface LiveDraftPreparePayload {
@@ -66,7 +67,21 @@ export async function toggleCompareMode(
           : `Compare request failed (HTTP ${res.status})`,
     };
   }
-  return { ok: true };
+  const durabilityWarnings: string[] = [];
+  if (Array.isArray(data.durabilityWarnings)) {
+    for (const w of data.durabilityWarnings) {
+      if (typeof w === 'string' && w.trim()) durabilityWarnings.push(w.trim());
+    }
+  }
+  if (typeof data.persistenceWarning === 'string' && data.persistenceWarning.trim()) {
+    if (!durabilityWarnings.includes(data.persistenceWarning.trim())) {
+      durabilityWarnings.push(data.persistenceWarning.trim());
+    }
+  }
+  return {
+    ok: true,
+    durabilityWarnings: durabilityWarnings.length > 0 ? durabilityWarnings : undefined,
+  };
 }
 
 export interface DiscardDraftGuards {
@@ -101,7 +116,21 @@ export async function discardLiveDraft(
           : `Revert failed (HTTP ${res.status})`,
     };
   }
-  return { ok: true };
+  const durabilityWarnings: string[] = [];
+  if (Array.isArray(data.durabilityWarnings)) {
+    for (const w of data.durabilityWarnings) {
+      if (typeof w === 'string' && w.trim()) durabilityWarnings.push(w.trim());
+    }
+  }
+  if (typeof data.persistenceWarning === 'string' && data.persistenceWarning.trim()) {
+    if (!durabilityWarnings.includes(data.persistenceWarning.trim())) {
+      durabilityWarnings.push(data.persistenceWarning.trim());
+    }
+  }
+  return {
+    ok: true,
+    durabilityWarnings: durabilityWarnings.length > 0 ? durabilityWarnings : undefined,
+  };
 }
 
 export type LiveDraftStrategySpec =

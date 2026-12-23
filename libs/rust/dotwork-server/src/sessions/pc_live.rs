@@ -245,7 +245,15 @@ impl SessionStore {
     /// Performs all filesystem `stat` calls OUTSIDE the `sessions` read lock and avoids cloning
     /// file contents when listing single-file session paths.
     pub fn watched_pc_targets(&self) -> Vec<WatchedPcTarget> {
-        let snapshots: Vec<(String, PathBuf, Option<PathBuf>, Option<String>, Vec<String>)> = self
+        let snapshots: Vec<(
+            String,
+            PathBuf,
+            Option<PathBuf>,
+            Vec<PathBuf>,
+            bool,
+            Option<String>,
+            Vec<String>,
+        )> = self
             .sessions
             .all_entries()
             .into_iter()
@@ -253,6 +261,8 @@ impl SessionStore {
                 let s = cell.read();
                 let src_path = s.source_path.as_ref()?.clone();
                 let pc_root_dir = s.pc_root_dir.clone();
+                let pc_allowed_dirs = s.pc_allowed_dirs.clone();
+                let pc_key_is_project_relative = s.pc_key_is_project_relative;
                 let active_rel = s
                     .pc_entries
                     .iter()
@@ -265,16 +275,34 @@ impl SessionStore {
                     .into_iter()
                     .filter_map(|e| e.path.strip_prefix("pc/").map(str::to_string))
                     .collect();
-                Some((session_id, src_path, pc_root_dir, active_rel, pc_paths))
+                Some((
+                    session_id,
+                    src_path,
+                    pc_root_dir,
+                    pc_allowed_dirs,
+                    pc_key_is_project_relative,
+                    active_rel,
+                    pc_paths,
+                ))
             })
             .collect();
 
         let mut out = Vec::new();
-        for (session_id, src_path, pc_root_dir, active_rel, pc_paths) in snapshots {
+        for (
+            session_id,
+            src_path,
+            pc_root_dir,
+            pc_allowed_dirs,
+            pc_key_is_project_relative,
+            active_rel,
+            pc_paths,
+        ) in snapshots
+        {
             let push_target = |out: &mut Vec<WatchedPcTarget>,
                                session_id: String,
                                root_dir: PathBuf,
-                               only_rel_paths: Option<Vec<String>>| {
+                               only_rel_paths: Option<Vec<String>>,
+                               rel_prefix: Option<String>| {
                 let canonical_root_dir =
                     std::fs::canonicalize(&root_dir).unwrap_or_else(|_| root_dir.clone());
                 out.push(WatchedPcTarget {
@@ -282,16 +310,32 @@ impl SessionStore {
                     root_dir,
                     canonical_root_dir,
                     only_rel_paths,
+                    rel_prefix,
                 });
             };
-            if src_path.is_dir() && src_path.join("project.json").is_file() {
-                push_target(&mut out, session_id, src_path.join("pc"), None);
+            if src_path.is_dir() && !pc_allowed_dirs.is_empty() {
+                // M27 (`P1-8`): Watch ONLY the configured `paperclip.dirs` directories (not the
+                // entire project root!), preserving each directory's prefix under `pc_base` when
+                // `pc_key_is_project_relative` is true.
+                let base = pc_root_dir.clone().unwrap_or_else(|| src_path.clone());
+                let canon_base = Self::canonical_or_absolute(&base);
+                for dir in pc_allowed_dirs {
+                    let rel_prefix = if pc_key_is_project_relative {
+                        let cd = Self::canonical_or_absolute(&dir);
+                        cd.strip_prefix(&canon_base)
+                            .ok()
+                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                            .filter(|s| !s.is_empty())
+                    } else {
+                        None
+                    };
+                    push_target(&mut out, session_id.clone(), dir, None, rel_prefix);
+                }
+            } else if src_path.is_dir() && src_path.join("project.json").is_file() {
+                push_target(&mut out, session_id, src_path.join("pc"), None, None);
             } else if src_path.is_file()
                 && src_path.extension().and_then(OsStr::to_str) == Some("pc")
             {
-                // Derive the exact common ancestor root used when seeding `pc/<rel>` keys
-                // (crucial when a `.pc` file imports `../...` across directories so `active_rel`
-                // has nested segments like `arcade-spa/app.pc`).
                 let src_canon =
                     std::fs::canonicalize(&src_path).unwrap_or_else(|_| src_path.clone());
                 let resolved_root = active_rel
@@ -308,14 +352,14 @@ impl SessionStore {
                     })
                     .or_else(|| src_canon.parent().map(Path::to_path_buf));
                 if let Some(root_dir) = resolved_root {
-                    push_target(&mut out, session_id, root_dir, Some(pc_paths));
+                    push_target(&mut out, session_id, root_dir, Some(pc_paths), None);
                 }
             } else if src_path.is_dir() {
                 let root_dir = pc_root_dir.unwrap_or_else(|| {
                     let pc_sub = src_path.join("pc");
                     if pc_sub.is_dir() { pc_sub } else { src_path }
                 });
-                push_target(&mut out, session_id, root_dir, None);
+                push_target(&mut out, session_id, root_dir, None, None);
             }
         }
         out
@@ -503,10 +547,14 @@ impl SessionStore {
             if has_parent_dir_component(rel_os) {
                 continue;
             }
-            let rel = rel_os.to_string_lossy().replace('\\', "/");
-            if rel.is_empty() {
+            let raw_rel = rel_os.to_string_lossy().replace('\\', "/");
+            if raw_rel.is_empty() {
                 continue;
             }
+            let rel = match target.rel_prefix.as_deref() {
+                Some(prefix) if !prefix.is_empty() => format!("{prefix}/{raw_rel}"),
+                _ => raw_rel,
+            };
             if let Some(ref allowed) = target.only_rel_paths {
                 if !allowed.iter().any(|p| p == &rel) {
                     continue;
@@ -537,10 +585,14 @@ impl SessionStore {
             if has_parent_dir_component(rel_os) {
                 continue;
             }
-            let rel = rel_os.to_string_lossy().replace('\\', "/");
-            if rel.is_empty() {
+            let raw_rel = rel_os.to_string_lossy().replace('\\', "/");
+            if raw_rel.is_empty() {
                 continue;
             }
+            let rel = match target.rel_prefix.as_deref() {
+                Some(prefix) if !prefix.is_empty() => format!("{prefix}/{raw_rel}"),
+                _ => raw_rel,
+            };
             if let Some(ref allowed) = target.only_rel_paths {
                 if !allowed.iter().any(|p| p == &rel) {
                     continue;
@@ -589,11 +641,8 @@ impl SessionStore {
         rel_path: &str,
         content: &str,
     ) -> Result<Option<WritePcOutcome>, String> {
-        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
-        if clean.is_empty() || has_parent_dir_component(Path::new(clean)) {
-            return Err(format!("Invalid .pc path \"{rel_path}\"."));
-        }
         let incoming_hash = crate::dotproj::sha256_hex(content.as_bytes());
+        let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
         // M26 (`P1-1`): Always acquire `write_session` FIRST, then `PhysicalDestLocks` inside the
         // session guard (single deadlock-free lock hierarchy `session -> persist_anchor ->
         // PhysicalDestLocks` across all writers and watchers).
@@ -608,6 +657,7 @@ impl SessionStore {
                 lock_override_warnings: Vec<String>,
             },
             Invalid {
+                clean_path: String,
                 write_out: WritePcOutcome,
                 rev: u64,
                 reactor_events: Vec<crate::workspace_reactors::ReactorEvent>,
@@ -616,11 +666,9 @@ impl SessionStore {
         let outcome = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            let disk_pc_abs: Option<PathBuf> = if s.is_archive_session() {
-                None
-            } else {
-                s.pc_disk_base_dir().map(|base| base.join(clean))
-            };
+            let clean = s.normalize_pc_rel(rel_path);
+            let disk_pc_abs = s.validate_pc_disk_admission(&clean, &allowed_roots)?;
+            let clean = clean.as_str();
             let _held_dest_lock = if let Some(ref abs_path) = disk_pc_abs {
                 let mut set = std::collections::BTreeSet::new();
                 let canon = Self::canonical_or_absolute(abs_path);
@@ -650,29 +698,20 @@ impl SessionStore {
             } else {
                 None
             };
+            // M27 (`P1-6`): Because live disk bytes were ALREADY verified under `PhysicalDestLocks`,
+            // suppress ONLY when live disk matches Studio's current committed source — NEVER
+            // suppress a genuine external revert (e.g. `git checkout` / IDE undo) using historical
+            // `recent_studio_pc_hashes`!
             let matches_current = s
                 .workspace
                 .read_text(&format!("pc/{clean}"))
                 .is_some_and(|existing| {
                     crate::dotproj::sha256_hex(existing.as_bytes()) == incoming_hash
                 });
-            let is_echo_or_stale = if matches_current {
+            if matches_current {
                 s.recent_studio_pc_hashes.remove(clean);
-                true
-            } else if let Some(hist) = s.recent_studio_pc_hashes.get_mut(clean) {
-                if let Some(pos) = hist.iter().position(|h| h == &incoming_hash) {
-                    hist.drain(..=pos);
-                    if hist.is_empty() {
-                        s.recent_studio_pc_hashes.remove(clean);
-                    }
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if is_echo_or_stale {
+            }
+            if matches_current {
                 IngestResult::Noop
             } else if paperclip::parse_document(content, clean).is_ok() {
                 let (
@@ -771,6 +810,7 @@ impl SessionStore {
                     refactor_suggestions: Vec::new(),
                 };
                 IngestResult::Invalid {
+                    clean_path: clean.to_string(),
                     write_out,
                     rev: s.rev,
                     reactor_events: reactor_report.events,
@@ -798,6 +838,7 @@ impl SessionStore {
                 Ok(Some(write_out))
             }
             IngestResult::Invalid {
+                clean_path,
                 write_out,
                 rev,
                 reactor_events,
@@ -812,7 +853,7 @@ impl SessionStore {
                     json!({
                         "origin": "tool:fs-watch",
                         "command": "pc.disk_observe_invalid",
-                        "path": clean,
+                        "path": clean_path,
                         "diagnostics": write_out.diagnostics,
                         "snapshot": write_out.snapshot,
                     }),
@@ -1868,7 +1909,7 @@ public component {comp_name} {{\n\
     pub fn read_pc_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
         let guard = self.read_session(session_id)?;
         let s = &*guard;
-        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        let clean = s.normalize_pc_rel(rel_path);
         Ok(s.workspace.read_text(&format!("pc/{clean}")))
     }
 
@@ -2442,7 +2483,8 @@ public component {comp_name} {{\n\
     /// `live_html_cache -> new committed (+ any remaining sibling streams)` before dropping it.
     pub fn clear_streaming_preview(&self, session_id: &str, stream_id: &str) {
         if let Some(mut s) = self.try_write_session(session_id) {
-            s.streaming_pc_buffers.remove(stream_id);
+            s.streaming_pc_buffers
+                .retain(|(_, sid), _| sid != stream_id);
         }
     }
 
@@ -2484,7 +2526,10 @@ public component {comp_name} {{\n\
         include_snapshot: bool,
         fast_preview: bool,
     ) -> Result<Value, String> {
-        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        let clean = rel_path
+            .trim_start_matches('/')
+            .strip_prefix("pc/")
+            .unwrap_or_else(|| rel_path.trim_start_matches('/'));
         if clean.is_empty() || clean.contains("..") {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
         }
@@ -2493,15 +2538,27 @@ public component {comp_name} {{\n\
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("{}:{clean}", actor.id));
+        // M27 (`P0-6`): Namespace ephemeral streaming buffers strictly by `(actor_id, stream_id)`
+        // and bind each buffer immutably to its normalized `.pc` path so no other actor can hijack,
+        // abort, or redirect an in-flight stream!
+        let buf_key = (actor.id.clone(), sid_key.clone());
 
         if mode == "commit" {
             let (final_content, effective_base_rev) = {
-                let mut guard = self.write_session(session_id)?;
-                let s = &mut *guard;
-                let buffered = s.streaming_pc_buffers.remove(&sid_key);
-                let buffered_base = buffered.as_ref().and_then(|b| b.base_rev);
+                let guard = self.read_session(session_id)?;
+                let s = &*guard;
+                let buffered = s.streaming_pc_buffers.get(&buf_key);
+                if let Some(existing) = buffered {
+                    if existing.path != clean {
+                        return Err(format!(
+                            "Stream `{sid_key}` is bound to `{}` and cannot commit to `{clean}`.",
+                            existing.path
+                        ));
+                    }
+                }
+                let buffered_base = buffered.and_then(|b| b.base_rev);
                 let content = if chunk.is_empty() {
-                    buffered.map(|b| b.content).unwrap_or_default()
+                    buffered.map(|b| b.content.clone()).unwrap_or_default()
                 } else {
                     chunk.to_string()
                 };
@@ -2520,6 +2577,14 @@ public component {comp_name} {{\n\
                 effective_base_rev,
                 policy,
             )?;
+            // Only remove the stream buffer AFTER `write_pc_file_reconciled` succeeds so a
+            // conflict/lock rejection never destroys the caller's buffered draft!
+            if let Some(mut s) = self.try_write_session(session_id) {
+                s.streaming_pc_buffers.remove(&buf_key);
+                if s.streaming_pc_buffers.is_empty() {
+                    s.live_html_cache = None;
+                }
+            }
             let patch_count: usize = outcome
                 .html_patches_by_canvas
                 .values()
@@ -2554,8 +2619,16 @@ public component {comp_name} {{\n\
             let (rev, payload) = {
                 let mut guard = self.write_session(session_id)?;
                 let s = &mut *guard;
+                if let Some(existing) = s.streaming_pc_buffers.get(&buf_key) {
+                    if existing.path != clean {
+                        return Err(format!(
+                            "Stream `{sid_key}` is bound to `{}` and cannot be aborted via `{clean}`.",
+                            existing.path
+                        ));
+                    }
+                }
                 let now = now_epoch_ms();
-                s.streaming_pc_buffers.remove(&sid_key);
+                s.streaming_pc_buffers.remove(&buf_key);
                 s.streaming_pc_buffers
                     .retain(|_, b| now.saturating_sub(b.updated_at_ms) <= STREAM_IDLE_TTL_MS);
 
@@ -2647,9 +2720,17 @@ public component {comp_name} {{\n\
             s.evict_expired_streams(now);
             let buf = match mode {
                 "append" => {
+                    if let Some(existing) = s.streaming_pc_buffers.get(&buf_key) {
+                        if existing.path != clean {
+                            return Err(format!(
+                                "Stream `{sid_key}` is already bound to `{}` and cannot append to `{clean}`.",
+                                existing.path
+                            ));
+                        }
+                    }
                     let entry = s
                         .streaming_pc_buffers
-                        .entry(sid_key.clone())
+                        .entry(buf_key.clone())
                         .or_insert_with(|| StreamPcBuffer {
                             stream_id: sid_key.clone(),
                             path: clean.to_string(),
@@ -2668,12 +2749,20 @@ public component {comp_name} {{\n\
                     entry.content.clone()
                 }
                 _ => {
+                    if let Some(existing) = s.streaming_pc_buffers.get(&buf_key) {
+                        if existing.path != clean {
+                            return Err(format!(
+                                "Stream `{sid_key}` is already bound to `{}` and cannot write to `{clean}`.",
+                                existing.path
+                            ));
+                        }
+                    }
                     let prev_base = s
                         .streaming_pc_buffers
-                        .get(&sid_key)
+                        .get(&buf_key)
                         .and_then(|b| b.base_rev);
                     s.streaming_pc_buffers.insert(
-                        sid_key.clone(),
+                        buf_key.clone(),
                         StreamPcBuffer {
                             stream_id: sid_key.clone(),
                             path: clean.to_string(),
@@ -2716,7 +2805,7 @@ public component {comp_name} {{\n\
 
             // Cache the parsed Document directly on the stream buffer so we NEVER re-parse or
             // re-serialize it downstream!
-            if let Some(entry) = s.streaming_pc_buffers.get_mut(&sid_key) {
+            if let Some(entry) = s.streaming_pc_buffers.get_mut(&buf_key) {
                 entry.parsed = Some(parsed_doc.clone());
             }
 
@@ -3569,7 +3658,11 @@ pub(super) fn resolve_pc_entry_path_from_paths(
 ) -> Result<String, String> {
     let has = |p: &str| paths.iter().any(|k| k == p);
     if let Some(req) = requested {
-        let clean = req.trim().trim_start_matches('/').trim_start_matches("pc/");
+        let trimmed = req.trim().trim_start_matches('/');
+        if has(trimmed) {
+            return Ok(trimmed.to_string());
+        }
+        let clean = trimmed.strip_prefix("pc/").unwrap_or(trimmed);
         if has(clean) {
             return Ok(clean.to_string());
         }

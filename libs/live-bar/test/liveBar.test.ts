@@ -531,6 +531,25 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
   );
   assert.equal(staleDiscard.ok, false);
   assert.match(staleDiscard.error ?? '', /Stale discard rejected/);
+
+  // M27 (P2-4): `discardLiveDraft` surfaces `durabilityWarnings` consistently with Keep!
+  const warnDiscard = await discardLiveDraft(
+    async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          ok: true,
+          durabilityWarnings: ['CAS directory fsync degraded on tmpfs'],
+        };
+      },
+    }),
+    's1',
+    'take/live-bar/default',
+    { expectedBeatId: 'b-43', expectedTreeSha256: 'sha_draft_43' },
+  );
+  assert.equal(warnDiscard.ok, true);
+  assert.deepEqual(warnDiscard.durabilityWarnings, ['CAS directory fsync degraded on tmpfs']);
 });
 
 test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlapping source-maps, HMR settlements, and stale Save/Revert', async () => {

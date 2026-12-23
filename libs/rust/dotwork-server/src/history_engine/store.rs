@@ -568,12 +568,11 @@ impl WorkspaceReader for OwnedTreeView {
 impl FileLoader for OwnedTreeView {
     fn load_source(&self, canonical_path: &str) -> Result<String, String> {
         let norm = normalize_path(canonical_path);
-        let ws_path = if norm.starts_with("pc/") {
-            norm.clone()
-        } else {
-            format!("pc/{norm}")
-        };
-        self.read_text(&ws_path)
+        // M27 (`P1-7`): Always try `pc/{norm}` FIRST before raw `{norm}` so multi-dir projects
+        // with `dirs = ["pc", "ui"]` resolve `pc/card.pc` -> `pc/pc/card.pc` cleanly while still
+        // accepting already-prefixed workspace paths as fallback!
+        let prefixed = format!("pc/{norm}");
+        self.read_text(&prefixed)
             .or_else(|| self.read_text(&norm))
             .ok_or_else(|| format!("missing `.pc` file `{norm}` in owned tree snapshot"))
     }
@@ -652,12 +651,10 @@ impl<'a> WorkspaceReader for TreeView<'a> {
 impl<'a> FileLoader for TreeView<'a> {
     fn load_source(&self, canonical_path: &str) -> Result<String, String> {
         let norm = normalize_path(canonical_path);
-        let ws_path = if norm.starts_with("pc/") {
-            norm.clone()
-        } else {
-            format!("pc/{norm}")
-        };
-        self.read_text(&ws_path)
+        // M27 (`P1-7`): Always try `pc/{norm}` FIRST before raw `{norm}` so multi-dir projects
+        // with `dirs = ["pc", "ui"]` resolve `pc/card.pc` -> `pc/pc/card.pc` cleanly!
+        let prefixed = format!("pc/{norm}");
+        self.read_text(&prefixed)
             .or_else(|| self.read_text(&norm))
             .ok_or_else(|| format!("missing `.pc` file `{norm}` in tree snapshot"))
     }
@@ -1273,19 +1270,46 @@ impl GraphHistoryStore {
         self.ancestor_chain(beat_id)
     }
 
-    /// Exact Lowest Common Ancestor beat ID between any two beats in the DAG.
+    /// M27 (`P1-14`): Deterministic DAG Lowest Common Ancestor (merge-base) between any two beats,
+    /// traversing BOTH `parent_id` and `merge_parents` so composed/merged Takes find their true
+    /// maximal common ancestor instead of truncating at a first-parent-only fork.
     pub fn lca_beat(&self, beat_a: &str, beat_b: &str) -> Option<String> {
-        let a = self.ancestor_chain(beat_a);
-        let b = self.ancestor_chain(beat_b);
-        let mut last = None;
-        for (x, y) in a.iter().zip(b.iter()) {
-            if x == y {
-                last = Some(x.clone());
-            } else {
-                break;
+        let anc_a = self.reachable_ancestors(beat_a);
+        if anc_a.is_empty() {
+            return None;
+        }
+        let anc_b = self.reachable_ancestors(beat_b);
+        if anc_b.is_empty() {
+            return None;
+        }
+        let common: Vec<String> = anc_a.intersection(&anc_b).cloned().collect();
+        if common.is_empty() {
+            return None;
+        }
+        if common.len() == 1 {
+            return common.into_iter().next();
+        }
+        let mut dominated: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for c in &common {
+            for anc in self.reachable_ancestors(c) {
+                if &anc != c {
+                    dominated.insert(anc);
+                }
             }
         }
-        last
+        let mut maximal: Vec<&String> = common
+            .iter()
+            .filter(|c| !dominated.contains(*c))
+            .collect();
+        if maximal.is_empty() {
+            maximal = common.iter().collect();
+        }
+        maximal.sort_by(|x, y| {
+            let rx = self.get_beat(x).map(|b| b.rev).unwrap_or(0);
+            let ry = self.get_beat(y).map(|b| b.rev).unwrap_or(0);
+            ry.cmp(&rx).then_with(|| y.cmp(x))
+        });
+        maximal.into_iter().next().cloned()
     }
 
     /// Commit an atomic multi-file transaction onto `Committed` (`"main"`), recording explicit

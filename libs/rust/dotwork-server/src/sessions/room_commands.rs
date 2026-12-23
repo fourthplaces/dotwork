@@ -1270,6 +1270,19 @@ impl SessionStore {
                         } else {
                             None
                         };
+                        let held_persist_lock = if !s.is_archive_session() {
+                            if let Some(root) =
+                                s.draft_persist_anchor().map(std::path::Path::to_path_buf)
+                            {
+                                let dir = super::live_draft::live_draft_persist_dir(&root);
+                                Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        let prev_meta = s.workspace.meta().clone();
                         apply_design_patch(&mut s.designs, &active_design_id);
                         let mut tx = WorkspaceTransaction::new(cmd_actor.id.clone(), "ai", lbl);
                         tx.ops = staged_ops;
@@ -1294,6 +1307,8 @@ impl SessionStore {
                             &allowed_roots,
                             verified_prior_fps.as_ref(),
                             &pre_mutation_tree_sha,
+                            Some(&prev_meta),
+                            held_persist_lock.as_ref(),
                         ) {
                             Ok((_, warn)) => warn,
                             Err(err) => {
@@ -1737,7 +1752,7 @@ impl SessionStore {
                     return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
                 }
             }
-            let _held_persist_lock = if let Some(root) =
+            let held_persist_lock = if let Some(root) =
                 s.draft_persist_anchor().map(std::path::Path::to_path_buf)
             {
                 let dir = super::live_draft::live_draft_persist_dir(&root);
@@ -1822,6 +1837,8 @@ impl SessionStore {
                     &allowed_roots,
                     verified_fps.as_ref(),
                     &pre_mutation_tree_sha,
+                    Some(&prev_meta),
+                    held_persist_lock.as_ref(),
                 ) {
                     Ok((_, warn)) => {
                         if let Some(w) = warn {
@@ -1907,7 +1924,7 @@ impl SessionStore {
                     return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
                 }
             }
-            let _held_persist_lock = if let Some(root) =
+            let held_persist_lock = if let Some(root) =
                 s.draft_persist_anchor().map(std::path::Path::to_path_buf)
             {
                 let dir = super::live_draft::live_draft_persist_dir(&root);
@@ -1992,6 +2009,8 @@ impl SessionStore {
                     &allowed_roots,
                     verified_fps.as_ref(),
                     &pre_mutation_tree_sha,
+                    Some(&prev_meta),
+                    held_persist_lock.as_ref(),
                 ) {
                     Ok((_, warn)) => {
                         if let Some(w) = warn {
@@ -2094,7 +2113,7 @@ impl SessionStore {
                     ));
                 }
             }
-            let _held_persist_lock = if let Some(root) =
+            let held_persist_lock = if let Some(root) =
                 s.draft_persist_anchor().map(std::path::Path::to_path_buf)
             {
                 let dir = super::live_draft::live_draft_persist_dir(&root);
@@ -2181,6 +2200,8 @@ impl SessionStore {
                 &allowed_roots,
                 verified_fps.as_ref(),
                 &pre_mutation_tree_sha,
+                Some(&prev_meta),
+                held_persist_lock.as_ref(),
             ) {
                 Ok((_, warn)) => {
                     if let Some(w) = warn {

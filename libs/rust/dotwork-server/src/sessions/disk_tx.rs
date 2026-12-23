@@ -118,13 +118,12 @@ pub(crate) struct PhysicalDestLocks {
 }
 
 fn physical_dest_lock_dir() -> PathBuf {
-    // Honor `DOTWORK_HISTORY_DIR` sibling when explicitly set (for test/sandbox isolation across
-    // anchors AND child processes), falling back to `$HOME/.dotwork/dest-locks` in production!
-    if let Some(hist) = std::env::var_os("DOTWORK_HISTORY_DIR").filter(|v| !v.is_empty()) {
-        let hist_p = PathBuf::from(hist);
-        if let Some(parent) = hist_p.parent() {
-            return parent.join("dest-locks");
-        }
+    // M27 (`P1-4`): Stable host-global coordination namespace independent of `DOTWORK_HISTORY_DIR`
+    // so two Dotwork processes with different history directories still serialize on the exact
+    // same OS `flock` and `dest-*.owner.json` records! Honor explicit `DOTWORK_DEST_LOCKS_DIR`
+    // ONLY when explicitly configured (e.g. isolated test harnesses).
+    if let Some(explicit) = std::env::var_os("DOTWORK_DEST_LOCKS_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(explicit);
     }
     let base = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
@@ -552,11 +551,43 @@ pub(crate) fn recover_pending_disk_tx_if_present(
         ));
     }
     let require_dest_owner_record = manifest.version >= 3;
-    // P0-2: Validate every manifest destination is strictly absolute, unique, and confined to
-    // `allowed_roots` BEFORE acquiring locks or touching the filesystem!
+    // M27 (`P1-2`): Version >= 3 manifests MUST carry a non-empty `tx_id` agreeing with any
+    // `cas_commit.tx_id`; never silently downgrade to unowned v2 behavior on missing `tx_id`!
+    let effective_tx_id = if !manifest.tx_id.is_empty() {
+        manifest.tx_id.clone()
+    } else {
+        manifest
+            .cas_commit
+            .as_ref()
+            .map(|m| m.tx_id.clone())
+            .unwrap_or_default()
+    };
+    if require_dest_owner_record {
+        if effective_tx_id.trim().is_empty() {
+            return Err(format!(
+                "Crash recovery refused in {}: version {} manifest has empty `txId`.",
+                tx_dir.display(),
+                manifest.version
+            ));
+        }
+        if let Some(ref marker) = manifest.cas_commit {
+            if !manifest.tx_id.is_empty() && marker.tx_id != manifest.tx_id {
+                return Err(format!(
+                    "Crash recovery refused in {}: manifest txId `{}` disagrees with casCommit txId `{}`.",
+                    tx_dir.display(),
+                    manifest.tx_id,
+                    marker.tx_id
+                ));
+            }
+        }
+    }
+    // P0-2 + M27 (`P1-3`): Validate every manifest destination is strictly absolute, NOT a leaf
+    // symlink (using the exact same `validate_mutation_dest_not_symlink` validator as publication),
+    // unique, and confined to `allowed_roots` BEFORE acquiring locks or touching the filesystem!
     let mut conflicts: Vec<String> = Vec::new();
     let mut seen_indices: BTreeSet<usize> = BTreeSet::new();
     let mut seen_dsts: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut validated_dsts: BTreeMap<usize, PathBuf> = BTreeMap::new();
     let canon_allowed_roots: Vec<PathBuf> = allowed_roots
         .iter()
         .map(|r| SessionStore::canonical_or_absolute(r))
@@ -574,7 +605,13 @@ pub(crate) fn recover_pending_disk_tx_if_present(
             ));
             continue;
         }
-        let canon_dst = SessionStore::canonical_or_absolute(raw_dst);
+        let canon_dst = match validate_mutation_dest_not_symlink(raw_dst) {
+            Ok(p) => p,
+            Err(err) => {
+                conflicts.push(err);
+                continue;
+            }
+        };
         if !canon_allowed_roots.is_empty()
             && !canon_allowed_roots.iter().any(|root| canon_dst.starts_with(root))
         {
@@ -589,7 +626,9 @@ pub(crate) fn recover_pending_disk_tx_if_present(
                 "duplicate canonical recovery destination `{}`",
                 canon_dst.display()
             ));
+            continue;
         }
+        validated_dsts.insert(entry.idx, canon_dst);
     }
     if !conflicts.is_empty() {
         return Err(format!(
@@ -598,15 +637,6 @@ pub(crate) fn recover_pending_disk_tx_if_present(
             conflicts.join("; ")
         ));
     }
-    let effective_tx_id = if !manifest.tx_id.is_empty() {
-        manifest.tx_id.clone()
-    } else {
-        manifest
-            .cas_commit
-            .as_ref()
-            .map(|m| m.tx_id.clone())
-            .unwrap_or_default()
-    };
     let _dest_locks = acquire_physical_dest_locks(&seen_dsts)?;
 
     if let Some(ref marker) = manifest.cas_commit {
@@ -722,18 +752,34 @@ pub(crate) fn recover_pending_disk_tx_if_present(
             }
         };
 
-        let actual_sha = match std::fs::metadata(&dst) {
+        let canon_dst = validated_dsts
+            .get(&entry.idx)
+            .cloned()
+            .unwrap_or_else(|| dst.clone());
+        // M27 (`P1-3`): Use `symlink_metadata` (never following `metadata`) so recovery NEVER
+        // validates a symlink target and then overwrites the symlink entry itself!
+        let actual_sha = match std::fs::symlink_metadata(&canon_dst) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                conflicts.push(format!(
+                    "{}: leaf symlink now exists at recovery target",
+                    canon_dst.display()
+                ));
+                continue;
+            }
             Ok(meta) if meta.is_file() => {
-                let bytes = std::fs::read(&dst)
-                    .map_err(|e| format!("read recovery target {}: {e}", dst.display()))?;
+                let bytes = std::fs::read(&canon_dst)
+                    .map_err(|e| format!("read recovery target {}: {e}", canon_dst.display()))?;
                 Some(sha256_hex(&bytes))
             }
             Ok(_) => {
-                conflicts.push(format!("{}: non-regular file now exists at target", dst.display()));
+                conflicts.push(format!(
+                    "{}: non-regular file now exists at target",
+                    canon_dst.display()
+                ));
                 continue;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("stat recovery target {}: {e}", dst.display())),
+            Err(e) => return Err(format!("stat recovery target {}: {e}", canon_dst.display())),
         };
         let matches_prior = match entry.prior_kind.as_str() {
             "missing" => actual_sha.is_none(),
@@ -750,25 +796,36 @@ pub(crate) fn recover_pending_disk_tx_if_present(
             _ => false,
         };
         if matches_after {
-            // P0-1 + P1-6: For version >= 3 manifests, strictly require matching durable cross-anchor
-            // ownership (`dest-*.owner.json`) before rolling back matching bytes. For legacy M24
-            // version-2 manifests, allow rollback when no conflicting owner record exists!
-            let canon_dst = SessionStore::canonical_or_absolute(&dst);
+            // P0-1 + P1-6 + M27 (`P1-2`): For version >= 3 manifests, strictly require matching
+            // durable cross-anchor ownership (`dest-*.owner.json`) agreeing on `tx_id`, `tx_dir`,
+            // and `canon_dst` before rolling back matching bytes!
+            let canon_tx_dir_str = SessionStore::canonical_or_absolute(tx_dir)
+                .to_string_lossy()
+                .to_string();
+            let canon_dst_str = canon_dst.to_string_lossy().to_string();
             match read_dest_active_owner(&canon_dst)? {
-                Some(owner) if !effective_tx_id.is_empty() && owner.tx_id == effective_tx_id => {}
+                Some(owner)
+                    if !effective_tx_id.is_empty()
+                        && owner.tx_id == effective_tx_id
+                        && SessionStore::canonical_or_absolute(Path::new(&owner.tx_dir))
+                            .to_string_lossy()
+                            == canon_tx_dir_str
+                        && owner.canon_dst == canon_dst_str => {}
                 Some(owner) => {
                     conflicts.push(format!(
-                        "{}: destination is now owned by a different transaction `{}` (expected `{}`)",
-                        dst.display(),
+                        "{}: destination is owned by a different transaction/anchor `{}` at `{}` (expected `{}` at `{}`)",
+                        canon_dst.display(),
                         owner.tx_id,
-                        effective_tx_id
+                        owner.tx_dir,
+                        effective_tx_id,
+                        canon_tx_dir_str
                     ));
                     continue;
                 }
-                None if require_dest_owner_record && !effective_tx_id.is_empty() => {
+                None if require_dest_owner_record => {
                     conflicts.push(format!(
                         "{}: missing durable destination ownership record for transaction `{}` (refusing to roll back unowned bytes)",
-                        dst.display(),
+                        canon_dst.display(),
                         effective_tx_id
                     ));
                     continue;
@@ -1257,10 +1314,14 @@ fn rollback_applied_disk_batch(
 /// permission-preserving rename/remove, and fail-closed parent fsync).
 pub(crate) fn apply_disk_batch_atomic_two_phase(
     ops: &[DiskBatchOp],
-    tx_dir: Option<&Path>,
+    tx_journal: Option<(&Path, &crate::history_engine::persist::PersistDirLock)>,
     expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
     cas_commit: Option<DiskTxCasCommitMarker>,
 ) -> Result<PreparedDiskTxCommit, String> {
+    if let Some((dir, lock)) = tx_journal {
+        lock.assert_matches_tx_dir(dir)?;
+    }
+    let tx_dir = tx_journal.map(|(d, _)| d);
     let pid = std::process::id();
     let nonce = next_unique_tx_nonce();
     if ops.is_empty() {
@@ -1711,12 +1772,12 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
 }
 
 /// Apply a standalone multi-file disk batch with complete prior fingerprint verification,
-/// durable recovery journal, and immediate disk-only finalization.
+/// guard-backed durable recovery journal (`P0-2`), and immediate disk-only finalization.
 pub(crate) fn apply_disk_batch_atomic_with_journal_checked(
     ops: &[DiskBatchOp],
-    tx_dir: Option<&Path>,
+    tx_journal: Option<(&Path, &crate::history_engine::persist::PersistDirLock)>,
     expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
 ) -> Result<Option<String>, String> {
-    let guard = apply_disk_batch_atomic_two_phase(ops, tx_dir, expected_prior_fps, None)?;
+    let guard = apply_disk_batch_atomic_two_phase(ops, tx_journal, expected_prior_fps, None)?;
     guard.finalize_disk_only()
 }

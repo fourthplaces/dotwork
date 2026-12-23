@@ -951,8 +951,27 @@ impl SessionStore {
                     ));
                 }
             }
-            if let Some(pick_trees) = expected_pick_trees {
-                for pick in picks {
+            // M27 (`P1-13`): ALWAYS validate every pick's `source_ref` / pending-deletion
+            // resolution even when `expected_pick_trees` is omitted, and collect any explicit
+            // disk-only pending deletions carried by FullGraph / matching View picks!
+            let mut pick_pending_deletes: std::collections::BTreeSet<String> =
+                std::collections::BTreeSet::new();
+            for pick in picks {
+                let Some(b) = s.workspace.history().get_beat(&pick.beat_id) else {
+                    if let Some(pick_trees) = expected_pick_trees {
+                        if let Some(want_raw) = pick_trees.get(&pick.beat_id) {
+                            let want_short: String = want_raw.trim().chars().take(12).collect();
+                            return Err(format!(
+                                "Pick beat `{}` contents changed since prepare (expected effective tree `{want_short}`, found `none`). Please review again before applying.",
+                                pick.beat_id
+                            ));
+                        }
+                    }
+                    continue;
+                };
+                let (actual_eff, pending_for_pick) =
+                    effective_hash_and_pending_deletes_for_pick(s, pick, &b.tree_sha256)?;
+                if let Some(pick_trees) = expected_pick_trees {
                     let Some(want_raw) = pick_trees.get(&pick.beat_id) else {
                         return Err(format!(
                             "Incomplete `expectedPickTrees`: missing expected tree hash for pick `{}`.",
@@ -960,21 +979,35 @@ impl SessionStore {
                         ));
                     };
                     let want = want_raw.trim();
-                    let actual_eff = match s.workspace.history().get_beat(&pick.beat_id) {
-                        Some(b) => Some(effective_hash_for_pick(s, pick, &b.tree_sha256)?),
-                        None => None,
-                    };
-                    if actual_eff.as_deref() != Some(want) {
+                    if actual_eff != want {
                         let want_short: String = want.chars().take(12).collect();
-                        let act_short: String = actual_eff
-                            .as_deref()
-                            .map(|h| h.chars().take(12).collect())
-                            .unwrap_or_else(|| "none".to_string());
+                        let act_short: String = actual_eff.chars().take(12).collect();
                         return Err(format!(
                             "Pick beat `{}` contents changed since prepare (expected effective tree `{want_short}`, found `{act_short}`). Please review again before applying.",
                             pick.beat_id
                         ));
                     }
+                }
+                match &pick.scope {
+                    crate::history_engine::CommitScope::FullGraph => {
+                        for dp in pending_for_pick {
+                            pick_pending_deletes.insert(dp);
+                        }
+                    }
+                    crate::history_engine::CommitScope::View { path, .. } => {
+                        let clean = path.trim().trim_start_matches('/');
+                        let alt = if clean.starts_with("pc/") {
+                            clean.to_string()
+                        } else {
+                            format!("pc/{clean}")
+                        };
+                        for dp in pending_for_pick {
+                            if dp == clean || dp == alt {
+                                pick_pending_deletes.insert(dp);
+                            }
+                        }
+                    }
+                    crate::history_engine::CommitScope::Element { .. } => {}
                 }
             }
 
@@ -984,8 +1017,24 @@ impl SessionStore {
                 .into_iter()
                 .map(|l| l.path)
                 .collect();
-            let prepared =
+            let mut prepared =
                 prepare_composition(s.workspace.history(), tgt, picks, &locked_paths, None)?;
+            if !pick_pending_deletes.is_empty() {
+                let locked_del_conflicts: Vec<String> = pick_pending_deletes
+                    .iter()
+                    .filter(|dp| {
+                        let fp = crate::reconciler::FieldPath::from_workspace_path(dp);
+                        locked_paths.iter().any(|lp| lp.conflicts_with(&fp))
+                    })
+                    .cloned()
+                    .collect();
+                if !locked_del_conflicts.is_empty() {
+                    return Err(format!(
+                        "Blocked by active FieldLock(s): {}",
+                        locked_del_conflicts.join(", ")
+                    ));
+                }
+            }
             match prepared.compatibility {
                 CommitCompatibility::BlockedByLock => {
                     return Err(format!(
@@ -1027,20 +1076,26 @@ impl SessionStore {
                 );
             }
             let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
+            let mut all_main_changed_paths = prepared.changed_paths.clone();
+            for dp in &pick_pending_deletes {
+                if !all_main_changed_paths.contains(dp) {
+                    all_main_changed_paths.push(dp.clone());
+                }
+            }
             let (verified_main_prior_fps, validated_non_pc_dsts, pre_existing_companions) =
                 if tgt == MAIN_REF {
                     let verified_fps = if !allow_disk_overwrite {
                         Some(super::live_draft::verify_history_apply_main_freshness(
                             s,
                             picks,
-                            &prepared.changed_paths,
+                            &all_main_changed_paths,
                         )?)
                     } else {
                         None
                     };
                     let (dsts, comps) = super::live_draft::prevalidate_main_disk_destinations(
                         s,
-                        &prepared.changed_paths,
+                        &all_main_changed_paths,
                         &allowed_roots,
                         true,
                     )?;
@@ -1230,21 +1285,60 @@ impl SessionStore {
             } else {
                 Vec::new()
             };
+            let pre_apply_meta = s.workspace.meta().clone();
             let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
+            if tgt == MAIN_REF && !pick_pending_deletes.is_empty() {
+                let lv = s.workspace.history().live_view();
+                for del_p in &pick_pending_deletes {
+                    if lv.effective_doc_ref(del_p).is_some() {
+                        prepared.candidate_ops.push(crate::workspace_store::DocOp::Delete {
+                            path: del_p.clone(),
+                        });
+                    }
+                }
+            }
             s.workspace.history_mut().begin_deferred_compaction();
-            let res = match apply_prepared_commit(s.workspace.history_mut(), prepared, author, label) {
+            let mut res = match apply_prepared_commit(s.workspace.history_mut(), prepared, author, label) {
                 Ok(out) => out,
                 Err(err) => {
                     s.maybe_auto_compact_and_prune();
                     return Err(err);
                 }
             };
+            if tgt == MAIN_REF && !pick_pending_deletes.is_empty() {
+                if !res.mutated {
+                    let deleted_vec: Vec<String> = pick_pending_deletes.iter().cloned().collect();
+                    res = match s.workspace.history_mut().record_disk_delete_checkpoint(
+                        author,
+                        label,
+                        &deleted_vec,
+                    ) {
+                        Ok(o) => o,
+                        Err(err) => {
+                            s.maybe_auto_compact_and_prune();
+                            return Err(err);
+                        }
+                    };
+                } else {
+                    for del_p in &pick_pending_deletes {
+                        if !res.changed_paths.contains(del_p) {
+                            res.changed_paths.push(del_p.clone());
+                        }
+                    }
+                }
+            }
             let mut events = Vec::new();
             let mut restored_payload = None;
             let mut disk_written_paths: Vec<String> = Vec::new();
             let mut durability_warnings: Vec<String> = Vec::new();
 
-            if tgt != MAIN_REF && res.mutated {
+            if tgt != MAIN_REF && (res.mutated || !pick_pending_deletes.is_empty()) {
+                if !pick_pending_deletes.is_empty() {
+                    let entry = s.draft_pending_deletes.entry(tgt.to_string()).or_default();
+                    for dp in &pick_pending_deletes {
+                        entry.insert(dp.clone());
+                    }
+                }
                 // P0-2: Resolve any stale `draft_pending_deletes` overwritten by Take composition!
                 super::live_draft::reconcile_take_pending_deletes_after_ops(
                     s,
@@ -1276,7 +1370,6 @@ impl SessionStore {
                 }
                 s.maybe_auto_compact_and_prune();
             } else if tgt == MAIN_REF && res.mutated {
-                let empty_explicit_deletes = std::collections::BTreeSet::new();
                 // P1.13: Use the SAME 2PC disk + CAS publication protocol as Keep whenever this
                 // session has a disk persistence anchor so `history_apply(main)` and Keep share
                 // one unified disk+CAS durability invariant!
@@ -1316,10 +1409,12 @@ impl SessionStore {
                         &allowed_roots,
                         true,
                         Some(&pre_existing_companions),
-                        &empty_explicit_deletes,
+                        &pick_pending_deletes,
                         verified_main_prior_fps.as_ref(),
                         cas_commit_marker,
                         &pre_mutation_tree_sha,
+                        &pre_apply_meta,
+                        held_persist_lock.as_ref().map(|(_, l)| l),
                     ) {
                         Ok(pair) => pair,
                         Err(err) => {
@@ -1857,6 +1952,14 @@ fn effective_hash_for_pick(
     pick: &DraftPick,
     raw_tree_sha: &str,
 ) -> Result<String, String> {
+    effective_hash_and_pending_deletes_for_pick(s, pick, raw_tree_sha).map(|(h, _)| h)
+}
+
+fn effective_hash_and_pending_deletes_for_pick(
+    s: &super::Session,
+    pick: &DraftPick,
+    raw_tree_sha: &str,
+) -> Result<(String, Vec<String>), String> {
     if let Some(src_ref) = pick.source_ref.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
         let resolved = s.workspace.history().resolve_ref(src_ref);
         if resolved != Some(pick.beat_id.as_str()) {
@@ -1865,10 +1968,15 @@ fn effective_hash_for_pick(
                 pick.beat_id
             ));
         }
-        return Ok(super::live_draft::effective_ref_revision_hash(
-            s,
-            src_ref,
-            raw_tree_sha,
+        let mut pending: Vec<String> = s
+            .draft_pending_deletes
+            .get(src_ref)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default();
+        pending.sort();
+        return Ok((
+            super::live_draft::effective_ref_revision_hash(s, src_ref, raw_tree_sha),
+            pending,
         ));
     }
     let mut matching_refs: Vec<&str> = s
@@ -1893,14 +2001,14 @@ fn effective_hash_for_pick(
         }
     }
     match distinct_pending.len() {
-        0 => Ok(raw_tree_sha.to_string()),
+        0 => Ok((raw_tree_sha.to_string(), Vec::new())),
         1 => {
-            let pending = &distinct_pending[0];
+            let pending = distinct_pending.into_iter().next().unwrap_or_default();
             if pending.is_empty() {
-                Ok(raw_tree_sha.to_string())
+                Ok((raw_tree_sha.to_string(), Vec::new()))
             } else {
-                Ok(super::live_draft::compute_review_draft_hash(
-                    raw_tree_sha,
+                Ok((
+                    super::live_draft::compute_review_draft_hash(raw_tree_sha, &pending),
                     pending,
                 ))
             }

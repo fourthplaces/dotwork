@@ -267,7 +267,16 @@ pub(super) async fn get_session_asset(
     }
 }
 
-pub(super) async fn close_session(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
+pub(super) async fn close_session(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
     match store.close_session(&id) {
         Ok(()) => ok_json(json!({ "ok": true })),
         Err(e) => err_json(StatusCode::NOT_FOUND, e),
@@ -280,6 +289,14 @@ pub(super) async fn dispatch_command(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let transport_actor_id = match crate::channel_routes::require_http_write_principal(
+        &headers,
+        None,
+        "human:designer",
+    ) {
+        Ok(pid) => pid,
+        Err((status, msg)) => return err_json(status, msg),
+    };
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -293,13 +310,6 @@ pub(super) async fn dispatch_command(
         Ok(r) => r,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
     };
-    // P0-5: Bind HTTP command actor identity to verified proxy principal when proxied, or to the
-    // canonical local human designer identity on direct localhost HTTP so callers cannot forge
-    // `origin: "ws:human-1"` or `origin: "mcp:actor-1"` to bypass another participant's FieldLock.
-    let transport_actor_id = crate::channel_routes::resolve_verified_proxy_principal(&headers)
-        .map(|p| crate::channel_routes::dotwork_principal_id(&p.principal_id))
-        .filter(|pid| !pid.trim().is_empty())
-        .unwrap_or_else(|| "human:designer".to_string());
 
     match store.dispatch_command_as_actor(
         &id,
@@ -321,6 +331,11 @@ pub(super) async fn import_dotwork(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
     let is_json = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -448,8 +463,17 @@ pub(super) async fn export_dotproj(
 pub(super) async fn post_upsert_ui_slices(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let actor_id = match crate::channel_routes::require_http_write_principal(
+        &headers,
+        None,
+        "agent:ui-slices",
+    ) {
+        Ok(pid) => pid,
+        Err((status, msg)) => return err_json(status, msg),
+    };
     let req: crate::UpsertUiSlicesRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
         Err(e) => {
@@ -459,7 +483,7 @@ pub(super) async fn post_upsert_ui_slices(
             )
         }
     };
-    let actor = crate::Actor::new("agent:ui-slices", crate::ParticipantKind::Agent, "UI Slices");
+    let actor = crate::Actor::new(actor_id, crate::ParticipantKind::Agent, "UI Slices");
     match store.upsert_ui_slices(&id, req, actor) {
         Ok(outcome) => ok_json(json!({
             "ok": true,
@@ -472,8 +496,14 @@ pub(super) async fn post_upsert_ui_slices(
 pub(super) async fn post_shotgun(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
     let req: crate::ShotgunRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid ShotgunRequest JSON: {e}")),
@@ -490,8 +520,14 @@ pub(super) async fn post_shotgun(
 pub(super) async fn post_shotgun_cancel(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
     let val: Value = if body.is_empty() {
         json!({})
     } else {
@@ -511,8 +547,14 @@ pub(super) async fn post_shotgun_cancel(
 pub(super) async fn designer_turn(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -570,8 +612,14 @@ pub(super) async fn designer_turn(
 pub(super) async fn designer_steer(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -593,7 +641,13 @@ pub(super) async fn designer_steer(
 pub(super) async fn designer_cancel(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
     match store.cancel_designer_turn(&id) {
         Ok(out) => ok_json(out),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),

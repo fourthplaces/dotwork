@@ -532,7 +532,7 @@ pub(super) fn commit_validated_state_ops(
     let will_flush_pc = !is_external_fs
         && !s.is_archive_session()
         && (!written_pc_files.is_empty() || !staged_pc_removed.is_empty());
-    let _held_persist_lock = if will_flush_pc {
+    let held_persist_lock = if will_flush_pc {
         if let Some(root) = s.draft_persist_anchor().map(std::path::Path::to_path_buf) {
             let dir = super::live_draft::live_draft_persist_dir(&root);
             Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
@@ -599,6 +599,7 @@ pub(super) fn commit_validated_state_ops(
             allowed_roots,
             verified_prior_fps.as_ref(),
             &pre_mutation_tree_sha,
+            held_persist_lock.as_ref(),
         ) {
             Ok((_, warn)) => {
                 durability_warning = warn;

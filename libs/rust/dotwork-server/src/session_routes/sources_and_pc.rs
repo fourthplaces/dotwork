@@ -1,13 +1,22 @@
 use super::*;
 
-/// M26 (`P0-3`): Single verified HTTP transport principal authority for legacy `/sources`, `/pc`,
-/// `/synthesize`, and `/draft` write endpoints. Never trust caller-supplied JSON `author`/`origin`
-/// as an authorization identity.
-fn verified_http_principal(headers: &HeaderMap) -> String {
-    crate::channel_routes::resolve_verified_proxy_principal(headers)
-        .map(|p| crate::channel_routes::dotwork_principal_id(&p.principal_id))
-        .filter(|pid| !pid.trim().is_empty())
-        .unwrap_or_else(|| "human:designer".to_string())
+/// M27 (`P0-5`): Single verified HTTP transport principal authority for legacy `/sources`, `/pc`,
+/// `/synthesize`, and `/draft` write endpoints. Enforces read-only `Viewer` denial (`403 Forbidden`)
+/// matching `/channel` `ChannelPolicy` and never trusts caller-supplied JSON `author`/`origin`.
+fn require_write_principal(
+    headers: &HeaderMap,
+    proxy_ext: Option<&collab_guard::ProxyPrincipal>,
+) -> Result<String, Response> {
+    crate::channel_routes::require_http_write_principal(headers, proxy_ext, "human:designer")
+        .map_err(|(status, msg)| err_json(status, msg))
+}
+
+fn require_write_principal_json(
+    headers: &HeaderMap,
+    proxy_ext: Option<&collab_guard::ProxyPrincipal>,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    crate::channel_routes::require_http_write_principal(headers, proxy_ext, "human:designer")
+        .map_err(|(status, msg)| (status, Json(json!({ "error": msg }))))
 }
 
 pub(super) async fn list_sources(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
@@ -28,11 +37,14 @@ pub(super) async fn ingest_sources(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let author = match require_write_principal(&headers, None) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
     };
-    let author = verified_http_principal(&headers);
     let replace = val
         .get("replace")
         .and_then(Value::as_bool)
@@ -111,8 +123,12 @@ pub(super) async fn ingest_sources(
 pub(super) async fn set_source_role(
     State(store): State<Arc<SessionStore>>,
     Path((id, source_id)): Path<(String, String)>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = require_write_principal(&headers, None) {
+        return resp;
+    }
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -171,7 +187,10 @@ pub(super) async fn synthesize_style(
     let Some(style_id) = val.get("styleId").and_then(Value::as_str).map(str::to_string) else {
         return err_json(StatusCode::BAD_REQUEST, "Missing \"styleId\" field.");
     };
-    let author = verified_http_principal(&headers);
+    let author = match require_write_principal(&headers, None) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
     let art_direction = val
         .get("artDirection")
         .and_then(Value::as_str)
@@ -496,7 +515,10 @@ pub(super) async fn override_pc_slot(
         .get("entry")
         .or_else(|| val.get("path"))
         .and_then(Value::as_str);
-    let author = verified_http_principal(&headers);
+    let author = match require_write_principal(&headers, None) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
     match store.pc_override_slot_with_fallback(&id, entry, instance_id, slot_name, &author) {
         Ok((rev, outcome, id_remap)) => ok_json(json!({
             "ok": true,
@@ -527,7 +549,10 @@ pub(super) async fn create_canvas_pc(
         return err_json(StatusCode::BAD_REQUEST, "Missing \"target\" field.");
     };
     let name = val.get("name").and_then(Value::as_str);
-    let author = verified_http_principal(&headers);
+    let author = match require_write_principal(&headers, None) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
     match store.create_canvas_pc(&id, target, name, &author) {
         Ok((path, outcome)) => ok_json(json!({
             "ok": true,
@@ -574,7 +599,10 @@ pub(super) async fn write_pc_file(
     let Some(content) = val.get("content").and_then(Value::as_str).map(str::to_string) else {
         return err_json(StatusCode::BAD_REQUEST, "Missing \"content\" field.");
     };
-    let author = verified_http_principal(&headers);
+    let author = match require_write_principal(&headers, None) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
     match store.write_pc_file(&id, &path, &content, &author) {
         Ok(outcome) => ok_json(json!({
             "ok": true,
@@ -820,6 +848,11 @@ pub(super) async fn get_live_draft_file(
             Json(json!({ "error": format!("File `{path}` not found in draft tree.") })),
         )
             .into_response(),
+        Err(e) if e.starts_with("Corrupt/missing blob bytes") => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }
@@ -873,13 +906,13 @@ pub(super) async fn post_live_draft_stage(
     headers: HeaderMap,
     Json(body): Json<LiveDraftStageRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let author = require_write_principal_json(&headers, None)?;
     let ref_name = validate_optional_ref_name(body.ref_name.as_deref())?;
     let writes: Vec<(String, String)> = body
         .writes
         .into_iter()
         .map(|w| (w.path, w.content))
         .collect();
-    let author = verified_http_principal(&headers);
     let _ = &body.author;
     store
         .live_draft_stage_files(
@@ -904,8 +937,10 @@ pub(super) struct LiveDraftSyncDiskRequest {
 pub(super) async fn post_live_draft_sync_disk(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<LiveDraftSyncDiskRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _ = require_write_principal_json(&headers, None)?;
     store
         .live_draft_sync_disk_pc(&id, &body.pc_path)
         .map(Json)
@@ -971,8 +1006,8 @@ pub(super) async fn post_live_draft_save(
     headers: HeaderMap,
     Json(body): Json<LiveDraftSaveRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let author = require_write_principal_json(&headers, None)?;
     let ref_name = validate_optional_ref_name(body.ref_name.as_deref())?;
-    let author = verified_http_principal(&headers);
     let _ = &body.author;
     store
         .live_draft_save_with_full_guards(
@@ -1006,8 +1041,10 @@ pub(super) struct LiveDraftDiscardRequest {
 pub(super) async fn post_live_draft_discard(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<LiveDraftDiscardRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _ = require_write_principal_json(&headers, None)?;
     let ref_name = validate_optional_ref_name(body.ref_name.as_deref())?;
     let expected_beat_id = match body.expected_beat_id.as_deref() {
         None => None,
@@ -1059,12 +1096,20 @@ pub(super) async fn post_live_draft_pin_turn(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
     proxy: Option<axum::Extension<collab_guard::ProxyPrincipal>>,
+    headers: HeaderMap,
     Json(body): Json<LiveDraftPinTurnRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _ = require_write_principal_json(
+        &headers,
+        proxy.as_ref().map(|axum::Extension(p)| p),
+    )?;
     // Derive author strictly from transport/proxy principal — never trust untrusted JSON body `author`.
-    let transport_author = proxy
+    let verified_proxy = proxy
+        .map(|axum::Extension(p)| p)
+        .or_else(|| crate::channel_routes::resolve_verified_proxy_principal(&headers));
+    let transport_author = verified_proxy
         .as_ref()
-        .and_then(|axum::Extension(p)| {
+        .and_then(|p| {
             let trimmed = p.label.trim();
             if !trimmed.is_empty() {
                 Some(trimmed.to_string())
@@ -1354,7 +1399,10 @@ pub(super) async fn stream_pc_chunk(
         .and_then(Value::as_str)
         .unwrap_or("replace");
     let chunk = val.get("chunk").and_then(Value::as_str).unwrap_or("");
-    let author = verified_http_principal(&headers);
+    let author = match require_write_principal(&headers, None) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
     match store.stream_pc_chunk(&id, path, mode, chunk, &author) {
         Ok(result) => ok_json(result),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
@@ -1409,8 +1457,12 @@ pub(super) async fn read_code_file(
 pub(super) async fn write_code_file(
     State(store): State<Arc<SessionStore>>,
     Path((id, path)): Path<(String, String)>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = require_write_principal(&headers, None) {
+        return resp;
+    }
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -1522,8 +1574,12 @@ pub(super) async fn read_engine_file(
 pub(super) async fn write_engine_file(
     State(store): State<Arc<SessionStore>>,
     Path((id, path)): Path<(String, String)>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = require_write_principal(&headers, None) {
+        return resp;
+    }
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -1744,8 +1800,12 @@ pub(super) async fn get_session_standards(
 pub(super) async fn update_session_standards(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = require_write_principal(&headers, None) {
+        return resp;
+    }
     match resolve_standards_root(&store, Some(&id)) {
         Some(root) => write_standards_for_root(&store, &root, &body),
         None => err_json(StatusCode::NOT_FOUND, format!("No workspace root for session `{id}`.")),
@@ -1767,8 +1827,12 @@ pub(super) async fn get_workspace_standards(State(store): State<Arc<SessionStore
 
 pub(super) async fn update_workspace_standards(
     State(store): State<Arc<SessionStore>>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = require_write_principal(&headers, None) {
+        return resp;
+    }
     match resolve_standards_root(&store, None) {
         Some(root) => write_standards_for_root(&store, &root, &body),
         None => err_json(StatusCode::BAD_REQUEST, "No writable workspace root configured."),
@@ -1822,8 +1886,12 @@ pub(super) async fn simulate_session_input(
 pub(super) async fn paint_session_asset(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = require_write_principal(&headers, None) {
+        return resp;
+    }
     let req: crate::sessions::PaintAssetRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -2031,8 +2099,12 @@ pub(super) async fn list_room_threads(
 pub(super) async fn create_room_thread(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
+    if let Err(err) = require_write_principal_json(&headers, None) {
+        return err;
+    }
     let ctx = crate::room::CallContext::local_human();
     let thread_id = body
         .get("id")
@@ -2078,8 +2150,12 @@ pub(super) async fn list_room_messages(
 pub(super) async fn post_room_message(
     State(store): State<Arc<SessionStore>>,
     Path((id, thread_id)): Path<(String, String)>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
+    if let Err(err) = require_write_principal_json(&headers, None) {
+        return err;
+    }
     let ctx = crate::room::CallContext::local_human();
     let text = body
         .get("text")
@@ -2115,8 +2191,12 @@ pub(super) async fn post_room_message(
 pub(super) async fn claim_room_thread(
     State(store): State<Arc<SessionStore>>,
     Path((id, thread_id)): Path<(String, String)>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
+    if let Err(err) = require_write_principal_json(&headers, None) {
+        return err;
+    }
     let ctx = crate::room::CallContext::local_human();
     let ttl_ms = body.get("ttlMs").and_then(Value::as_u64).unwrap_or(60_000);
     match store.claim_room_thread(&id, &thread_id, &ctx.actor, ttl_ms) {
@@ -2128,8 +2208,12 @@ pub(super) async fn claim_room_thread(
 pub(super) async fn resolve_room_thread(
     State(store): State<Arc<SessionStore>>,
     Path((id, thread_id)): Path<(String, String)>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
+    if let Err(err) = require_write_principal_json(&headers, None) {
+        return err;
+    }
     let ctx = crate::room::CallContext::local_human();
     let status = parse_thread_status_opt(body.get("status").and_then(Value::as_str))
         .unwrap_or(crate::room::ThreadStatus::Resolved);
@@ -2303,8 +2387,12 @@ pub(super) async fn get_runtime_errors(
 pub(super) async fn post_runtime_error(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<RuntimeErrorBody>,
 ) -> impl IntoResponse {
+    if let Err(err) = require_write_principal_json(&headers, None) {
+        return err;
+    }
     match store.record_runtime_error(
         &id,
         &body.kind,
@@ -2329,7 +2417,11 @@ pub(super) async fn post_runtime_error(
 pub(super) async fn delete_runtime_errors(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
+    if let Err(err) = require_write_principal_json(&headers, None) {
+        return err;
+    }
     match store.clear_runtime_errors(&id) {
         Ok(cleared) => (StatusCode::OK, Json(json!({ "ok": true, "cleared": cleared }))),
         Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e }))),
@@ -2408,13 +2500,21 @@ pub(super) async fn get_exploration_describe(
     }
 }
 
+pub(super) fn resolve_exploration_http_write_principal(
+    store: &SessionStore,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let _ = require_write_principal_json(headers, None)?;
+    resolve_exploration_http_principal(store, headers)
+}
+
 pub(super) async fn post_exploration_start(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
     headers: HeaderMap,
     Json(req): Json<crate::exploration::StartExplorationRequest>,
 ) -> impl IntoResponse {
-    let principal = match resolve_exploration_http_principal(&store, &headers) {
+    let principal = match resolve_exploration_http_write_principal(&store, &headers) {
         Ok(p) => p,
         Err(err) => return err,
     };
@@ -2447,7 +2547,7 @@ pub(super) async fn post_exploration_cancel(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    let principal = match resolve_exploration_http_principal(&store, &headers) {
+    let principal = match resolve_exploration_http_write_principal(&store, &headers) {
         Ok(p) => p,
         Err(err) => return err,
     };
@@ -2465,7 +2565,7 @@ pub(super) async fn post_exploration_retry(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    let principal = match resolve_exploration_http_principal(&store, &headers) {
+    let principal = match resolve_exploration_http_write_principal(&store, &headers) {
         Ok(p) => p,
         Err(err) => return err,
     };
@@ -2487,7 +2587,7 @@ pub(super) async fn post_exploration_favorite(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    let principal = match resolve_exploration_http_principal(&store, &headers) {
+    let principal = match resolve_exploration_http_write_principal(&store, &headers) {
         Ok(p) => p,
         Err(err) => return err,
     };
@@ -2507,7 +2607,7 @@ pub(super) async fn post_exploration_promote(
     headers: HeaderMap,
     Json(mut req): Json<crate::exploration::PromoteCandidateRequest>,
 ) -> impl IntoResponse {
-    let principal = match resolve_exploration_http_principal(&store, &headers) {
+    let principal = match resolve_exploration_http_write_principal(&store, &headers) {
         Ok(p) => p,
         Err(err) => return err,
     };
@@ -2538,7 +2638,7 @@ pub(super) async fn post_exploration_approve_taste(
     headers: HeaderMap,
     Json(delta): Json<crate::exploration::TasteDelta>,
 ) -> impl IntoResponse {
-    if let Err(err) = resolve_exploration_http_principal(&store, &headers) {
+    if let Err(err) = resolve_exploration_http_write_principal(&store, &headers) {
         return err;
     }
     match store.exploration_approve_taste(&id, &delta) {
@@ -2553,7 +2653,7 @@ pub(super) async fn post_exploration_register_remote(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    if let Err(err) = resolve_exploration_http_principal(&store, &headers) {
+    if let Err(err) = resolve_exploration_http_write_principal(&store, &headers) {
         return err;
     }
     let Some(endpoint) = body.get("endpointUrl").and_then(Value::as_str) else {

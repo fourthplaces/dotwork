@@ -163,15 +163,49 @@ pub fn prepare_commit_with_pipeline(
     Ok(prepared)
 }
 
-/// P1.3: Compute all changed design-metadata `FieldPath` strings (`design/{id}/param/{k}`,
+/// P1.3 + M27 (`P1-10`): Compute all changed project & design metadata `FieldPath` strings
+/// (`design/meta/*`, `design/meta/pcEntries/{path}`, `design/{id}/param/{k}`,
 /// `design/{id}/role/{k}`, `design/{id}/scene`, `design/{id}/trigger`) between two
-/// [`ProjectMetaState`] snapshots so BOTH global Undo/Redo/Restore AND `history_apply` enforce
-/// design-metadata `FieldLock`s uniformly!
+/// [`ProjectMetaState`] snapshots so Undo/Redo/Restore, `history_apply`, AND `apply_workspace_transaction`
+/// enforce metadata `FieldLock`s uniformly!
 pub(crate) fn collect_meta_changed_field_paths(
     before: &crate::workspace_store::ProjectMetaState,
     after: &crate::workspace_store::ProjectMetaState,
 ) -> Vec<String> {
     let mut out = Vec::new();
+    if before.engine != after.engine {
+        out.push("design/meta/engine".to_string());
+    }
+    if before.render_module_id != after.render_module_id {
+        out.push("design/meta/renderModuleId".to_string());
+    }
+    if before.active_design_id != after.active_design_id {
+        out.push("design/meta/activeDesignId".to_string());
+    }
+    if before.last_style_id != after.last_style_id {
+        out.push("design/meta/lastStyleId".to_string());
+    }
+    if before.pc_entries != after.pc_entries {
+        let b_map: BTreeMap<&str, &crate::dotproj::PcEntrypoint> = before
+            .pc_entries
+            .iter()
+            .map(|e| (e.path.as_str(), e))
+            .collect();
+        let a_map: BTreeMap<&str, &crate::dotproj::PcEntrypoint> = after
+            .pc_entries
+            .iter()
+            .map(|e| (e.path.as_str(), e))
+            .collect();
+        let mut all_paths: BTreeSet<&str> = BTreeSet::new();
+        for p in b_map.keys().chain(a_map.keys()) {
+            all_paths.insert(*p);
+        }
+        for p in all_paths {
+            if b_map.get(p) != a_map.get(p) {
+                out.push(format!("design/meta/pcEntries/{p}"));
+            }
+        }
+    }
     let mut all_ids: BTreeSet<&str> = BTreeSet::new();
     for id in before.design_states.keys().chain(after.design_states.keys()) {
         all_ids.insert(id.as_str());
@@ -256,27 +290,48 @@ fn three_way_merge_project_meta_inner(
     merge_scalar!(active_design_id, "design/meta/activeDesignId");
     merge_scalar!(last_style_id, "design/meta/lastStyleId");
 
-    // M26 (`P0-7`): Three-way merge `pc_entries` by stable `entry.path` so independent additions,
-    // deletions, and updates on `main` and Take compose cleanly and same-path collisions surface
-    // as explicit `CompositionConflict`s!
+    // M26 (`P0-7`) + M27 (`P2-3`): Three-way merge `pc_entries` by stable `entry.path` with the
+    // collection-wide active entry selection merged as ONE independent scalar so concurrent
+    // activations on `main` and Take NEVER produce two `active: true` entries!
     if take.pc_entries != lca.pc_entries {
         if head.pc_entries == lca.pc_entries || head.pc_entries == take.pc_entries {
             merged.pc_entries = take.pc_entries.clone();
         } else {
-            let lca_by_path: BTreeMap<&str, &crate::dotproj::PcEntrypoint> = lca
+            let strip_active = |e: &crate::dotproj::PcEntrypoint| {
+                let mut c = e.clone();
+                c.active = false;
+                c
+            };
+            let lca_active = lca.pc_entries.iter().find(|e| e.active).map(|e| e.path.as_str());
+            let head_active = head.pc_entries.iter().find(|e| e.active).map(|e| e.path.as_str());
+            let take_active = take.pc_entries.iter().find(|e| e.active).map(|e| e.path.as_str());
+            let merged_active: Option<String> = if take_active == lca_active {
+                head_active.map(str::to_string)
+            } else if head_active == lca_active || head_active == take_active {
+                take_active.map(str::to_string)
+            } else {
+                push_conflict("design/meta/activePcEntry".to_string());
+                if prefer_take_on_conflict {
+                    take_active.map(str::to_string)
+                } else {
+                    head_active.map(str::to_string)
+                }
+            };
+
+            let lca_by_path: BTreeMap<&str, crate::dotproj::PcEntrypoint> = lca
                 .pc_entries
                 .iter()
-                .map(|e| (e.path.as_str(), e))
+                .map(|e| (e.path.as_str(), strip_active(e)))
                 .collect();
-            let head_by_path: BTreeMap<&str, &crate::dotproj::PcEntrypoint> = head
+            let head_by_path: BTreeMap<&str, crate::dotproj::PcEntrypoint> = head
                 .pc_entries
                 .iter()
-                .map(|e| (e.path.as_str(), e))
+                .map(|e| (e.path.as_str(), strip_active(e)))
                 .collect();
-            let take_by_path: BTreeMap<&str, &crate::dotproj::PcEntrypoint> = take
+            let take_by_path: BTreeMap<&str, crate::dotproj::PcEntrypoint> = take
                 .pc_entries
                 .iter()
-                .map(|e| (e.path.as_str(), e))
+                .map(|e| (e.path.as_str(), strip_active(e)))
                 .collect();
             let mut ordered_paths: Vec<&str> = Vec::new();
             let mut seen_paths: BTreeSet<&str> = BTreeSet::new();
@@ -297,9 +352,9 @@ fn three_way_merge_project_meta_inner(
             }
             let mut merged_entries: Vec<crate::dotproj::PcEntrypoint> = Vec::new();
             for p in ordered_paths {
-                let le = lca_by_path.get(p).copied();
-                let he = head_by_path.get(p).copied();
-                let te = take_by_path.get(p).copied();
+                let le = lca_by_path.get(p);
+                let he = head_by_path.get(p);
+                let te = take_by_path.get(p);
                 if te == le {
                     if let Some(e) = he {
                         merged_entries.push(e.clone());
@@ -313,6 +368,25 @@ fn three_way_merge_project_meta_inner(
                     let chosen = if prefer_take_on_conflict { te } else { he };
                     if let Some(e) = chosen {
                         merged_entries.push(e.clone());
+                    }
+                }
+            }
+            // Enforce single active entry invariant across `merged_entries`.
+            let mut active_set = false;
+            if let Some(ref want_path) = merged_active {
+                for e in &mut merged_entries {
+                    if !active_set && e.path == *want_path {
+                        e.active = true;
+                        active_set = true;
+                    } else {
+                        e.active = false;
+                    }
+                }
+            }
+            if !active_set {
+                if let Some(first) = merged_entries.first_mut() {
+                    if merged_active.is_some() {
+                        first.active = true;
                     }
                 }
             }
@@ -480,7 +554,7 @@ fn three_way_merge_project_meta_inner(
     (merged, conflicts)
 }
 
-pub(crate) fn three_way_merge_project_meta(
+pub fn three_way_merge_project_meta(
     lca: &ProjectMetaState,
     head: &ProjectMetaState,
     take: &ProjectMetaState,

@@ -702,6 +702,7 @@ test('M26 P1-14 + P1-15 + P2-7: readOverlaidFile enforces revision headers & 5xx
   const origFetch = globalThis.fetch;
   try {
     let manifestTree = 'tree-1';
+    let altTree = 'alt-tree-1';
     let fileCall = 0;
     let sseController: ReadableStreamDefaultController<Uint8Array> | null = null;
     let sseReadyResolve!: () => void;
@@ -713,17 +714,20 @@ test('M26 P1-14 + P1-15 + P2-7: readOverlaidFile enforces revision headers & 5xx
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = String(input);
       if (url.includes('/draft/manifest')) {
+        const isAlt = url.includes(encodeURIComponent('take/alt'));
         return new Response(
           JSON.stringify({
             sessionId: 's-m26',
-            refName: 'take/live-bar/default',
+            refName: isAlt ? 'take/alt' : 'take/live-bar/default',
             hasDraft: true,
             unsavedBeats: 1,
             mainBeatId: 'b-0',
             mainTreeSha256: 'main-0',
-            draftBeatId: 'b-1',
-            draftTreeSha256: manifestTree,
-            changedPaths: [{ path: 'code/App.tsx', changeKind: 'modified' }],
+            draftBeatId: isAlt ? 'b-alt' : 'b-1',
+            draftTreeSha256: isAlt ? altTree : manifestTree,
+            changedPaths: isAlt
+              ? [{ path: 'pc/card.pc', changeKind: 'modified' }]
+              : [{ path: 'code/App.tsx', changeKind: 'modified' }],
             pcFiles: ['card.pc'],
             designerReady: true,
             designerProvider: 'mock',
@@ -839,6 +843,7 @@ test('M26 P1-14 + P1-15 + P2-7: readOverlaidFile enforces revision headers & 5xx
         `data: ${JSON.stringify({ eventType: 'live_draft_updated', payload: { refName: 'take/stranger', treeSha256: 'stranger-1', changedPaths: ['pc/card.pc'] } })}\n\n`,
       ),
     );
+    altTree = 'alt-tree-2';
     sseController!.enqueue(
       encoder.encode(
         `data: ${JSON.stringify({ eventType: 'live_draft_updated', payload: { refName: 'take/alt', treeSha256: 'alt-tree-2', changedPaths: ['pc/card.pc'] } })}\n\n`,
@@ -855,5 +860,162 @@ test('M26 P1-14 + P1-15 + P2-7: readOverlaidFile enforces revision headers & 5xx
   } finally {
     globalThis.fetch = origFetch;
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('M27 P1-16 + P1-17 + P1-18 + P1-19: override compile staleness retry/fail-closed, resync_required override reconciliation, claimed 404 fail-closed, and authoritative diskPath', async () => {
+  const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-m27-overlay-'));
+  const proj = path.join(outer, 'project');
+  fs.mkdirSync(path.join(proj, 'src'), { recursive: true });
+  const projApp = path.join(proj, 'src', 'App.tsx');
+  const outerApp = path.join(outer, 'src', 'App.tsx');
+  fs.mkdirSync(path.dirname(outerApp), { recursive: true });
+  fs.writeFileSync(projApp, 'export const proj = 1;\n', 'utf8');
+  fs.writeFileSync(outerApp, 'export const outer = 1;\n', 'utf8');
+  const origFetch = globalThis.fetch;
+  try {
+    let altTree = 'alt-v1';
+    let altCompileCalls = 0;
+    let sseController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let sseReadyResolve!: () => void;
+    const sseReady = new Promise<void>((r) => {
+      sseReadyResolve = r;
+    });
+    const encoder = new TextEncoder();
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/draft/manifest')) {
+        const isAlt = url.includes(encodeURIComponent('take/alt'));
+        return new Response(
+          JSON.stringify({
+            sessionId: 's-m27',
+            refName: isAlt ? 'take/alt' : 'take/live-bar/default',
+            hasDraft: true,
+            unsavedBeats: 1,
+            mainBeatId: 'b-0',
+            mainTreeSha256: 'main-0',
+            draftBeatId: isAlt ? 'b-alt' : 'b-1',
+            draftTreeSha256: isAlt ? altTree : 'main-tree-1',
+            changedPaths: isAlt
+              ? [{ path: 'pc/card.pc', changeKind: 'modified', sha256: 's1' }]
+              : [
+                  {
+                    path: 'code/src/App.tsx',
+                    changeKind: 'modified',
+                    sha256: 's2',
+                    diskPath: fs.realpathSync(projApp),
+                  },
+                ],
+            pcFiles: ['card.pc'],
+            designerReady: true,
+            designerProvider: 'mock',
+            designerModel: 'mock',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/draft/compile-pc')) {
+        altCompileCalls += 1;
+        if (altCompileCalls === 1) {
+          // Return stale `alt-v0` while manifest says `alt-v1` -> MUST retry!
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              pcPath: 'card.pc',
+              refName: 'take/alt',
+              treeSha256: 'alt-v0',
+              js: 'export const v = "stale";',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            pcPath: 'card.pc',
+            refName: 'take/alt',
+            treeSha256: altTree,
+            js: `export const v = "${altTree}";`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/draft/file')) {
+        // Return 404 while manifest STILL claims `code/src/App.tsx` is `modified`!
+        return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+      }
+      if (url.includes('/events')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            sseController = controller;
+            sseReadyResolve();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      daemon: {
+        endpoint: 'http://127.0.0.1:1',
+        sessionId: 's-m27',
+        projectRoot: proj,
+        spawned: false,
+        close: async () => {},
+      },
+      refName: 'take/live-bar/default',
+    });
+    await ctrl.refreshManifest();
+
+    // P1-19: Server-authoritative `diskPath` matches `projApp` and NEVER shadows `outerApp`!
+    assert.equal(ctrl.resolveOverlaidHostPath(projApp), 'code/src/App.tsx');
+    assert.equal(
+      ctrl.resolveOverlaidHostPath(outerApp),
+      null,
+      'P1-19: parent-directory sibling file must NEVER be shadowed by resolveOverlaidHostPath!',
+    );
+
+    // P1-18: HTTP 404 for a manifest-claimed `modified` file MUST refresh manifest and fail closed!
+    const claimed404 = await ctrl.readOverlaidFile('code/src/App.tsx');
+    assert.equal(
+      claimed404.kind,
+      'error',
+      `P1-18: 404 on manifest-claimed file must fail closed, got: ${JSON.stringify(claimed404)}`,
+    );
+
+    // P1-16: Override compile returning stale `alt-v0` triggers refresh+retry and returns `alt-v1`!
+    const compiledAlt = await ctrl.compilePc('card.pc', undefined, true, 'take/alt');
+    assert.equal(compiledAlt.ok, true);
+    assert.equal(compiledAlt.treeSha256, 'alt-v1');
+    assert.equal(altCompileCalls, 2, 'P1-16: stale override compile must retry once');
+
+    // P1-17: `resync_required` SSE event reconciles watched `?take=take/alt` override ref!
+    let altResyncResolve!: (ev: { refName?: string; treeSha256: string }) => void;
+    const altResyncPromise = new Promise<{ refName?: string; treeSha256: string }>((r) => {
+      altResyncResolve = r;
+    });
+    ctrl.onUpdate((ev) => {
+      if (ev.refName === 'take/alt' && ev.treeSha256 === 'alt-v2') {
+        altResyncResolve(ev);
+      }
+    });
+    ctrl.startEventStream();
+    await sseReady;
+    altTree = 'alt-v2';
+    sseController!.enqueue(
+      encoder.encode(`data: ${JSON.stringify({ eventType: 'resync_required' })}\n\n`),
+    );
+    const resynced = await altResyncPromise;
+    ctrl.stopEventStream();
+    assert.equal(resynced.refName, 'take/alt');
+    assert.equal(resynced.treeSha256, 'alt-v2');
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(outer, { recursive: true, force: true });
   }
 });

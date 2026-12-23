@@ -29,8 +29,14 @@ fn parse_optional_body_expected_rev(body: &Bytes) -> Result<Option<u64>, String>
 pub(super) async fn undo_history(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
     let expected_rev = match parse_optional_body_expected_rev(&body) {
         Ok(r) => r,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
@@ -50,8 +56,14 @@ pub(super) async fn undo_history(
 pub(super) async fn redo_history(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
     let expected_rev = match parse_optional_body_expected_rev(&body) {
         Ok(r) => r,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
@@ -71,8 +83,14 @@ pub(super) async fn redo_history(
 pub(super) async fn restore_history(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -248,8 +266,14 @@ pub(super) async fn post_history_element_preview(
 pub(super) async fn post_history_create_take(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -276,7 +300,13 @@ pub(super) async fn post_history_create_take(
 pub(super) async fn delete_history_take(
     State(store): State<Arc<SessionStore>>,
     Path((id, ref_name)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
     match store.history_delete_take(&id, &ref_name) {
         Ok(res) => ok_json(json!({ "ok": true, "take": res })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
@@ -286,8 +316,17 @@ pub(super) async fn delete_history_take(
 pub(super) async fn post_history_commit_take(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let author = match crate::channel_routes::require_http_write_principal(
+        &headers,
+        None,
+        "agent",
+    ) {
+        Ok(pid) => pid,
+        Err((status, msg)) => return err_json(status, msg),
+    };
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -299,10 +338,11 @@ pub(super) async fn post_history_commit_take(
         .get("externalRef")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let tx = match crate::workspace_store::parse_workspace_tx_from_json(&val, "agent", "ai") {
+    let mut tx = match crate::workspace_store::parse_workspace_tx_from_json(&val, &author, "ai") {
         Ok(t) => t,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
     };
+    tx.actor_id = Some(author);
     match store.history_commit_on_take(&id, ref_name, tx, external_ref) {
         Ok(res) => ok_json(json!({ "ok": true, "commit": res })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
@@ -382,8 +422,17 @@ pub(super) async fn post_history_prepare(
 pub(super) async fn post_history_apply(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let verified_author = match crate::channel_routes::require_http_write_principal(
+        &headers,
+        None,
+        "designer",
+    ) {
+        Ok(pid) => pid,
+        Err((status, msg)) => return err_json(status, msg),
+    };
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -463,10 +512,7 @@ pub(super) async fn post_history_apply(
             )
         }
     };
-    let author = val
-        .get("author")
-        .and_then(Value::as_str)
-        .unwrap_or("designer");
+    let author = verified_author.as_str();
     let label = val
         .get("label")
         .and_then(Value::as_str)
@@ -508,8 +554,14 @@ pub(super) async fn post_history_apply(
 pub(super) async fn post_history_bookmark(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -531,8 +583,17 @@ pub(super) async fn post_history_bookmark(
 pub(super) async fn post_history_note(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let author = match crate::channel_routes::require_http_write_principal(
+        &headers,
+        None,
+        "designer",
+    ) {
+        Ok(pid) => pid,
+        Err((status, msg)) => return err_json(status, msg),
+    };
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -548,11 +609,6 @@ pub(super) async fn post_history_note(
     else {
         return err_json(StatusCode::BAD_REQUEST, "Missing non-empty `text`.");
     };
-    let author = val
-        .get("author")
-        .and_then(Value::as_str)
-        .unwrap_or("designer")
-        .to_string();
     let note_id = val
         .get("id")
         .and_then(Value::as_str)
@@ -606,8 +662,14 @@ pub(super) async fn post_history_compile_beat(
 pub(super) async fn post_history_import_git(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
     let val: Value = if body.is_empty() {
         json!({})
     } else {
@@ -698,6 +760,14 @@ pub(super) async fn apply_workspace_tx(
     headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> Response {
+    let resolved_actor_id = match crate::channel_routes::require_http_write_principal(
+        &headers,
+        proxy.as_ref().map(|axum::Extension(p)| p),
+        "http:local",
+    ) {
+        Ok(pid) => pid,
+        Err((status, msg)) => return err_json(status, msg),
+    };
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -706,17 +776,6 @@ pub(super) async fn apply_workspace_tx(
         Ok(t) => t,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
     };
-    // P0-5: NEVER let an untrusted JSON body `author` spoof another participant's FieldLock owner!
-    // Bind `tx.actor_id` strictly from the verified transport/proxy principal (defaulting to a
-    // non-spoofable `"http:local"` principal when unproxied).
-    let resolved_actor_id = proxy
-        .map(|axum::Extension(p)| p.principal_id)
-        .or_else(|| {
-            crate::channel_routes::resolve_verified_proxy_principal(&headers)
-                .map(|p| p.principal_id)
-        })
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "http:local".to_string());
     tx.actor_id = Some(resolved_actor_id);
     match store.apply_workspace_transaction(&id, tx) {
         Ok((commit, report, snapshot)) => ok_json(json!({

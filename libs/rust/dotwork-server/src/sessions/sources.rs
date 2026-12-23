@@ -31,7 +31,7 @@ impl SessionStore {
         let (added_items, suggestions, rev, snap, durability_warning) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            let _held_persist_lock = if let Some(root) =
+            let held_persist_lock = if let Some(root) =
                 s.draft_persist_anchor().map(std::path::Path::to_path_buf)
             {
                 let dir = super::live_draft::live_draft_persist_dir(&root);
@@ -39,6 +39,7 @@ impl SessionStore {
             } else {
                 None
             };
+            let prev_meta = s.workspace.meta().clone();
             let prev_sources = s.sources.clone();
             let prev_pc_entries = s.pc_entries.clone();
             // P1-10 + M26 (`P0-9`): Capture ALL existing `sources/*` AND `preview.png` paths that
@@ -251,6 +252,8 @@ impl SessionStore {
                 &allowed_roots,
                 verified_prior_fps.as_ref(),
                 &pre_mutation_tree_sha,
+                Some(&prev_meta),
+                held_persist_lock.as_ref(),
             ) {
                 Ok((_, warn)) => warn,
                 Err(err) => {
@@ -446,9 +449,17 @@ impl SessionStore {
         let (commit, report, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            // Enforce active reconciler FieldLock(s) BEFORE mutating history using resolved actor
-            // identity (`actor_id` when supplied by authenticated MCP/HTTP principal, falling back
-            // to `tx.author` only for internal callers)!
+            // Enforce active reconciler FieldLock(s) BEFORE mutating history across BOTH document
+            // paths AND metadata field paths (`P1-10`) using resolved actor identity!
+            let pre_meta = s.workspace.meta().clone();
+            let mut lock_check_paths = all_tx_paths.clone();
+            if let Some(ref next_meta) = tx.next_meta {
+                lock_check_paths.extend(
+                    crate::history_engine::compose::collect_meta_changed_field_paths(
+                        &pre_meta, next_meta,
+                    ),
+                );
+            }
             let lock_actor = tx.actor_id.as_deref().unwrap_or(tx.author.as_str());
             let active_foreign_locks: Vec<_> = s
                 .reconciler
@@ -458,7 +469,7 @@ impl SessionStore {
                 .map(|l| l.path)
                 .collect();
             let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
-                &all_tx_paths,
+                &lock_check_paths,
                 &active_foreign_locks,
             );
             if !lock_hits.is_empty() {
@@ -573,19 +584,21 @@ impl SessionStore {
                     }
                 }
             }
-            // Acquire the OS persist lock and verify `.pc` disk freshness + destination uniqueness
-            // BEFORE mutating `main` so a failed lock, destination collision, or uningested IDE
-            // edit NEVER mutates memory or overwrites disk!
-            let _held_persist_lock = if !tx_pc_paths.is_empty() && !s.is_archive_session() {
-                if let Some(root) = s.draft_persist_anchor().map(std::path::Path::to_path_buf) {
-                    let dir = super::live_draft::live_draft_persist_dir(&root);
-                    Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+            // M27 (`P0-2`): Acquire the OS persist lock whenever THIS transaction will touch `.pc`
+            // files OR author a metadata delta (`project.json`), so every journaled disk batch
+            // holds its matching `PersistDirLock` at the type boundary!
+            let has_meta_delta = tx.next_meta.as_ref().is_some_and(|m| m != &pre_meta);
+            let held_persist_lock =
+                if (!tx_pc_paths.is_empty() || has_meta_delta) && !s.is_archive_session() {
+                    if let Some(root) = s.draft_persist_anchor().map(std::path::Path::to_path_buf) {
+                        let dir = super::live_draft::live_draft_persist_dir(&root);
+                        Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+                    } else {
+                        None
+                    }
                 } else {
                     None
-                }
-            } else {
-                None
-            };
+                };
             let verified_prior_fps = if !tx_pc_paths.is_empty() && !s.is_archive_session() {
                 let pre_fps: BTreeMap<String, String> = tx_pc_paths
                     .iter()
@@ -614,6 +627,8 @@ impl SessionStore {
                     return Err(err);
                 }
             };
+            // M27 (`P0-1`, `P0-2`, `P0-3`): Flush BOTH changed `.pc` files AND any authored
+            // `project.json` metadata delta inside ONE SINGLE atomic, guard-backed disk batch!
             let mut durability_warning: Option<String> = None;
             if commit.mutated && !s.is_archive_session() {
                 let pc_only_paths: Vec<String> = commit
@@ -622,12 +637,14 @@ impl SessionStore {
                     .filter(|p| p.starts_with("pc/"))
                     .cloned()
                     .collect();
-                if !pc_only_paths.is_empty() {
+                if !pc_only_paths.is_empty() || has_meta_delta {
                     match s.persist_changed_workspace_pc_to_disk_checked(
                         &pc_only_paths,
                         &allowed_roots,
                         verified_prior_fps.as_ref(),
                         &pre_mutation_tree_sha,
+                        Some(&pre_meta),
+                        held_persist_lock.as_ref(),
                     ) {
                         Ok((_, warn)) => {
                             durability_warning = warn;
@@ -640,31 +657,16 @@ impl SessionStore {
                             let next_meta = s.workspace.meta().clone();
                             s.apply_meta(&next_meta);
                             s.rev = prev_rev;
-                            return Err(format!("Workspace transaction failed to persist `.pc` files: {err}"));
+                            return Err(format!("Workspace transaction failed to persist to disk: {err}"));
                         }
                     }
                 }
-                // M26 (`P0-8`): Persist committed metadata updates atomically to `project.json` on
-                // directory `.dotproj` projects so `main` metadata survives reopen across sessions.
-                match super::live_draft::flush_project_json_meta_if_changed(s, &allowed_roots) {
-                    Ok(warn) => {
-                        if durability_warning.is_none() {
-                            durability_warning = warn;
-                        }
-                    }
-                    Err(err) => {
-                        let _ = s
-                            .workspace
-                            .history_mut()
-                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                        let next_meta = s.workspace.meta().clone();
-                        s.apply_meta(&next_meta);
-                        s.rev = prev_rev;
-                        return Err(format!(
-                            "Workspace transaction failed to persist project.json metadata: {err}"
-                        ));
-                    }
-                }
+            }
+            // M27 (`P1-12`): Immediately sync `Session` projection fields from the authoritative
+            // committed workspace metadata so subsequent `capture_meta()` calls never revert it!
+            if commit.mutated {
+                let committed_meta = s.workspace.meta().clone();
+                s.apply_meta(&committed_meta);
             }
             s.maybe_auto_compact_and_prune();
             s.rev = commit.rev;
@@ -881,7 +883,7 @@ impl SessionStore {
                 }
             }
 
-            let _held_persist_lock = if let Some(root) =
+            let held_persist_lock = if let Some(root) =
                 s.draft_persist_anchor().map(std::path::Path::to_path_buf)
             {
                 let dir = super::live_draft::live_draft_persist_dir(&root);
@@ -889,6 +891,7 @@ impl SessionStore {
             } else {
                 None
             };
+            let prev_meta = s.workspace.meta().clone();
             // P1.8: Snapshot `s.sources` BEFORE mutating palettes/derived artifacts so ANY error
             // (disk freshness, commit, or persistence) restores `s.sources` cleanly!
             let prev_sources = s.sources.clone();
@@ -1088,6 +1091,8 @@ impl SessionStore {
                 &self.allowed_roots(),
                 verified_prior_fps.as_ref(),
                 &pre_mutation_tree_sha,
+                Some(&prev_meta),
+                held_persist_lock.as_ref(),
             ) {
                 Ok((_, warn)) => warn,
                 Err(err) => {
