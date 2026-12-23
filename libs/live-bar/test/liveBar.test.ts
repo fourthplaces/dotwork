@@ -101,6 +101,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
         return {
           beatId: 'b-10',
           draftTreeSha256: 'sha256_clean_b10',
+          mainTreeSha256: 'sha256_main_1',
           compatibility: 'clean',
           changedPaths: ['pc/button.pc'],
           affectedComponentCount: 1,
@@ -131,6 +132,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       return {
         beatId: 'b-11',
         draftTreeSha256: 'sha256_review_b11',
+        mainTreeSha256: 'sha256_main_1',
         compatibility: 'clean',
         changedPaths: ['pc/tokens.pc'],
         affectedComponentCount: 4,
@@ -166,6 +168,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
         return {
           beatId: 'b-12',
           draftTreeSha256: 'sha256_empty_b12',
+          mainTreeSha256: 'sha256_main_1',
           compatibility: 'clean',
           changedPaths: ['pc/tokens.pc'],
           gateVerdict: { status: 'requireReview', surpriseReason: 'Shared token modified.' },
@@ -211,7 +214,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
   );
   assert.equal(missingBeat.ok, false);
 
-  // Missing `draftTreeSha256` MUST fail closed so browser Keep never downgrades to beat-only!
+  // Missing `draftTreeSha256` or `mainTreeSha256` MUST fail closed!
   const missingTreeSha = await prepareLiveDraftSave(
     async () => ({
       ok: true,
@@ -219,6 +222,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       async json() {
         return {
           beatId: 'b-14',
+          mainTreeSha256: 'sha256_main_1',
           compatibility: 'clean',
           gateVerdict: { status: 'autoPass' },
         };
@@ -228,6 +232,58 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
     'take/live-bar/default',
   );
   assert.equal(missingTreeSha.ok, false);
+
+  const missingMainTreeSha = await prepareLiveDraftSave(
+    async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          beatId: 'b-14',
+          draftTreeSha256: 'sha256_draft_1',
+          compatibility: 'clean',
+          gateVerdict: { status: 'autoPass' },
+        };
+      },
+    }),
+    's1',
+    'take/live-bar/default',
+  );
+  assert.equal(missingMainTreeSha.ok, false);
+
+  // `prepareLiveDraftSave` forwards explicit strategy (detach/fork/upstream) for re-prepare!
+  let capturedPrepareBody: Record<string, unknown> = {};
+  const stratPrep = await prepareLiveDraftSave(
+    async (_url, init) => {
+      capturedPrepareBody = JSON.parse(init?.body ?? '{}') as Record<string, unknown>;
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            beatId: 'b-15',
+            draftTreeSha256: 'sha256_d15',
+            mainTreeSha256: 'sha256_m15',
+            compatibility: 'clean',
+            gateVerdict: { status: 'autoPass' },
+          };
+        },
+      };
+    },
+    's1',
+    'take/live-bar/default',
+    { file: 'button.pc', nodeId: 'root', componentName: 'HeroButton' },
+    { kind: 'detach', preserveHeadProps: true },
+    'button.pc',
+    'root',
+  );
+  assert.equal(stratPrep.ok, true);
+  assert.deepEqual(capturedPrepareBody.strategy, {
+    kind: 'detach',
+    file: 'button.pc',
+    elementId: 'root',
+    preserveHeadProps: true,
+  });
 
   // HTTP 200 with malformed JSON MUST fail closed for compare, discard, AND commitSave!
   const badJsonFetch: FetchLike = async () => ({
@@ -246,6 +302,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
         refName: 'take/live-bar/default',
         expectedBeatId: 'b-1',
         expectedTreeSha256: 'sha256_b1',
+        expectedMainTreeSha256: 'sha256_main_1',
       })
     ).ok,
     false,
@@ -266,6 +323,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
         refName: 'take/live-bar/default',
         expectedBeatId: 'b-1',
         expectedTreeSha256: 'sha256_b1',
+        expectedMainTreeSha256: 'sha256_main_1',
       })
     ).ok,
     false,
@@ -283,11 +341,20 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
   });
   assert.equal(missingReviewIdentity.ok, false);
   assert.equal(fetchCalled, false);
+  const missingMainIdentity = await commitLiveDraftSave(neverCalledFetch, {
+    sessionId: 's1',
+    refName: 'take/live-bar/default',
+    expectedBeatId: 'b-1',
+    expectedTreeSha256: 'sha256_b1',
+  });
+  assert.equal(missingMainIdentity.ok, false);
+  assert.equal(fetchCalled, false);
   const incompleteDetach = await commitLiveDraftSave(neverCalledFetch, {
     sessionId: 's1',
     refName: 'take/live-bar/default',
     expectedBeatId: 'b-1',
     expectedTreeSha256: 'sha256_b1',
+    expectedMainTreeSha256: 'sha256_main_1',
     strategy: { kind: 'detach', preserveHeadProps: true },
     scopeFile: 'button.pc',
   });
@@ -299,6 +366,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
     refName: 'take/live-bar/default',
     expectedBeatId: 'b-1',
     expectedTreeSha256: 'sha256_b1',
+    expectedMainTreeSha256: 'sha256_main_1',
     strategy: { kind: 'upstream', includeSharedTokens: false },
     scopeFile: 'button.pc',
   });
@@ -320,6 +388,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
         refName: 'take/live-bar/default',
         expectedBeatId: 'b-1',
         expectedTreeSha256: 'sha256_b1',
+        expectedMainTreeSha256: 'sha256_main_1',
       })
     ).ok,
     false,
@@ -334,6 +403,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
         return {
           beatId: 'b-2',
           draftTreeSha256: 'abc123def456',
+          mainTreeSha256: 'sha256_main_2',
           compatibility: 'hasConflicts',
           gateVerdict: { status: 'autoPass' },
         };
@@ -345,7 +415,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
   assert.equal(conflictAutoPass.ok, true);
   assert.equal(conflictAutoPass.needsReview, true);
 
-  // `commitLiveDraftSave` forwards `expectedTreeSha256` alongside `expectedBeatId`!
+  // `commitLiveDraftSave` forwards `expectedTreeSha256` & `expectedMainTreeSha256` alongside `expectedBeatId`!
   let capturedBody: Record<string, unknown> = {};
   const okCommit = await commitLiveDraftSave(
     async (_url, init) => {
@@ -363,9 +433,11 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       refName: 'take/live-bar/default',
       expectedBeatId: 'b-2',
       expectedTreeSha256: 'abc123def456',
+      expectedMainTreeSha256: 'sha256_main_2',
     },
   );
   assert.equal(okCommit.ok, true);
   assert.equal(capturedBody.expectedBeatId, 'b-2');
   assert.equal(capturedBody.expectedTreeSha256, 'abc123def456');
+  assert.equal(capturedBody.expectedMainTreeSha256, 'sha256_main_2');
 });

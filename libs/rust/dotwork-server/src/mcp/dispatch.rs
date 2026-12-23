@@ -911,7 +911,15 @@ pub async fn dispatch_session_tool(
                 .get("includeSnapshot")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let (rev, snap) = store.dispatch_command(&sid, "undo", &json!({}), &ctx.actor.id, None)?;
+            let expected_rev = match args.get("expectedRev") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    v.as_u64()
+                        .ok_or_else(|| "`expectedRev` must be a non-negative integer.".to_string())?,
+                ),
+            };
+            let (rev, snap) =
+                store.dispatch_command(&sid, "undo", &json!({}), &ctx.actor.id, expected_rev)?;
             if include_snapshot {
                 Ok(ToolReply::json(&snap))
             } else {
@@ -924,7 +932,15 @@ pub async fn dispatch_session_tool(
                 .get("includeSnapshot")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let (rev, snap) = store.dispatch_command(&sid, "redo", &json!({}), &ctx.actor.id, None)?;
+            let expected_rev = match args.get("expectedRev") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    v.as_u64()
+                        .ok_or_else(|| "`expectedRev` must be a non-negative integer.".to_string())?,
+                ),
+            };
+            let (rev, snap) =
+                store.dispatch_command(&sid, "redo", &json!({}), &ctx.actor.id, expected_rev)?;
             if include_snapshot {
                 Ok(ToolReply::json(&snap))
             } else {

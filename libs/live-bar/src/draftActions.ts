@@ -14,6 +14,7 @@ export interface LiveDraftPreparePayload {
   refName?: string;
   beatId?: string;
   draftTreeSha256?: string;
+  mainTreeSha256?: string;
   compatibility?:
     | 'clean'
     | 'needsDependencies'
@@ -94,11 +95,37 @@ export async function discardLiveDraft(
   return { ok: true };
 }
 
+export type LiveDraftStrategySpec =
+  | { kind: 'detach'; preserveHeadProps: boolean }
+  | { kind: 'fork'; componentName?: string }
+  | { kind: 'upstream'; includeSharedTokens: boolean };
+
+function serializeDraftStrategy(
+  strategy: LiveDraftStrategySpec | undefined,
+  scopeFile?: string,
+  scopeElementId?: string,
+) {
+  if (!strategy) return undefined;
+  const cleanFile = scopeFile?.trim();
+  const cleanElementId = scopeElementId?.trim();
+  return {
+    kind: strategy.kind,
+    file: cleanFile || undefined,
+    elementId: cleanElementId || undefined,
+    preserveHeadProps: strategy.kind === 'detach' ? strategy.preserveHeadProps : undefined,
+    componentName: strategy.kind === 'fork' ? strategy.componentName : undefined,
+    includeSharedTokens: strategy.kind === 'upstream' ? strategy.includeSharedTokens : undefined,
+  };
+}
+
 export async function prepareLiveDraftSave(
   fetchFn: FetchLike,
   sessionId: string,
   refName: string,
   requestedScope?: { file?: string; nodeId?: string; componentName?: string },
+  strategy?: LiveDraftStrategySpec,
+  scopeFile?: string,
+  scopeElementId?: string,
 ): Promise<PrepareDraftResult> {
   const scopePayload =
     requestedScope?.file && requestedScope?.componentName
@@ -108,6 +135,11 @@ export async function prepareLiveDraftSave(
           componentName: requestedScope.componentName,
         }
       : undefined;
+  const serializedStrategy = serializeDraftStrategy(
+    strategy,
+    scopeFile ?? requestedScope?.file,
+    scopeElementId ?? requestedScope?.nodeId,
+  );
   const res = await fetchFn(
     `/__dotwork/api/sessions/${encodeURIComponent(sessionId)}/draft/prepare`,
     {
@@ -116,6 +148,7 @@ export async function prepareLiveDraftSave(
       body: JSON.stringify({
         refName,
         requestedScope: scopePayload,
+        strategy: serializedStrategy,
       }),
     },
   );
@@ -168,6 +201,13 @@ export async function prepareLiveDraftSave(
       error: 'Prepare save returned a missing or invalid draftTreeSha256.',
     };
   }
+  if (typeof data.mainTreeSha256 !== 'string' || !data.mainTreeSha256.trim()) {
+    return {
+      ok: false,
+      needsReview: false,
+      error: 'Prepare save returned a missing or invalid mainTreeSha256.',
+    };
+  }
   const needsReview =
     verdictStatus === 'requireReview' ||
     data.compatibility !== 'clean' ||
@@ -185,14 +225,12 @@ export async function prepareLiveDraftSave(
 export interface CommitLiveDraftSaveInput {
   sessionId: string;
   refName: string;
-  strategy?:
-    | { kind: 'detach'; preserveHeadProps: boolean }
-    | { kind: 'fork'; componentName?: string }
-    | { kind: 'upstream'; includeSharedTokens: boolean };
+  strategy?: LiveDraftStrategySpec;
   scopeFile?: string;
   scopeElementId?: string;
   expectedBeatId?: string;
   expectedTreeSha256?: string;
+  expectedMainTreeSha256?: string;
   allowWarnings?: boolean;
   allowDiskOverwrite?: boolean;
 }
@@ -211,10 +249,12 @@ export async function commitLiveDraftSave(
 ): Promise<CommitLiveDraftSaveResult> {
   const cleanBeatId = input.expectedBeatId?.trim();
   const cleanTreeSha = input.expectedTreeSha256?.trim();
-  if (!cleanBeatId || !cleanTreeSha) {
+  const cleanMainTreeSha = input.expectedMainTreeSha256?.trim();
+  if (!cleanBeatId || !cleanTreeSha || !cleanMainTreeSha) {
     return {
       ok: false,
-      error: 'Save requires both expectedBeatId and expectedTreeSha256 from /draft/prepare.',
+      error:
+        'Save requires expectedBeatId, expectedTreeSha256, and expectedMainTreeSha256 from /draft/prepare.',
     };
   }
   const cleanFile = input.scopeFile?.trim();
@@ -230,18 +270,11 @@ export async function commitLiveDraftSave(
       error: `Scoped save strategy \`${input.strategy!.kind}\` requires both file and elementId.`,
     };
   }
-  const serializedStrategy = input.strategy
-    ? {
-        kind: input.strategy.kind,
-        file: cleanFile || undefined,
-        elementId: cleanElementId || undefined,
-        preserveHeadProps:
-          input.strategy.kind === 'detach' ? input.strategy.preserveHeadProps : undefined,
-        componentName: input.strategy.kind === 'fork' ? input.strategy.componentName : undefined,
-        includeSharedTokens:
-          input.strategy.kind === 'upstream' ? input.strategy.includeSharedTokens : undefined,
-      }
-    : undefined;
+  const serializedStrategy = serializeDraftStrategy(
+    input.strategy,
+    cleanFile,
+    cleanElementId,
+  );
 
   const res = await fetchFn(
     `/__dotwork/api/sessions/${encodeURIComponent(input.sessionId)}/draft/save`,
@@ -253,8 +286,9 @@ export async function commitLiveDraftSave(
         regenerateCompiled: true,
         allowWarnings: Boolean(input.allowWarnings),
         allowDiskOverwrite: Boolean(input.allowDiskOverwrite),
-        expectedBeatId: input.expectedBeatId,
-        expectedTreeSha256: input.expectedTreeSha256,
+        expectedBeatId: cleanBeatId,
+        expectedTreeSha256: cleanTreeSha,
+        expectedMainTreeSha256: cleanMainTreeSha,
         strategy: serializedStrategy,
       }),
     },

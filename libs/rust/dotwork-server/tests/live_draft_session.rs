@@ -4779,3 +4779,428 @@ fn m14_two_keeps_two_undos_memory_only_undo_advanced_restarted_beat_offstack_res
 
     let _ = fs::remove_dir_all(&project_dir);
 }
+
+#[tokio::test]
+async fn m15_memory_only_existing_host_ide_v5_override_delete_redo_companions_fork_cross_take_expected_rev_and_crash_recovery() {
+    let project_dir = make_temp_project("m15_root_consolidations");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    // Plain Vite folder (no `project.json`) with pre-existing unloaded `src/App.tsx`, `dotwork.toml`,
+    // and paired `.pc.tsx`/`.pc.css` companions!
+    let _ = fs::remove_file(project_dir.join("project.json"));
+    fs::create_dir_all(project_dir.join("src")).unwrap();
+    let app_path = project_dir.join("src/App.tsx");
+    let toml_path = project_dir.join("dotwork.toml");
+    let app_v1 = "export const app = 'APP_V1';\n";
+    let toml_v1 = "token_prefix = \"dw\"\n";
+    fs::write(&app_path, app_v1).unwrap();
+    fs::write(&toml_path, toml_v1).unwrap();
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+    let tsx_path = project_dir.join("pc/button.pc.tsx");
+    let css_path = project_dir.join("pc/button.pc.css");
+    fs::write(&tsx_path, "// initial tsx\n").unwrap();
+    fs::write(&css_path, "/* initial css */\n").unwrap();
+
+    let store1 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid1, _, _) = store1
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 1");
+
+    // 1. Existing unloaded host file -> memory-only `write_code_file` -> Undo:
+    //    MUST NOT delete or overwrite `src/App.tsx` on disk! (Claude P0-1 & Codex P0-1)
+    store1
+        .write_code_file(&sid1, "src/App.tsx", "export const app = 'MEM_ONLY';\n")
+        .expect("memory-only write_code_file on existing unloaded file");
+    assert_eq!(fs::read_to_string(&app_path).unwrap(), app_v1);
+    store1.undo(&sid1).expect("undo memory-only edit");
+    assert_eq!(
+        fs::read_to_string(&app_path).expect("Undo of memory-only edit must NEVER delete src/App.tsx!"),
+        app_v1
+    );
+
+    // 2. Keep V1->V2 -> Undo->V1 -> IDE edits to V5 -> Keep V5->V6 -> Undo:
+    //    MUST restore V5, NOT stale V1! (Claude P0-2)
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            None,
+            vec![("code/src/App.tsx".to_string(), "export const app = 'APP_V2';\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "App V2",
+            None,
+        )
+        .expect("stage V2");
+    store1
+        .live_draft_save_checked(&sid1, None, None, false, false, false, None, "user", "Keep V2")
+        .expect("keep V2");
+    store1.undo(&sid1).expect("undo to V1");
+    assert_eq!(fs::read_to_string(&app_path).unwrap(), app_v1);
+
+    let app_v5 = "export const app = 'IDE_V5';\n";
+    fs::write(&app_path, app_v5).unwrap();
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            None,
+            vec![("code/src/App.tsx".to_string(), "export const app = 'APP_V6';\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "App V6 from V5",
+            None,
+        )
+        .expect("stage V6");
+    store1
+        .live_draft_save_checked(&sid1, None, None, false, false, false, None, "user", "Keep V6")
+        .expect("keep V6");
+    assert_eq!(fs::read_to_string(&app_path).unwrap(), "export const app = 'APP_V6';\n");
+    store1.undo(&sid1).expect("undo V6 -> must restore IDE V5!");
+    assert_eq!(
+        fs::read_to_string(&app_path).unwrap(),
+        app_v5,
+        "Undo must restore intervening IDE edit V5 instead of stale V1!"
+    );
+
+    // 3. `allowDiskOverwrite` + Undo: IDE writes V7, override Keep writes V8 -> Undo restores V7! (Claude P1-3)
+    store1.redo(&sid1).expect("redo to V6");
+    let app_v7 = "export const app = 'IDE_OVERRIDE_V7';\n";
+    fs::write(&app_path, app_v7).unwrap();
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            None,
+            vec![("code/src/App.tsx".to_string(), "export const app = 'APP_V8';\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Override V8",
+            None,
+        )
+        .expect("stage V8");
+    store1
+        .live_draft_save_checked(&sid1, None, None, false, true, false, None, "user", "Override Keep V8")
+        .expect("override keep V8");
+    store1.undo(&sid1).expect("undo override V8 -> must restore V7!");
+    assert_eq!(
+        fs::read_to_string(&app_path).unwrap(),
+        app_v7,
+        "Undo after allowDiskOverwrite must restore overwritten disk bytes V7!"
+    );
+
+    // 4. Keep Edit -> Keep Delete -> Undo -> Redo: deletion MUST stay deleted on Redo (never resurrect V1)! (Codex P1-2)
+    store1.redo(&sid1).expect("redo to V8");
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            None,
+            Vec::new(),
+            vec!["code/src/App.tsx".to_string()],
+            "live-bar",
+            "Delete App",
+            None,
+        )
+        .expect("stage delete App");
+    store1
+        .live_draft_save_checked(&sid1, None, None, false, false, false, None, "user", "Keep Delete App")
+        .expect("keep delete App");
+    assert!(!app_path.exists(), "Keep delete must remove src/App.tsx");
+    store1.undo(&sid1).expect("undo delete -> V8");
+    assert_eq!(fs::read_to_string(&app_path).unwrap(), "export const app = 'APP_V8';\n");
+    store1.redo(&sid1).expect("redo delete -> must remain deleted!");
+    assert!(
+        !app_path.exists(),
+        "Redo of intentional deletion must NEVER resurrect pre-existing V1!"
+    );
+
+    // 5. Companion `.pc.tsx`/`.pc.css` Undo parity + `dotwork.toml` Keep/Undo parity! (Claude P1-4, Codex P1-5, P2-10)
+    let button_v2 = button_v1.replace("Buy", "Launch M15");
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            None,
+            vec![
+                ("pc/button.pc".to_string(), button_v2.clone()),
+                ("dotwork.toml".to_string(), "token_prefix = \"m15\"\n".to_string()),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Button + toml M15",
+            None,
+        )
+        .expect("stage button + toml");
+    store1
+        .live_draft_save_checked(&sid1, None, None, false, false, true, None, "user", "Keep button + toml")
+        .expect("keep button + toml");
+    assert!(fs::read_to_string(&tsx_path).unwrap().contains("Launch M15"));
+    assert_eq!(fs::read_to_string(&toml_path).unwrap(), "token_prefix = \"m15\"\n");
+    store1.undo(&sid1).expect("undo button + toml");
+    assert!(fs::read_to_string(project_dir.join("pc/button.pc")).unwrap().contains("Buy"));
+    assert!(
+        fs::read_to_string(&tsx_path).unwrap().contains("Buy"),
+        "Undo must atomically regenerate paired .pc.tsx companion back to V1!"
+    );
+    assert_eq!(
+        fs::read_to_string(&toml_path).unwrap(),
+        toml_v1,
+        "Undo must restore dotwork.toml back to V1!"
+    );
+
+    // 6. Concurrent `main` advance after `/draft/prepare`: `expectedMainTreeSha256` MUST reject save! (Codex P1-7)
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/main_bind"),
+            vec![("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#9333ea"))],
+            Vec::new(),
+            "live-bar",
+            "Purple draft",
+            None,
+        )
+        .expect("stage main_bind");
+    let prep = store1
+        .live_draft_prepare(&sid1, Some("take/main_bind"), None, None)
+        .expect("prepare");
+    let prep_beat = prep["beatId"].as_str().unwrap().to_string();
+    let prep_draft_sha = prep["draftTreeSha256"].as_str().unwrap().to_string();
+    let prep_main_sha = prep["mainTreeSha256"].as_str().unwrap().to_string();
+    assert!(!prep_main_sha.is_empty());
+    // Advance `main` via redo (or edit) so `main` tree changes after prepare!
+    store1.redo(&sid1).expect("advance main via redo");
+    let main_drift_err = store1
+        .live_draft_save_with_full_guards(
+            &sid1,
+            Some("take/main_bind"),
+            None,
+            false,
+            true,
+            false,
+            Some(&prep_beat),
+            Some(&prep_draft_sha),
+            Some(&prep_main_sha),
+            "user",
+            "Stale main save",
+        )
+        .expect_err("save with stale expectedMainTreeSha256 must fail closed");
+    assert!(main_drift_err.contains("Target `main` changed since prepare"), "got: {main_drift_err}");
+    store1.live_draft_discard(&sid1, Some("take/main_bind")).expect("discard main_bind");
+
+    // 7. MCP `session_undo` with stale `expectedRev` MUST fail closed! (Codex P1-6)
+    let cur_rev = store1.snapshot(&sid1).unwrap().0;
+    let stale_undo_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "tools/call",
+        "params": {
+            "name": "session_undo",
+            "arguments": {
+                "sessionId": sid1,
+                "expectedRev": cur_rev.saturating_sub(1).max(1)
+            }
+        }
+    });
+    let mcp_resp = dotwork_server::mcp::handle_rpc_with_context(
+        store1.clone(),
+        dotwork_server::room::CallContext::mcp_agent(
+            "agent-1",
+            "Agent 1",
+            "conn-m15",
+            dotwork_server::room::ToolPolicy::Owner,
+        ),
+        stale_undo_req,
+    )
+    .await;
+    let resp_str = mcp_resp.to_string();
+    assert!(
+        resp_str.contains("Revision conflict"),
+        "MCP session_undo with stale expectedRev must fail closed: {resp_str}"
+    );
+    assert_eq!(store1.snapshot(&sid1).unwrap().0, cur_rev);
+
+    // 8. Cross-Take composition (`history_apply` onto Take A): applying ONLY Take B's `pc/button.pc`
+    //    onto Take A MUST NOT erase Take A's stale baseline for `code/src/cross.ts`! (Claude P1-1 & Codex P1-3B)
+    let cross_path = project_dir.join("src/cross.ts");
+    fs::write(&cross_path, "export const cross = 'CROSS_V1';\n").unwrap();
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/cross_a"),
+            vec![("code/src/cross.ts".to_string(), "export const cross = 'FROM_V1';\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Take A edits cross from V1",
+            None,
+        )
+        .expect("stage cross_a");
+    // IDE updates `src/cross.ts` to V2 on disk!
+    fs::write(&cross_path, "export const cross = 'CROSS_V2_IDE';\n").unwrap();
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/cross_b"),
+            vec![
+                ("code/src/cross.ts".to_string(), "export const cross = 'CROSS_V2_IDE';\n".to_string()),
+                ("pc/button.pc".to_string(), button_v2.replace("#2563eb", "#f59e0b")),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Take B touches cross (from V2) and button",
+            None,
+        )
+        .expect("stage cross_b");
+    let beat_b = store1.resolve_ref_to_beat(&sid1, "take/cross_b").unwrap().unwrap();
+    // Apply ONLY `pc/button.pc` from Take B onto Take A (Wait: using File scope for `pc/button.pc`)!
+    store1
+        .history_apply(
+            &sid1,
+            Some("take/cross_a"),
+            &[dotwork_server::history_engine::DraftPick {
+                beat_id: beat_b,
+                scope: dotwork_server::history_engine::CommitScope::View {
+                    path: "pc/button.pc".to_string(),
+                    include_dependencies: false,
+                },
+            }],
+            "agent",
+            "Apply only button.pc from B onto A",
+            false,
+        )
+        .expect("apply button.pc from B onto A");
+    let cross_err = store1
+        .live_draft_save_checked(&sid1, Some("take/cross_a"), None, false, false, false, None, "user", "Keep A")
+        .expect_err("Take A's stale cross.ts baseline must NOT be overwritten by unrelated pick from B");
+    assert!(cross_err.contains("Optimistic concurrency conflict"), "got: {cross_err}");
+    assert_eq!(fs::read_to_string(&cross_path).unwrap(), "export const cross = 'CROSS_V2_IDE';\n");
+    store1.live_draft_discard(&sid1, Some("take/cross_a")).expect("discard a");
+    store1.live_draft_discard(&sid1, Some("take/cross_b")).expect("discard b");
+
+    // 9. Restart -> advance Take -> fork historical (non-tip) beat B -> Keep fork:
+    //    MUST STILL reject overwriting newer disk V3! (Claude P1-2 & Codex P1-3A)
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/hist_fork_src"),
+            vec![("pc/button.pc".to_string(), button_v2.replace("#2563eb", "#06b6d4"))],
+            Vec::new(),
+            "live-bar",
+            "Cyan button",
+            None,
+        )
+        .expect("stage hist_fork_src");
+    drop(store1);
+
+    let disk_v3 = button_v2.replace("Launch M15", "Disk V3 Protected");
+    fs::write(project_dir.join("pc/button.pc"), &disk_v3).unwrap();
+
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 2");
+    let old_beat_b = store2.resolve_ref_to_beat(&sid2, "take/hist_fork_src").unwrap().unwrap();
+    store2
+        .live_draft_stage_files(
+            &sid2,
+            Some("take/hist_fork_src"),
+            vec![("code/src/other.ts".to_string(), "export const other = 1;\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Advance tip away from B",
+            None,
+        )
+        .expect("advance hist_fork_src");
+    store2
+        .history_create_take(&sid2, "take/forked_from_old_b", Some(&old_beat_b))
+        .expect("fork from historical non-tip beat B");
+    let fork_err = store2
+        .live_draft_save_checked(
+            &sid2,
+            Some("take/forked_from_old_b"),
+            None,
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Keep historical fork",
+        )
+        .expect_err("Keep on Take forked from historical non-tip beat B must reject overwriting disk V3");
+    assert!(fork_err.contains("Optimistic concurrency conflict"), "got: {fork_err}");
+    assert_eq!(fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(), disk_v3);
+    drop(store2);
+
+    // 10. Crash recovery (`disk-tx/pending.json`): simulate a mid-batch kill after File A was
+    //     overwritten and before File B was written; reopening session MUST roll File A back to V1!
+    let persist_dir = {
+        let mut found = None;
+        for entry in fs::read_dir(&hist_dir).unwrap() {
+            let p = entry.unwrap().path().join("live-draft");
+            if p.is_dir() {
+                found = Some(p);
+                break;
+            }
+        }
+        found.expect("persist dir")
+    };
+    let crash_a = project_dir.join("src/crash_a.ts");
+    let crash_b = project_dir.join("src/crash_b.ts");
+    let crash_created = project_dir.join("src/crash_new.ts");
+    fs::write(&crash_a, "export const a = 'HALF_WRITTEN_V2';\n").unwrap();
+    fs::write(&crash_b, "export const b = 'ORIG_B_V1';\n").unwrap();
+    fs::write(&crash_created, "export const orphan = true;\n").unwrap();
+
+    let tx_dir = persist_dir.join("disk-tx");
+    let priors_dir = tx_dir.join("pending-priors");
+    fs::create_dir_all(&priors_dir).unwrap();
+    fs::write(priors_dir.join("op-0.bin"), "export const a = 'ORIG_A_V1';\n").unwrap();
+    fs::write(priors_dir.join("op-1.bin"), "export const b = 'ORIG_B_V1';\n").unwrap();
+    let pending_manifest = serde_json::json!({
+        "version": 1,
+        "entries": [
+            { "idx": 0, "dst": crash_a.to_string_lossy(), "priorKind": "file", "priorFile": "op-0.bin" },
+            { "idx": 1, "dst": crash_b.to_string_lossy(), "priorKind": "file", "priorFile": "op-1.bin" },
+            { "idx": 2, "dst": crash_created.to_string_lossy(), "priorKind": "missing", "priorFile": null }
+        ]
+    });
+    fs::write(tx_dir.join("pending.json"), serde_json::to_vec_pretty(&pending_manifest).unwrap()).unwrap();
+
+    let store3 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let _ = store3
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 3 triggers disk-tx crash recovery");
+    assert_eq!(
+        fs::read_to_string(&crash_a).unwrap(),
+        "export const a = 'ORIG_A_V1';\n",
+        "Startup recovery must roll back half-applied crash_a.ts to ORIG_A_V1!"
+    );
+    assert_eq!(fs::read_to_string(&crash_b).unwrap(), "export const b = 'ORIG_B_V1';\n");
+    assert!(
+        !crash_created.exists(),
+        "Startup recovery must remove newly created orphan file from interrupted batch!"
+    );
+    assert!(
+        !tx_dir.join("pending.json").exists(),
+        "Startup recovery must clean up pending.json once rollback succeeds!"
+    );
+
+    let _ = fs::remove_dir_all(&project_dir);
+}

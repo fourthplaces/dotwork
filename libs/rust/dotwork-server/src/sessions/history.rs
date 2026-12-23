@@ -413,6 +413,7 @@ impl SessionStore {
                 return Err(format!("Take `{ref_key}` already exists."));
             }
             let prev_baselines = s.draft_disk_baselines.clone();
+            let prev_beat_baselines = s.beat_disk_baselines.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
 
             let resolve_raw_beat_source_take = |beat_id: &str| -> Result<Option<String>, String> {
@@ -464,18 +465,30 @@ impl SessionStore {
                 .workspace
                 .history_mut()
                 .create_take(ref_key, resolved_from_beat.as_deref())?;
+            // Resolve inherited baselines through ONE canonical ancestor-walking resolver so
+            // forking from ANY historical (non-tip) Take beat preserves its disk-freshness guards!
+            let mut inherited_baselines =
+                super::live_draft::resolve_beat_disk_baselines(s, &base_beat);
             if let Some(ref src_ref) = source_take_ref {
-                if let Some(src_baselines) = s.draft_disk_baselines.get(src_ref).cloned() {
-                    s.draft_disk_baselines
-                        .insert(ref_key.to_string(), src_baselines);
+                if let Some(src_baselines) = s.draft_disk_baselines.get(src_ref) {
+                    for (k, v) in src_baselines {
+                        inherited_baselines.insert(k.clone(), v.clone());
+                    }
                 }
                 if let Some(src_scope) = s.draft_requested_scopes.get(src_ref).cloned() {
                     s.draft_requested_scopes
                         .insert(ref_key.to_string(), src_scope);
                 }
             }
+            if !inherited_baselines.is_empty() {
+                s.draft_disk_baselines
+                    .insert(ref_key.to_string(), inherited_baselines.clone());
+                s.beat_disk_baselines
+                    .insert(base_beat.clone(), inherited_baselines);
+            }
             if let Err(err) = self.persist_live_draft_store_full(s) {
                 s.draft_disk_baselines = prev_baselines;
+                s.beat_disk_baselines = prev_beat_baselines;
                 s.draft_requested_scopes = prev_scopes;
                 let _ = s.workspace.history_mut().delete_take(ref_key);
                 return Err(format!("Failed to persist take creation to disk: {err}"));
@@ -942,43 +955,76 @@ impl SessionStore {
             let prev_tgt_head = s.workspace.history().resolve_ref(tgt).map(str::to_string);
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
-            if tgt == MAIN_REF {
-                super::live_draft::capture_pre_publish_host_baselines(
-                    s,
-                    &prepared.changed_paths,
-                )?;
-            }
+            let prev_main_beat_id = s.workspace.history().live_beat_id().to_string();
+            let prev_draft_baselines = s.draft_disk_baselines.clone();
+            let prev_beat_baselines = s.beat_disk_baselines.clone();
+            let prev_disk_images = if tgt == MAIN_REF {
+                super::live_draft::capture_pre_publish_disk_images(s, &prepared.changed_paths)?
+            } else {
+                std::collections::BTreeMap::new()
+            };
+            // Pre-compute target & pick baselines BEFORE commit so cross-Take composition updates
+            // ONLY paths actually changed in `res.changed_paths` without clobbering untouched target paths!
+            let (target_prev_baselines, pick_resolved_baselines): (
+                std::collections::BTreeMap<String, String>,
+                Vec<(String, std::collections::BTreeMap<String, String>)>,
+            ) = if tgt != MAIN_REF {
+                let mut t_map = prev_tgt_head
+                    .as_deref()
+                    .map(|h| super::live_draft::resolve_beat_disk_baselines(s, h))
+                    .unwrap_or_default();
+                if let Some(existing_ref_map) = s.draft_disk_baselines.get(tgt) {
+                    for (k, v) in existing_ref_map {
+                        t_map.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+                let p_maps = picks
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.beat_id.clone(),
+                            super::live_draft::resolve_beat_disk_baselines(s, &p.beat_id),
+                        )
+                    })
+                    .collect();
+                (t_map, p_maps)
+            } else {
+                (std::collections::BTreeMap::new(), Vec::new())
+            };
             let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
             let mut events = Vec::new();
             let mut restored_payload = None;
             let mut disk_written_paths: Vec<String> = Vec::new();
 
             if tgt != MAIN_REF && res.mutated {
-                let mut inherited = s
-                    .draft_disk_baselines
-                    .get(tgt)
-                    .cloned()
-                    .unwrap_or_default();
-                for pick in picks {
-                    if let Some(map) = s.beat_disk_baselines.get(&pick.beat_id) {
-                        for (k, v) in map {
-                            inherited.insert(k.clone(), v.clone());
-                        }
-                    } else {
-                        let ref_hit = s
+                let mut inherited = target_prev_baselines;
+                let new_tgt_view = s.workspace.history().project_ref(tgt);
+                for ws_path in &res.changed_paths {
+                    let target_doc = new_tgt_view
+                        .as_ref()
+                        .and_then(|v| v.effective_doc_ref(ws_path).cloned());
+                    // Prefer the pick whose projected tree matches the resulting doc for `ws_path`,
+                    // falling back to any pick that recorded a baseline for `ws_path`.
+                    let mut chosen_fp: Option<String> = None;
+                    for (bid, bmap) in pick_resolved_baselines.iter().rev() {
+                        let Some(fp) = bmap.get(ws_path) else {
+                            continue;
+                        };
+                        let pick_doc = s
                             .workspace
                             .history()
-                            .refs()
-                            .iter()
-                            .find(|(r, b)| r.as_str() != MAIN_REF && b.as_str() == pick.beat_id.as_str())
-                            .map(|(r, _)| r.clone());
-                        if let Some(rn) = ref_hit {
-                            if let Some(map) = s.draft_disk_baselines.get(&rn) {
-                                for (k, v) in map {
-                                    inherited.insert(k.clone(), v.clone());
-                                }
-                            }
+                            .project_beat(bid)
+                            .and_then(|v| v.effective_doc_ref(ws_path).cloned());
+                        if pick_doc == target_doc {
+                            chosen_fp = Some(fp.clone());
+                            break;
                         }
+                        if chosen_fp.is_none() {
+                            chosen_fp = Some(fp.clone());
+                        }
+                    }
+                    if let Some(fp) = chosen_fp {
+                        inherited.insert(ws_path.clone(), fp);
                     }
                 }
                 if !inherited.is_empty() {
@@ -988,6 +1034,8 @@ impl SessionStore {
                     s.draft_disk_baselines.insert(tgt.to_string(), inherited);
                 }
                 if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
+                    s.draft_disk_baselines = prev_draft_baselines;
+                    s.beat_disk_baselines = prev_beat_baselines;
                     match prev_tgt_head {
                         Some(old_beat) => {
                             let _ = s.workspace.history_mut().create_take(tgt, Some(&old_beat));
@@ -1004,8 +1052,18 @@ impl SessionStore {
                     &res.changed_paths,
                     &validated_non_pc_dsts,
                     &allowed_roots,
+                    true,
+                    None,
                 ) {
-                    Ok((written_pc, _removed_pc, written_paths)) => {
+                    Ok((written_pc, _removed_pc, written_paths, written_non_pc, _regen_warnings)) => {
+                        let new_main_beat_id = s.workspace.history().live_beat_id().to_string();
+                        super::live_draft::commit_post_publish_disk_images(
+                            s,
+                            &prev_main_beat_id,
+                            &new_main_beat_id,
+                            prev_disk_images,
+                            &written_non_pc,
+                        );
                         disk_written_paths = written_paths;
                         for (rel, _) in &written_pc {
                             if let Some(snap) = s.last_flushed_disk_pc.get_mut(rel) {

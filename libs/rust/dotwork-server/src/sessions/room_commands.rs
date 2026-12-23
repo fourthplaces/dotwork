@@ -555,13 +555,11 @@ impl SessionStore {
         // implementations so `expectedRev` verification and state mutation hold one lock!
         match command {
             "undo" => {
-                let (_, snap) = self.undo_checked(session_id, expected_rev)?;
-                let rev = self.read_session(session_id)?.rev;
+                let (rev, _, snap) = self.undo_checked_with_rev(session_id, expected_rev)?;
                 return Ok((rev, snap));
             }
             "redo" => {
-                let (_, snap) = self.redo_checked(session_id, expected_rev)?;
-                let rev = self.read_session(session_id)?.rev;
+                let (rev, _, snap) = self.redo_checked_with_rev(session_id, expected_rev)?;
                 return Ok((rev, snap));
             }
             "history.restore" => {
@@ -570,9 +568,8 @@ impl SessionStore {
                     .get("cursor")
                     .and_then(Value::as_u64)
                     .map(|n| n as usize);
-                let (_, snap) =
-                    self.restore_history_checked(session_id, cp_id, cursor, expected_rev)?;
-                let rev = self.read_session(session_id)?.rev;
+                let (rev, _, snap) =
+                    self.restore_history_checked_with_rev(session_id, cp_id, cursor, expected_rev)?;
                 return Ok((rev, snap));
             }
             _ => {}
@@ -1446,6 +1443,15 @@ impl SessionStore {
         session_id: &str,
         expected_rev: Option<u64>,
     ) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
+        let (_rev, cp, snap) = self.undo_checked_with_rev(session_id, expected_rev)?;
+        Ok((cp, snap))
+    }
+
+    pub fn undo_checked_with_rev(
+        &self,
+        session_id: &str,
+        expected_rev: Option<u64>,
+    ) -> Result<(u64, Option<ProjectCheckpointSummary>, Value), String> {
         let allowed_roots = self.allowed_roots();
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.write_session(session_id)?;
@@ -1536,7 +1542,7 @@ impl SessionStore {
         if let Some(p) = payload {
             self.emit(session_id, "project_restored", rev, p);
         }
-        Ok((cp, snap))
+        Ok((rev, cp, snap))
     }
 
     pub fn redo(&self, session_id: &str) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
@@ -1548,6 +1554,15 @@ impl SessionStore {
         session_id: &str,
         expected_rev: Option<u64>,
     ) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
+        let (_rev, cp, snap) = self.redo_checked_with_rev(session_id, expected_rev)?;
+        Ok((cp, snap))
+    }
+
+    pub fn redo_checked_with_rev(
+        &self,
+        session_id: &str,
+        expected_rev: Option<u64>,
+    ) -> Result<(u64, Option<ProjectCheckpointSummary>, Value), String> {
         let allowed_roots = self.allowed_roots();
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.write_session(session_id)?;
@@ -1638,7 +1653,7 @@ impl SessionStore {
         if let Some(p) = payload {
             self.emit(session_id, "project_restored", rev, p);
         }
-        Ok((cp, snap))
+        Ok((rev, cp, snap))
     }
 
     pub fn restore_history(
@@ -1657,6 +1672,18 @@ impl SessionStore {
         cursor: Option<usize>,
         expected_rev: Option<u64>,
     ) -> Result<(ProjectCheckpointSummary, Value), String> {
+        let (_rev, cp, snap) =
+            self.restore_history_checked_with_rev(session_id, checkpoint_id, cursor, expected_rev)?;
+        Ok((cp, snap))
+    }
+
+    pub fn restore_history_checked_with_rev(
+        &self,
+        session_id: &str,
+        checkpoint_id: Option<&str>,
+        cursor: Option<usize>,
+        expected_rev: Option<u64>,
+    ) -> Result<(u64, ProjectCheckpointSummary, Value), String> {
         let allowed_roots = self.allowed_roots();
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.write_session(session_id)?;
@@ -1748,7 +1775,7 @@ impl SessionStore {
             self.emit(session_id, &ev.event_type, rev, ev.payload);
         }
         self.emit(session_id, "project_restored", rev, payload);
-        Ok((cp, snap))
+        Ok((rev, cp, snap))
     }
 
 }

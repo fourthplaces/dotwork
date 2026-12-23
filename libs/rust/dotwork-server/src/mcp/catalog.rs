@@ -430,7 +430,10 @@ pub fn tools_list_for_profile(profile: dotwork_mcp_schema::ToolProfile) -> Value
             "description": "Undo the most recent design edit in the session.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "sessionId": { "type": "string" } },
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "expectedRev": { "type": "integer", "minimum": 1 }
+                },
                 "required": ["sessionId"]
             }
         }),
@@ -439,7 +442,10 @@ pub fn tools_list_for_profile(profile: dotwork_mcp_schema::ToolProfile) -> Value
             "description": "Redo the most recently undone design edit in the session.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "sessionId": { "type": "string" } },
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "expectedRev": { "type": "integer", "minimum": 1 }
+                },
                 "required": ["sessionId"]
             }
         }),

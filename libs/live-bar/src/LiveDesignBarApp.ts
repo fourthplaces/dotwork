@@ -103,8 +103,10 @@ interface PreparedSaveState {
   elementScopeLabel?: string | null;
   scopeFile?: string;
   scopeElementId?: string;
+  scopeComponentName?: string;
   preparedBeatId?: string;
   preparedTreeSha256?: string;
+  preparedMainTreeSha256?: string;
 }
 
 export interface LiveDesignBarHandle {
@@ -487,6 +489,7 @@ export function mountLiveDesignBarApp(
   let toastTimer: number | null = null;
   let haloClearTimer: number | null = null;
   let saveState: PreparedSaveState | null = null;
+  let strategyPrepareSeq = 0;
   let saving = false;
   let destroyed = false;
 
@@ -734,7 +737,13 @@ export function mountLiveDesignBarApp(
           hasCards: !p.preparing && cards.length > 0,
           hasChangedPaths: showChangedPaths,
           disableCancel: saving,
-          disableCommit: p.preparing || saving || isHardBlocked,
+          disableCommit:
+            p.preparing ||
+            saving ||
+            isHardBlocked ||
+            !p.preparedBeatId ||
+            !p.preparedTreeSha256 ||
+            !p.preparedMainTreeSha256,
           strategies: showStrategies
             ? LIVE_BAR_IMPACT_STRATEGIES.map((o) => ({
                 id: o.id,
@@ -754,18 +763,78 @@ export function mountLiveDesignBarApp(
     in: {
       strategySelected: (ev: { id: string }) => {
         const found = LIVE_BAR_IMPACT_STRATEGIES.find((o) => o.id === ev.id);
-        if (found && saveState) {
-          saveState = { ...saveState, strategy: found.value };
-          render();
-        }
+        if (!found || !saveState || !config?.sessionId) return;
+        const nextStrategy = found.value;
+        const reqSeq = ++strategyPrepareSeq;
+        const currentScope = {
+          file: saveState.scopeFile,
+          nodeId: saveState.scopeElementId,
+          componentName: saveState.scopeComponentName,
+        };
+        // Immediately invalidate previous review tokens and re-prepare the EXACT chosen strategy
+        // so the user never commits an unpreviewed composition!
+        saveState = {
+          ...saveState,
+          strategy: nextStrategy,
+          preparing: true,
+          preparedBeatId: undefined,
+          preparedTreeSha256: undefined,
+          preparedMainTreeSha256: undefined,
+        };
+        render();
+        const sid = config.sessionId;
+        const refName = config.refName;
+        void prepareLiveDraftSave(
+          fetch,
+          sid,
+          refName,
+          currentScope.file && currentScope.componentName ? currentScope : undefined,
+          nextStrategy,
+          currentScope.file,
+          currentScope.nodeId,
+        )
+          .then((prep) => {
+            if (destroyed || !saveState || reqSeq !== strategyPrepareSeq) return;
+            if (!prep.ok || !prep.payload) {
+              saveState = { ...saveState, preparing: false };
+              showToast(prep.error ?? 'Failed to re-prepare chosen strategy', 'error');
+              render();
+              return;
+            }
+            saveState = {
+              ...saveState,
+              preparing: false,
+              compatibility: prep.payload.compatibility ?? 'clean',
+              changedPaths: prep.payload.changedPaths ?? [],
+              affectedComponentCount:
+                prep.payload.affectedComponentCount ?? prep.payload.impactGallery?.length ?? 0,
+              gateVerdict: prep.payload.gateVerdict ?? null,
+              cards: prep.payload.impactGallery ?? [],
+              lockedConflicts: prep.payload.lockedConflicts ?? [],
+              compositionConflicts: prep.payload.compositionConflicts ?? [],
+              missingDependencyPaths: prep.payload.missingDependencyPaths ?? [],
+              diagnostics: prep.payload.diagnostics ?? [],
+              preparedBeatId: prep.payload.beatId,
+              preparedTreeSha256: prep.payload.draftTreeSha256,
+              preparedMainTreeSha256: prep.payload.mainTreeSha256,
+            };
+            render();
+          })
+          .catch((err) => {
+            if (destroyed || !saveState || reqSeq !== strategyPrepareSeq) return;
+            saveState = { ...saveState, preparing: false };
+            showToast(err instanceof Error ? err.message : 'Failed to prepare strategy', 'error');
+            render();
+          });
       },
       cardClicked: () => {},
       cancelClicked: () => {
+        strategyPrepareSeq += 1;
         saveState = null;
         render();
       },
       commitClicked: () => {
-        if (!saveState) return;
+        if (!saveState || saveState.preparing) return;
         const allowWarnings =
           saveState.compatibility === 'needsDependencies' ||
           saveState.compatibility === 'hasDiagnostics';
@@ -775,6 +844,7 @@ export function mountLiveDesignBarApp(
           saveState.scopeElementId,
           saveState.preparedBeatId,
           saveState.preparedTreeSha256,
+          saveState.preparedMainTreeSha256,
           allowWarnings,
         );
       },
@@ -1091,16 +1161,16 @@ export function mountLiveDesignBarApp(
         showToast(data.reply ?? 'Updated live.', 'ok');
         await refreshConfig();
 
-        if (
-          data.gateVerdict?.status === 'requireReview' &&
-          (data.impactGallery?.length ?? 0) > 0
-        ) {
+        // `/pin` intentionally defers blast-radius compilation; run `/draft/prepare` directly
+        // whenever a pin turn produced an active draft so shared-component edits automatically
+        // open the Impact Review modal bound to exact beat/draft/main hashes!
+        if (config?.sessionId && config.manifest?.hasDraft) {
           const prep = await prepareLiveDraftSave(fetch, config.sessionId, config.refName, {
             file: hit.file,
             nodeId: hit.nodeId,
             componentName: hit.componentName,
           });
-          if (prep.ok && prep.payload) {
+          if (prep.ok && prep.payload && prep.payload.gateVerdict?.status === 'requireReview') {
             saveState = {
               open: true,
               preparing: false,
@@ -1109,8 +1179,8 @@ export function mountLiveDesignBarApp(
               affectedComponentCount:
                 prep.payload.affectedComponentCount ?? prep.payload.impactGallery?.length ?? 0,
               strategy: { kind: 'upstream', includeSharedTokens: true },
-              gateVerdict: prep.payload.gateVerdict ?? data.gateVerdict,
-              cards: prep.payload.impactGallery ?? data.impactGallery ?? [],
+              gateVerdict: prep.payload.gateVerdict ?? null,
+              cards: prep.payload.impactGallery ?? [],
               lockedConflicts: prep.payload.lockedConflicts ?? [],
               compositionConflicts: prep.payload.compositionConflicts ?? [],
               missingDependencyPaths: prep.payload.missingDependencyPaths ?? [],
@@ -1118,10 +1188,12 @@ export function mountLiveDesignBarApp(
               elementScopeLabel: hit.badge,
               scopeFile: hit.file,
               scopeElementId: hit.nodeId,
+              scopeComponentName: hit.componentName,
               preparedBeatId: prep.payload.beatId,
               preparedTreeSha256: prep.payload.draftTreeSha256,
+              preparedMainTreeSha256: prep.payload.mainTreeSha256,
             };
-          } else {
+          } else if (!prep.ok) {
             showToast(prep.error ?? 'Failed to prepare impact review', 'error');
           }
         }
@@ -1228,13 +1300,16 @@ export function mountLiveDesignBarApp(
           elementScopeLabel: latestPin?.hit?.badge ?? null,
           scopeFile: latestPin?.hit?.file,
           scopeElementId: latestPin?.hit?.nodeId,
+          scopeComponentName: latestPin?.hit?.componentName,
           preparedBeatId: prep.payload.beatId,
           preparedTreeSha256: prep.payload.draftTreeSha256,
+          preparedMainTreeSha256: prep.payload.mainTreeSha256,
         };
         return;
       }
       const autoBeatId = prep.payload.beatId;
       const autoTreeSha = prep.payload.draftTreeSha256;
+      const autoMainTreeSha = prep.payload.mainTreeSha256;
       saving = false;
       render();
       await commitSaveToDisk(
@@ -1243,6 +1318,7 @@ export function mountLiveDesignBarApp(
         undefined,
         autoBeatId,
         autoTreeSha,
+        autoMainTreeSha,
         false,
       );
       return;
@@ -1261,6 +1337,7 @@ export function mountLiveDesignBarApp(
     scopeElementId?: string,
     expectedBeatId?: string,
     expectedTreeSha256?: string,
+    expectedMainTreeSha256?: string,
     allowWarnings = false,
   ) {
     if (!config?.sessionId) return;
@@ -1275,6 +1352,7 @@ export function mountLiveDesignBarApp(
         scopeElementId,
         expectedBeatId,
         expectedTreeSha256,
+        expectedMainTreeSha256,
         allowWarnings,
       });
       if (!result.ok) {

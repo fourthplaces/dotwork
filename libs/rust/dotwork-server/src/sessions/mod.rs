@@ -385,10 +385,14 @@ pub struct Session {
     /// is hydrated or committed so advancing a Take tip never drops freshness obligations for
     /// earlier still-addressable Take beats.
     pub beat_disk_baselines: BTreeMap<String, BTreeMap<String, String>>,
-    /// Original disk bytes of pre-existing, previously unloaded non-`.pc` host files captured
-    /// before Dotwork's first write to those paths so `1× Undo`, `2× Undo`, and `Restore` always
-    /// restore the original bytes instead of deleting an existing Vite source file!
-    pub pre_existing_host_baselines: BTreeMap<String, Vec<u8>>,
+    /// Per-beat published non-`.pc` disk images (`beat_id -> ws_path -> Option<Vec<u8>>`, where
+    /// `Some(bytes)` = exact file contents on disk at that beat and `None` = absent/deleted on disk).
+    /// Recorded ONLY AFTER a real disk flush succeeds so:
+    /// - Never-published memory-only edits (`write_code_file`) never touch disk on Undo/Redo/Restore.
+    /// - `1× Undo`, `2× Undo`, and `Restore` restore exact pre-publish bytes (including intervening
+    ///   IDE edits and `allowDiskOverwrite` pre-images) instead of deleting pre-existing host files.
+    /// - Intentional deletions (`None`) stay deleted on Redo/Restore and never resurrect V1.
+    pub beat_host_disk_images: BTreeMap<String, BTreeMap<String, Option<Vec<u8>>>>,
     /// Last disk fingerprint (`__MISSING__` or SHA-256) actually flushed by Dotwork for non-`.pc`
     /// paths so Undo/Redo/Restore detects post-Keep IDE edits without falsely blocking memory-only
     /// workspace edits (`write_code_file`/`write_engine_file`).
@@ -1612,6 +1616,27 @@ impl SessionStore {
         };
         let is_inline_archive = has_inline_bytes;
 
+        // Before reading any project files from disk, reconcile any unfinished `disk-tx` batch
+        // left behind by a prior mid-flush process crash so the workspace opens cleanly!
+        if !has_inline_bytes {
+            if let Some(ref src_path) = normalized_source_path {
+                let is_archive_file = src_path.is_file()
+                    && matches!(
+                        src_path.extension().and_then(OsStr::to_str),
+                        Some("dotproj" | "dotwork")
+                    );
+                if !is_archive_file {
+                    let persist_dir = live_draft::live_draft_persist_dir(src_path);
+                    let tx_dir = persist_dir.join("disk-tx");
+                    if tx_dir.join("pending.json").is_file() {
+                        let _lock =
+                            crate::history_engine::persist::acquire_persist_lock(&persist_dir)?;
+                        recover_pending_disk_tx_if_present(&tx_dir)?;
+                    }
+                }
+            }
+        }
+
         let loaded_proj: Option<DotprojArchive> = if let Some(proj_bytes) =
             input.dotproj_bytes.filter(|b| !b.is_empty())
         {
@@ -2228,7 +2253,7 @@ impl SessionStore {
             runtime_errors: std::collections::VecDeque::new(),
             draft_disk_baselines: BTreeMap::new(),
             beat_disk_baselines: BTreeMap::new(),
-            pre_existing_host_baselines: BTreeMap::new(),
+            beat_host_disk_images: BTreeMap::new(),
             last_disk_flushed_non_pc: BTreeMap::new(),
             draft_requested_scopes: BTreeMap::new(),
             persisted_drafts_hydrated: false,
@@ -2741,9 +2766,56 @@ impl Session {
         }
     }
 
-    /// Persist any `pc/*`, `code/*`, `engines/*`, `assets/*`, and `shaders/*` paths touched by a
-    /// history undo/redo/restore back to disk in ONE atomic batch, keeping `pc_rev_history`,
-    /// `recent_studio_pc_hashes` (echo suppression), and `last_flushed_disk_pc` in sync with disk.
+    /// Resolve the published disk state (`Some(Some(bytes))` = file bytes, `Some(None)` = missing/deleted)
+    /// for a non-`.pc` path at `target_beat_id`. Returns `None` if `target_beat_id` only mutated
+    /// `ws_path` in memory (never published to disk) or has no published disk lineage for `ws_path`.
+    pub(crate) fn resolve_published_non_pc_disk_image(
+        &self,
+        target_beat_id: &str,
+        ws_path: &str,
+    ) -> Option<Option<Vec<u8>>> {
+        if let Some(opt) = self
+            .beat_host_disk_images
+            .get(target_beat_id)
+            .and_then(|m| m.get(ws_path))
+        {
+            return Some(opt.clone());
+        }
+        let h = self.workspace.history();
+        // If `target_beat_id` itself directly modified `ws_path` without recording a published
+        // disk image, it was a memory-only edit (`write_code_file`) — NEVER flush it to disk!
+        if let Some(beat) = h.get_beat(target_beat_id) {
+            let beat_touched_path = beat
+                .ops
+                .iter()
+                .any(|op| op.touched_paths().iter().any(|p| *p == ws_path));
+            if beat_touched_path {
+                return None;
+            }
+        }
+        // Otherwise walk backwards on `main`'s undo stack from `target_beat_id` to find the
+        // nearest beat with a published disk image for `ws_path` (e.g., an intervening `.pc`-only
+        // beat between two host-file Keeps).
+        let stack = h.undo_stack();
+        if let Some(pos) = stack.iter().rposition(|id| id == target_beat_id) {
+            for earlier_id in stack[..pos].iter().rev() {
+                if let Some(opt) = self
+                    .beat_host_disk_images
+                    .get(earlier_id)
+                    .and_then(|m| m.get(ws_path))
+                {
+                    return Some(opt.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// Persist any `pc/*` and previously published non-`.pc` paths touched by a history
+    /// undo/redo/restore back to disk in ONE atomic, crash-recoverable batch (including paired
+    /// `.pc.tsx`/`.pc.css` companion regeneration), keeping `pc_rev_history`,
+    /// `recent_studio_pc_hashes` (echo suppression), `last_flushed_disk_pc`, and
+    /// `last_disk_flushed_non_pc` in sync with disk.
     pub(crate) fn persist_changed_workspace_pc_to_disk(
         &mut self,
         changed_paths: &[String],
@@ -2756,59 +2828,73 @@ impl Session {
         let mut removed: Vec<String> = Vec::new();
         let mut touched_clean: Vec<String> = Vec::new();
         let mut non_pc_writes: Vec<(String, PathBuf, Option<Vec<u8>>)> = Vec::new();
-        let live_view = self.workspace.history().live_view();
+        let target_beat_id = self.workspace.history().live_beat_id().to_string();
         let canon_root = self
             .project_root
             .as_ref()
             .map(|r| SessionStore::canonical_or_absolute(r));
 
-        for full in changed_paths {
-            if let Some(clean) = full.strip_prefix("pc/") {
-                let clean = clean.to_string();
-                touched_clean.push(clean.clone());
-                if live_view.effective_doc_ref(full).is_none() {
-                    removed.push(clean);
-                } else if let Some(text) = live_view.read_text(full) {
-                    written.push((clean, text));
-                } else {
-                    return Err(format!(
-                        "Refusing to persist non-UTF-8 Paperclip document `{full}`."
-                    ));
-                }
-            } else if full.starts_with("code/")
-                || full.starts_with("engines/")
-                || full.starts_with("assets/")
-                || full.starts_with("shaders/")
-            {
-                let Some(dst) = live_draft::resolve_ws_path_on_disk_checked_pub(self, full)? else {
-                    continue;
-                };
-                let canon_dst = SessionStore::canonical_or_absolute(&dst);
-                let inside_root = canon_root
-                    .as_ref()
-                    .is_some_and(|cr| canon_dst.starts_with(cr))
-                    || (full.starts_with("engines/")
-                        && self.engines_root_dir.as_ref().is_some_and(|er| {
-                            canon_dst.starts_with(&SessionStore::canonical_or_absolute(er))
-                        }));
-                let allowed = inside_root
-                    && (allowed_roots.is_empty()
-                        || allowed_roots.iter().any(|r| {
-                            canon_dst.starts_with(&SessionStore::canonical_or_absolute(r))
-                        }));
-                if !allowed {
-                    return Err(format!(
-                        "Refusing to persist `{full}` outside project/allowed roots."
-                    ));
-                }
-                if let Some(bytes) = live_view.read_bytes(full) {
-                    non_pc_writes.push((full.clone(), dst, Some(bytes.as_ref().to_vec())));
-                } else if let Some(orig_bytes) = self.pre_existing_host_baselines.get(full) {
-                    // Pre-existing unloaded host file: older undo slots lack this path in the
-                    // workspace tree, so restore its original pre-Keep bytes — NEVER delete it!
-                    non_pc_writes.push((full.clone(), dst, Some(orig_bytes.clone())));
-                } else if dst.is_file() {
-                    non_pc_writes.push((full.clone(), dst, None));
+        {
+            let live_view = self.workspace.history().live_view();
+            for full in changed_paths {
+                if let Some(clean) = full.strip_prefix("pc/") {
+                    let clean = clean.to_string();
+                    touched_clean.push(clean.clone());
+                    if live_view.effective_doc_ref(full).is_none() {
+                        removed.push(clean);
+                    } else if let Some(text) = live_view.read_text(full) {
+                        written.push((clean, text));
+                    } else {
+                        return Err(format!(
+                            "Refusing to persist non-UTF-8 Paperclip document `{full}`."
+                        ));
+                    }
+                } else if live_draft::is_publishable_non_pc_path(full) {
+                    // NEVER touch disk on Undo/Redo/Restore for non-`.pc` paths that Dotwork never
+                    // flushed to disk (e.g., memory-only `write_code_file` edits on existing host files)!
+                    if !self.last_disk_flushed_non_pc.contains_key(full) {
+                        continue;
+                    }
+                    let Some(target_disk_opt) =
+                        self.resolve_published_non_pc_disk_image(&target_beat_id, full)
+                    else {
+                        continue;
+                    };
+                    let Some(dst) = live_draft::resolve_ws_path_on_disk_checked_pub(self, full)? else {
+                        continue;
+                    };
+                    let canon_dst = SessionStore::canonical_or_absolute(&dst);
+                    let inside_root = canon_root
+                        .as_ref()
+                        .is_some_and(|cr| canon_dst.starts_with(cr))
+                        || (full.starts_with("engines/")
+                            && self.engines_root_dir.as_ref().is_some_and(|er| {
+                                canon_dst.starts_with(&SessionStore::canonical_or_absolute(er))
+                            }));
+                    let allowed = inside_root
+                        && (allowed_roots.is_empty()
+                            || allowed_roots.iter().any(|r| {
+                                canon_dst.starts_with(&SessionStore::canonical_or_absolute(r))
+                            }));
+                    if !allowed {
+                        return Err(format!(
+                            "Refusing to persist `{full}` outside project/allowed roots."
+                        ));
+                    }
+                    match target_disk_opt {
+                        Some(bytes) => {
+                            non_pc_writes.push((full.clone(), dst, Some(bytes)));
+                        }
+                        None => {
+                            if dst.is_file() {
+                                non_pc_writes.push((full.clone(), dst, None));
+                            } else {
+                                // Still keep `last_disk_flushed_non_pc` synced to `__MISSING__`
+                                // if already absent on disk.
+                                non_pc_writes.push((full.clone(), dst, None));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2817,6 +2903,11 @@ impl Session {
         }
         let (mut batch_ops, persisted_written, persisted_removed, persisted_pc) =
             self.prepare_pc_disk_ops(&written, &removed, allowed_roots)?;
+        // Regenerate any existing paired `.pc.tsx`/`.pc.css` companions INSIDE the same atomic batch
+        // so Undo/Redo/Restore NEVER leaves `.pc` and `.pc.tsx`/`.pc.css` out of sync!
+        let (companion_ops, _companion_warnings) =
+            live_draft::prepare_companion_disk_ops(self, &written, None, allowed_roots);
+        batch_ops.extend(companion_ops);
         for (_, dst, maybe_bytes) in &non_pc_writes {
             match maybe_bytes {
                 Some(bytes) => batch_ops.push(DiskBatchOp::Write {
@@ -2826,7 +2917,10 @@ impl Session {
                 None => batch_ops.push(DiskBatchOp::Remove { dst: dst.clone() }),
             }
         }
-        apply_disk_batch_atomic(&batch_ops)?;
+        let tx_dir = self
+            .draft_persist_anchor()
+            .map(|root| live_draft::live_draft_persist_dir(root).join("disk-tx"));
+        apply_disk_batch_atomic_with_journal(&batch_ops, tx_dir.as_deref())?;
         self.record_persisted_pc_flush(&persisted_written, &persisted_removed);
         for (ws_path, _, maybe_bytes) in &non_pc_writes {
             let fp = match maybe_bytes {
@@ -3594,32 +3688,185 @@ pub(crate) enum DiskBatchOp {
     Remove { dst: PathBuf },
 }
 
-/// Apply a multi-file disk write/remove batch transactionally:
-/// 1. Snapshot prior file state for every target path before mutating anything.
-/// 2. Stage every `Write` into a sibling temp file BEFORE renaming ANY target so early I/O
-///    errors (permission denied, disk full, bad path) leave 100% of target files untouched.
-/// 3. Commit renames/removals; if ANY mid-batch step fails, roll back every previously applied
-///    target in reverse order back to its snapshotted prior state before returning `Err`.
+#[cfg(unix)]
+fn fsync_dir_checked(dir: &Path) -> Result<(), String> {
+    let f = std::fs::File::open(dir)
+        .map_err(|e| format!("open dir {} for fsync: {e}", dir.display()))?;
+    f.sync_all()
+        .map_err(|e| format!("fsync dir {}: {e}", dir.display()))
+}
+
+#[cfg(not(unix))]
+fn fsync_dir_checked(_dir: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+fn write_file_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskTxManifestEntry {
+    idx: usize,
+    dst: String,
+    prior_kind: String, // "file" | "missing"
+    prior_file: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskTxManifest {
+    version: u32,
+    entries: Vec<DiskTxManifestEntry>,
+}
+
+fn cleanup_disk_tx_dir(tx_dir: &Path) -> Result<(), String> {
+    let pending = tx_dir.join("pending.json");
+    if pending.exists() {
+        std::fs::remove_file(&pending)
+            .map_err(|e| format!("remove disk-tx pending.json {}: {e}", pending.display()))?;
+    }
+    let priors_dir = tx_dir.join("pending-priors");
+    if priors_dir.exists() {
+        std::fs::remove_dir_all(&priors_dir)
+            .map_err(|e| format!("remove disk-tx pending-priors {}: {e}", priors_dir.display()))?;
+    }
+    if tx_dir.is_dir() {
+        fsync_dir_checked(tx_dir)?;
+    }
+    Ok(())
+}
+
+/// Recover an unfinished `disk-tx/pending.json` batch left behind by a prior crash by rolling
+/// every destination back to its durable before-image (or deleting newly created files), fsyncing
+/// every touched parent directory, and removing the recovery journal only once rollback succeeds.
+pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, String> {
+    let pending_path = tx_dir.join("pending.json");
+    if !pending_path.is_file() {
+        return Ok(false);
+    }
+    let raw = std::fs::read(&pending_path)
+        .map_err(|e| format!("read pending disk-tx {}: {e}", pending_path.display()))?;
+    let manifest: DiskTxManifest = serde_json::from_slice(&raw)
+        .map_err(|e| format!("parse pending disk-tx {}: {e}", pending_path.display()))?;
+    let pid = std::process::id();
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut touched_parents: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+    let mut errors: Vec<String> = Vec::new();
+    for entry in manifest.entries.iter().rev() {
+        let dst = PathBuf::from(&entry.dst);
+        if let Some(parent) = dst.parent() {
+            touched_parents.insert(parent.to_path_buf());
+        }
+        match entry.prior_kind.as_str() {
+            "missing" => {
+                if dst.exists() {
+                    if let Err(e) = std::fs::remove_file(&dst) {
+                        errors.push(format!("remove {}: {e}", dst.display()));
+                    }
+                }
+            }
+            "file" => {
+                let Some(ref rel_prior) = entry.prior_file else {
+                    errors.push(format!("missing priorFile for {}", dst.display()));
+                    continue;
+                };
+                let prior_path = tx_dir.join("pending-priors").join(rel_prior);
+                match std::fs::read(&prior_path) {
+                    Ok(orig_bytes) => {
+                        if let Some(parent) = dst.parent() {
+                            if let Err(e) = std::fs::create_dir_all(parent) {
+                                errors.push(format!("create_dir_all {}: {e}", parent.display()));
+                                continue;
+                            }
+                        }
+                        let fname = dst.file_name().and_then(OsStr::to_str).unwrap_or("file");
+                        let rb_tmp = dst
+                            .parent()
+                            .unwrap_or_else(|| Path::new("."))
+                            .join(format!(".{fname}.dotwork-recover-{pid}-{nonce}-{}.tmp", entry.idx));
+                        if let Err(e) = write_file_synced(&rb_tmp, &orig_bytes) {
+                            let _ = std::fs::remove_file(&rb_tmp);
+                            errors.push(format!("write recovery temp {}: {e}", rb_tmp.display()));
+                            continue;
+                        }
+                        if let Err(e) = std::fs::rename(&rb_tmp, &dst) {
+                            let _ = std::fs::remove_file(&rb_tmp);
+                            errors.push(format!("rename recovery {} -> {}: {e}", rb_tmp.display(), dst.display()));
+                        }
+                    }
+                    Err(e) => {
+                        errors.push(format!("read prior {}: {e}", prior_path.display()));
+                    }
+                }
+            }
+            other => {
+                errors.push(format!("unknown priorKind `{other}` for {}", dst.display()));
+            }
+        }
+    }
+    for parent in &touched_parents {
+        if parent.is_dir() {
+            if let Err(e) = fsync_dir_checked(parent) {
+                errors.push(e);
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(format!(
+            "Incomplete crash recovery for {}: {}",
+            tx_dir.display(),
+            errors.join("; ")
+        ));
+    }
+    cleanup_disk_tx_dir(tx_dir)?;
+    Ok(true)
+}
+
+/// Apply a multi-file disk batch atomically without a durable crash-recovery journal.
 pub(crate) fn apply_disk_batch_atomic(ops: &[DiskBatchOp]) -> Result<(), String> {
+    apply_disk_batch_atomic_with_journal(ops, None)
+}
+
+/// Apply a multi-file disk batch with fsynced temp files, optional durable before-image recovery
+/// journal (`tx_dir/pending.json`), parent-directory fsyncs, and explicit rollback error reporting.
+pub(crate) fn apply_disk_batch_atomic_with_journal(
+    ops: &[DiskBatchOp],
+    tx_dir: Option<&Path>,
+) -> Result<(), String> {
     if ops.is_empty() {
         return Ok(());
     }
-    static BATCH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let batch_id = BATCH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let pid = std::process::id();
-
     enum PriorState {
         Missing,
         File(Vec<u8>),
     }
-
+    let pid = std::process::id();
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let make_tmp = |dst: &Path, idx: usize| -> Result<PathBuf, String> {
-        let parent = dst.parent().ok_or_else(|| {
-            format!("Cannot determine parent directory for {}", dst.display())
-        })?;
-        Ok(parent.join(format!(".dotwork-tmp-{pid}-{batch_id}-{idx}")))
+        let parent = dst
+            .parent()
+            .ok_or_else(|| format!("invalid target path without parent: {}", dst.display()))?;
+        let fname = dst
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| format!("invalid target filename: {}", dst.display()))?;
+        Ok(parent.join(format!(".{fname}.dotwork-tmp-{pid}-{nonce}-{idx}")))
     };
-
     let cleanup_tmps = |tmps: &[Option<PathBuf>]| {
         for t in tmps.iter().flatten() {
             let _ = std::fs::remove_file(t);
@@ -3628,11 +3875,15 @@ pub(crate) fn apply_disk_batch_atomic(ops: &[DiskBatchOp]) -> Result<(), String>
 
     let mut priors: Vec<(PathBuf, PriorState)> = Vec::with_capacity(ops.len());
     let mut staged_tmps: Vec<Option<PathBuf>> = Vec::with_capacity(ops.len());
+    let mut touched_parents: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
 
     for (idx, op) in ops.iter().enumerate() {
         let dst = match op {
             DiskBatchOp::Write { dst, .. } | DiskBatchOp::Remove { dst } => dst,
         };
+        if let Some(parent) = dst.parent() {
+            touched_parents.insert(parent.to_path_buf());
+        }
         let prior = match std::fs::metadata(dst) {
             Ok(meta) if meta.is_file() => match std::fs::read(dst) {
                 Ok(bytes) => PriorState::File(bytes),
@@ -3668,17 +3919,7 @@ pub(crate) fn apply_disk_batch_atomic(ops: &[DiskBatchOp]) -> Result<(), String>
                         return Err(e);
                     }
                 };
-                let write_res = (|| -> std::io::Result<()> {
-                    use std::io::Write;
-                    let mut f = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create(true)
-                        .truncate(true)
-                        .open(&tmp)?;
-                    f.write_all(bytes)?;
-                    f.sync_all()
-                })();
-                if let Err(e) = write_res {
+                if let Err(e) = write_file_synced(&tmp, bytes) {
                     let _ = std::fs::remove_file(&tmp);
                     cleanup_tmps(&staged_tmps);
                     return Err(format!("write temp file {}: {e}", tmp.display()));
@@ -3688,6 +3929,69 @@ pub(crate) fn apply_disk_batch_atomic(ops: &[DiskBatchOp]) -> Result<(), String>
             DiskBatchOp::Remove { .. } => {
                 staged_tmps.push(None);
             }
+        }
+    }
+
+    // Write durable before-image recovery journal BEFORE the first rename/removal so a crash
+    // mid-batch can be deterministically rolled back on next startup!
+    if let Some(dir) = tx_dir {
+        let priors_dir = dir.join("pending-priors");
+        if let Err(e) = std::fs::create_dir_all(&priors_dir) {
+            cleanup_tmps(&staged_tmps);
+            return Err(format!("create disk-tx priors dir {}: {e}", priors_dir.display()));
+        }
+        let mut entries = Vec::with_capacity(priors.len());
+        for (idx, (dst, prior)) in priors.iter().enumerate() {
+            match prior {
+                PriorState::Missing => entries.push(DiskTxManifestEntry {
+                    idx,
+                    dst: dst.to_string_lossy().to_string(),
+                    prior_kind: "missing".to_string(),
+                    prior_file: None,
+                }),
+                PriorState::File(orig_bytes) => {
+                    let rel_file = format!("op-{idx}.bin");
+                    let prior_path = priors_dir.join(&rel_file);
+                    if let Err(e) = write_file_synced(&prior_path, orig_bytes) {
+                        cleanup_tmps(&staged_tmps);
+                        let _ = cleanup_disk_tx_dir(dir);
+                        return Err(format!("write disk-tx prior {}: {e}", prior_path.display()));
+                    }
+                    entries.push(DiskTxManifestEntry {
+                        idx,
+                        dst: dst.to_string_lossy().to_string(),
+                        prior_kind: "file".to_string(),
+                        prior_file: Some(rel_file),
+                    });
+                }
+            }
+        }
+        if let Err(e) = fsync_dir_checked(&priors_dir) {
+            cleanup_tmps(&staged_tmps);
+            let _ = cleanup_disk_tx_dir(dir);
+            return Err(e);
+        }
+        let manifest = DiskTxManifest { version: 1, entries };
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| format!("serialize disk-tx manifest: {e}"))?;
+        let pending_tmp = dir.join(format!(".pending-{pid}-{nonce}.tmp"));
+        if let Err(e) = write_file_synced(&pending_tmp, &manifest_bytes) {
+            let _ = std::fs::remove_file(&pending_tmp);
+            cleanup_tmps(&staged_tmps);
+            let _ = cleanup_disk_tx_dir(dir);
+            return Err(format!("write disk-tx manifest {}: {e}", pending_tmp.display()));
+        }
+        let pending_path = dir.join("pending.json");
+        if let Err(e) = std::fs::rename(&pending_tmp, &pending_path) {
+            let _ = std::fs::remove_file(&pending_tmp);
+            cleanup_tmps(&staged_tmps);
+            let _ = cleanup_disk_tx_dir(dir);
+            return Err(format!("commit disk-tx manifest {}: {e}", pending_path.display()));
+        }
+        if let Err(e) = fsync_dir_checked(dir) {
+            cleanup_tmps(&staged_tmps);
+            let _ = cleanup_disk_tx_dir(dir);
+            return Err(e);
         }
     }
 
@@ -3710,27 +4014,64 @@ pub(crate) fn apply_disk_batch_atomic(ops: &[DiskBatchOp]) -> Result<(), String>
         };
         if let Err(err) = step_res {
             cleanup_tmps(&staged_tmps[idx..]);
+            let mut rollback_errors: Vec<String> = Vec::new();
             for ridx in (0..applied_count).rev() {
                 let (ref dst, ref prior) = priors[ridx];
                 match prior {
                     PriorState::Missing => {
-                        let _ = std::fs::remove_file(dst);
-                    }
-                    PriorState::File(orig_bytes) => {
-                        if let Ok(rb_tmp) = make_tmp(dst, 100_000 + ridx) {
-                            if std::fs::write(&rb_tmp, orig_bytes).is_ok() {
-                                if std::fs::rename(&rb_tmp, dst).is_err() {
-                                    let _ = std::fs::remove_file(&rb_tmp);
-                                    let _ = std::fs::write(dst, orig_bytes);
-                                }
+                        if dst.exists() {
+                            if let Err(e) = std::fs::remove_file(dst) {
+                                rollback_errors.push(format!("remove {}: {e}", dst.display()));
                             }
                         }
                     }
+                    PriorState::File(orig_bytes) => match make_tmp(dst, 100_000 + ridx) {
+                        Ok(rb_tmp) => {
+                            if let Err(e) = write_file_synced(&rb_tmp, orig_bytes) {
+                                let _ = std::fs::remove_file(&rb_tmp);
+                                rollback_errors
+                                    .push(format!("write rollback temp {}: {e}", rb_tmp.display()));
+                            } else if let Err(e) = std::fs::rename(&rb_tmp, dst) {
+                                let _ = std::fs::remove_file(&rb_tmp);
+                                rollback_errors.push(format!(
+                                    "rename rollback {} -> {}: {e}",
+                                    rb_tmp.display(),
+                                    dst.display()
+                                ));
+                            }
+                        }
+                        Err(e) => rollback_errors.push(e),
+                    },
                 }
             }
-            return Err(err);
+            for parent in &touched_parents {
+                if parent.is_dir() {
+                    if let Err(e) = fsync_dir_checked(parent) {
+                        rollback_errors.push(e);
+                    }
+                }
+            }
+            if rollback_errors.is_empty() {
+                if let Some(dir) = tx_dir {
+                    let _ = cleanup_disk_tx_dir(dir);
+                }
+                return Err(err);
+            }
+            return Err(format!(
+                "{err} (rollback also encountered errors: {}; recovery journal retained)",
+                rollback_errors.join("; ")
+            ));
         }
         applied_count += 1;
+    }
+
+    for parent in &touched_parents {
+        if parent.is_dir() {
+            fsync_dir_checked(parent)?;
+        }
+    }
+    if let Some(dir) = tx_dir {
+        cleanup_disk_tx_dir(dir)?;
     }
     Ok(())
 }

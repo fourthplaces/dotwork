@@ -7,25 +7,63 @@ pub(super) async fn get_history(State(store): State<Arc<SessionStore>>, Path(id)
     }
 }
 
-pub(super) async fn undo_history(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
-    match store.undo(&id) {
-        Ok((cp, snapshot)) => ok_json(json!({
-            "ok": true,
-            "restored": cp,
-            "snapshot": snapshot,
-        })),
-        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+fn parse_optional_expected_rev(val: &Value) -> Result<Option<u64>, String> {
+    match val.get("expectedRev") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| "`expectedRev` must be a non-negative integer.".to_string()),
     }
 }
 
-pub(super) async fn redo_history(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
-    match store.redo(&id) {
-        Ok((cp, snapshot)) => ok_json(json!({
+fn parse_optional_body_expected_rev(body: &Bytes) -> Result<Option<u64>, String> {
+    if body.is_empty() || body.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(None);
+    }
+    let val: Value = serde_json::from_slice(body).map_err(|e| format!("Invalid JSON: {e}"))?;
+    parse_optional_expected_rev(&val)
+}
+
+pub(super) async fn undo_history(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let expected_rev = match parse_optional_body_expected_rev(&body) {
+        Ok(r) => r,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
+    };
+    match store.undo_checked_with_rev(&id, expected_rev) {
+        Ok((rev, cp, snapshot)) => ok_json(json!({
             "ok": true,
+            "rev": rev,
             "restored": cp,
             "snapshot": snapshot,
         })),
-        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+        Err(e) if e.starts_with("Revision conflict:") => err_json(StatusCode::CONFLICT, e),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(super) async fn redo_history(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let expected_rev = match parse_optional_body_expected_rev(&body) {
+        Ok(r) => r,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
+    };
+    match store.redo_checked_with_rev(&id, expected_rev) {
+        Ok((rev, cp, snapshot)) => ok_json(json!({
+            "ok": true,
+            "rev": rev,
+            "restored": cp,
+            "snapshot": snapshot,
+        })),
+        Err(e) if e.starts_with("Revision conflict:") => err_json(StatusCode::CONFLICT, e),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -38,17 +76,23 @@ pub(super) async fn restore_history(
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
     };
+    let expected_rev = match parse_optional_expected_rev(&val) {
+        Ok(r) => r,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
+    };
     let checkpoint_id = val.get("checkpointId").and_then(Value::as_str);
     let cursor = val
         .get("cursor")
         .and_then(Value::as_u64)
         .map(|n| n as usize);
-    match store.restore_history(&id, checkpoint_id, cursor) {
-        Ok((cp, snapshot)) => ok_json(json!({
+    match store.restore_history_checked_with_rev(&id, checkpoint_id, cursor, expected_rev) {
+        Ok((rev, cp, snapshot)) => ok_json(json!({
             "ok": true,
+            "rev": rev,
             "restored": cp,
             "snapshot": snapshot,
         })),
+        Err(e) if e.starts_with("Revision conflict:") => err_json(StatusCode::CONFLICT, e),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
