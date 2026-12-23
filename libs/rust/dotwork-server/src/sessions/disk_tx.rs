@@ -117,29 +117,187 @@ pub(crate) struct PhysicalDestLocks {
     _guards: Vec<(InprocDestLockGuard, std::fs::File)>,
 }
 
-fn physical_dest_lock_dir() -> PathBuf {
-    // M28 (`P0-13`): Stable host-global coordination namespace independent of both
-    // `DOTWORK_HISTORY_DIR` and per-user `$HOME` / per-user macOS `$TMPDIR`, so two cooperating
-    // Dotwork processes with different `$HOME` directories editing the same workspace serialize
-    // on the exact same OS `flock` and `dest-*.owner.json` records!
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NOFOLLOW: i32 = 0x20000;
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+/// M29 (`P0-06`): Resolve the persistent, non-`/tmp` destination lock & ownership coordination
+/// directory. Never uses `/tmp` (so durable `dest-*.owner.json` records survive reboots alongside
+/// journals) and never applies `chmod 0o1777`.
+///
+/// Priority:
+/// 1. Explicit `DOTWORK_DEST_LOCKS_DIR` (for admin-provisioned cross-user/cross-`$HOME` setups)
+/// 2. `$XDG_STATE_HOME/dotwork/dest-locks`
+/// 3. `$HOME/.dotwork/dest-locks` (Unix) / `%LOCALAPPDATA%\dotwork\dest-locks` (Windows)
+/// Fails closed if no persistent directory can be established.
+pub fn resolve_physical_dest_lock_dir() -> Result<PathBuf, String> {
     if let Some(explicit) = std::env::var_os("DOTWORK_DEST_LOCKS_DIR").filter(|v| !v.is_empty()) {
-        return SessionStore::canonical_or_absolute(&PathBuf::from(explicit));
+        return Ok(PathBuf::from(explicit));
     }
-    #[cfg(unix)]
-    {
-        let dir = PathBuf::from("/tmp/dotwork-dest-locks");
-        if std::fs::create_dir_all(&dir).is_ok() {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o1777));
-            return dir;
-        }
+    if let Some(xdg) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(xdg).join("dotwork").join("dest-locks"));
     }
-    std::env::temp_dir().join("dotwork-dest-locks")
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(home).join(".dotwork").join("dest-locks"));
+    }
+    #[cfg(windows)]
+    if let Some(local_app) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(local_app).join("dotwork").join("dest-locks"));
+    }
+    Err(
+        "Cannot establish persistent destination lock namespace: set DOTWORK_DEST_LOCKS_DIR, XDG_STATE_HOME, or HOME."
+            .to_string(),
+    )
 }
 
-fn dest_owner_record_path(canon: &Path) -> PathBuf {
+/// M29 (`P0-06`): Validate (and optionally create with `0o700`) the persistent destination lock
+/// directory without ever following symlinks or relaxing permissions to world-writable modes.
+fn ensure_safe_dest_lock_dir(create: bool) -> Result<PathBuf, String> {
+    let dir = resolve_physical_dest_lock_dir()?;
+    // Reject symlinks on the target path itself BEFORE any directory creation or file open.
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "Refusing symlink destination coordination directory `{}`.",
+                    dir.display()
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(format!(
+                    "Destination coordination path `{}` is not a directory.",
+                    dir.display()
+                ));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = meta.permissions().mode();
+                if (mode & 0o002) != 0 {
+                    return Err(format!(
+                        "Refusing world-writable destination coordination directory `{}` (mode {:o}).",
+                        dir.display(),
+                        mode & 0o7777
+                    ));
+                }
+            }
+            Ok(dir)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !create {
+                return Ok(dir);
+            }
+            // Walk ancestors to verify no existing path component is a symlink pointing away.
+            let mut cur = dir.parent();
+            while let Some(anc) = cur {
+                match std::fs::symlink_metadata(anc) {
+                    Ok(m) => {
+                        if m.file_type().is_symlink() {
+                            // Allow canonical OS root symlinks like macOS `/var -> /private/var`,
+                            // only reject symlinks inside user/explicit tail segments by checking
+                            // the direct parent of `dest-locks`.
+                            if anc == dir.parent().unwrap_or(anc) {
+                                return Err(format!(
+                                    "Refusing symlink parent `{}` for destination coordination directory.",
+                                    anc.display()
+                                ));
+                            }
+                        }
+                        break;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        cur = anc.parent();
+                    }
+                    Err(err) => {
+                        return Err(format!(
+                            "Cannot inspect destination coordination parent `{}`: {err}",
+                            anc.display()
+                        ));
+                    }
+                }
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt as _;
+                let mut builder = std::fs::DirBuilder::new();
+                builder.recursive(true).mode(0o700);
+                builder.create(&dir).map_err(|err| {
+                    format!(
+                        "create persistent destination coordination dir {}: {err}",
+                        dir.display()
+                    )
+                })?;
+            }
+            #[cfg(not(unix))]
+            {
+                crate::history_engine::persist::create_dir_all_durable(&dir).map_err(|err| {
+                    format!(
+                        "create persistent destination coordination dir {}: {err}",
+                        dir.display()
+                    )
+                })?;
+            }
+            // Re-verify post-create that the directory is a real, non-symlink, non-world-writable dir.
+            let meta = std::fs::symlink_metadata(&dir).map_err(|err| {
+                format!(
+                    "verify persistent destination coordination dir {}: {err}",
+                    dir.display()
+                )
+            })?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!(
+                    "Destination coordination path `{}` is not a regular directory.",
+                    dir.display()
+                ));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = meta.permissions().mode();
+                if (mode & 0o002) != 0 {
+                    return Err(format!(
+                        "Refusing world-writable destination coordination directory `{}` (mode {:o}).",
+                        dir.display(),
+                        mode & 0o7777
+                    ));
+                }
+            }
+            Ok(dir)
+        }
+        Err(e) => Err(format!(
+            "Cannot inspect destination coordination directory `{}`: {e}",
+            dir.display()
+        )),
+    }
+}
+
+fn dest_owner_record_path(canon: &Path) -> Result<PathBuf, String> {
+    let dir = ensure_safe_dest_lock_dir(false)?;
     let key_hash = sha256_hex(canon.to_string_lossy().as_bytes());
-    physical_dest_lock_dir().join(format!("dest-{key_hash}.owner.json"))
+    Ok(dir.join(format!("dest-{key_hash}.owner.json")))
 }
 
 /// Durable cross-anchor ownership record written alongside `dest-<hash>.lock` while a disk
@@ -172,11 +330,32 @@ fn tx_dir_has_unresolved_journal(tx_dir: &Path) -> Result<bool, String> {
 }
 
 fn read_dest_active_owner(canon: &Path) -> Result<Option<DestActiveTxOwner>, String> {
-    let owner_path = dest_owner_record_path(canon);
+    let owner_path = dest_owner_record_path(canon)?;
     match std::fs::symlink_metadata(&owner_path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(m) if m.file_type().is_symlink() => Err(format!(
+            "Refusing symlink cross-anchor ownership record at {}",
+            owner_path.display()
+        )),
         Ok(m) if m.is_file() => {
-            let raw = std::fs::read(&owner_path).map_err(|e| {
+            use std::io::Read as _;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                if UNIX_O_NOFOLLOW != 0 {
+                    opts.custom_flags(UNIX_O_NOFOLLOW);
+                }
+            }
+            let mut f = opts.open(&owner_path).map_err(|e| {
+                format!(
+                    "Open cross-anchor destination ownership record {}: {e}",
+                    owner_path.display()
+                )
+            })?;
+            let mut raw = Vec::new();
+            f.read_to_end(&mut raw).map_err(|e| {
                 format!(
                     "Read cross-anchor destination ownership record {}: {e}",
                     owner_path.display()
@@ -277,7 +456,9 @@ pub(crate) fn check_no_unresolved_dest_owner_locked(canon_dst: &Path) -> Result<
     }
     if let Ok(Some(rechecked)) = read_dest_active_owner(canon_dst) {
         if rechecked.tx_id == owner.tx_id {
-            let _ = remove_file_not_found_ok(&dest_owner_record_path(canon_dst));
+            if let Ok(owner_path) = dest_owner_record_path(canon_dst) {
+                let _ = remove_file_not_found_ok(&owner_path);
+            }
         }
     }
     Ok(())
@@ -297,10 +478,16 @@ fn next_unique_tx_nonce() -> u128 {
 
 fn write_file_synced_exclusive(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        if UNIX_O_NOFOLLOW != 0 {
+            opts.custom_flags(UNIX_O_NOFOLLOW);
+        }
+    }
+    let mut f = opts.open(path)?;
     f.write_all(bytes)?;
     f.sync_all()
 }
@@ -312,12 +499,18 @@ fn write_dest_active_owners(
     pid: u32,
     nonce: u128,
 ) -> Result<(), String> {
-    let lock_dir = physical_dest_lock_dir();
-    crate::history_engine::persist::create_dir_all_durable(&lock_dir)
-        .map_err(|e| format!("create destination lock dir {}: {e}", lock_dir.display()))?;
+    let lock_dir = ensure_safe_dest_lock_dir(true)?;
     let canon_tx_dir = SessionStore::canonical_or_absolute(tx_dir);
     for (idx, canon_dst) in canon_dsts.iter().enumerate() {
-        let owner_path = dest_owner_record_path(canon_dst);
+        let owner_path = dest_owner_record_path(canon_dst)?;
+        if let Ok(m) = std::fs::symlink_metadata(&owner_path) {
+            if m.file_type().is_symlink() {
+                return Err(format!(
+                    "Refusing to overwrite symlink destination owner record {}",
+                    owner_path.display()
+                ));
+            }
+        }
         let tmp = lock_dir.join(format!(".owner-{pid}-{nonce}-{idx}.tmp"));
         let payload = serde_json::to_vec(&DestActiveTxOwner {
             tx_id: tx_id.to_string(),
@@ -346,14 +539,18 @@ fn clear_dest_active_owners(canon_dsts: &BTreeSet<PathBuf>, expected_tx_id: &str
     for canon_dst in canon_dsts {
         if let Ok(Some(owner)) = read_dest_active_owner(canon_dst) {
             if owner.tx_id == expected_tx_id {
-                if remove_file_not_found_ok(&dest_owner_record_path(canon_dst)).is_ok() {
-                    removed_any = true;
+                if let Ok(owner_path) = dest_owner_record_path(canon_dst) {
+                    if remove_file_not_found_ok(&owner_path).is_ok() {
+                        removed_any = true;
+                    }
                 }
             }
         }
     }
     if removed_any {
-        let _ = fsync_dir_checked(&physical_dest_lock_dir());
+        if let Ok(lock_dir) = ensure_safe_dest_lock_dir(false) {
+            let _ = fsync_dir_checked(&lock_dir);
+        }
     }
 }
 
@@ -373,19 +570,31 @@ pub(crate) fn acquire_physical_dest_locks(
     if sorted_canon_dsts.is_empty() {
         return Ok(PhysicalDestLocks { _guards: Vec::new() });
     }
-    let lock_dir = physical_dest_lock_dir();
-    crate::history_engine::persist::create_dir_all_durable(&lock_dir)
-        .map_err(|e| format!("create destination lock dir {}: {e}", lock_dir.display()))?;
+    let lock_dir = ensure_safe_dest_lock_dir(true)?;
     let mut guards = Vec::with_capacity(sorted_canon_dsts.len());
     for canon in sorted_canon_dsts {
         let inproc = acquire_inproc_dest_lock(canon);
         let key_hash = sha256_hex(canon.to_string_lossy().as_bytes());
         let lock_path = lock_dir.join(format!("dest-{key_hash}.lock"));
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
+        if let Ok(m) = std::fs::symlink_metadata(&lock_path) {
+            if m.file_type().is_symlink() {
+                return Err(format!(
+                    "Refusing symlink destination lock file `{}`.",
+                    lock_path.display()
+                ));
+            }
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+            if UNIX_O_NOFOLLOW != 0 {
+                opts.custom_flags(UNIX_O_NOFOLLOW);
+            }
+        }
+        let file = opts
             .open(&lock_path)
             .map_err(|e| format!("open destination lock {}: {e}", lock_path.display()))?;
         file.lock()

@@ -198,6 +198,10 @@ impl RateLimiter {
 pub struct ChannelGrant {
     pub token: String,
     pub workspace_id: String,
+    /// Monotonic workspace session incarnation so closing and reopening a session under the same
+    /// `workspace_id` invalidates all previously issued capability grants (`P1-02`).
+    #[serde(default)]
+    pub workspace_incarnation: u64,
     pub principal: Principal,
     pub issued_at_ms: u64,
     pub expires_at_ms: u64,
@@ -217,6 +221,7 @@ impl ChannelGrantRegistry {
     pub fn issue(
         &self,
         workspace_id: impl Into<String>,
+        workspace_incarnation: u64,
         principal: Principal,
         ttl_ms: u64,
         now_ms: u64,
@@ -227,6 +232,7 @@ impl ChannelGrantRegistry {
         let grant = ChannelGrant {
             token: token.clone(),
             workspace_id,
+            workspace_incarnation,
             principal,
             issued_at_ms: now_ms,
             expires_at_ms: now_ms.saturating_add(ttl_ms.max(1_000)),
@@ -247,10 +253,19 @@ impl ChannelGrantRegistry {
         grant
     }
 
-    pub fn resolve(&self, workspace_id: &str, token: &str, now_ms: u64) -> Option<Principal> {
+    pub fn resolve(
+        &self,
+        workspace_id: &str,
+        workspace_incarnation: u64,
+        token: &str,
+        now_ms: u64,
+    ) -> Option<Principal> {
         let map = self.grants.read();
         let grant = map.get(token)?;
-        if grant.workspace_id != workspace_id || grant.expires_at_ms <= now_ms {
+        if grant.workspace_id != workspace_id
+            || grant.workspace_incarnation != workspace_incarnation
+            || grant.expires_at_ms <= now_ms
+        {
             return None;
         }
         Some(grant.principal.clone())
@@ -261,5 +276,16 @@ impl ChannelGrantRegistry {
             .write()
             .remove(token)
             .is_some()
+    }
+
+    /// Revoke every grant issued for `workspace_id` (called on `close_session` so closed/reopened
+    /// workspaces can never inherit stale grants).
+    pub fn revoke_workspace(&self, workspace_id: &str) -> usize {
+        let mut map = self.grants.write();
+        let mut order = self.order.write();
+        let before = map.len();
+        map.retain(|_, g| g.workspace_id != workspace_id);
+        order.retain(|tok| map.contains_key(tok));
+        before.saturating_sub(map.len())
     }
 }

@@ -246,9 +246,20 @@ impl SessionStore {
     /// Performs all filesystem `stat` calls OUTSIDE the `sessions` read lock and avoids cloning
     /// file contents when listing single-file session paths.
     pub fn watched_pc_targets(&self) -> Vec<WatchedPcTarget> {
+        let allowed_roots = self.allowed_roots();
+        let path_allowed = |p: &Path| {
+            if allowed_roots.is_empty() {
+                return true;
+            }
+            let canon = Self::canonical_or_absolute(p);
+            allowed_roots
+                .iter()
+                .any(|r| canon.starts_with(&Self::canonical_or_absolute(r)))
+        };
         let snapshots: Vec<(
             String,
             PathBuf,
+            bool,
             Option<PathBuf>,
             Vec<PathBuf>,
             bool,
@@ -260,7 +271,12 @@ impl SessionStore {
             .into_iter()
             .filter_map(|(session_id, cell)| {
                 let s = cell.read();
+                if s.is_archive_session() {
+                    return None;
+                }
                 let src_path = s.source_path.as_ref()?.clone();
+                let is_single_pc =
+                    src_path.extension().and_then(OsStr::to_str) == Some("pc");
                 let pc_root_dir = s.pc_root_dir.clone();
                 let pc_allowed_dirs = s.pc_allowed_dirs.clone();
                 let pc_key_is_project_relative = s.pc_key_is_project_relative;
@@ -279,6 +295,7 @@ impl SessionStore {
                 Some((
                     session_id,
                     src_path,
+                    is_single_pc,
                     pc_root_dir,
                     pc_allowed_dirs,
                     pc_key_is_project_relative,
@@ -292,6 +309,7 @@ impl SessionStore {
         for (
             session_id,
             src_path,
+            is_single_pc,
             pc_root_dir,
             pc_allowed_dirs,
             pc_key_is_project_relative,
@@ -304,8 +322,12 @@ impl SessionStore {
                                root_dir: PathBuf,
                                only_rel_paths: Option<Vec<String>>,
                                rel_prefix: Option<String>| {
-                let canonical_root_dir =
-                    std::fs::canonicalize(&root_dir).unwrap_or_else(|_| root_dir.clone());
+                // M29 (`P1-10`): Confine ALL watched PC targets to `allowed_roots` matching
+                // `watched_code_targets`!
+                if !path_allowed(&root_dir) {
+                    return;
+                }
+                let canonical_root_dir = Self::canonical_or_absolute(&root_dir);
                 out.push(WatchedPcTarget {
                     session_id,
                     root_dir,
@@ -314,10 +336,33 @@ impl SessionStore {
                     rel_prefix,
                 });
             };
-            if src_path.is_dir() && !pc_allowed_dirs.is_empty() {
-                // M27 (`P1-8`): Watch ONLY the configured `paperclip.dirs` directories (not the
-                // entire project root!), preserving each directory's prefix under `pc_base` when
-                // `pc_key_is_project_relative` is true.
+            if is_single_pc {
+                // M29 (`P1-09`): Keep watching single-file `.pc` sessions even after the `.pc`
+                // file has been deleted from disk (do NOT gate on `src_path.is_file()`) so
+                // external deletion of the entry file is detected and reconciled!
+                let resolved_root = pc_root_dir
+                    .or_else(|| {
+                        let src_canon = Self::canonical_or_absolute(&src_path);
+                        active_rel
+                            .as_deref()
+                            .and_then(|rel| {
+                                let depth = Path::new(rel).components().count();
+                                let mut root = src_canon.clone();
+                                for _ in 0..depth {
+                                    if !root.pop() {
+                                        return None;
+                                    }
+                                }
+                                Some(root)
+                            })
+                            .or_else(|| src_canon.parent().map(Path::to_path_buf))
+                    });
+                if let Some(root_dir) = resolved_root {
+                    push_target(&mut out, session_id, root_dir, Some(pc_paths), None);
+                }
+            } else if !pc_allowed_dirs.is_empty() {
+                // M27 (`P1-8`) + M29 (`P1-09`): Watch ONLY configured `paperclip.dirs` even if a
+                // watched dir was deleted after open, so disappeared root dirs reconcile cleanly!
                 let base = pc_root_dir.clone().unwrap_or_else(|| src_path.clone());
                 let canon_base = Self::canonical_or_absolute(&base);
                 for dir in pc_allowed_dirs {
@@ -332,30 +377,9 @@ impl SessionStore {
                     };
                     push_target(&mut out, session_id.clone(), dir, None, rel_prefix);
                 }
-            } else if src_path.is_dir() && src_path.join("project.json").is_file() {
+            } else if src_path.join("project.json").is_file() {
                 push_target(&mut out, session_id, src_path.join("pc"), None, None);
-            } else if src_path.is_file()
-                && src_path.extension().and_then(OsStr::to_str) == Some("pc")
-            {
-                let src_canon =
-                    std::fs::canonicalize(&src_path).unwrap_or_else(|_| src_path.clone());
-                let resolved_root = active_rel
-                    .as_deref()
-                    .and_then(|rel| {
-                        let depth = Path::new(rel).components().count();
-                        let mut root = src_canon.clone();
-                        for _ in 0..depth {
-                            if !root.pop() {
-                                return None;
-                            }
-                        }
-                        root.join(rel).is_file().then_some(root)
-                    })
-                    .or_else(|| src_canon.parent().map(Path::to_path_buf));
-                if let Some(root_dir) = resolved_root {
-                    push_target(&mut out, session_id, root_dir, Some(pc_paths), None);
-                }
-            } else if src_path.is_dir() {
+            } else {
                 let root_dir = pc_root_dir.unwrap_or_else(|| {
                     let pc_sub = src_path.join("pc");
                     if pc_sub.is_dir() { pc_sub } else { src_path }
@@ -364,6 +388,34 @@ impl SessionStore {
             }
         }
         out
+    }
+
+    /// M29 (`P1-09`): Return the session's currently loaded workspace inventory `(pc_rels,
+    /// code_rels, engines_rels)` so `ProjectWatcher` can reconcile files modified or deleted
+    /// between `open_session` and the very first poll tick.
+    pub fn loaded_disk_watch_inventory(
+        &self,
+        session_id: &str,
+    ) -> Option<(Vec<String>, Vec<String>, Vec<String>)> {
+        let s = self.try_read_session(session_id)?;
+        if s.is_archive_session() {
+            return None;
+        }
+        let mut pc = Vec::new();
+        let mut code = Vec::new();
+        let mut engines = Vec::new();
+        for entry in s.workspace.list_all() {
+            if let Some(rel) = entry.path.strip_prefix("pc/") {
+                if rel.ends_with(".pc") {
+                    pc.push(rel.to_string());
+                }
+            } else if let Some(rel) = entry.path.strip_prefix("code/") {
+                code.push(rel.to_string());
+            } else if let Some(rel) = entry.path.strip_prefix("engines/") {
+                engines.push(rel.to_string());
+            }
+        }
+        Some((pc, code, engines))
     }
 
     /// List all filesystem-backed `code/` and `engines/` directories owned by active sessions so
@@ -403,7 +455,14 @@ impl SessionStore {
         let mut out = Vec::new();
         for (session_id, code_root, engines_root) in snapshots {
             if let Some(code_dir) = code_root {
-                if code_dir.is_dir() && path_allowed(&code_dir) {
+                let present_or_absent = matches!(
+                    std::fs::symlink_metadata(&code_dir),
+                    Ok(m) if m.is_dir()
+                ) || matches!(
+                    std::fs::symlink_metadata(&code_dir),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                );
+                if present_or_absent && path_allowed(&code_dir) {
                     out.push(WatchedCodeTarget {
                         session_id: session_id.clone(),
                         namespace: "code",
@@ -412,7 +471,14 @@ impl SessionStore {
                 }
             }
             if let Some(engines_dir) = engines_root {
-                if engines_dir.is_dir() && path_allowed(&engines_dir) {
+                let present_or_absent = matches!(
+                    std::fs::symlink_metadata(&engines_dir),
+                    Ok(m) if m.is_dir()
+                ) || matches!(
+                    std::fs::symlink_metadata(&engines_dir),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                );
+                if present_or_absent && path_allowed(&engines_dir) {
                     out.push(WatchedCodeTarget {
                         session_id: session_id.clone(),
                         namespace: "engines",
@@ -1683,10 +1749,24 @@ public component {comp_name} {{\n\
     /// Notify Studio that a sibling native companion controller (e.g. `PulseController.swift`
     /// or `AppController.kt`) changed on disk so active live surface runners hot-reload cleanly.
     pub fn notify_companion_source_changed(&self, session_id: &str, rel_path: &str) -> bool {
+        let allowed_roots = self.allowed_roots();
         let info = {
             let Some(mut s) = self.try_write_session(session_id) else {
                 return false;
             };
+            // M29 (`P1-10`): Confine companion notifications to sessions within `allowed_roots`.
+            if !allowed_roots.is_empty() {
+                let Some(base) = s.pc_disk_base_dir() else {
+                    return false;
+                };
+                let canon_base = Self::canonical_or_absolute(&base);
+                if !allowed_roots
+                    .iter()
+                    .any(|r| canon_base.starts_with(&Self::canonical_or_absolute(r)))
+                {
+                    return false;
+                }
+            }
             let active_pc = s
                 .focus
                 .active_pc_path
@@ -2767,10 +2847,15 @@ public component {comp_name} {{\n\
         let buf_key = (actor.id.clone(), sid_key.clone());
 
         if mode == "commit" {
+            let now = now_epoch_ms();
             let (final_content, effective_base_rev, committed_gen) = {
                 let guard = self.read_session(session_id)?;
                 let s = &*guard;
-                let buffered = s.streaming_pc_buffers.get(&buf_key);
+                // M29 (`P2-02`): Never allow an expired-but-unevicted buffer to be committed!
+                let buffered = s
+                    .streaming_pc_buffers
+                    .get(&buf_key)
+                    .filter(|b| now.saturating_sub(b.updated_at_ms) <= STREAM_IDLE_TTL_MS);
                 if let Some(existing) = buffered {
                     if existing.path != clean {
                         return Err(format!(
@@ -2951,12 +3036,12 @@ public component {comp_name} {{\n\
         }
 
         // Streaming ephemeral update ("replace" or "append")
-        let (rev, applied, recovered, patch_count, hot_reloaded, diagnostics, emit_payload) = {
+        let (rev, applied, recovered, patch_count, hot_reloaded, diagnostics, emit_payload, stored_gen) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
             let now = now_epoch_ms();
             s.evict_expired_streams(now);
-            let buf = match mode {
+            let (buf, stored_gen) = match mode {
                 "append" => {
                     if let Some(existing) = s.streaming_pc_buffers.get(&buf_key) {
                         if existing.path != clean {
@@ -2986,7 +3071,7 @@ public component {comp_name} {{\n\
                     entry.content.push_str(chunk);
                     entry.updated_at_ms = now;
                     entry.generation = super::next_stream_buffer_generation();
-                    entry.content.clone()
+                    (entry.content.clone(), entry.generation)
                 }
                 _ => {
                     if let Some(existing) = s.streaming_pc_buffers.get(&buf_key) {
@@ -3001,6 +3086,7 @@ public component {comp_name} {{\n\
                         .streaming_pc_buffers
                         .get(&buf_key)
                         .and_then(|b| b.base_rev);
+                    let new_gen = super::next_stream_buffer_generation();
                     s.streaming_pc_buffers.insert(
                         buf_key.clone(),
                         StreamPcBuffer {
@@ -3012,10 +3098,10 @@ public component {comp_name} {{\n\
                             content: chunk.to_string(),
                             parsed: None,
                             updated_at_ms: now,
-                            generation: super::next_stream_buffer_generation(),
+                            generation: new_gen,
                         },
                     );
-                    chunk.to_string()
+                    (chunk.to_string(), new_gen)
                 }
             };
 
@@ -3026,6 +3112,7 @@ public component {comp_name} {{\n\
                         "ok": true,
                         "mode": mode,
                         "path": clean,
+                        "generation": stored_gen,
                         "applied": false,
                         "keepingLastGood": true,
                         "bytes": buf.len(),
@@ -3062,7 +3149,16 @@ public component {comp_name} {{\n\
                     Some(&sid_key),
                     None,
                 );
-            (s.rev, true, recovered, patch_count, hot_reloaded, diagnostics, payload)
+            (
+                s.rev,
+                true,
+                recovered,
+                patch_count,
+                hot_reloaded,
+                diagnostics,
+                payload,
+                stored_gen,
+            )
         };
 
         if !fast_preview || hot_reloaded {
@@ -3072,11 +3168,46 @@ public component {comp_name} {{\n\
             "ok": true,
             "mode": mode,
             "path": clean,
+            "generation": stored_gen,
             "applied": applied,
             "recovered": recovered,
             "patchCount": patch_count,
             "diagnostics": diagnostics,
         }))
+    }
+
+    /// M29 (`P2-02`): Generation-fenced stream abort for WebSocket disconnect cleanup so an older
+    /// same-actor connection closing can NEVER abort a newer connection's live stream buffer.
+    pub fn abort_pc_stream_if_generation(
+        &self,
+        session_id: &str,
+        path: &str,
+        actor: Actor,
+        stream_id: &str,
+        expected_generation: u64,
+    ) -> Result<bool, String> {
+        let still_matches = {
+            let guard = self.read_session(session_id)?;
+            let buf_key = (actor.id.clone(), stream_id.to_string());
+            guard
+                .streaming_pc_buffers
+                .get(&buf_key)
+                .is_some_and(|b| b.generation == expected_generation)
+        };
+        if !still_matches {
+            return Ok(false);
+        }
+        self.stream_pc_chunk_with_options(
+            session_id,
+            path,
+            "abort",
+            "",
+            actor,
+            Some(stream_id),
+            None,
+            false,
+        )?;
+        Ok(true)
     }
 
     /// Shared zero-duplication streaming preview renderer for both whole-file (`stream_pc_chunk`)

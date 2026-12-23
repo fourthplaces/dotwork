@@ -101,7 +101,8 @@ impl FieldPath {
     }
 
     pub fn pc_field(rel_path: &str, op: &paperclip::MutationOp) -> Self {
-        let raw = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        let trimmed = rel_path.trim_start_matches('/');
+        let raw = trimmed.strip_prefix("pc/").unwrap_or(trimmed);
         let clean = paperclip::semantic::normalize_path(raw);
         let mut segs = vec!["pc".to_string(), clean];
         segs.extend(op.address_segments());
@@ -109,7 +110,8 @@ impl FieldPath {
     }
 
     pub fn pc_file(rel_path: &str) -> Self {
-        let raw = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        let trimmed = rel_path.trim_start_matches('/');
+        let raw = trimmed.strip_prefix("pc/").unwrap_or(trimmed);
         let clean = paperclip::semantic::normalize_path(raw);
         Self::new(vec!["pc".to_string(), clean])
     }
@@ -793,6 +795,45 @@ impl SessionReconciler {
     pub fn active_lease_for(&mut self, path: &FieldPath, now_ms: u64) -> Option<FieldLease> {
         self.prune_expired_leases_into_pending(now_ms);
         self.leases.values().find(|l| &l.path == path).cloned()
+    }
+
+    /// M29 (`P1-06`): Single shared hierarchical lock + lease authorization gate used by direct
+    /// metadata commands, workspace transactions, and non-reconciler mutation routes so parent
+    /// leases/locks (`doc:pc/a.pc`, `meta`, `design:d1`) always protect descendant paths.
+    pub fn check_paths_authorized(
+        &mut self,
+        actor_id: &str,
+        session_id: Option<&str>,
+        paths: &[FieldPath],
+        now_ms: u64,
+    ) -> Result<(), String> {
+        self.prune_expired_leases_into_pending(now_ms);
+        for target in paths {
+            for lock in self.locks.values() {
+                if lock.path.conflicts_with(target) && lock.owner.as_deref() != Some(actor_id) {
+                    return Err(format!(
+                        "Blocked by active FieldLock on `{}` (owner `{}`).",
+                        target.display(),
+                        lock.owner.as_deref().unwrap_or("locked")
+                    ));
+                }
+            }
+            for lease in self.leases.values() {
+                let same_owner = match (session_id, lease.session_id.as_deref()) {
+                    (Some(req_sid), Some(lease_sid)) => req_sid == lease_sid,
+                    _ => lease.holder == actor_id,
+                };
+                if lease.path.conflicts_with(target) && !same_owner {
+                    return Err(format!(
+                        "Field `{}` is currently leased by `{}` (lease on `{}`).",
+                        target.display(),
+                        lease.holder,
+                        lease.path.display()
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Release a lease and return any deferred batches queued while it was held.

@@ -772,10 +772,16 @@ pub(super) async fn apply_workspace_tx(
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
     };
-    let mut tx = match crate::workspace_store::parse_workspace_tx_from_json(&val, "designer", "user") {
+    let mut tx = match crate::workspace_store::parse_workspace_tx_from_json(
+        &val,
+        &resolved_actor_id,
+        "user",
+    ) {
         Ok(t) => t,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
     };
+    // M29 (`P1-05`): Bind durable commit authorship strictly to the verified transport principal.
+    tx.author = resolved_actor_id.clone();
     tx.actor_id = Some(resolved_actor_id);
     match store.apply_workspace_transaction(&id, tx) {
         Ok((commit, report, snapshot)) => ok_json(json!({

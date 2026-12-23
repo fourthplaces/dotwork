@@ -1405,6 +1405,88 @@ test('M26 P1-14 + P1-15 + P1-17: host overlay 500 fails closed, ?take=B invalida
       1,
       'P2-04: vite:error must dispatch dotwork:hmr-error',
     );
+
+    // M29 (`P1-13`): Two queued batches for the SAME module settle one-by-one FIFO (never both
+    // from a single `vite:afterUpdate`), AND query-qualified `?take=A` vs `?take=B` updates stay
+    // strictly distinct while stripping only Vite's `?t=<digits>` cache-buster!
+    const settledBeforeM29 = dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled').length;
+    emitHot('dotwork:hmr-settled', {
+      kind: 'draft_updated',
+      treeSha256: 'same-mod-1',
+      generation: 10,
+      awaitsBrowserApply: true,
+      expectedUpdates: ['/pc/card.pc'],
+    });
+    emitHot('dotwork:hmr-settled', {
+      kind: 'draft_updated',
+      treeSha256: 'same-mod-2',
+      generation: 11,
+      awaitsBrowserApply: true,
+      expectedUpdates: ['/pc/card.pc'],
+    });
+    emitHot('vite:afterUpdate', {
+      type: 'update',
+      updates: [{ type: 'js-update', path: '/pc/card.pc?t=17000001', acceptedPath: '/pc/card.pc?t=17000001' }],
+    });
+    const afterFirstSameMod = dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled');
+    assert.equal(
+      afterFirstSameMod.length,
+      settledBeforeM29 + 1,
+      'M29 P1-13: single vite:afterUpdate MUST settle ONLY the oldest pending batch for the same module!',
+    );
+    assert.equal(
+      (afterFirstSameMod[afterFirstSameMod.length - 1]?.detail as { treeSha256?: string }).treeSha256,
+      'same-mod-1',
+    );
+    emitHot('vite:afterUpdate', {
+      type: 'update',
+      updates: [{ type: 'js-update', path: '/pc/card.pc?t=17000002', acceptedPath: '/pc/card.pc?t=17000002' }],
+    });
+    const afterSecondSameMod = dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled');
+    assert.equal(afterSecondSameMod.length, settledBeforeM29 + 2);
+    assert.equal(
+      (afterSecondSameMod[afterSecondSameMod.length - 1]?.detail as { treeSha256?: string }).treeSha256,
+      'same-mod-2',
+    );
+
+    // Distinct `?take=` queries must NOT cross-confirm each other.
+    emitHot('dotwork:hmr-settled', {
+      kind: 'draft_updated',
+      treeSha256: 'take-a-tree',
+      generation: 12,
+      awaitsBrowserApply: true,
+      expectedUpdates: ['/pc/card.pc?take=take%2Fa'],
+    });
+    emitHot('vite:afterUpdate', {
+      type: 'update',
+      updates: [
+        {
+          type: 'js-update',
+          path: '/pc/card.pc?take=take%2Fb&t=17000003',
+          acceptedPath: '/pc/card.pc?take=take%2Fb&t=17000003',
+        },
+      ],
+    });
+    assert.equal(
+      dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled').length,
+      settledBeforeM29 + 2,
+      'M29 P1-13: ?take=take/b update MUST NOT settle pending ?take=take/a batch!',
+    );
+    emitHot('vite:afterUpdate', {
+      type: 'update',
+      updates: [
+        {
+          type: 'js-update',
+          path: '/pc/card.pc?take=take%2Fa&t=17000004',
+          acceptedPath: '/pc/card.pc?take=take%2Fa&t=17000004',
+        },
+      ],
+    });
+    assert.equal(
+      dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled').length,
+      settledBeforeM29 + 3,
+      'M29 P1-13: matching ?take=take/a&t=... update MUST settle ?take=take/a batch!',
+    );
   } finally {
     httpCloseEmitter.emit('close');
     sseServer.closeAllConnections?.();

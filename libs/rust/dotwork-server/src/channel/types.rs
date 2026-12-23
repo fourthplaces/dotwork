@@ -58,6 +58,18 @@ pub enum ChannelPolicy {
     Viewer,
 }
 
+impl ChannelPolicy {
+    /// Monotonic privilege rank (`Viewer < Commenter < Editor < Owner`).
+    pub fn rank(self) -> u8 {
+        match self {
+            ChannelPolicy::Viewer => 0,
+            ChannelPolicy::Commenter => 1,
+            ChannelPolicy::Editor => 2,
+            ChannelPolicy::Owner => 3,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum PrincipalBadge {

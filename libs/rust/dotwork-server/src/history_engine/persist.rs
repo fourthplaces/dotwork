@@ -16,7 +16,8 @@ use super::compose::RequestedScope;
 use super::store::{GraphHistoryStore, HistoryBeat, TreeSnapshot, MAIN_REF};
 
 /// Draft guard & review metadata committed atomically inside `head.json` alongside the journal
-/// pointer and DAG refs so baselines, requested scopes, and refs can never drift across crashes.
+/// pointer and DAG refs so baselines, requested scopes, unresolved metadata conflicts, and refs
+/// can never drift across crashes or restarts (`P0-05`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PersistedDraftMeta {
     #[serde(default)]
@@ -27,6 +28,8 @@ pub struct PersistedDraftMeta {
     pub pending_deletes: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
     pub requested_scopes: BTreeMap<String, RequestedScope>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hydrated_meta_conflicts: BTreeMap<String, Vec<super::compose::CompositionConflict>>,
 }
 
 /// Loaded history store + its exact `head.json` generation and embedded draft metadata.

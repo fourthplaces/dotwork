@@ -11,6 +11,18 @@ fn require_write_principal(
         .map_err(|(status, msg)| err_json(status, msg))
 }
 
+fn require_privileged_write_principal(
+    headers: &HeaderMap,
+    proxy_ext: Option<&collab_guard::ProxyPrincipal>,
+) -> Result<String, Response> {
+    crate::channel_routes::require_http_privileged_write_principal(
+        headers,
+        proxy_ext,
+        "human:designer",
+    )
+    .map_err(|(status, msg)| err_json(status, msg))
+}
+
 fn require_write_principal_json(
     headers: &HeaderMap,
     proxy_ext: Option<&collab_guard::ProxyPrincipal>,
@@ -1502,7 +1514,7 @@ pub(super) async fn write_code_file(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let actor_id = match require_write_principal(&headers, None) {
+    let actor_id = match require_privileged_write_principal(&headers, None) {
         Ok(a) => a,
         Err(resp) => return resp,
     };
@@ -1620,7 +1632,7 @@ pub(super) async fn write_engine_file(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let actor_id = match require_write_principal(&headers, None) {
+    let actor_id = match require_privileged_write_principal(&headers, None) {
         Ok(a) => a,
         Err(resp) => return resp,
     };
@@ -1974,7 +1986,14 @@ pub(super) async fn list_feedback(
     }))
 }
 
-pub(super) async fn submit_feedback(State(store): State<Arc<SessionStore>>, body: Bytes) -> Response {
+pub(super) async fn submit_feedback(
+    State(store): State<Arc<SessionStore>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = require_write_principal(&headers, None) {
+        return resp;
+    }
     let input: crate::feedback::SubmitFeedbackInput = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -1991,8 +2010,12 @@ pub(super) async fn submit_feedback(State(store): State<Arc<SessionStore>>, body
 pub(super) async fn update_feedback_status(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = require_write_principal(&headers, None) {
+        return resp;
+    }
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -2020,8 +2043,12 @@ pub(super) async fn update_feedback_status(
 pub(super) async fn file_feedback_github(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = require_privileged_write_principal(&headers, None) {
+        return resp;
+    }
     let repo = serde_json::from_slice::<Value>(&body)
         .ok()
         .and_then(|v| v.get("repo").and_then(Value::as_str).map(str::to_string));
@@ -2476,6 +2503,14 @@ pub(super) fn resolve_exploration_http_principal(
     store: &SessionStore,
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<Value>)> {
+    // M29 (`P0-03`): When proxy authentication is enabled, ownership and attribution MUST come
+    // strictly from the cryptographically verified proxy principal — NEVER `x-dotwork-principal`.
+    let (verified_principal, verified_proxy) =
+        crate::channel_routes::resolve_http_principal(headers, None)
+            .map_err(|(status, msg)| (status, Json(json!({ "error": msg }))))?;
+    if verified_proxy.is_some() {
+        return Ok(verified_principal.id);
+    }
     let sec = store.security_config();
     if sec.bearer_token.is_some() {
         let auth_hdr = headers
@@ -2548,7 +2583,20 @@ pub(super) fn resolve_exploration_http_write_principal(
     store: &SessionStore,
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<Value>)> {
-    let _ = require_write_principal_json(headers, None)?;
+    let (verified_principal, verified_proxy) =
+        crate::channel_routes::resolve_http_principal(headers, None)
+            .map_err(|(status, msg)| (status, Json(json!({ "error": msg }))))?;
+    if verified_principal.policy == crate::channel::ChannelPolicy::Viewer {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "Forbidden: Viewer role is read-only and cannot mutate explorations."
+            })),
+        ));
+    }
+    if verified_proxy.is_some() {
+        return Ok(verified_principal.id);
+    }
     resolve_exploration_http_principal(store, headers)
 }
 

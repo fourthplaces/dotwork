@@ -458,8 +458,8 @@ impl SessionStore {
                     s.validate_pc_disk_admission(rel, &allowed_roots)?;
                 }
             }
-            // Enforce active reconciler FieldLock(s) BEFORE mutating history across BOTH document
-            // paths AND metadata field paths (`P1-10`) using resolved actor identity!
+            // M29 (`P1-06`): Enforce BOTH active reconciler FieldLock(s) AND hierarchical
+            // FieldLease(s) BEFORE mutating history across document paths AND metadata field paths!
             let pre_meta = s.workspace.meta().clone();
             let mut lock_check_paths = all_tx_paths.clone();
             if let Some(ref next_meta) = tx.next_meta {
@@ -470,23 +470,18 @@ impl SessionStore {
                 );
             }
             let lock_actor = tx.actor_id.as_deref().unwrap_or(tx.author.as_str());
-            let active_foreign_locks: Vec<_> = s
-                .reconciler
-                .active_locks()
-                .into_iter()
-                .filter(|l| l.owner.as_deref() != Some(lock_actor))
-                .map(|l| l.path)
+            let parsed_paths: Vec<FieldPath> = lock_check_paths
+                .iter()
+                .map(|raw| {
+                    if raw.contains(':') {
+                        FieldPath::parse(raw)
+                    } else {
+                        FieldPath::from_workspace_path(raw)
+                    }
+                })
                 .collect();
-            let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
-                &lock_check_paths,
-                &active_foreign_locks,
-            );
-            if !lock_hits.is_empty() {
-                return Err(format!(
-                    "Blocked by active FieldLock(s): {}",
-                    lock_hits.join(", ")
-                ));
-            }
+            s.reconciler
+                .check_paths_authorized(lock_actor, None, &parsed_paths, now_epoch_ms())?;
 
             // Simulate sequential candidate document retention + UTF-8 validity across EVERY op
             // in `tx.ops` BEFORE `s.workspace.commit(tx)?`, so even a same-transaction

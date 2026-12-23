@@ -331,18 +331,33 @@ if (!window.__dwDevBridgeInstalled) {
     reportError({ kind: 'webgl', message: (ev && ev.statusMessage) || 'WebGL context creation failed' });
   }, true);
   if (import.meta.hot) {
-    // M28 (P1-12): Correlate pending Dotwork HMR settlements by exact expected module update
-    // paths (independent per-batch queue) so unrelated host-app vite:afterUpdate events can
-    // NEVER prematurely confirm a Dotwork revision and successive batches never clobber each other!
+    // M28/M29 (P1-12, P1-13): Correlate pending Dotwork HMR settlements by exact identity-bearing
+    // module update paths (preserving ?take=... / ?import / ?direct and stripping ONLY Vite's
+    // ?t=<digits> cache-buster), consuming each incoming vite:afterUpdate entry AT MOST ONCE
+    // FIFO across queued batches so two pending updates for the same module never settle together!
     const pendingSettlements = [];
-    const normUpdatePath = (p) => (typeof p === 'string' ? p.split('?')[0] : '');
+    const normUpdatePath = (p) => {
+      if (typeof p !== 'string') return '';
+      const qIdx = p.indexOf('?');
+      if (qIdx === -1) return p;
+      const base = p.slice(0, qIdx);
+      const kept = p
+        .slice(qIdx + 1)
+        .split('&')
+        .filter((part) => part.length > 0 && !/^t=[0-9]+$/.test(part));
+      return kept.length > 0 ? base + '?' + kept.join('&') : base;
+    };
     import.meta.hot.on('dotwork:hmr-settled', (detail) => {
       if (detail && detail.awaitsBrowserApply === true) {
         const rawExpected = Array.isArray(detail.expectedUpdates) ? detail.expectedUpdates : [];
-        const expectedExact = new Set(rawExpected.filter((p) => typeof p === 'string' && p.length > 0));
-        const expectedBase = new Set(Array.from(expectedExact, normUpdatePath).filter(Boolean));
+        const expected = new Set(
+          rawExpected
+            .filter((p) => typeof p === 'string' && p.length > 0)
+            .map(normUpdatePath)
+            .filter(Boolean),
+        );
         if (pendingSettlements.length >= 32) pendingSettlements.shift();
-        pendingSettlements.push({ detail, expectedExact, expectedBase });
+        pendingSettlements.push({ detail, expected });
         return;
       }
       sentCount = 0;
@@ -351,21 +366,27 @@ if (!window.__dwDevBridgeInstalled) {
     import.meta.hot.on('vite:afterUpdate', (payload) => {
       if (pendingSettlements.length === 0) return;
       const updates = payload && Array.isArray(payload.updates) ? payload.updates : [];
-      const seenExact = new Set();
-      const seenBase = new Set();
+      // Build a per-update pool where each Vite update event can satisfy AT MOST ONE pending
+      // batch (FIFO). Each update carries the set of normalized identifiers (path / acceptedPath)
+      // for that single module reload.
+      const availableUpdates = [];
       for (const u of updates) {
+        const keys = new Set();
         if (u && typeof u.path === 'string' && u.path) {
-          seenExact.add(u.path);
-          seenBase.add(normUpdatePath(u.path));
+          const np = normUpdatePath(u.path);
+          if (np) keys.add(np);
         }
         if (u && typeof u.acceptedPath === 'string' && u.acceptedPath) {
-          seenExact.add(u.acceptedPath);
-          seenBase.add(normUpdatePath(u.acceptedPath));
+          const na = normUpdatePath(u.acceptedPath);
+          if (na) keys.add(na);
+        }
+        if (keys.size > 0) {
+          availableUpdates.push({ keys, consumed: false });
         }
       }
       const remaining = [];
       for (const entry of pendingSettlements) {
-        if (entry.expectedExact.size === 0) {
+        if (entry.expected.size === 0) {
           // Legacy fallback when producer did not specify expected update paths.
           sentCount = 0;
           window.dispatchEvent(
@@ -375,12 +396,20 @@ if (!window.__dwDevBridgeInstalled) {
           );
           continue;
         }
-        for (const p of Array.from(entry.expectedExact)) {
-          if (seenExact.has(p) || seenBase.has(normUpdatePath(p))) {
-            entry.expectedExact.delete(p);
+        for (const u of availableUpdates) {
+          if (u.consumed) continue;
+          let matchedAny = false;
+          for (const k of u.keys) {
+            if (entry.expected.has(k)) {
+              entry.expected.delete(k);
+              matchedAny = true;
+            }
+          }
+          if (matchedAny) {
+            u.consumed = true;
           }
         }
-        if (entry.expectedExact.size === 0) {
+        if (entry.expected.size === 0) {
           sentCount = 0;
           window.dispatchEvent(
             new CustomEvent('dotwork:hmr-settled', {

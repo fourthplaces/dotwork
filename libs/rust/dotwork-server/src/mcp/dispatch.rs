@@ -1931,11 +1931,14 @@ pub async fn dispatch_session_tool(
                 .get("externalRef")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            let tx = crate::workspace_store::parse_workspace_tx_from_json(
+            let mut tx = crate::workspace_store::parse_workspace_tx_from_json(
                 &args,
-                &mcp_client_name,
+                &ctx.actor.id,
                 "ai",
             )?;
+            // M29 (`P1-05`): Bind durable commit authorship strictly to the verified MCP principal.
+            tx.author = ctx.actor.id.clone();
+            tx.actor_id = Some(ctx.actor.id.clone());
             let commit = store.history_commit_on_take(&sid, &ref_name, tx, external_ref)?;
             Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "commit": commit })))
         }
@@ -2180,10 +2183,12 @@ pub async fn dispatch_session_tool(
             let sid = str_arg("sessionId")?;
             let mut tx = crate::workspace_store::parse_workspace_tx_from_json(
                 &args,
-                &mcp_client_name,
+                &ctx.actor.id,
                 "ai",
             )?;
-            // Bind FieldLock ownership checks to the authenticated MCP principal actor ID!
+            // M29 (`P1-05`): Bind both FieldLock ownership AND durable commit authorship strictly
+            // to the authenticated MCP principal actor ID!
+            tx.author = ctx.actor.id.clone();
             tx.actor_id = Some(ctx.actor.id.clone());
             let tx_label = tx.label.clone();
             let (commit, report, snap) = store.apply_workspace_transaction(&sid, tx)?;
@@ -3075,12 +3080,13 @@ pub async fn dispatch_session_tool(
             let sid = str_arg("sessionId")?;
             let path = str_arg("path")?;
             let component = args.get("component").and_then(Value::as_str);
-            let clean = path.trim_start_matches('/').trim_start_matches("pc/");
+            // M29 (`P1-08`): Use session-aware PC path normalization (handles multi-dir `dirs = ["pc", "ui"]`).
+            let clean = store.normalize_session_pc_rel(&sid, &path);
             let pc_src = store
-                .read_pc_file(&sid, clean)?
+                .read_pc_file(&sid, &clean)?
                 .ok_or_else(|| format!("pc/{clean} not found in session \"{sid}\"."))?;
             let projected = paperclip_html::lens::project_pc_to_html_lens_for_path(
-                &pc_src, clean, component,
+                &pc_src, &clean, component,
             )?;
             Ok(ToolReply::json(&json!({
                 "ok": true,

@@ -1112,7 +1112,9 @@ fn prepare_commit_mechanical(
             Ok(PreparedCommit {
                 beat_id: beat_id.to_string(),
                 target_ref: MAIN_REF.to_string(),
-                merge_parents: vec![beat_id.to_string()],
+                // M29 (`P1-12`): Scoped `View` grafts leave other files in the source Take
+                // unmerged and MUST NOT record whole-Take DAG merge ancestry!
+                merge_parents: Vec::new(),
                 base_rev: store.rev(),
                 compatibility,
                 candidate_ops: ops,
@@ -1226,7 +1228,9 @@ fn prepare_commit_mechanical(
             Ok(PreparedCommit {
                 beat_id: beat_id.to_string(),
                 target_ref: MAIN_REF.to_string(),
-                merge_parents: vec![beat_id.to_string()],
+                // M29 (`P1-12`): Scoped `Element` grafts leave sibling elements/files in the
+                // source Take unmerged and MUST NOT record whole-Take DAG merge ancestry!
+                merge_parents: Vec::new(),
                 base_rev: store.rev(),
                 compatibility: if has_errors {
                     CommitCompatibility::HasDiagnostics
@@ -1355,14 +1359,31 @@ fn validate_cross_boundary_scripts(view: &TreeView<'_>, diagnostics: &mut Vec<Di
 
 /// Detect true 3-way binary asset conflicts (`lca != head && lca != candidate && head != candidate`)
 /// when a parallel Take modifies a binary asset (image, font, etc.) that `target_ref` ALSO modified
-/// independently since their lowest common ancestor!
+/// independently since their lowest common ancestor — scoped strictly to `scope` (`P1-12`)!
 fn detect_binary_3way_conflicts(
     store: &GraphHistoryStore,
     target_beat_id: &str,
     pick_beat_id: &str,
+    scope: &CommitScope,
     pick_index: usize,
     conflicts: &mut Vec<CompositionConflict>,
 ) {
+    let scope_filter: Option<(String, String)> = match scope {
+        CommitScope::FullGraph => None,
+        CommitScope::View { path, .. } => {
+            let clean = path.trim().trim_start_matches('/');
+            let alt = if clean.starts_with("pc/") {
+                clean.to_string()
+            } else {
+                format!("pc/{clean}")
+            };
+            Some((clean.to_string(), alt))
+        }
+        CommitScope::Element { .. } => {
+            // Element grafts only touch `.pc` AST nodes, not unrelated whole-Take binary blobs.
+            return;
+        }
+    };
     let Some(lca_id) = store.lca_beat(target_beat_id, pick_beat_id) else {
         return;
     };
@@ -1396,6 +1417,11 @@ fn detect_binary_3way_conflicts(
         }
     }
     for p in all_paths {
+        if let Some((ref clean, ref alt)) = scope_filter {
+            if p != clean && p != alt {
+                continue;
+            }
+        }
         let base_sha = lca_tree.docs.get(p).map(|d| d.sha256.as_str());
         let head_sha = head_tree.docs.get(p).map(|d| d.sha256.as_str());
         let pick_sha = pick_tree.docs.get(p).map(|d| d.sha256.as_str());
@@ -1617,7 +1643,14 @@ pub fn prepare_composition(
         if matches!(pick.scope, CommitScope::FullGraph) && !merge_parents.contains(&pick.beat_id) {
             merge_parents.push(pick.beat_id.clone());
         }
-        detect_binary_3way_conflicts(store, &target_beat_id, &pick.beat_id, idx, &mut conflicts);
+        detect_binary_3way_conflicts(
+            store,
+            &target_beat_id,
+            &pick.beat_id,
+            &pick.scope,
+            idx,
+            &mut conflicts,
+        );
         let mut step =
             prepare_commit_with_pipeline(&scratch, &pick.beat_id, &pick.scope, locked_paths, None)?;
         let mut merged_ops: Vec<DocOp> = Vec::with_capacity(step.candidate_ops.len());

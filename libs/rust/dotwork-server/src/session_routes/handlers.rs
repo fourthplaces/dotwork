@@ -138,7 +138,16 @@ pub(super) async fn list_sessions(State(store): State<Arc<SessionStore>>) -> Res
     ok_json(json!({ "ok": true, "sessions": store.list_sessions() }))
 }
 
-pub(super) async fn open_session(State(store): State<Arc<SessionStore>>, body: Bytes) -> Response {
+pub(super) async fn open_session(
+    State(store): State<Arc<SessionStore>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "p:local-owner")
+    {
+        return err_json(status, msg);
+    }
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),

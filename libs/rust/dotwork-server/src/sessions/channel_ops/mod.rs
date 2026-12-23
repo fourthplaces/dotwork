@@ -265,6 +265,20 @@ pub(in crate::sessions) fn record_studio_pc_hashes(
 }
 
 impl SessionStore {
+    /// Verify that `channel_id` is still the active transport socket for `session_id` (`P0-01`).
+    pub fn channel_is_active_for_session(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        channel_id: &str,
+    ) -> bool {
+        let Some(s) = self.try_read_session(workspace_id) else {
+            return false;
+        };
+        let active = s.roster.read().is_channel_active(session_id, channel_id);
+        active
+    }
+
     /// Perform the `Hello → Welcome` handshake on a workspace channel (Blueprint §4.1).
     pub fn join_channel(
         &self,
@@ -288,6 +302,12 @@ impl SessionStore {
                 revoked_leases.extend(s.reconciler.release_leases_for_session(&ev.session_id));
             }
             let joined = s.roster.get_mut().join_or_resume(principal, hello, now_ms);
+            if joined.downgraded {
+                revoked_leases.extend(
+                    s.reconciler
+                        .release_leases_for_session(&joined.session.session_id),
+                );
+            }
             let files: Vec<String> = s
                 .workspace
                 .text_map_under("pc/")

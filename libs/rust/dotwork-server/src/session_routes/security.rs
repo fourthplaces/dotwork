@@ -353,6 +353,43 @@ where
             return Some((StatusCode::UNAUTHORIZED, "unauthorized", err));
         }
     }
+    // M29 (`P0-02`, `P2-01`): Single router-level proxy-auth & Viewer mutation gate covering EVERY
+    // non-public route (sessions, feedback, MCP SSE/RPC, history, explorations, uploads).
+    if !is_public_unauthenticated_route(method, uri.path()) {
+        let is_channel_ws_grant_opt_in = uri.path().starts_with("/api/dotwork/workspaces/")
+            && uri.path().ends_with("/channel")
+            && std::env::var("DOTWORK_ALLOW_GRANT_ONLY_IN_PROXY_MODE")
+                .ok()
+                .as_deref()
+                == Some("1");
+        if !is_channel_ws_grant_opt_in {
+            match crate::channel_routes::verify_proxy_principal_strict(headers) {
+                crate::channel_routes::ProxyAuthResolution::Invalid(reason) => {
+                    return Some((StatusCode::UNAUTHORIZED, "unauthorized", reason));
+                }
+                crate::channel_routes::ProxyAuthResolution::Verified(proxy) => {
+                    // MCP uses `POST /mcp` for both read-only and mutating JSON-RPC tools and
+                    // enforces `ToolPolicy::Viewer` per tool inside `mcp/dispatch.rs`. Every
+                    // other mutating HTTP route is denied to `Viewer` right at the router boundary!
+                    let is_mcp_rpc =
+                        uri.path() == "/mcp" || uri.path() == "/api/dotwork/mcp";
+                    if is_mutating_method(method)
+                        && !is_mcp_rpc
+                        && crate::channel_routes::principal_from_proxy(&proxy).policy
+                            == crate::channel::ChannelPolicy::Viewer
+                    {
+                        return Some((
+                            StatusCode::FORBIDDEN,
+                            "forbidden",
+                            "Forbidden: Viewer role is read-only and cannot invoke mutating HTTP routes."
+                                .to_string(),
+                        ));
+                    }
+                }
+                crate::channel_routes::ProxyAuthResolution::Standalone => {}
+            }
+        }
+    }
     if let Err(msg) = validate_post_content_type(method, uri.path(), headers) {
         return Some((
             StatusCode::UNSUPPORTED_MEDIA_TYPE,

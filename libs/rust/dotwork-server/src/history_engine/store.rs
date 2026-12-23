@@ -1276,8 +1276,8 @@ impl GraphHistoryStore {
     /// `u ∈ common` has a direct `parent_id` or `merge_parent` edge to `x`!
     fn lca_from_ancestor_sets(
         &self,
-        anc_a: &std::collections::BTreeSet<String>,
-        anc_b: &std::collections::BTreeSet<String>,
+        anc_a: &std::collections::HashSet<String>,
+        anc_b: &std::collections::HashSet<String>,
     ) -> Option<String> {
         if anc_a.is_empty() || anc_b.is_empty() {
             return None;
@@ -1333,11 +1333,13 @@ impl GraphHistoryStore {
     /// M27/M28 (`P1-14`, `P2-07`): Deterministic linear-time DAG Lowest Common Ancestor
     /// (merge-base) between any two beats traversing BOTH `parent_id` and `merge_parents`.
     pub fn lca_beat(&self, beat_a: &str, beat_b: &str) -> Option<String> {
-        let anc_a = self.reachable_ancestors(beat_a);
+        let anc_a: std::collections::HashSet<String> =
+            self.reachable_ancestors(beat_a).into_iter().collect();
         if anc_a.is_empty() {
             return None;
         }
-        let anc_b = self.reachable_ancestors(beat_b);
+        let anc_b: std::collections::HashSet<String> =
+            self.reachable_ancestors(beat_b).into_iter().collect();
         self.lca_from_ancestor_sets(&anc_a, &anc_b)
     }
 
@@ -2343,14 +2345,21 @@ impl GraphHistoryStore {
     /// active Take refs, active Take fork-point LCAs, or Live HEAD beats) and run mark-and-sweep GC
     /// over `trees` and `blobs`. Re-links surviving beats to their nearest surviving ancestor.
     pub fn compact(&mut self, max_unprotected_beats: usize) -> CompactionReport {
-        let ref_tips: Vec<String> = self.refs.values().cloned().collect();
-        let ref_tip_set: BTreeSet<&str> = ref_tips.iter().map(String::as_str).collect();
-        // M28 (`P2-07`): Memoize reachable ancestor sets once per tip so pairwise LCA protection
-        // avoids repeated quadratic ancestry walks over shared chains.
-        let live_ancestors = self.reachable_ancestors(&self.live_beat_id);
-        let tip_ancestors: Vec<std::collections::BTreeSet<String>> = ref_tips
+        // M29 (`P2-05`): Deduplicate ref tips before computing ancestor sets and store ancestor
+        // sets in `HashSet` for O(1) pairwise LCA intersection.
+        let unique_ref_tips: Vec<String> = self
+            .refs
+            .values()
+            .cloned()
+            .collect::<BTreeSet<String>>()
+            .into_iter()
+            .collect();
+        let ref_tip_set: BTreeSet<&str> = unique_ref_tips.iter().map(String::as_str).collect();
+        let live_ancestors: std::collections::HashSet<String> =
+            self.reachable_ancestors(&self.live_beat_id).into_iter().collect();
+        let tip_ancestors: Vec<std::collections::HashSet<String>> = unique_ref_tips
             .iter()
-            .map(|tip| self.reachable_ancestors(tip))
+            .map(|tip| self.reachable_ancestors(tip).into_iter().collect())
             .collect();
         let mut lca_protected: BTreeSet<String> = BTreeSet::new();
         for tip_anc in &tip_ancestors {
@@ -2603,11 +2612,20 @@ impl GraphHistoryStore {
         for (i, b) in self.beats.iter().enumerate() {
             self.beat_index.insert(b.id.clone(), i);
         }
-        // M28 (`P1-14`): Preserve pre-compaction undo semantics for off-stack (`record_history = false`)
-        // live beats! Never push an off-stack `live_beat_id` onto `undo_stack` solely because
-        // compaction ran.
+        // M28/M29 (`P1-14`, `P2-05`): Preserve pre-compaction undo/redo semantics for off-stack
+        // (`record_history = false`) live beats! If `pre_cursor_beat_id` was pruned, walk
+        // `pre_nodes` backward to its nearest surviving predecessor on `self.undo_stack` (or the
+        // last surviving stack entry at or before the pre-compaction cursor index) instead of
+        // jumping to `self.undo_stack.len() - 1` and dropping surviving redo entries!
         let live_was_on_undo_stack = self.undo_stack.iter().any(|id| id == &self.live_beat_id);
-        let pre_cursor_beat_id = self.undo_stack.get(self.undo_cursor).cloned();
+        let pre_cursor_idx = self.undo_cursor.min(self.undo_stack.len().saturating_sub(1));
+        let pre_cursor_beat_id = self.undo_stack.get(pre_cursor_idx).cloned();
+        let surviving_before_cursor: usize = self
+            .undo_stack
+            .iter()
+            .take(pre_cursor_idx + 1)
+            .filter(|id| kept_id_set.contains(*id))
+            .count();
         self.undo_stack.retain(|id| kept_id_set.contains(id));
         if live_was_on_undo_stack {
             if let Some(pos) = self.undo_stack.iter().position(|id| id == &self.live_beat_id) {
@@ -2620,10 +2638,30 @@ impl GraphHistoryStore {
             if let Some(pos) = self.undo_stack.iter().position(|id| id == &prev_cursor_id) {
                 self.undo_cursor = pos;
             } else {
-                self.undo_cursor = self.undo_stack.len().saturating_sub(1);
+                // Walk `pre_nodes` parent chain to nearest surviving predecessor on `undo_stack`.
+                let mut cur = pre_nodes
+                    .get(&prev_cursor_id)
+                    .and_then(|n| n.parent_id.clone());
+                let mut visited = BTreeSet::new();
+                let mut found_pos = None;
+                while let Some(anc) = cur {
+                    if !visited.insert(anc.clone()) {
+                        break;
+                    }
+                    if let Some(pos) = self.undo_stack.iter().position(|id| id == &anc) {
+                        found_pos = Some(pos);
+                        break;
+                    }
+                    cur = pre_nodes.get(&anc).and_then(|n| n.parent_id.clone());
+                }
+                self.undo_cursor = found_pos
+                    .unwrap_or_else(|| surviving_before_cursor.saturating_sub(1))
+                    .min(self.undo_stack.len().saturating_sub(1));
             }
         } else {
-            self.undo_cursor = self.undo_stack.len().saturating_sub(1);
+            self.undo_cursor = surviving_before_cursor
+                .saturating_sub(1)
+                .min(self.undo_stack.len().saturating_sub(1));
         }
 
         // Mark-and-sweep live `trees` & `blobs`

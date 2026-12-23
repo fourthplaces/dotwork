@@ -371,7 +371,7 @@ pub(super) async fn drive_bridge_ws(
     let is_read_only_viewer = crate::channel_routes::is_proxy_read_only(verified_proxy.as_ref());
     let mut active_streams: std::collections::HashMap<
         (String, String, String),
-        crate::reconciler::Actor,
+        (crate::reconciler::Actor, Option<u64>),
     > = std::collections::HashMap::new();
     let mut touched_sessions: std::collections::HashSet<String> = std::collections::HashSet::new();
 
@@ -505,7 +505,8 @@ pub(super) async fn drive_bridge_ws(
                         if mode == "commit" || mode == "abort" {
                             active_streams.remove(&key);
                         } else {
-                            active_streams.insert(key, actor);
+                            let stream_gen = val.get("generation").and_then(Value::as_u64);
+                            active_streams.insert(key, (actor, stream_gen));
                         }
                         json!({
                             "type": "stream_pc_ack",
@@ -714,20 +715,32 @@ pub(super) async fn drive_bridge_ws(
         }
     }
 
-    // Abort any uncommitted ephemeral stream buffers when the LSP/client disconnects cleanly
-    for ((session_id, path, stream_id), actor) in active_streams {
+    // M29 (`P2-02`): Abort any uncommitted ephemeral stream buffers ONLY if their monotonic
+    // generation still matches what this socket last wrote, so an older same-actor connection
+    // closing can NEVER abort a newer connection's live stream buffer.
+    for ((session_id, path, stream_id), (actor, stream_gen)) in active_streams {
         let store_c = store.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            let _ = store_c.stream_pc_chunk_with_options(
-                &session_id,
-                &path,
-                "abort",
-                "",
-                actor,
-                Some(&stream_id),
-                None,
-                false,
-            );
+            if let Some(expected_gen) = stream_gen {
+                let _ = store_c.abort_pc_stream_if_generation(
+                    &session_id,
+                    &path,
+                    actor,
+                    &stream_id,
+                    expected_gen,
+                );
+            } else {
+                let _ = store_c.stream_pc_chunk_with_options(
+                    &session_id,
+                    &path,
+                    "abort",
+                    "",
+                    actor,
+                    Some(&stream_id),
+                    None,
+                    false,
+                );
+            }
         })
         .await;
     }
@@ -821,14 +834,21 @@ pub(super) struct McpQuery {
 pub(super) async fn mcp_sse(
     State(store): State<Arc<SessionStore>>,
     Query(query): Query<McpQuery>,
-) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    headers: HeaderMap,
+) -> Response {
+    // M29 (`P2-01`): Enforce strict proxy authentication before subscribing to MCP SSE push events.
+    if let crate::channel_routes::ProxyAuthResolution::Invalid(reason) =
+        crate::channel_routes::verify_proxy_principal_strict(&headers)
+    {
+        return err_json(StatusCode::UNAUTHORIZED, reason);
+    }
     let rx = store.subscribe();
     let filter_sid = query
         .session_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let ready = stream::once(async move {
-        Ok(Event::default().comment("dotwork-mcp-sse-ready"))
+        Ok::<Event, Infallible>(Event::default().comment("dotwork-mcp-sse-ready"))
     });
     let updates = stream::unfold(rx, move |mut rx| {
         let filter_sid = filter_sid.clone();
@@ -888,7 +908,9 @@ pub(super) async fn mcp_sse(
             }
         }
     });
-    Sse::new(ready.chain(updates)).keep_alive(KeepAlive::default())
+    Sse::new(ready.chain(updates))
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 pub(super) async fn mcp_rpc(
@@ -897,6 +919,15 @@ pub(super) async fn mcp_rpc(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    // M29 (`P2-01`): Authenticate BEFORE parsing JSON or registering any MCP session state so
+    // unauthenticated `initialize` requests can never leak/bloat `mcp_issued_sessions`.
+    let verified_proxy = match crate::channel_routes::verify_proxy_principal_strict(&headers) {
+        crate::channel_routes::ProxyAuthResolution::Verified(p) => Some(p),
+        crate::channel_routes::ProxyAuthResolution::Standalone => None,
+        crate::channel_routes::ProxyAuthResolution::Invalid(reason) => {
+            return err_json(StatusCode::UNAUTHORIZED, reason);
+        }
+    };
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => {
@@ -977,13 +1008,6 @@ pub(super) async fn mcp_rpc(
         .or_else(|| headers.get("x-dotwork-profile").and_then(|v| v.to_str().ok()))
         .and_then(dotwork_mcp_schema::ToolProfile::parse)
         .unwrap_or(dotwork_mcp_schema::ToolProfile::Coding);
-    let verified_proxy = match crate::channel_routes::verify_proxy_principal_strict(&headers) {
-        crate::channel_routes::ProxyAuthResolution::Verified(p) => Some(p),
-        crate::channel_routes::ProxyAuthResolution::Standalone => None,
-        crate::channel_routes::ProxyAuthResolution::Invalid(reason) => {
-            return err_json(StatusCode::UNAUTHORIZED, reason);
-        }
-    };
     let reply = mcp::handle_rpc_with_proxy_window_profile(
         store,
         session_client_name.as_deref(),

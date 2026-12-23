@@ -1995,23 +1995,24 @@ impl SessionStore {
         ref_name: Option<&str>,
         rel_path: &str,
     ) -> Result<Option<String>, String> {
-        let rel = normalize_pc_rel(rel_path);
+        let guard = self.read_session(session_id)?;
+        let rel = guard.normalize_pc_rel(rel_path);
         let ws_path = format!("pc/{rel}");
         if let Some(ref_key) = ref_name.map(str::trim).filter(|s| !s.is_empty()) {
-            let needs_hydrate = {
-                let guard = self.read_session(session_id)?;
-                !guard.persisted_drafts_hydrated
-            };
+            let needs_hydrate = !guard.persisted_drafts_hydrated;
+            drop(guard);
             if needs_hydrate {
-                let mut guard = self.write_session(session_id)?;
-                self.hydrate_persisted_live_draft_if_present(&mut guard, ref_key)?;
+                let mut wguard = self.write_session(session_id)?;
+                self.hydrate_persisted_live_draft_if_present(&mut wguard, ref_key)?;
             }
-            let guard = self.read_session(session_id)?;
-            if let Some(view) = guard.workspace.history().project_ref(ref_key) {
+            let rguard = self.read_session(session_id)?;
+            if let Some(view) = rguard.workspace.history().project_ref(ref_key) {
                 if let Some(text) = view.read_text(&ws_path) {
                     return Ok(Some(text));
                 }
             }
+        } else {
+            drop(guard);
         }
         self.read_pc_file(session_id, &rel)
     }
@@ -2046,9 +2047,9 @@ impl SessionStore {
         session_id: &str,
         rel_path: &str,
     ) -> Result<Option<String>, String> {
-        let rel = normalize_pc_rel(rel_path);
-        let ws_path = format!("pc/{rel}");
         let guard = self.read_session(session_id)?;
+        let rel = guard.normalize_pc_rel(rel_path);
+        let ws_path = format!("pc/{rel}");
         let Some(dst) = resolve_ws_path_on_disk(&guard, &ws_path) else {
             return Ok(None);
         };
@@ -2107,11 +2108,18 @@ impl SessionStore {
             .filter(|(_, set)| !set.is_empty())
             .map(|(k, set)| (k.clone(), set.clone()))
             .collect();
+        let non_empty_hydrated_meta_conflicts = s
+            .draft_hydrated_meta_conflicts
+            .iter()
+            .filter(|(_, list)| !list.is_empty())
+            .map(|(k, list)| (k.clone(), list.clone()))
+            .collect();
         crate::history_engine::persist::PersistedDraftMeta {
             disk_baselines: non_empty_baselines,
             beat_disk_baselines: non_empty_beat_baselines,
             pending_deletes: non_empty_pending_deletes,
             requested_scopes: s.draft_requested_scopes.clone(),
+            hydrated_meta_conflicts: non_empty_hydrated_meta_conflicts,
         }
     }
 
@@ -2222,21 +2230,28 @@ impl SessionStore {
         })?;
         let persisted = loaded.store;
         let loaded_gen = loaded.generation;
-        let (loaded_baselines, loaded_pending_deletes, loaded_scopes) = if loaded.had_embedded_meta {
-            (
-                loaded.draft_meta.disk_baselines,
-                loaded.draft_meta.pending_deletes,
-                loaded.draft_meta.requested_scopes,
-            )
-        } else {
-            let legacy_scopes = load_legacy_draft_scopes_strict(&dir).map_err(|err| {
-                format!(
-                    "Failed to reload persisted draft scopes from {}: {err}. Refusing to overwrite existing draft store.",
-                    dir.display()
+        let (loaded_baselines, loaded_pending_deletes, loaded_scopes, loaded_hydrated_conflicts) =
+            if loaded.had_embedded_meta {
+                (
+                    loaded.draft_meta.disk_baselines,
+                    loaded.draft_meta.pending_deletes,
+                    loaded.draft_meta.requested_scopes,
+                    loaded.draft_meta.hydrated_meta_conflicts,
                 )
-            })?;
-            (load_draft_baselines(&dir), BTreeMap::new(), legacy_scopes)
-        };
+            } else {
+                let legacy_scopes = load_legacy_draft_scopes_strict(&dir).map_err(|err| {
+                    format!(
+                        "Failed to reload persisted draft scopes from {}: {err}. Refusing to overwrite existing draft store.",
+                        dir.display()
+                    )
+                })?;
+                (
+                    load_draft_baselines(&dir),
+                    BTreeMap::new(),
+                    legacy_scopes,
+                    BTreeMap::new(),
+                )
+            };
         // P1-4: Reconstruct ALL persisted Takes into cloned temporary state FIRST and commit into
         // `s` ONLY AFTER every Take succeeds, so a corrupt or failing Nth Take NEVER leaves half-
         // hydrated Takes or baselines in the live session!
@@ -2258,6 +2273,16 @@ impl SessionStore {
         }
         for (ref_k, scope) in loaded_scopes {
             tmp_scopes.entry(ref_k).or_insert(scope);
+        }
+        for (ref_k, conflicts) in loaded_hydrated_conflicts {
+            if !conflicts.is_empty() {
+                let dst = tmp_hydrated_meta_conflicts.entry(ref_k).or_default();
+                for c in conflicts {
+                    if !dst.iter().any(|e| e.path == c.path && e.reason == c.reason) {
+                        dst.push(c);
+                    }
+                }
+            }
         }
 
         let persisted_take_refs: Vec<(String, String)> = persisted
@@ -2385,9 +2410,17 @@ impl SessionStore {
                         persisted.live_beat_id(),
                     );
                 if !meta_conflicts.is_empty() {
-                    tmp_hydrated_meta_conflicts.insert(take_ref.clone(), meta_conflicts);
-                } else {
-                    tmp_hydrated_meta_conflicts.remove(&take_ref);
+                    // M29 (`P0-05`): Merge newly detected restart conflicts with any previously
+                    // persisted unresolved conflicts — never wipe persisted conflicts on a second
+                    // restart after an unrelated document save rewrites the Take onto the new main!
+                    let dst = tmp_hydrated_meta_conflicts
+                        .entry(take_ref.clone())
+                        .or_default();
+                    for c in meta_conflicts {
+                        if !dst.iter().any(|e| e.path == c.path && e.reason == c.reason) {
+                            dst.push(c);
+                        }
+                    }
                 }
                 tx.next_meta = Some(merged_meta);
             }
@@ -4471,6 +4504,7 @@ impl SessionStore {
             let prev_baselines = s.draft_disk_baselines.clone();
             let prev_pending_deletes = s.draft_pending_deletes.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
+            let prev_hydrated_conflicts = s.draft_hydrated_meta_conflicts.clone();
             let discarded_paths: Vec<String> = {
                 let h = s.workspace.history();
                 if let Some(draft_view) = h.project_ref(&ref_key) {
@@ -4493,6 +4527,7 @@ impl SessionStore {
                     s.draft_disk_baselines = prev_baselines;
                     s.draft_pending_deletes = prev_pending_deletes;
                     s.draft_requested_scopes = prev_scopes;
+                    s.draft_hydrated_meta_conflicts = prev_hydrated_conflicts;
                     if let Some(old_beat) = prev_ref_head {
                         let _ = s.workspace.history_mut().create_take(&ref_key, Some(&old_beat));
                     }

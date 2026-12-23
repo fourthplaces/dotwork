@@ -167,14 +167,17 @@ pub async fn workspace_channel_ws(
     // Derive transport-level Principal strictly from server-verified capability grant or
     // signed `X-Fourthplaces-Principal` proxy header (never trusted from WS JSON frames or
     // untrusted query-string policy/principal params).
-    // M28 (`P0-02`, `P0-03`): Fail closed on invalid/expired proxy assertions and prevent
-    // capability grants from elevating a verified lower-privilege proxy principal.
+    // M28/M29 (`P0-02`, `P0-03`, `P1-01`): Fail closed on missing/invalid/expired proxy assertions
+    // whenever `FOURTHPLACES_PROXY_SECRET` is configured (unless an explicit grant-only mode env
+    // opt-in is enabled), and prevent capability grants from elevating verified proxy principals.
     let proxy_res = verify_proxy_principal_strict(&headers);
+    let allow_grant_only_in_proxy_mode =
+        std::env::var("DOTWORK_ALLOW_GRANT_ONLY_IN_PROXY_MODE").ok().as_deref() == Some("1");
     let has_proxy_header = headers
         .get(collab_guard::PROXY_IDENTITY_HEADER)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|s| !s.trim().is_empty());
-    if has_proxy_header {
+    if has_proxy_header || !allow_grant_only_in_proxy_mode {
         if let ProxyAuthResolution::Invalid(reason) = &proxy_res {
             return (
                 StatusCode::UNAUTHORIZED,
@@ -312,12 +315,7 @@ pub fn verify_proxy_principal_strict(headers: &HeaderMap) -> ProxyAuthResolution
 
 /// Monotonic privilege rank for [`ChannelPolicy`] (`Viewer < Commenter < Editor < Owner`).
 pub fn channel_policy_rank(policy: ChannelPolicy) -> u8 {
-    match policy {
-        ChannelPolicy::Viewer => 0,
-        ChannelPolicy::Commenter => 1,
-        ChannelPolicy::Editor => 2,
-        ChannelPolicy::Owner => 3,
-    }
+    policy.rank()
 }
 
 /// Fail-closed verification of `X-Fourthplaces-Principal` against `FOURTHPLACES_PROXY_SECRET`.
@@ -413,6 +411,37 @@ pub fn require_http_write_principal(
         return Err((
             axum::http::StatusCode::FORBIDDEN,
             "Forbidden: Viewer role is read-only and cannot mutate this session.".to_string(),
+        ));
+    }
+    if let Some(p) = verified_proxy {
+        let pid = dotwork_principal_id(&p.principal_id);
+        if !pid.trim().is_empty() {
+            return Ok(pid);
+        }
+    }
+    Ok(default_local_id.to_string())
+}
+
+/// M29 (`P0-02`, `P1-04`): Privileged write authority for host code/engine writes and external
+/// side-effect routes (GitHub issue filing). Rejects BOTH `Viewer` AND delegated agents
+/// (`PersonalAgent`/`ServiceAgent`, matching MCP `ScopedAgent` policy) with `403 Forbidden`.
+pub fn require_http_privileged_write_principal(
+    headers: &HeaderMap,
+    proxy_ext: Option<&collab_guard::ProxyPrincipal>,
+    default_local_id: &str,
+) -> Result<String, (axum::http::StatusCode, String)> {
+    let (principal, verified_proxy) = resolve_http_principal(headers, proxy_ext)?;
+    if principal.policy == ChannelPolicy::Viewer {
+        return Err((
+            axum::http::StatusCode::FORBIDDEN,
+            "Forbidden: Viewer role is read-only and cannot mutate this session.".to_string(),
+        ));
+    }
+    if principal.is_delegated() {
+        return Err((
+            axum::http::StatusCode::FORBIDDEN,
+            "Forbidden: scoped/delegated agent principals cannot invoke privileged host code, engine, or external-side-effect routes."
+                .to_string(),
         ));
     }
     if let Some(p) = verified_proxy {
@@ -664,6 +693,24 @@ async fn drive_workspace_channel(
                         match kind {
                             "bye" => {
                                 clean_bye = true;
+                                break;
+                            }
+                            _ if !store.channel_is_active_for_session(
+                                &workspace_id,
+                                &session_id,
+                                &channel_id,
+                            ) =>
+                            {
+                                let _ = socket
+                                    .send(Message::Text(
+                                        json!({
+                                            "type": "error",
+                                            "error": "Channel superseded by a newer resumed connection."
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
                                 break;
                             }
                             "volatile" => {
@@ -1570,6 +1617,11 @@ async fn handle_channel_command(
                 .into_iter()
                 .find(|s| s.session_id == session_id)
                 .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
+            crate::channel::authorize_command(
+                sess.principal.policy,
+                crate::channel::WorkspaceCommandKind::DocMutate,
+            )
+            .map_err(map_err)?;
             let req: crate::exploration::StartExplorationRequest =
                 serde_json::from_value(params.clone()).map_err(|e| {
                     (
@@ -1590,6 +1642,11 @@ async fn handle_channel_command(
                 .into_iter()
                 .find(|s| s.session_id == session_id)
                 .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
+            crate::channel::authorize_command(
+                sess.principal.policy,
+                crate::channel::WorkspaceCommandKind::DocMutate,
+            )
+            .map_err(map_err)?;
             let exploration_id = params
                 .get("explorationId")
                 .and_then(Value::as_str)
@@ -1611,6 +1668,11 @@ async fn handle_channel_command(
                 .into_iter()
                 .find(|s| s.session_id == session_id)
                 .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
+            crate::channel::authorize_command(
+                sess.principal.policy,
+                crate::channel::WorkspaceCommandKind::DocMutate,
+            )
+            .map_err(map_err)?;
             let exploration_id = params
                 .get("explorationId")
                 .and_then(Value::as_str)
@@ -1655,6 +1717,11 @@ async fn handle_channel_command(
                 .into_iter()
                 .find(|s| s.session_id == session_id)
                 .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
+            crate::channel::authorize_command(
+                sess.principal.policy,
+                crate::channel::WorkspaceCommandKind::DocMutate,
+            )
+            .map_err(map_err)?;
             let exploration_id = params
                 .get("explorationId")
                 .and_then(Value::as_str)

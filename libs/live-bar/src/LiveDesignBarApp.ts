@@ -2131,8 +2131,14 @@ export function mountLiveDesignBarApp(
         refName?: string;
         epoch?: string;
         generation?: number;
+        awaitsBrowserApply?: boolean;
+        browserApplied?: boolean;
       }>
     ).detail;
+    // M29 (`P2-04`): Reject unconfirmed settlements that still await browser module application.
+    if (detail?.awaitsBrowserApply === true && detail?.browserApplied !== true) {
+      return;
+    }
     // M27 (`P2-2`): Scope HMR settlement tracking by `(sessionId, refName, epoch)` and ignore
     // foreign session/ref settlements; reset generation fence when producer epoch restarts.
     if (
@@ -2150,12 +2156,16 @@ export function mountLiveDesignBarApp(
       (typeof detail?.sessionId === 'string' && detail.sessionId) || config?.sessionId || '';
     const evRef = (typeof detail?.refName === 'string' && detail.refName) || config?.refName || '';
     const evEpoch = typeof detail?.epoch === 'string' ? detail.epoch.trim() : '';
-    // M28 (`P2-06`): Reject delayed settlements from any retired or non-authoritative producer epoch
-    // so an older epoch A can NEVER regress or reset the generation fence after epoch B!
+    // M28/M29 (`P2-06`, `P2-04`): Reject delayed settlements from any retired, foreign, or
+    // missing/empty producer epoch once an authoritative epoch has been established so an
+    // unversioned event can NEVER reset the scope or generation fence!
     if (evEpoch && retiredHmrEpochs.has(evEpoch)) {
       return;
     }
-    if (authoritativeHmrEpoch && evEpoch && evEpoch !== authoritativeHmrEpoch) {
+    if (authoritativeHmrEpoch && evEpoch !== authoritativeHmrEpoch) {
+      return;
+    }
+    if (!evEpoch && lastSettledEpoch) {
       return;
     }
     const scopeKey = `${evSession}|${evRef}|${evEpoch}`;

@@ -241,11 +241,24 @@ impl SessionPcWatcher {
             }
             return 0;
         }
+        let root_dir_reconcile_healthy = |root: &Path| -> bool {
+            match std::fs::symlink_metadata(root) {
+                Ok(m) => m.is_dir(),
+                // M29 (`P1-09`): Confirmed `NotFound` means the watched root directory itself was
+                // deleted on disk, so previously loaded files under it MUST be reconciled as
+                // deleted (unlike `PermissionDenied` / transient I/O errors which pause deletion).
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            }
+        };
         let targets = sessions.watched_pc_targets();
         let mut keep: HashMap<(String, String), DiskSig> = HashMap::new();
         let mut healthy_pc_sessions: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         let mut healthy_code_namespaces: std::collections::HashSet<(String, &'static str)> =
+            std::collections::HashSet::new();
+        let mut initial_seed_pc_sessions: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut initial_seed_code_namespaces: std::collections::HashSet<(String, &'static str)> =
             std::collections::HashSet::new();
         let mut ingested = 0usize;
 
@@ -253,7 +266,10 @@ impl SessionPcWatcher {
             let target_seed_key = format!("{}:{}", target.session_id, target.root_dir.display());
             let is_initial_seed = !self.seeded_sessions.contains(&target_seed_key);
             self.seeded_sessions.insert(target_seed_key);
-            if target.root_dir.is_dir() {
+            if is_initial_seed {
+                initial_seed_pc_sessions.insert(target.session_id.clone());
+            }
+            if root_dir_reconcile_healthy(&target.root_dir) {
                 healthy_pc_sessions.insert(target.session_id.clone());
             }
 
@@ -312,11 +328,7 @@ impl SessionPcWatcher {
                     continue;
                 };
                 let key = (target.session_id.clone(), rel.clone());
-                if is_initial_seed {
-                    keep.insert(key, sig);
-                    continue;
-                }
-                if self.sigs.get(&key) == Some(&sig) {
+                if !is_initial_seed && self.sigs.get(&key) == Some(&sig) {
                     self.pending_zero.remove(&key);
                     keep.insert(key, sig);
                     continue;
@@ -337,6 +349,9 @@ impl SessionPcWatcher {
                             continue;
                         }
                         self.pending_zero.remove(&key);
+                        // M29 (`P1-09`): Reconcile even on `is_initial_seed` so edits made between
+                        // `open_session` and the first poll are ingested instead of silently
+                        // absorbed (unchanged files return `Ok(None)` with zero events/rev bump).
                         match sessions.ingest_external_pc_change(&target.session_id, &rel, &content)
                         {
                             Ok(Some(_outcome)) => {
@@ -390,7 +405,10 @@ impl SessionPcWatcher {
             let seed_key = format!("{}:{}", target.session_id, target.namespace);
             let is_initial_seed = !self.seeded_code_sessions.contains(&seed_key);
             self.seeded_code_sessions.insert(seed_key);
-            if target.root_dir.is_dir() {
+            if is_initial_seed {
+                initial_seed_code_namespaces.insert((target.session_id.clone(), target.namespace));
+            }
+            if root_dir_reconcile_healthy(&target.root_dir) {
                 healthy_code_namespaces.insert((target.session_id.clone(), target.namespace));
             }
 
@@ -418,11 +436,7 @@ impl SessionPcWatcher {
                     target.session_id.clone(),
                     format!("{}:{}", target.namespace, rel),
                 );
-                if is_initial_seed {
-                    keep.insert(key, sig);
-                    continue;
-                }
-                if self.sigs.get(&key) == Some(&sig) {
+                if !is_initial_seed && self.sigs.get(&key) == Some(&sig) {
                     keep.insert(key, sig);
                     continue;
                 }
@@ -458,49 +472,100 @@ impl SessionPcWatcher {
             }
         }
 
-        // M28 (`P1-04`): Reconcile disappeared previously-observed files against confirmed disk
-        // absence (under `PhysicalDestLocks`) so external deletes & renames never leave ghosts!
-        for ((sid, raw_key), prev_sig) in &self.sigs {
-            if !open_sessions.contains(sid) || keep.contains_key(&(sid.clone(), raw_key.clone())) {
+        // M28/M29 (`P1-04`, `P1-09`): Reconcile disappeared files from BOTH previously observed
+        // `self.sigs` AND initial-seed session-loaded inventory (catching deletions that occurred
+        // between `open_session` and the first poll, single-file deletions, and deleted roots!).
+        let mut missing_candidates: Vec<(String, String, DiskSig)> = self
+            .sigs
+            .iter()
+            .filter(|((sid, raw_key), _)| {
+                open_sessions.contains(sid)
+                    && !raw_key.starts_with("companion:")
+                    && !keep.contains_key(&(sid.clone(), raw_key.clone()))
+            })
+            .map(|((sid, raw_key), sig)| (sid.clone(), raw_key.clone(), sig.clone()))
+            .collect();
+        let mut seen_missing: std::collections::HashSet<(String, String)> = missing_candidates
+            .iter()
+            .map(|(s, k, _)| (s.clone(), k.clone()))
+            .collect();
+        let synthetic_sig = DiskSig {
+            modified_nanos: None,
+            size: 0,
+        };
+        let mut seed_sids: std::collections::HashSet<String> = initial_seed_pc_sessions.clone();
+        for (sid, _) in &initial_seed_code_namespaces {
+            seed_sids.insert(sid.clone());
+        }
+        for sid in seed_sids {
+            if !open_sessions.contains(&sid) {
                 continue;
             }
-            if raw_key.starts_with("companion:") {
-                continue;
+            if let Some((pc_rels, code_rels, eng_rels)) = sessions.loaded_disk_watch_inventory(&sid)
+            {
+                if initial_seed_pc_sessions.contains(&sid) {
+                    for rel in pc_rels {
+                        let pair = (sid.clone(), rel.clone());
+                        if !keep.contains_key(&pair) && seen_missing.insert(pair) {
+                            missing_candidates.push((sid.clone(), rel, synthetic_sig.clone()));
+                        }
+                    }
+                }
+                if initial_seed_code_namespaces.contains(&(sid.clone(), "code")) {
+                    for rel in code_rels {
+                        let raw_key = format!("code:{rel}");
+                        let pair = (sid.clone(), raw_key.clone());
+                        if !keep.contains_key(&pair) && seen_missing.insert(pair) {
+                            missing_candidates.push((sid.clone(), raw_key, synthetic_sig.clone()));
+                        }
+                    }
+                }
+                if initial_seed_code_namespaces.contains(&(sid.clone(), "engines")) {
+                    for rel in eng_rels {
+                        let raw_key = format!("engines:{rel}");
+                        let pair = (sid.clone(), raw_key.clone());
+                        if !keep.contains_key(&pair) && seen_missing.insert(pair) {
+                            missing_candidates.push((sid.clone(), raw_key, synthetic_sig.clone()));
+                        }
+                    }
+                }
             }
+        }
+        for (sid, raw_key, prev_sig) in missing_candidates {
             if let Some(rel) = raw_key.strip_prefix("code:") {
                 if !healthy_code_namespaces.contains(&(sid.clone(), "code")) {
-                    keep.insert((sid.clone(), raw_key.clone()), prev_sig.clone());
+                    keep.insert((sid, raw_key), prev_sig);
                     continue;
                 }
-                match sessions.ingest_external_code_deletion(sid, "code", rel) {
+                match sessions.ingest_external_code_deletion(&sid, "code", rel) {
                     Ok(true) => ingested += 1,
                     Ok(false) => {}
                     Err(_) => {
-                        keep.insert((sid.clone(), raw_key.clone()), prev_sig.clone());
+                        keep.insert((sid, raw_key), prev_sig);
                     }
                 }
             } else if let Some(rel) = raw_key.strip_prefix("engines:") {
                 if !healthy_code_namespaces.contains(&(sid.clone(), "engines")) {
-                    keep.insert((sid.clone(), raw_key.clone()), prev_sig.clone());
+                    keep.insert((sid, raw_key), prev_sig);
                     continue;
                 }
-                match sessions.ingest_external_code_deletion(sid, "engines", rel) {
+                match sessions.ingest_external_code_deletion(&sid, "engines", rel) {
                     Ok(true) => ingested += 1,
                     Ok(false) => {}
                     Err(_) => {
-                        keep.insert((sid.clone(), raw_key.clone()), prev_sig.clone());
+                        keep.insert((sid, raw_key), prev_sig);
                     }
                 }
             } else {
-                if !healthy_pc_sessions.contains(sid) {
-                    keep.insert((sid.clone(), raw_key.clone()), prev_sig.clone());
+                if !healthy_pc_sessions.contains(&sid) {
+                    keep.insert((sid, raw_key), prev_sig);
                     continue;
                 }
-                match sessions.ingest_external_pc_deletion(sid, raw_key) {
+                match sessions.ingest_external_pc_deletion(&sid, &raw_key) {
                     Ok(true) => ingested += 1,
                     Ok(false) => {}
                     Err(_) => {
-                        keep.insert((sid.clone(), raw_key.clone()), prev_sig.clone());
+                        keep.insert((sid, raw_key), prev_sig);
                     }
                 }
             }
@@ -807,5 +872,111 @@ mod tests {
             .unwrap();
         assert!(code_bundle.ok);
         assert!(code_bundle.js.contains("speed = 42"));
+    }
+
+    #[test]
+    fn m29_watcher_first_poll_deletes_single_file_delete_and_allowed_roots_confinement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("proj");
+        let pc_dir = proj.join("pc");
+        std::fs::create_dir_all(&pc_dir).unwrap();
+        let a_pc = pc_dir.join("a.pc");
+        let b_pc = pc_dir.join("b.pc");
+        std::fs::write(
+            &a_pc,
+            "target html\npublic component A { render div { text \"a1\" } }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &b_pc,
+            "target html\npublic component B { render div { text \"b1\" } }\n",
+        )
+        .unwrap();
+
+        let store = test_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(store.read_pc_file(&sid, "b.pc").unwrap().is_some());
+
+        // M29 (`P1-09`): Delete `b.pc` AND edit `a.pc` BEFORE the VERY FIRST watcher poll!
+        std::fs::remove_file(&b_pc).unwrap();
+        std::fs::write(
+            &a_pc,
+            "target html\npublic component A { render div { text \"a2-before-first-poll\" } }\n",
+        )
+        .unwrap();
+        let mut watcher = SessionPcWatcher::new();
+        let ingested = watcher.poll(&store);
+        assert!(
+            ingested >= 2,
+            "P1-09: first poll MUST reconcile both pre-poll edit and pre-poll delete (got {ingested})"
+        );
+        assert!(
+            store.read_pc_file(&sid, "b.pc").unwrap().is_none(),
+            "P1-09: file deleted before first poll MUST be removed from session!"
+        );
+        assert!(
+            store
+                .read_pc_file(&sid, "a.pc")
+                .unwrap()
+                .unwrap()
+                .contains("a2-before-first-poll"),
+            "P1-09: file edited before first poll MUST be ingested!"
+        );
+
+        // Delete the entire watched `pc/` directory -> confirmed NotFound reconciles `a.pc` deletion!
+        std::fs::remove_dir_all(&pc_dir).unwrap();
+        assert!(
+            watcher.poll(&store) >= 1,
+            "P1-09: deleting watched pc/ root dir MUST reconcile file deletions!"
+        );
+        assert!(
+            store.read_pc_file(&sid, "a.pc").unwrap().is_none(),
+            "P1-09: a.pc must be removed after pc/ root dir is deleted!"
+        );
+
+        // Single-file `.pc` session deletion MUST still emit a watched target and reconcile deletion!
+        let single_dir = tmp.path().join("single");
+        std::fs::create_dir_all(&single_dir).unwrap();
+        let solo_pc = single_dir.join("solo.pc");
+        std::fs::write(
+            &solo_pc,
+            "target html\npublic component Solo { render div { text \"solo\" } }\n",
+        )
+        .unwrap();
+        let (solo_sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(solo_pc.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(watcher.poll(&store), 0);
+        std::fs::remove_file(&solo_pc).unwrap();
+        assert!(
+            watcher.poll(&store) >= 1,
+            "P1-09: deleting single-file session's .pc entry MUST reconcile deletion!"
+        );
+        assert!(
+            store.read_pc_file(&solo_sid, "solo.pc").unwrap().is_none(),
+            "P1-09: single-file solo.pc must be removed from session after disk delete!"
+        );
+
+        // M29 (`P1-10`): Tightening `allowed_roots` excludes out-of-root sessions from
+        // `watched_pc_targets()` AND blocks `notify_companion_source_changed`!
+        let other_root = tmp.path().join("only-this-root");
+        std::fs::create_dir_all(&other_root).unwrap();
+        store.set_allowed_roots(vec![other_root]);
+        assert!(
+            store.watched_pc_targets().is_empty(),
+            "P1-10: out-of-root sessions MUST be excluded from watched_pc_targets()"
+        );
+        assert!(
+            !store.notify_companion_source_changed(&solo_sid, "App.swift"),
+            "P1-10: notify_companion_source_changed MUST reject out-of-root session!"
+        );
     }
 }

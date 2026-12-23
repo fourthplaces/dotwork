@@ -18,32 +18,44 @@ use crate::workspace_store::{WorkspaceReader, WorkspaceTransaction};
 use super::helpers::session_engine_registry;
 use super::SessionStore;
 
-/// M28 (`P1-06`): Single pending-deletion projection shared by `history_prepare` and
-/// `history_apply_with_guards` so Prepare and Apply report identical scope, changed paths,
-/// and FieldLock verdicts!
-fn collect_pick_pending_deletes(
+/// M29 (`P1-11`): Single fallible source-aware resolver shared by `history_prepare` and
+/// `history_apply_with_guards` so Prepare and Apply strictly honor `pick.source_ref`, reject
+/// ambiguous beat-only picks shared by multiple diverging Takes, and project identical pending
+/// deletions, effective hashes, and restart-hydrated metadata conflicts!
+fn resolve_pick_source_metadata(
     s: &super::Session,
     picks: &[crate::history_engine::DraftPick],
-) -> std::collections::BTreeSet<String> {
-    let mut out = std::collections::BTreeSet::new();
+) -> Result<
+    (
+        std::collections::BTreeSet<String>,
+        Vec<crate::history_engine::CompositionConflict>,
+    ),
+    String,
+> {
+    let mut pending_deletes = std::collections::BTreeSet::new();
+    let mut hydrated_conflicts: Vec<crate::history_engine::CompositionConflict> = Vec::new();
     for pick in picks {
-        let pending_for_pick: Vec<String> = s
-            .workspace
-            .history()
-            .refs()
-            .iter()
-            .filter(|(r, bid)| r.as_str() != MAIN_REF && bid.as_str() == pick.beat_id.as_str())
-            .flat_map(|(r, _)| {
-                s.draft_pending_deletes
-                    .get(r)
-                    .into_iter()
-                    .flat_map(|set| set.iter().cloned())
-            })
-            .collect();
+        let Some(beat) = s.workspace.history().get_beat(&pick.beat_id) else {
+            continue;
+        };
+        let (_eff_hash, pending_for_pick, matched_refs) =
+            effective_hash_pending_and_refs_for_pick(s, pick, &beat.tree_sha256)?;
         match &pick.scope {
             crate::history_engine::CommitScope::FullGraph => {
                 for dp in pending_for_pick {
-                    out.insert(dp);
+                    pending_deletes.insert(dp);
+                }
+                for ref_name in &matched_refs {
+                    if let Some(conflicts) = s.draft_hydrated_meta_conflicts.get(ref_name) {
+                        for c in conflicts {
+                            if !hydrated_conflicts
+                                .iter()
+                                .any(|e| e.path == c.path && e.reason == c.reason)
+                            {
+                                hydrated_conflicts.push(c.clone());
+                            }
+                        }
+                    }
                 }
             }
             crate::history_engine::CommitScope::View { path, .. } => {
@@ -55,38 +67,14 @@ fn collect_pick_pending_deletes(
                 };
                 for dp in pending_for_pick {
                     if dp == clean || dp == alt {
-                        out.insert(dp);
+                        pending_deletes.insert(dp);
                     }
                 }
             }
             crate::history_engine::CommitScope::Element { .. } => {}
         }
     }
-    out
-}
-
-/// M28 (`P0-10`): Collect any unresolved restart-hydration metadata conflicts for the picked beats.
-fn collect_pick_hydrated_meta_conflicts(
-    s: &super::Session,
-    picks: &[crate::history_engine::DraftPick],
-) -> Vec<crate::history_engine::CompositionConflict> {
-    let mut out = Vec::new();
-    for pick in picks {
-        for (ref_name, bid) in s.workspace.history().refs() {
-            if ref_name != MAIN_REF && bid == &pick.beat_id {
-                if let Some(conflicts) = s.draft_hydrated_meta_conflicts.get(ref_name) {
-                    for c in conflicts {
-                        if !out.iter().any(|e: &crate::history_engine::CompositionConflict| {
-                            e.path == c.path && e.reason == c.reason
-                        }) {
-                            out.push(c.clone());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    out
+    Ok((pending_deletes, hydrated_conflicts))
 }
 
 impl SessionStore {
@@ -713,7 +701,34 @@ impl SessionStore {
             let prev_beat_baselines = s.beat_disk_baselines.clone();
             let prev_pending_deletes = s.draft_pending_deletes.clone();
             let prev_hydrated_conflicts = s.draft_hydrated_meta_conflicts.clone();
-            let resolves_meta = tx.next_meta.is_some();
+            let prev_take_meta = s
+                .workspace
+                .history()
+                .project_ref(ref_key)
+                .map(|v| v.tree_snapshot().meta.clone())
+                .unwrap_or_else(|| s.workspace.meta().clone());
+            let current_main_meta = s.workspace.meta().clone();
+            let resolved_conflict_paths: Option<std::collections::BTreeSet<String>> =
+                tx.next_meta.as_ref().map(|next_meta| {
+                    let changed_vs_take =
+                        crate::history_engine::compose::collect_meta_changed_field_paths(
+                            &prev_take_meta,
+                            next_meta,
+                        );
+                    if !changed_vs_take.is_empty() {
+                        changed_vs_take.into_iter().collect()
+                    } else if tx.ops.is_empty() {
+                        // Explicit metadata-only resolution confirming the Take's chosen values.
+                        crate::history_engine::compose::collect_meta_changed_field_paths(
+                            &current_main_meta,
+                            next_meta,
+                        )
+                        .into_iter()
+                        .collect()
+                    } else {
+                        std::collections::BTreeSet::new()
+                    }
+                });
             super::live_draft::record_take_first_touch_baselines(s, ref_key, &touched_paths, None)?;
             // P0-2: Reconcile `draft_pending_deletes` on generic Take writes so a subsequent
             // PutText/PutBlob/PatchText/Move destination resolves any stale pending deletion!
@@ -745,8 +760,17 @@ impl SessionStore {
                     return Err(err);
                 }
             };
-            if resolves_meta {
-                s.draft_hydrated_meta_conflicts.remove(ref_key);
+            // M29 (`P0-05`): Clear ONLY hydrated metadata conflicts whose specific field paths
+            // were explicitly resolved by `tx.next_meta` (never drop unrelated conflicts!).
+            if let Some(ref resolved_paths) = resolved_conflict_paths {
+                if !resolved_paths.is_empty() {
+                    if let Some(list) = s.draft_hydrated_meta_conflicts.get_mut(ref_key) {
+                        list.retain(|c| !resolved_paths.contains(&c.path));
+                        if list.is_empty() {
+                            s.draft_hydrated_meta_conflicts.remove(ref_key);
+                        }
+                    }
+                }
             }
             if let Some(ref bid) = outcome.beat_id {
                 if let Some(map) = s.draft_disk_baselines.get(ref_key).cloned() {
@@ -759,6 +783,7 @@ impl SessionStore {
                     s.draft_disk_baselines = prev_baselines;
                     s.beat_disk_baselines = prev_beat_baselines;
                     s.draft_pending_deletes = prev_pending_deletes;
+                    s.draft_hydrated_meta_conflicts = prev_hydrated_conflicts;
                     s.workspace
                         .history_mut()
                         .rollback_failed_take_commit(take_abort_snap);
@@ -862,7 +887,7 @@ impl SessionStore {
             .map(|l| l.path)
             .collect();
         let mut prepared = prepare_composition(h, tgt, picks, &locked_paths, None)?;
-        let pick_pending_deletes = collect_pick_pending_deletes(s, picks);
+        let (pick_pending_deletes, hydrated_conflicts) = resolve_pick_source_metadata(s, picks)?;
         if !pick_pending_deletes.is_empty() {
             let pending_vec: Vec<String> = pick_pending_deletes.iter().cloned().collect();
             for dp in &pending_vec {
@@ -886,7 +911,6 @@ impl SessionStore {
                 prepared.compatibility = CommitCompatibility::BlockedByLock;
             }
         }
-        let hydrated_conflicts = collect_pick_hydrated_meta_conflicts(s, picks);
         if !hydrated_conflicts.is_empty() {
             for c in hydrated_conflicts {
                 if !prepared.composition_conflicts.iter().any(|e| e.path == c.path && e.reason == c.reason) {
@@ -1131,7 +1155,7 @@ impl SessionStore {
                 .collect();
             let mut prepared =
                 prepare_composition(s.workspace.history(), tgt, picks, &locked_paths, None)?;
-            let hydrated_conflicts = collect_pick_hydrated_meta_conflicts(s, picks);
+            let (_resolved_deletes, hydrated_conflicts) = resolve_pick_source_metadata(s, picks)?;
             if !hydrated_conflicts.is_empty() {
                 for c in hydrated_conflicts {
                     if !prepared.composition_conflicts.iter().any(|e| e.path == c.path && e.reason == c.reason) {
@@ -2083,6 +2107,15 @@ fn effective_hash_and_pending_deletes_for_pick(
     pick: &DraftPick,
     raw_tree_sha: &str,
 ) -> Result<(String, Vec<String>), String> {
+    effective_hash_pending_and_refs_for_pick(s, pick, raw_tree_sha)
+        .map(|(hash, pending, _refs)| (hash, pending))
+}
+
+fn effective_hash_pending_and_refs_for_pick(
+    s: &super::Session,
+    pick: &DraftPick,
+    raw_tree_sha: &str,
+) -> Result<(String, Vec<String>, Vec<String>), String> {
     if let Some(src_ref) = pick.source_ref.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
         let resolved = s.workspace.history().resolve_ref(src_ref);
         if resolved != Some(pick.beat_id.as_str()) {
@@ -2100,48 +2133,54 @@ fn effective_hash_and_pending_deletes_for_pick(
         return Ok((
             super::live_draft::effective_ref_revision_hash(s, src_ref, raw_tree_sha),
             pending,
+            vec![src_ref.to_string()],
         ));
     }
-    let mut matching_refs: Vec<&str> = s
+    let mut matching_refs: Vec<String> = s
         .workspace
         .history()
         .refs()
         .iter()
         .filter(|(name, bid)| name.as_str() != MAIN_REF && bid.as_str() == pick.beat_id.as_str())
-        .map(|(name, _)| name.as_str())
+        .map(|(name, _)| name.clone())
         .collect();
     matching_refs.sort_unstable();
     let mut distinct_pending: Vec<Vec<String>> = Vec::new();
+    let mut distinct_conflicts: Vec<Vec<String>> = Vec::new();
     for ref_name in &matching_refs {
         let mut pending: Vec<String> = s
             .draft_pending_deletes
-            .get(*ref_name)
+            .get(ref_name)
             .map(|set| set.iter().cloned().collect())
             .unwrap_or_default();
         pending.sort();
         if !distinct_pending.contains(&pending) {
             distinct_pending.push(pending);
         }
-    }
-    match distinct_pending.len() {
-        0 => Ok((raw_tree_sha.to_string(), Vec::new())),
-        1 => {
-            let pending = distinct_pending.into_iter().next().unwrap_or_default();
-            if pending.is_empty() {
-                Ok((raw_tree_sha.to_string(), Vec::new()))
-            } else {
-                Ok((
-                    super::live_draft::compute_review_draft_hash(raw_tree_sha, &pending),
-                    pending,
-                ))
-            }
+        let mut ckeys: Vec<String> = s
+            .draft_hydrated_meta_conflicts
+            .get(ref_name)
+            .map(|list| list.iter().map(|c| format!("{}:{}", c.path, c.reason)).collect())
+            .unwrap_or_default();
+        ckeys.sort();
+        if !distinct_conflicts.contains(&ckeys) {
+            distinct_conflicts.push(ckeys);
         }
-        _ => Err(format!(
-            "Ambiguous beat-only pick `{}` shared by multiple Take refs ({}) with distinct pending deletions; pass explicit `sourceRef`.",
+    }
+    if distinct_pending.len() > 1 || distinct_conflicts.len() > 1 {
+        return Err(format!(
+            "Ambiguous beat-only pick `{}` shared by multiple Take refs ({}) with distinct pending deletions or metadata conflicts; pass explicit `sourceRef`.",
             pick.beat_id,
             matching_refs.join(", ")
-        )),
+        ));
     }
+    let pending = distinct_pending.into_iter().next().unwrap_or_default();
+    let hash = if pending.is_empty() {
+        raw_tree_sha.to_string()
+    } else {
+        super::live_draft::compute_review_draft_hash(raw_tree_sha, &pending)
+    };
+    Ok((hash, pending, matching_refs))
 }
 
 fn summarize_active_takes(h: &crate::history_engine::GraphHistoryStore) -> Vec<Value> {

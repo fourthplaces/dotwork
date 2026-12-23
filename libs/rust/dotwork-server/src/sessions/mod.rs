@@ -68,6 +68,7 @@ mod channel_ops;
 mod coordination;
 mod designer;
 mod disk_tx;
+pub use disk_tx::resolve_physical_dest_lock_dir;
 mod exploration;
 mod export;
 mod helpers;
@@ -316,6 +317,9 @@ impl<T> CloneableRwLock<T> {
 #[derive(Debug, Clone)]
 pub struct Session {
     pub id: String,
+    /// Monotonic incarnation ID assigned on every `open_session` so grants or handles bound to a
+    /// prior closed session with the same `id` can never be replayed (`P1-02`).
+    pub incarnation: u64,
     pub title: String,
     pub engine: Option<String>,
     pub render_module_id: Option<String>,
@@ -980,6 +984,7 @@ pub struct SessionStore {
     self_weak: std::sync::Weak<SessionStore>,
     sessions: SessionTable,
     next_id: AtomicU64,
+    next_incarnation: AtomicU64,
     next_seq: AtomicU64,
     events: broadcast::Sender<SessionEvent>,
     volatile_events: broadcast::Sender<SessionEvent>,
@@ -1043,6 +1048,7 @@ impl SessionStore {
             self_weak: weak.clone(),
             sessions: SessionTable::new(),
             next_id: AtomicU64::new(1),
+            next_incarnation: AtomicU64::new(1),
             next_seq: AtomicU64::new(1),
             events,
             volatile_events,
@@ -1153,11 +1159,13 @@ impl SessionStore {
         principal: Principal,
         ttl_ms: Option<u64>,
     ) -> Result<ChannelGrant, String> {
-        if !self.sessions.contains_key(workspace_id) {
-            return Err(format!("Workspace \"{workspace_id}\" not found."));
-        }
+        let incarnation = self
+            .try_read_session(workspace_id)
+            .map(|s| s.incarnation)
+            .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
         Ok(self.grants.issue(
             workspace_id,
+            incarnation,
             principal,
             ttl_ms.unwrap_or(crate::channel::DEFAULT_GRANT_TTL_MS),
             now_epoch_ms(),
@@ -1165,7 +1173,9 @@ impl SessionStore {
     }
 
     pub fn resolve_channel_grant(&self, workspace_id: &str, token: &str) -> Option<Principal> {
-        self.grants.resolve(workspace_id, token, now_epoch_ms())
+        let incarnation = self.try_read_session(workspace_id)?.incarnation;
+        self.grants
+            .resolve(workspace_id, incarnation, token, now_epoch_ms())
     }
 
     pub fn avatars(&self) -> &Arc<AvatarStore> {
@@ -2524,9 +2534,11 @@ impl SessionStore {
             }
         }
 
+        let incarnation = self.next_incarnation.fetch_add(1, Ordering::Relaxed);
         let stage_project_root = project_root.clone();
         let mut session = Session {
             id: id.clone(),
+            incarnation,
             title,
             engine,
             render_module_id,
@@ -2802,6 +2814,7 @@ impl SessionStore {
         if removed.is_none() {
             return Err(format!("Session \"{session_id}\" not found."));
         }
+        self.grants.revoke_workspace(session_id);
         self.mcp_channel_sessions
             .lock()
             .retain(|(sid, _), _| sid != session_id);
@@ -3170,15 +3183,28 @@ impl Session {
             return Ok(None);
         };
         let full = pc_base.join(rel);
+        // M29 (`P1-07`): Reject symlink leaves BEFORE canonicalizing so a `.pc` symlink pointing
+        // to an arbitrary file (e.g. `secret.txt` or `.env`) inside the same root can never be
+        // admitted, read, or overwritten through canonicalized path resolution!
+        if let Ok(meta) = std::fs::symlink_metadata(&full) {
+            if meta.file_type().is_symlink() {
+                return Err(format!("Refusing symlink .pc path \"{rel}\"."));
+            }
+        }
+        let Some(leaf_name) = full.file_name() else {
+            return Err(format!("Invalid .pc path \"{rel}\"."));
+        };
+        let parent = full.parent().unwrap_or(pc_base.as_path());
         let canon_base = SessionStore::canonical_or_absolute(&pc_base);
-        let canon_full = SessionStore::canonical_or_absolute(&full);
-        if !canon_full.starts_with(&canon_base) {
+        let canon_parent = SessionStore::canonical_or_absolute(parent);
+        let safe_full = canon_parent.join(leaf_name);
+        if !safe_full.starts_with(&canon_base) {
             return Err(format!("Path \"{rel}\" escapes project pc directory."));
         }
         if !self.pc_allowed_dirs.is_empty() {
             let inside_configured = self.pc_allowed_dirs.iter().any(|d| {
                 let cd = SessionStore::canonical_or_absolute(d);
-                canon_full.starts_with(&cd)
+                safe_full.starts_with(&cd)
             });
             if !inside_configured {
                 return Err(format!(
@@ -3189,11 +3215,11 @@ impl Session {
         if !allowed_roots.is_empty()
             && !allowed_roots
                 .iter()
-                .any(|r| canon_full.starts_with(&SessionStore::canonical_or_absolute(r)))
+                .any(|r| safe_full.starts_with(&SessionStore::canonical_or_absolute(r)))
         {
             return Err(format!("Path \"{rel}\" is outside allowed workspace roots."));
         }
-        Ok(Some(canon_full))
+        Ok(Some(safe_full))
     }
 
     /// Canonical base directory for resolving `pc/<rel>` keys onto real filesystem paths.
@@ -3202,6 +3228,9 @@ impl Session {
     pub(crate) fn pc_disk_base_dir(&self) -> Option<PathBuf> {
         if let Some(ref pc_root) = self.pc_root_dir {
             return Some(pc_root.clone());
+        }
+        if !self.pc_key_is_project_relative && self.pc_allowed_dirs.len() == 1 {
+            return Some(self.pc_allowed_dirs[0].clone());
         }
         let sp = self.source_path.as_ref().or(self.project_root.as_ref())?;
         if sp.is_dir() {

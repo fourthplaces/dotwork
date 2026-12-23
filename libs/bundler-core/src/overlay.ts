@@ -148,7 +148,7 @@ export class DraftOverlayController {
   private compileCache = new Map<string, CompiledPcModule>();
   private overrideRefManifests = new Map<
     string,
-    { treeSha256: string; changedPaths: string[]; hasDraft: boolean }
+    { manifest?: LiveDraftManifest; treeSha256: string; changedPaths: string[]; hasDraft: boolean }
   >();
   // M28 (`P1-09`): Independent monotonic request/applied sequence fences for every watched ref
   // so out-of-order foreign-Take manifest responses or error fallbacks can NEVER regress state!
@@ -273,12 +273,13 @@ export class DraftOverlayController {
       if (this.overrideRefManifests.size >= 32 && !this.overrideRefManifests.has(cleanRef)) {
         const oldest = this.overrideRefManifests.keys().next().value;
         if (oldest !== undefined) {
+          // M29 (`P2-03`): Keep `overrideRefReqSeq` / `overrideRefAppliedSeq` monotonic across
+          // cache evictions so in-flight older responses for an evicted ref can NEVER win!
           this.overrideRefManifests.delete(oldest);
-          this.overrideRefReqSeq.delete(oldest);
-          this.overrideRefAppliedSeq.delete(oldest);
         }
       }
       this.overrideRefManifests.set(cleanRef, {
+        manifest: next,
         treeSha256,
         changedPaths,
         hasDraft: cleanRef === 'main' ? false : Boolean(next.hasDraft),
@@ -286,7 +287,7 @@ export class DraftOverlayController {
     }
     const current = this.overrideRefManifests.get(cleanRef);
     return {
-      manifest: next,
+      manifest: current?.manifest ?? next,
       treeSha256: current?.treeSha256 ?? treeSha256,
       changedPaths: current?.changedPaths ?? changedPaths,
     };
@@ -874,7 +875,10 @@ export class DraftOverlayController {
             [
               ...prevPaths,
               ...nextPaths,
-              ...(this.manifest?.pcFiles ?? []).map((p) => (p.startsWith('pc/') ? p : `pc/${p}`)),
+              // M29 (`P1-08`): `manifest.pcFiles` ALWAYS strips the single workspace `"pc/"`
+              // namespace prefix, so unconditionally re-prefix with `"pc/"` (preserving multi-dir
+              // paths like `pc/card.pc` -> `pc/pc/card.pc`!).
+              ...(this.manifest?.pcFiles ?? []).map((p) => `pc/${p}`),
             ].filter(Boolean),
           ),
         );
@@ -920,9 +924,7 @@ export class DraftOverlayController {
                 [
                   ...prevOverridePaths,
                   ...refreshed.changedPaths,
-                  ...(refreshed.manifest.pcFiles ?? []).map((p) =>
-                    p.startsWith('pc/') ? p : `pc/${p}`,
-                  ),
+                  ...(refreshed.manifest.pcFiles ?? []).map((p) => `pc/${p}`),
                 ].filter(Boolean),
               ),
             );
@@ -1007,10 +1009,14 @@ export class DraftOverlayController {
                   const val = payload[key];
                   if (typeof val === 'string' && val.trim()) rawPaths.push(val.trim());
                 }
+                const pcFilesSet = new Set(this.manifest?.pcFiles ?? []);
                 const normalizedPaths = Array.from(
                   new Set(
                     rawPaths.map((p) => {
                       const clean = p.replace(/^\/+/, '');
+                      if (pcFilesSet.has(clean)) {
+                        return `pc/${clean}`;
+                      }
                       return clean.endsWith('.pc') && !clean.startsWith('pc/')
                         ? `pc/${clean}`
                         : clean;
@@ -1025,9 +1031,7 @@ export class DraftOverlayController {
                 const effectivePaths =
                   normalizedPaths.length > 0
                     ? normalizedPaths
-                    : (this.manifest?.pcFiles ?? []).map((p) =>
-                        p.startsWith('pc/') ? p : `pc/${p}`,
-                      );
+                    : (this.manifest?.pcFiles ?? []).map((p) => `pc/${p}`);
                 this.notify({
                   kind: 'draft_updated',
                   treeSha256: this.effectiveTreeSha(),

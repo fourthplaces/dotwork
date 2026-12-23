@@ -125,6 +125,9 @@ pub struct JoinedChannel {
     pub resume_token: String,
     pub channel_id: String,
     pub resumed: bool,
+    /// True when resuming an existing session rebound its `Principal` to a lower privilege level
+    /// or changed delegation/badge authority, requiring immediate lease revocation (`P0-01`).
+    pub downgraded: bool,
 }
 
 /// Result of upserting an ephemeral or persistent participant's presence in [`SessionRoster`].
@@ -211,8 +214,17 @@ impl SessionRoster {
                         if let Some(old_ch) = entry.session.channel_id.take() {
                             self.channel_to_session.remove(&old_ch);
                         }
+                        // M29 (`P0-01`): Rebind live session principal on resume so role/policy
+                        // downgrades or delegation changes take immediate effect instead of
+                        // carrying forward stale elevated privileges from the prior connection.
+                        let prev_principal = entry.session.principal.clone();
+                        let downgraded = principal.policy.rank() < prev_principal.policy.rank()
+                            || prev_principal.on_behalf_of != principal.on_behalf_of
+                            || prev_principal.badge != principal.badge;
+                        entry.session.principal = principal;
                         let ch_id = next_id("ch");
                         entry.session.channel_id = Some(ch_id.clone());
+                        entry.connection_id = Some(ch_id.clone());
                         entry.session.state = SessionLifecycleState::Connected;
                         entry.session.last_seen_ms = now_ms;
                         if sanitized_window_id.is_some() {
@@ -227,6 +239,7 @@ impl SessionRoster {
                             resume_token: entry.resume_token.clone(),
                             channel_id: ch_id,
                             resumed: true,
+                            downgraded,
                         };
                     }
                 }
@@ -307,7 +320,16 @@ impl SessionRoster {
             resume_token,
             channel_id,
             resumed: false,
+            downgraded: false,
         }
+    }
+
+    /// Returns true iff `channel_id` is still the currently active transport connection for
+    /// `session_id` (fences superseded sockets after a resume takes over the session).
+    pub fn is_channel_active(&self, session_id: &str, channel_id: &str) -> bool {
+        self.sessions
+            .get(session_id)
+            .is_some_and(|e| e.session.channel_id.as_deref() == Some(channel_id))
     }
 
     /// Transition a disconnected channel's session into `Suspended` (15s grace window).

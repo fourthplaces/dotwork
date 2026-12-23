@@ -1433,6 +1433,50 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
       'M28 P2-06: delayed settlement from retired epoch-A MUST be ignored and NEVER clear active flight CSS!',
     );
 
+    // 9. M29 P2-04: Once authoritative epoch-B is established, an unversioned/empty-epoch
+    //    settlement MUST be rejected (never resetting scope/generation fence), AND an unconfirmed
+    //    `awaitsBrowserApply: true` settlement without `browserApplied: true` MUST be ignored!
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-settled', {
+        detail: { kind: 'draft_updated', treeSha256: 'tree-b2', epoch: '', generation: 1 },
+      }),
+    );
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-settled', {
+        detail: {
+          kind: 'draft_updated',
+          treeSha256: 'tree-b2',
+          epoch: 'epoch-B',
+          generation: 2,
+          awaitsBrowserApply: true,
+        },
+      }),
+    );
+    flushRafs();
+    assert.ok(
+      headEl.querySelector('style'),
+      'M29 P2-04: empty-epoch and unconfirmed awaitsBrowserApply settlements MUST NOT clear active flight CSS!',
+    );
+    // Confirming with authoritative epoch-B + browserApplied: true DOES clear flight CSS cleanly!
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-settled', {
+        detail: {
+          kind: 'draft_updated',
+          treeSha256: 'tree-b2',
+          epoch: 'epoch-B',
+          generation: 2,
+          awaitsBrowserApply: true,
+          browserApplied: true,
+        },
+      }),
+    );
+    flushRafs();
+    assert.equal(
+      headEl.querySelector('style'),
+      null,
+      'M29 P2-04: confirmed authoritative epoch-B settlement with browserApplied: true MUST clear flight CSS!',
+    );
+
     mounted.destroy();
   } finally {
     (globalThis as Record<string, unknown>).window = origWindow;

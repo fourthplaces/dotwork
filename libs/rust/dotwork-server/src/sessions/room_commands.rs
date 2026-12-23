@@ -631,38 +631,18 @@ impl SessionStore {
             let restored_events: Vec<crate::workspace_reactors::ReactorEvent> = Vec::new();
             let mut post_checkpoint: Option<(String, &str)> = None;
 
-/// M28 (`P0-12`): Enforce `FieldLock` and active `FieldLease` ownership for direct metadata
-/// commands (`title.set`, `design.select`, `design.remove`, `driver.set`, `cue.fire`,
-/// `pc.selectEntry`) BEFORE mutating session state.
+/// M28/M29 (`P0-12`, `P1-06`): Enforce BOTH `FieldLock` AND hierarchical `FieldLease` ownership
+/// for direct metadata commands (`title.set`, `design.select`, `design.remove`, `driver.set`,
+/// `cue.fire`, `pc.selectEntry`) via the single shared `SessionReconciler::check_paths_authorized`
+/// gate BEFORE mutating session state.
 fn check_direct_metadata_locks(
     s: &mut Session,
     actor_id: &str,
     touched_paths: &[String],
 ) -> Result<(), String> {
-    let now = now_epoch_ms();
-    let active_locks = s.reconciler.active_locks();
-    for raw in touched_paths {
-        let target = FieldPath::parse(raw);
-        for lock in &active_locks {
-            if lock.path.conflicts_with(&target) && lock.owner.as_deref() != Some(actor_id) {
-                return Err(format!(
-                    "Field `{}` is locked by `{}`.",
-                    target.display(),
-                    lock.owner.as_deref().unwrap_or("locked")
-                ));
-            }
-        }
-        if let Some(lease) = s.reconciler.active_lease_for(&target, now) {
-            if lease.holder != actor_id {
-                return Err(format!(
-                    "Field `{}` is currently leased by `{}`.",
-                    target.display(),
-                    lease.holder
-                ));
-            }
-        }
-    }
-    Ok(())
+    let parsed: Vec<FieldPath> = touched_paths.iter().map(|raw| FieldPath::parse(raw)).collect();
+    s.reconciler
+        .check_paths_authorized(actor_id, None, &parsed, now_epoch_ms())
 }
 
             match command {
@@ -1040,18 +1020,42 @@ fn check_direct_metadata_locks(
                         .and_then(Value::as_array)
                         .ok_or_else(|| "variations.propose requires a \"variations\" array".to_string())?;
                     let locked = s.focus.locked_params.clone();
-                    let mut proposals = Vec::with_capacity(raw.len());
+                    let is_owner = collab_guard::is_local_owner_id(&cmd_actor.id)
+                        || cmd_actor.id == "p:local-owner"
+                        || cmd_actor.id == "human:designer";
+                    let preserved_private: Vec<VariationProposal> = s
+                        .staging
+                        .proposals
+                        .iter()
+                        .filter(|v| v.private && v.origin != cmd_actor.id)
+                        .cloned()
+                        .collect();
+                    let mut proposals = preserved_private;
                     for (idx, item) in raw.iter().enumerate() {
                         let mut p: VariationProposal = serde_json::from_value(item.clone())
                             .map_err(|e| format!("invalid variation[{idx}]: {e}"))?;
                         if p.id.trim().is_empty() {
                             p.id = format!("var-{}", idx + 1);
                         }
-                        p.origin = origin.to_string();
+                        if proposals
+                            .iter()
+                            .any(|v| v.id == p.id && v.private && v.origin != cmd_actor.id)
+                            && !is_owner
+                        {
+                            return Err(format!(
+                                "Permission denied: private draft \"{}\" belongs to another participant.",
+                                p.id
+                            ));
+                        }
+                        p.origin = cmd_actor.id.clone();
                         p.status = "pending".to_string();
                         let (filtered, _) = enforce_locks(&p.patch, &locked);
                         p.patch = filtered;
-                        proposals.push(p);
+                        if let Some(existing) = proposals.iter_mut().find(|v| v.id == p.id) {
+                            *existing = p;
+                        } else {
+                            proposals.push(p);
+                        }
                     }
                     s.staging = StagingSet {
                         proposals,
@@ -1067,7 +1071,20 @@ fn check_direct_metadata_locks(
                     if p.id.trim().is_empty() {
                         p.id = format!("draft-{}", s.staging.proposals.len() + 1);
                     }
-                    p.origin = origin.to_string();
+                    let is_owner = collab_guard::is_local_owner_id(&cmd_actor.id)
+                        || cmd_actor.id == "p:local-owner"
+                        || cmd_actor.id == "human:designer";
+                    // M29 (`P1-03`): Enforce private draft ownership on legacy `variations.upsert`
+                    // matching `channel_ops::staging_upsert_draft`!
+                    if let Some(existing) = s.staging.proposals.iter().find(|v| v.id == p.id) {
+                        if existing.private && existing.origin != cmd_actor.id && !is_owner {
+                            return Err(format!(
+                                "Permission denied: private draft \"{}\" belongs to another participant.",
+                                p.id
+                            ));
+                        }
+                    }
+                    p.origin = cmd_actor.id.clone();
                     p.status = "pending".to_string();
                     let (filtered, _) = enforce_locks(&p.patch, &s.focus.locked_params);
                     p.patch = filtered;
@@ -1083,9 +1100,17 @@ fn check_direct_metadata_locks(
                         .and_then(Value::as_str)
                         .filter(|id| !id.is_empty())
                         .map(str::to_string);
+                    let is_owner = collab_guard::is_local_owner_id(&cmd_actor.id)
+                        || cmd_actor.id == "p:local-owner"
+                        || cmd_actor.id == "human:designer";
                     if let Some(ref id) = vid {
-                        if s.staging.find(id).is_none() {
+                        let Some(proposal) = s.staging.find(id) else {
                             return Err(format!("Unknown staged variation \"{id}\"."));
+                        };
+                        if proposal.private && proposal.origin != cmd_actor.id && !is_owner {
+                            return Err(format!(
+                                "Permission denied: private draft \"{id}\" belongs to another participant."
+                            ));
                         }
                     }
                     s.staging.previewing_id = vid;
@@ -1100,6 +1125,14 @@ fn check_direct_metadata_locks(
                         .find(vid)
                         .cloned()
                         .ok_or_else(|| format!("Unknown staged variation \"{vid}\"."))?;
+                    let is_owner = collab_guard::is_local_owner_id(&cmd_actor.id)
+                        || cmd_actor.id == "p:local-owner"
+                        || cmd_actor.id == "human:designer";
+                    if proposal.private && proposal.origin != cmd_actor.id && !is_owner {
+                        return Err(format!(
+                            "Permission denied: private draft \"{vid}\" belongs to another participant."
+                        ));
+                    }
                     let (patch, _) = enforce_locks(&proposal.patch, &s.focus.locked_params);
                     let lbl = if proposal.label.trim().is_empty() {
                         "Applied variation".to_string()
@@ -1141,10 +1174,7 @@ fn check_direct_metadata_locks(
                         for sop in &proposal.pc_ops {
                             match sop {
                                 StateOp::Pc { path, op } => {
-                                    let rel = path
-                                        .trim_start_matches('/')
-                                        .trim_start_matches("pc/")
-                                        .to_string();
+                                    let rel = s.normalize_pc_rel(path);
                                     if rel.is_empty() || rel.contains("..") {
                                         return Err(format!("Invalid .pc path \"{path}\"."));
                                     }
@@ -1169,10 +1199,7 @@ fn check_direct_metadata_locks(
                                     }
                                 }
                                 StateOp::PcReplace { path, content } => {
-                                    let rel = path
-                                        .trim_start_matches('/')
-                                        .trim_start_matches("pc/")
-                                        .to_string();
+                                    let rel = s.normalize_pc_rel(path);
                                     if rel.is_empty() || rel.contains("..") {
                                         return Err(format!("Invalid .pc path \"{path}\"."));
                                     }
@@ -1182,10 +1209,7 @@ fn check_direct_metadata_locks(
                                     pc_docs.insert(rel, parsed);
                                 }
                                 StateOp::PcRemove { path } => {
-                                    let rel = path
-                                        .trim_start_matches('/')
-                                        .trim_start_matches("pc/")
-                                        .to_string();
+                                    let rel = s.normalize_pc_rel(path);
                                     if !rel.is_empty() && !rel.contains("..") {
                                         candidate_lock_paths.push(format!("pc/{rel}"));
                                         pc_docs.remove(&rel);
@@ -1379,8 +1403,18 @@ fn check_direct_metadata_locks(
                             }
                         };
                         s.maybe_auto_compact_and_prune();
-                        s.staging.proposals.clear();
-                        s.staging.previewing_id = None;
+                        // M29 (`P1-03`): Preserve other collaborators' private drafts when applying.
+                        s.staging
+                            .proposals
+                            .retain(|v| v.id != vid && v.private && v.origin != cmd_actor.id);
+                        if !s
+                            .staging
+                            .proposals
+                            .iter()
+                            .any(|v| Some(v.id.as_str()) == s.staging.previewing_id.as_deref())
+                        {
+                            s.staging.previewing_id = None;
+                        }
                         s.rev = commit.rev;
                         let report = s.run_reactors(
                             &self.reactors,
@@ -1395,6 +1429,10 @@ fn check_direct_metadata_locks(
                             obj.insert("durabilityWarning".to_string(), json!(warn));
                         }
                         let reactor_events = report.events;
+                        // M29 (`P0-04`): ALWAYS release `held_persist_lock` BEFORE releasing
+                        // `guard` and BEFORE calling `self.emit(...)` (which reacquires the
+                        // session lock) so concurrent `undo`/`redo`/`live_draft` can NEVER deadlock!
+                        drop(held_persist_lock);
                         drop(guard);
                         if let Some(ref warn) = durability_warning {
                             self.emit(
@@ -1421,13 +1459,50 @@ fn check_direct_metadata_locks(
                         return Ok((rev, snap));
                     }
                     apply_design_patch(&mut s.designs, &active_design_id);
-                    s.staging.proposals.clear();
-                    s.staging.previewing_id = None;
+                    s.staging
+                        .proposals
+                        .retain(|v| v.id != vid && v.private && v.origin != cmd_actor.id);
+                    if !s
+                        .staging
+                        .proposals
+                        .iter()
+                        .any(|v| Some(v.id.as_str()) == s.staging.previewing_id.as_deref())
+                    {
+                        s.staging.previewing_id = None;
+                    }
                     post_checkpoint = Some((lbl, "ai"));
                 }
                 "variations.discard" => {
-                    s.staging.proposals.clear();
-                    s.staging.previewing_id = None;
+                    let is_owner = collab_guard::is_local_owner_id(&cmd_actor.id)
+                        || cmd_actor.id == "p:local-owner"
+                        || cmd_actor.id == "human:designer";
+                    if let Some(vid) = params
+                        .get("variationId")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty())
+                    {
+                        if let Some(existing) = s.staging.proposals.iter().find(|v| v.id == vid) {
+                            if existing.private && existing.origin != cmd_actor.id && !is_owner {
+                                return Err(format!(
+                                    "Permission denied: private draft \"{vid}\" belongs to another participant."
+                                ));
+                            }
+                        }
+                        s.staging.proposals.retain(|v| v.id != vid);
+                    } else {
+                        // M29 (`P1-03`): Bulk discard NEVER wipes another collaborator's private drafts.
+                        s.staging
+                            .proposals
+                            .retain(|v| v.private && v.origin != cmd_actor.id);
+                    }
+                    if !s
+                        .staging
+                        .proposals
+                        .iter()
+                        .any(|v| Some(v.id.as_str()) == s.staging.previewing_id.as_deref())
+                    {
+                        s.staging.previewing_id = None;
+                    }
                 }
                 "doc.mutate" => {
                     let raw_ops = params
@@ -1733,7 +1808,8 @@ fn check_direct_metadata_locks(
                 }
             }
             if let Some((label, by)) = post_checkpoint {
-                let mut tx = WorkspaceTransaction::new(origin, by, label);
+                let mut tx = WorkspaceTransaction::new(cmd_actor.id.clone(), by, label);
+                tx.actor_id = Some(cmd_actor.id.clone());
                 tx.style_id = s.last_style_id.clone();
                 tx.next_meta = Some(s.capture_meta());
                 let commit = s.workspace.commit(tx)?;

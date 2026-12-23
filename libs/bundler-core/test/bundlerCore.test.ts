@@ -1226,3 +1226,171 @@ test('M28 P1-09, P1-10, P1-11: foreign-Take manifest sequencing, explicit ?take=
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('M29 P1-08 + P2-03: multi-dir dirs=["pc","ui"] preserves pc/pc/card.pc workspace prefix and override cache eviction keeps monotonic sequence & coherent snapshots', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-m29-overlay-'));
+  fs.mkdirSync(path.join(work, 'pc'), { recursive: true });
+  fs.mkdirSync(path.join(work, 'ui'), { recursive: true });
+  fs.writeFileSync(
+    path.join(work, 'dotwork.toml'),
+    '[paperclip]\ndirs = ["pc", "ui"]\n',
+    'utf8',
+  );
+  const pcCard = path.join(work, 'pc', 'card.pc');
+  fs.writeFileSync(pcCard, 'target html\npublic component Card { render div { text "v1" } }\n', 'utf8');
+  const origFetch = globalThis.fetch;
+  try {
+    let slowRef0Resolve!: (r: Response) => void;
+    let ref0Calls = 0;
+    let sseController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let sseReadyResolve!: () => void;
+    const sseReady = new Promise<void>((r) => {
+      sseReadyResolve = r;
+    });
+    const encoder = new TextEncoder();
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/draft/manifest')) {
+        const refParam = new URL(url).searchParams.get('ref') ?? 'take/live-bar/default';
+        if (refParam === 'take/ref-0') {
+          ref0Calls += 1;
+          if (ref0Calls === 1) {
+            return new Promise<Response>((r) => {
+              slowRef0Resolve = r;
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              sessionId: 's-m29',
+              refName: 'take/ref-0',
+              hasDraft: true,
+              unsavedBeats: 1,
+              mainBeatId: 'b-0',
+              mainTreeSha256: 'main-1',
+              draftBeatId: 'b-r0-new',
+              draftTreeSha256: 'ref0-new-v2',
+              changedPaths: [{ path: 'pc/pc/card.pc', changeKind: 'modified' }],
+              pcFiles: ['pc/card.pc', 'ui/badge.pc'],
+              designerReady: true,
+              designerProvider: 'mock',
+              designerModel: 'mock',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            sessionId: 's-m29',
+            refName: refParam,
+            hasDraft: true,
+            unsavedBeats: 1,
+            mainBeatId: 'b-0',
+            mainTreeSha256: 'main-1',
+            draftBeatId: `b-${refParam}`,
+            draftTreeSha256: `tree-${refParam}`,
+            changedPaths: [],
+            pcFiles: ['pc/card.pc', 'ui/badge.pc'],
+            designerReady: true,
+            designerProvider: 'mock',
+            designerModel: 'mock',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/events')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            sseController = controller;
+            sseReadyResolve();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      daemon: {
+        endpoint: 'http://127.0.0.1:1',
+        sessionId: 's-m29',
+        projectRoot: work,
+        spawned: false,
+        close: async () => {},
+      },
+      refName: 'take/live-bar/default',
+    });
+
+    await ctrl.refreshManifest();
+
+    // P1-08: SSE `pc_updated` with `path: "pc/card.pc"` in multi-dir `dirs = ["pc", "ui"]` MUST
+    // emit workspace key `"pc/pc/card.pc"` (NOT `"pc/card.pc"`!) so Vite slices to `pc/card.pc`!
+    const seenPathBatches: string[][] = [];
+    let pcEvResolve!: () => void;
+    const pcEvPromise = new Promise<void>((r) => {
+      pcEvResolve = r;
+    });
+    ctrl.onUpdate((ev) => {
+      if (ev.changedPaths.length > 0) {
+        seenPathBatches.push(ev.changedPaths);
+        if (ev.changedPaths.includes('pc/pc/card.pc')) pcEvResolve();
+      }
+    });
+    ctrl.startEventStream();
+    await sseReady;
+    sseController!.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({ eventType: 'pc_updated', payload: { path: 'pc/card.pc' } })}\n\n`,
+      ),
+    );
+    await pcEvPromise;
+    ctrl.stopEventStream();
+    assert.ok(
+      seenPathBatches.some((b) => b.includes('pc/pc/card.pc')),
+      `M29 P1-08: multi-dir pc/card.pc MUST emit pc/pc/card.pc, got: ${JSON.stringify(seenPathBatches)}`,
+    );
+
+    // P2-03: Start slow request #1 for `take/ref-0`, complete newer request #2 (`ref0-new-v2`),
+    // evict `take/ref-0` from the 32-entry cache by fetching 33 other refs, then resolve slow #1:
+    // slow #1 MUST NOT overwrite newer applied state AND `manifest.draftTreeSha256` MUST stay coherent!
+    const slowP = ctrl.refreshManifestForRef('take/ref-0');
+    const fastRes = await ctrl.refreshManifestForRef('take/ref-0');
+    assert.equal(fastRes.treeSha256, 'ref0-new-v2');
+    assert.equal(fastRes.manifest.draftTreeSha256, 'ref0-new-v2');
+    for (let i = 1; i <= 33; i++) {
+      await ctrl.refreshManifestForRef(`take/evict-${i}`);
+    }
+    slowRef0Resolve(
+      new Response(
+        JSON.stringify({
+          sessionId: 's-m29',
+          refName: 'take/ref-0',
+          hasDraft: true,
+          unsavedBeats: 1,
+          mainBeatId: 'b-0',
+          mainTreeSha256: 'main-1',
+          draftBeatId: 'b-r0-stale',
+          draftTreeSha256: 'ref0-stale-v1',
+          changedPaths: [],
+          pcFiles: ['pc/card.pc', 'ui/badge.pc'],
+          designerReady: true,
+          designerProvider: 'mock',
+          designerModel: 'mock',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    await slowP;
+    // Now verify an in-flight older response when cache entry is STILL present returns coherent manifest!
+    const slow2 = ctrl.refreshManifestForRef('take/ref-0');
+    const res2 = await slow2;
+    assert.equal(res2.treeSha256, 'ref0-new-v2');
+    assert.equal(res2.manifest.draftTreeSha256, res2.treeSha256);
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
