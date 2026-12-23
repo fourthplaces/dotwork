@@ -524,3 +524,178 @@ public component ActionButton {
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('M23 (P1.8 + P2.5): overlapping Vite HMR updates abort stale slower compile and emit only newest generation', async () => {
+  const work = makeFixtureProject();
+  const pcAbs = path.join(work, 'pc', 'button.pc');
+  const origFetch = globalThis.fetch;
+  let releaseSlowCompile!: () => void;
+  const slowCompileGate = new Promise<void>((r) => {
+    releaseSlowCompile = r;
+  });
+  let compileCount = 0;
+
+  // Mock SSE stream we can push overlapping `live_draft_updated` events into!
+  const sseChunks: Array<(chunk: string) => void> = [];
+  const sseServer = http.createServer((req, res) => {
+    const url = req.url ?? '';
+    if (url.includes('/health')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (url === '/api/dotwork/sessions' && req.method === 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ sessionId: 's-vite-m23' }));
+      return;
+    }
+    if (url.includes('/events')) {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      res.write(': ok\n\n');
+      sseChunks.push((chunk) => res.write(chunk));
+      return;
+    }
+    if (url.includes('/draft/manifest')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          sessionId: 's-vite-m23',
+          refName: 'take/live-bar/default',
+          hasDraft: true,
+          unsavedBeats: 1,
+          mainBeatId: 'b-0',
+          mainTreeSha256: 'main-0',
+          draftBeatId: 'b-1',
+          draftTreeSha256: compileCount >= 2 ? 'tree-B' : 'tree-A',
+          changedPaths: [{ path: 'pc/button.pc', changeKind: 'modified', sha256: 'x' }],
+          pcFiles: ['button.pc'],
+          designerReady: true,
+          designerProvider: 'mock',
+          designerModel: 'mock',
+        }),
+      );
+      return;
+    }
+    if (url.includes('/draft/compile-pc')) {
+      compileCount += 1;
+      const callIdx = compileCount;
+      const sendReply = () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            pcPath: 'button.pc',
+            refName: 'take/live-bar/default',
+            treeSha256: callIdx === 2 ? 'tree-A' : 'tree-B',
+            js: 'export function Button() { return null; }',
+            tsx: 'export function Button() { return null; }',
+            css: `.btn { color: ${callIdx === 2 ? 'red' : 'blue'}; }`,
+          }),
+        );
+      };
+      // Call #1 is initial load (`load()`); Call #2 is slow Update A; Call #3 is fast Update B!
+      if (callIdx === 2) {
+        void slowCompileGate.then(sendReply);
+      } else {
+        sendReply();
+      }
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((r) => sseServer.listen(0, '127.0.0.1', r));
+  const port = (sseServer.address() as { port: number }).port;
+  try {
+    const plugin = dotworkServe({
+      projectRoot: work,
+      endpoint: `http://127.0.0.1:${port}`,
+      sessionId: 's-vite-m23',
+      liveBar: false,
+      stage: false,
+    });
+    const wsSent: Array<Record<string, unknown>> = [];
+    const jsMod = {
+      id: pcAbs,
+      file: pcAbs,
+      url: '/pc/button.pc',
+      type: 'js' as const,
+      isSelfAccepting: true,
+      importers: new Set<never>(),
+    };
+    const cssMod = {
+      id: `${pcAbs}?dotwork-pc.css`,
+      file: `${pcAbs}?dotwork-pc.css`,
+      url: '/pc/button.pc?dotwork-pc.css',
+      type: 'css' as const,
+      isSelfAccepting: true,
+      importers: new Set<never>(),
+    };
+    const httpCloseEmitter = new EventEmitter();
+    const mockServer = {
+      config: { root: work },
+      httpServer: httpCloseEmitter,
+      middlewares: { use: () => {} },
+      moduleGraph: {
+        idToModuleMap: new Map([
+          [jsMod.id, jsMod],
+          [cssMod.id, cssMod],
+        ]),
+        getModuleById: (id: string) => (id === cssMod.id ? cssMod : id === jsMod.id ? jsMod : undefined),
+        getModulesByFile: (f: string) => (f === pcAbs ? new Set([jsMod, cssMod]) : undefined),
+        invalidateModule: () => {},
+      },
+      ws: {
+        send: (payload: Record<string, unknown>) => {
+          wsSent.push(payload);
+        },
+      },
+    };
+
+    await plugin.configureServer?.(mockServer as never);
+    // Load `button.pc` once so `lastServedJs` is populated (triggering async `overlay.compilePc` inside `pushSurgicalHmr`).
+    await plugin.load?.(pcAbs);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(sseChunks.length >= 1, 'SSE stream must connect');
+
+    // Push Update A (slow compile) immediately followed by Update B (fast compile)!
+    const pushEvent = (treeSha256: string) => {
+      const payload = JSON.stringify({
+        eventType: 'live_draft_updated',
+        payload: {
+          refName: 'take/live-bar/default',
+          treeSha256,
+          changedPaths: ['pc/button.pc'],
+        },
+      });
+      sseChunks[0](`data: ${payload}\n\n`);
+    };
+    pushEvent('tree-A');
+    await new Promise((r) => setTimeout(r, 40));
+    pushEvent('tree-B');
+    await new Promise((r) => setTimeout(r, 80));
+    // Now release Update A's delayed compile!
+    releaseSlowCompile();
+    await new Promise((r) => setTimeout(r, 80));
+
+    const settled = wsSent.filter((e) => e.type === 'custom' && e.event === 'dotwork:hmr-settled');
+    assert.equal(
+      settled.length,
+      1,
+      `P1.8: stale Update A must be aborted and emit ZERO settled events: ${JSON.stringify(settled)}`,
+    );
+    assert.equal((settled[0].data as { treeSha256?: string }).treeSha256, 'tree-B');
+    assert.equal(typeof (settled[0].data as { generation?: number }).generation, 'number');
+
+    httpCloseEmitter.emit('close');
+  } finally {
+    globalThis.fetch = origFetch;
+    await new Promise<void>((r) => sseServer.close(() => r()));
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});

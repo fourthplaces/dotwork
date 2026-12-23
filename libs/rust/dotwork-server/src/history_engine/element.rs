@@ -415,7 +415,7 @@ pub fn splice_element_time_machine_view<'a>(
         carry_assets.insert(a);
     }
     for ws_asset in carry_assets {
-        if let Some(bytes) = past_view.read_bytes(&ws_asset) {
+        if let Some(bytes) = past_view.read_bytes_strict(&ws_asset)? {
             view = view.with_blob_overlay(&ws_asset, &bytes)?;
         }
     }

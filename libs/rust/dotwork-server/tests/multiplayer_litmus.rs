@@ -4406,17 +4406,70 @@ public component HeroCard {
         "Studio must flush V2 to disk"
     );
 
-    // 2. S1 Race: External agent read V1 earlier, edited `title` text -> writes stale V1' to disk
-    //    (accidentally dropping Studio's `padding: 28px`). Safe 3-way merge MUST preserve BOTH
-    //    `padding: 28px` and `"Updated By Agent"` AND write merged result back to disk!
+    // 2A. M23 (P0.4): Unattributed external disk save (no proven base hash!) where an editor
+    //     read V2, intentionally reverted `padding` back to `16px`, AND changed `title`:
+    //     Dotwork MUST NOT guess V1 as base or silently overwrite the editor's intentional `16px`!
+    let intentional_revert_plus_edit = v1.replace("\"Initial Title\"", "\"Intentional Edit\"");
+    std::fs::write(root.join("pc/app.pc"), &intentional_revert_plus_edit).unwrap();
+    let unattributed_outcome = store
+        .ingest_disk_pc_change(&ws_id, "app.pc", &intentional_revert_plus_edit, false)
+        .expect("ingest unattributed disk edit");
+    assert!(
+        !unattributed_outcome.merged_with_studio_head,
+        "P0.4: unattributed disk save without proven base must NEVER silently infer a 3-way merge!"
+    );
+    assert!(
+        std::fs::read_to_string(root.join("pc/app.pc"))
+            .unwrap()
+            .contains("padding: 16px"),
+        "P0.4: intentional external revert of padding to 16px must survive intact on disk!"
+    );
+
+    // Re-apply V2 (`padding: 28px`, `"Initial Title"`) from V1 to test proven-base cooperating S1:
+    let v1_sha = dotwork_server::dotproj::sha256_hex(v1.as_bytes());
+    let human_reset = dotwork_server::Actor::new(
+        "human:craig",
+        dotwork_server::ParticipantKind::Human,
+        "Craig",
+    );
+    store
+        .reconcile_batch(
+            &ws_id,
+            human_reset.clone(),
+            "Reset to V1",
+            None,
+            vec![StateOp::PcReplace {
+                path: "app.pc".to_string(),
+                content: v1.to_string(),
+            }],
+            dotwork_server::ConflictPolicy::LastWriteWins,
+        )
+        .expect("reset to V1");
+    store
+        .reconcile_batch(
+            &ws_id,
+            human_reset,
+            "Studio drag padding",
+            None,
+            vec![StateOp::PcReplace {
+                path: "app.pc".to_string(),
+                content: v2.clone(),
+            }],
+            dotwork_server::ConflictPolicy::LastWriteWins,
+        )
+        .expect("studio commit V2");
+
+    // 2B. Proven-base S1 Race: Cooperating agent explicitly proves it edited from `v1_sha` and
+    //     edited `title` text -> safe 3-way merge preserves BOTH `padding: 28px` and
+    //     `"Updated By Agent"` AND writes merged result back to disk!
     let v1_agent = v1.replace("\"Initial Title\"", "\"Updated By Agent\"");
     std::fs::write(root.join("pc/app.pc"), &v1_agent).unwrap();
     let outcome = store
-        .ingest_disk_pc_change(&ws_id, "app.pc", &v1_agent, false)
-        .expect("ingest stale disk edit");
+        .ingest_disk_pc_change_with_base(&ws_id, "app.pc", &v1_agent, false, Some(&v1_sha))
+        .expect("ingest proven-base stale disk edit");
     assert!(
         outcome.merged_with_studio_head,
-        "stale concurrent disk edit must trigger safe 3-way merge with Studio HEAD"
+        "proven-base concurrent disk edit must trigger safe 3-way merge with Studio HEAD"
     );
     assert!(!outcome.epoch_bumped);
 
@@ -4433,9 +4486,10 @@ public component HeroCard {
         );
     }
 
-    // 3. M21 (P0-1): Same-property external collision MUST NOT silently overwrite disk with
-    //    left-winning Studio HEAD! Studio sets padding: 40px, external IDE sets padding: 20px ->
-    //    disk's 20px MUST be preserved (zero silent clobber!) and epoch bumps cleanly!
+    // 3. M21 (P0-1): Same-property external collision (even with proven base!) MUST NOT silently
+    //    overwrite disk with left-winning Studio HEAD! Studio sets padding: 40px, external IDE
+    //    sets padding: 20px -> disk's 20px MUST be preserved (zero silent clobber!) and epoch bumps!
+    let merged_base_sha = dotwork_server::dotproj::sha256_hex(in_mem.as_bytes());
     let studio_pad_40 = in_mem.replace("padding: 28px", "padding: 40px");
     let human2 = dotwork_server::Actor::new("human:craig", dotwork_server::ParticipantKind::Human, "Craig");
     store
@@ -4454,7 +4508,13 @@ public component HeroCard {
     let ide_pad_20 = in_mem.replace("padding: 28px", "padding: 20px");
     std::fs::write(root.join("pc/app.pc"), &ide_pad_20).unwrap();
     let collision_outcome = store
-        .ingest_disk_pc_change(&ws_id, "app.pc", &ide_pad_20, false)
+        .ingest_disk_pc_change_with_base(
+            &ws_id,
+            "app.pc",
+            &ide_pad_20,
+            false,
+            Some(&merged_base_sha),
+        )
         .expect("ingest same-property collision");
     assert!(
         !collision_outcome.merged_with_studio_head,

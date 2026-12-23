@@ -146,6 +146,11 @@ fn write_file_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
+pub(crate) fn sync_dir_checked(dir: &Path) -> Result<(), String> {
+    crate::sessions::maybe_inject_test_cas_dir_sync_fault()?;
+    sync_dir(dir).map_err(|e| format!("fsync CAS directory {}: {e}", dir.display()))
+}
+
 /// Atomically install `head.json`: returns `Err` ONLY if temp write or `rename` fails (before
 /// `head.json` changes on disk). Once `fs::rename` succeeds, `head.json` IS installed at the new
 /// generation; if the subsequent parent-directory `sync_dir` fails, returns `Ok(Some(warning))`
@@ -170,6 +175,12 @@ fn write_head_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<Option<String>
             let _ = fs::remove_file(&tmp);
             return Err(err);
         }
+        if let Err(err) = crate::sessions::maybe_inject_test_cas_dir_sync_fault() {
+            return Ok(Some(format!(
+                "head.json installed at {}, but directory fsync failed: {err}",
+                dst.display()
+            )));
+        }
         if let Err(err) = sync_dir(parent) {
             return Ok(Some(format!(
                 "head.json installed at {}, but directory fsync failed: {err}",
@@ -185,12 +196,15 @@ fn write_head_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<Option<String>
 }
 
 const LEGACY_JOURNAL_FILE: &str = "journal.jsonl";
+const MAX_COMMITTED_TX_RING: usize = 64;
 
-/// Strictly read `head.json`'s `(generation, last_committed_tx_id)`:
+/// Strictly read `head.json`'s `(generation, last_committed_tx_id, committed_tx_ids)`:
 /// - `Ok(None)` ONLY when `head.json` does not exist (`NotFound`).
 /// - `Err(...)` when `head.json` exists but is unreadable, corrupt, or structurally invalid (e.g.
 ///   missing required `live_beat_id` / `live_tree_sha256` such as `{}`).
-pub fn read_head_commit_info_strict(dir: &Path) -> Result<Option<(u64, Option<String>)>, String> {
+pub fn read_head_commit_info_strict(
+    dir: &Path,
+) -> Result<Option<(u64, Option<String>, Vec<String>)>, String> {
     #[derive(Deserialize)]
     struct HeadGenCheck {
         #[serde(default)]
@@ -201,6 +215,8 @@ pub fn read_head_commit_info_strict(dir: &Path) -> Result<Option<(u64, Option<St
         refs: Option<BTreeMap<String, String>>,
         #[serde(default)]
         last_committed_tx_id: Option<String>,
+        #[serde(default)]
+        committed_tx_ids: Vec<String>,
     }
     let path = dir.join("head.json");
     match fs::read(&path) {
@@ -237,7 +253,11 @@ pub fn read_head_commit_info_strict(dir: &Path) -> Result<Option<(u64, Option<St
                     }
                 }
             }
-            Ok(Some((parsed.generation, parsed.last_committed_tx_id)))
+            Ok(Some((
+                parsed.generation,
+                parsed.last_committed_tx_id,
+                parsed.committed_tx_ids,
+            )))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("read {}: {e}", path.display())),
@@ -245,44 +265,152 @@ pub fn read_head_commit_info_strict(dir: &Path) -> Result<Option<(u64, Option<St
 }
 
 pub fn read_head_generation_strict(dir: &Path) -> Result<Option<u64>, String> {
-    Ok(read_head_commit_info_strict(dir)?.map(|(g, _)| g))
+    Ok(read_head_commit_info_strict(dir)?.map(|(g, _, _)| g))
 }
 
-/// P0.2: Refuse ANY CAS head write while an unresolved `disk-tx/pending.json` exists UNLESS the
-/// caller carries the exact matching `casCommit.txId` of that pending 2PC transaction!
+fn push_committed_tx_ring(
+    mut ring: Vec<String>,
+    prev_last: Option<String>,
+    new_tx_id: Option<&str>,
+) -> Vec<String> {
+    if let Some(prev) = prev_last {
+        if !prev.is_empty() && !ring.contains(&prev) {
+            ring.push(prev);
+        }
+    }
+    if let Some(tx) = new_tx_id {
+        if !tx.is_empty() && !ring.iter().any(|x| x == tx) {
+            ring.push(tx.to_string());
+        }
+    }
+    if ring.len() > MAX_COMMITTED_TX_RING {
+        let drop_n = ring.len() - MAX_COMMITTED_TX_RING;
+        ring.drain(0..drop_n);
+    }
+    ring
+}
+
+/// P0.2 + P1.9 + P1.10: Fail-closed CAS exclusion against unresolved `disk-tx/pending.json` OR
+/// retained `disk-tx/pending-priors` (unconfirmed journal unlink dir-fsync)!
+/// Only proven `NotFound` on BOTH permits an unrelated CAS head write!
 fn ensure_no_conflicting_pending_disk_tx(
     dir: &Path,
     allowed_tx_id: Option<&str>,
 ) -> Result<(), String> {
-    let pending = dir.join("disk-tx").join("pending.json");
-    if !pending.is_file() {
-        return Ok(());
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct PendingCasPeek {
-        #[serde(default)]
-        cas_commit: Option<PendingCasMarkerPeek>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct PendingCasMarkerPeek {
-        #[serde(default)]
-        tx_id: String,
-    }
-    let raw = fs::read(&pending)
-        .map_err(|e| format!("read pending disk-tx {}: {e}", pending.display()))?;
-    let parsed: PendingCasPeek = serde_json::from_slice(&raw)
-        .map_err(|e| format!("corrupt pending disk-tx {}: {e}", pending.display()))?;
-    if let (Some(want), Some(marker)) = (allowed_tx_id, parsed.cas_commit.as_ref()) {
-        if !want.is_empty() && marker.tx_id == want {
-            return Ok(());
+    let tx_dir = dir.join("disk-tx");
+    let pending = tx_dir.join("pending.json");
+    match fs::symlink_metadata(&pending) {
+        Ok(meta) if meta.is_file() => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct PendingCasPeek {
+                #[serde(default)]
+                cas_commit: Option<PendingCasMarkerPeek>,
+            }
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct PendingCasMarkerPeek {
+                #[serde(default)]
+                tx_id: String,
+            }
+            let raw = fs::read(&pending)
+                .map_err(|e| format!("read pending disk-tx {}: {e}", pending.display()))?;
+            let parsed: PendingCasPeek = serde_json::from_slice(&raw)
+                .map_err(|e| format!("corrupt pending disk-tx {}: {e}", pending.display()))?;
+            if let (Some(want), Some(marker)) = (allowed_tx_id, parsed.cas_commit.as_ref()) {
+                if !want.is_empty() && marker.tx_id == want {
+                    return Ok(());
+                }
+            }
+            return Err(format!(
+                "Unresolved disk-transaction recovery journal exists at {}; recover workspace before advancing CAS head.",
+                pending.display()
+            ));
+        }
+        Ok(_) => {
+            return Err(format!(
+                "Refusing CAS write: unexpected non-regular file at {}.",
+                pending.display()
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "Refusing CAS write: cannot inspect pending disk-tx {}: {e}",
+                pending.display()
+            ));
         }
     }
-    Err(format!(
-        "Unresolved disk-transaction recovery journal exists at {}; recover workspace before advancing CAS head.",
-        pending.display()
-    ))
+    // P1.10: Even if `pending.json` was unlinked, retained `pending-priors` indicates an
+    // unconfirmed `tx_dir` fsync; block unrelated CAS writes until recovery confirms durability!
+    let priors = tx_dir.join("pending-priors");
+    match fs::symlink_metadata(&priors) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(format!(
+            "Unconfirmed disk-transaction cleanup (pending-priors retained) at {}; recover workspace before advancing CAS head.",
+            priors.display()
+        )),
+        Err(e) => Err(format!(
+            "Refusing CAS write: cannot inspect disk-tx priors {}: {e}",
+            priors.display()
+        )),
+    }
+}
+
+/// P0.2: Verify existing on-disk CAS blob bytes match `sha`; if missing or truncated/corrupted,
+/// retrieve verified bytes via `blobs.get_checked(sha)` and atomically write/heal `blobs/<sha>`!
+fn ensure_cas_blob_verified(
+    blobs_dir: &Path,
+    sha: &str,
+    blobs: &BlobStore,
+    context: &str,
+) -> Result<(), String> {
+    let p = blobs_dir.join(sha);
+    match fs::read(&p) {
+        Ok(existing) => {
+            if crate::dotproj::sha256_hex(&existing) == sha {
+                return Ok(());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "CAS integrity error reading existing blob `{sha}` ({context}): {e}"
+            ));
+        }
+    }
+    let bytes = blobs
+        .get_checked(sha)
+        .map_err(|e| format!("Cannot persist {context}: {e}"))?;
+    write_file_atomic(&p, bytes.as_ref()).map_err(|e| format!("write blob {sha}: {e}"))
+}
+
+/// P0.2: Verify existing on-disk CAS tree JSON parses and matches `tree_sha`; if missing or
+/// corrupted, serialize `tree` and atomically write/heal `trees/<tree_sha>.json`!
+fn ensure_cas_tree_verified(
+    trees_dir: &Path,
+    tree_sha: &str,
+    tree: &TreeSnapshot,
+) -> Result<(), String> {
+    let p = trees_dir.join(format!("{tree_sha}.json"));
+    match fs::read(&p) {
+        Ok(existing) => {
+            if serde_json::from_slice::<TreeSnapshot>(&existing)
+                .ok()
+                .is_some_and(|parsed| parsed.compute_hash() == tree_sha)
+            {
+                return Ok(());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "CAS integrity error reading existing tree `{tree_sha}`: {e}"
+            ));
+        }
+    }
+    let raw = serde_json::to_vec(tree).map_err(|e| format!("serialize tree {tree_sha}: {e}"))?;
+    write_file_atomic(&p, &raw).map_err(|e| format!("write tree {tree_sha}: {e}"))
 }
 
 pub fn read_head_generation(dir: &Path) -> Option<u64> {
@@ -335,6 +463,17 @@ impl GraphHistoryStore {
         draft_meta: Option<&PersistedDraftMeta>,
         committed_tx_id: Option<&str>,
     ) -> Result<(u64, Option<String>), String> {
+        let lock = acquire_persist_lock(dir)?;
+        self.save_to_dir_with_meta_and_tx_locked(dir, &lock, draft_meta, committed_tx_id)
+    }
+
+    pub fn save_to_dir_with_meta_and_tx_locked(
+        &self,
+        dir: &Path,
+        _lock: &PersistDirLock,
+        draft_meta: Option<&PersistedDraftMeta>,
+        committed_tx_id: Option<&str>,
+    ) -> Result<(u64, Option<String>), String> {
         ensure_no_conflicting_pending_disk_tx(dir, committed_tx_id)?;
         let blobs_dir = dir.join("blobs");
         let trees_dir = dir.join("trees");
@@ -342,36 +481,40 @@ impl GraphHistoryStore {
         create_dir_all_durable(&trees_dir).map_err(|e| format!("create trees dir: {e}"))?;
 
         for sha in self.blobs.all_hashes() {
-            let p = blobs_dir.join(&sha);
-            if !p.exists() {
-                let bytes = self.blobs.get_checked(&sha)?;
-                write_file_atomic(&p, bytes.as_ref())
-                    .map_err(|e| format!("write blob {sha}: {e}"))?;
-            }
+            ensure_cas_blob_verified(&blobs_dir, &sha, &self.blobs, "store blob")?;
         }
-        // Verify every blob referenced by any live/retained tree exists on disk or in BlobStore
-        // (P0-8: NEVER persist a tree referencing an unreadable/missing blob!).
+        // P0.2: Verify every blob referenced by any live/retained tree exists AND matches its
+        // SHA-256 on disk before installing `head.json` (heal from verified BlobStore or fail closed)!
         for (tree_sha, tree) in &self.trees {
             for (doc_path, doc) in &tree.docs {
-                let bp = blobs_dir.join(&doc.sha256);
-                if !bp.exists() {
-                    let bytes = self.blobs.get_checked(&doc.sha256).map_err(|e| {
-                        format!(
-                            "Cannot persist tree `{tree_sha}` doc `{doc_path}`: {e}"
-                        )
-                    })?;
-                    write_file_atomic(&bp, bytes.as_ref())
-                        .map_err(|e| format!("write blob {}: {e}", doc.sha256))?;
+                ensure_cas_blob_verified(
+                    &blobs_dir,
+                    &doc.sha256,
+                    &self.blobs,
+                    &format!("tree `{tree_sha}` doc `{doc_path}`"),
+                )?;
+            }
+        }
+        for beat in &self.beats {
+            for snap in &beat.surface_snaps {
+                ensure_cas_blob_verified(
+                    &blobs_dir,
+                    &snap.png_sha256,
+                    &self.blobs,
+                    &format!("beat `{}` surface snap png", beat.id),
+                )?;
+                if let Some(ref rects_sha) = snap.rects_sha256 {
+                    ensure_cas_blob_verified(
+                        &blobs_dir,
+                        rects_sha,
+                        &self.blobs,
+                        &format!("beat `{}` surface snap rects", beat.id),
+                    )?;
                 }
             }
         }
         for (sha, tree) in &self.trees {
-            let p = trees_dir.join(format!("{sha}.json"));
-            if !p.exists() {
-                let raw = serde_json::to_vec(tree.as_ref())
-                    .map_err(|e| format!("serialize tree {sha}: {e}"))?;
-                write_file_atomic(&p, &raw).map_err(|e| format!("write tree {sha}: {e}"))?;
-            }
+            ensure_cas_tree_verified(&trees_dir, sha, tree.as_ref())?;
         }
         let mut journal = String::new();
         for beat in &self.beats {
@@ -380,7 +523,21 @@ impl GraphHistoryStore {
             journal.push_str(&line);
             journal.push('\n');
         }
-        let generation = next_head_generation_strict(dir)?;
+        let prev_info = read_head_commit_info_strict(dir)?;
+        let generation = prev_info
+            .as_ref()
+            .map(|(g, _, _)| *g)
+            .unwrap_or(0)
+            .saturating_add(1);
+        let (prev_last_tx, prev_ring) = match prev_info {
+            Some((_, last_tx, ring)) => (last_tx, ring),
+            None => (None, Vec::new()),
+        };
+        let effective_last_tx: Option<String> = committed_tx_id
+            .map(str::to_string)
+            .or_else(|| prev_last_tx.clone());
+        let committed_tx_ids = push_committed_tx_ring(prev_ring, prev_last_tx, committed_tx_id);
+
         let journal_file = format!("journal-g{generation}.jsonl");
         write_file_atomic(&dir.join(&journal_file), journal.as_bytes())
             .map_err(|e| format!("write journal: {e}"))?;
@@ -400,6 +557,8 @@ impl GraphHistoryStore {
             committed_journal_bytes: u64,
             #[serde(skip_serializing_if = "Option::is_none")]
             last_committed_tx_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            committed_tx_ids: &'a Vec<String>,
             #[serde(skip_serializing_if = "Option::is_none")]
             draft_meta: Option<&'a PersistedDraftMeta>,
         }
@@ -414,7 +573,8 @@ impl GraphHistoryStore {
             rev: self.rev,
             next_seq: self.next_seq,
             committed_journal_bytes,
-            last_committed_tx_id: committed_tx_id,
+            last_committed_tx_id: effective_last_tx.as_deref(),
+            committed_tx_ids: &committed_tx_ids,
             draft_meta,
         })
         .map_err(|e| format!("serialize head.json: {e}"))?;
@@ -442,6 +602,16 @@ impl GraphHistoryStore {
         dir: &Path,
         draft_meta: Option<&PersistedDraftMeta>,
     ) -> Result<(u64, Option<String>), String> {
+        let lock = acquire_persist_lock(dir)?;
+        self.append_latest_beat_to_dir_with_meta_locked(dir, &lock, draft_meta)
+    }
+
+    pub fn append_latest_beat_to_dir_with_meta_locked(
+        &self,
+        dir: &Path,
+        lock: &PersistDirLock,
+        draft_meta: Option<&PersistedDraftMeta>,
+    ) -> Result<(u64, Option<String>), String> {
         use std::io::Write as _;
         ensure_no_conflicting_pending_disk_tx(dir, None)?;
         let blobs_dir = dir.join("blobs");
@@ -450,7 +620,7 @@ impl GraphHistoryStore {
         let head_raw = match fs::read(&head_path) {
             Ok(raw) => raw,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return self.save_to_dir_with_meta(dir, draft_meta);
+                return self.save_to_dir_with_meta_and_tx_locked(dir, lock, draft_meta, None);
             }
             Err(e) => return Err(format!("read {}: {e}", head_path.display())),
         };
@@ -470,6 +640,10 @@ impl GraphHistoryStore {
             next_seq: u64,
             #[serde(default)]
             committed_journal_bytes: Option<u64>,
+            #[serde(default)]
+            last_committed_tx_id: Option<String>,
+            #[serde(default)]
+            committed_tx_ids: Vec<String>,
         }
         let prev: PrevHeadCheck = serde_json::from_slice(&head_raw)
             .map_err(|e| format!("corrupt head.json at {}: {e}", head_path.display()))?;
@@ -480,7 +654,9 @@ impl GraphHistoryStore {
         let journal_path = dir.join(&journal_file);
         let physical_len = match fs::metadata(&journal_path) {
             Ok(m) => m.len(),
-            Err(_) => return self.save_to_dir_with_meta(dir, draft_meta),
+            Err(_) => {
+                return self.save_to_dir_with_meta_and_tx_locked(dir, lock, draft_meta, None);
+            }
         };
         // Every ref other than the single ref pointing to `latest.id` must match `prev.refs`
         // exactly; otherwise beat IDs or sibling refs diverged and require a clean generation.
@@ -508,7 +684,7 @@ impl GraphHistoryStore {
             || !refs_compatible
             || prev.committed_journal_bytes != Some(physical_len);
         if needs_full_sync {
-            return self.save_to_dir_with_meta(dir, draft_meta);
+            return self.save_to_dir_with_meta_and_tx_locked(dir, lock, draft_meta, None);
         }
         let mut required_trees: Vec<&str> = vec![&latest.tree_sha256, &self.live_tree_sha256];
         for beat_id in self.refs.values() {
@@ -523,34 +699,29 @@ impl GraphHistoryStore {
                 format!("CAS integrity error: required tree `{tree_sha}` missing from store.")
             })?;
             for (doc_path, doc) in &tree.docs {
-                let bp = blobs_dir.join(&doc.sha256);
-                if !bp.exists() {
-                    let bytes = self.blobs.get_checked(&doc.sha256).map_err(|e| {
-                        format!(
-                            "Cannot persist tree `{tree_sha}` doc `{doc_path}`: {e}"
-                        )
-                    })?;
-                    write_file_atomic(&bp, bytes.as_ref())
-                        .map_err(|e| format!("write blob {}: {e}", doc.sha256))?;
-                }
+                ensure_cas_blob_verified(
+                    &blobs_dir,
+                    &doc.sha256,
+                    &self.blobs,
+                    &format!("tree `{tree_sha}` doc `{doc_path}`"),
+                )?;
             }
-            let tp = trees_dir.join(format!("{tree_sha}.json"));
-            if !tp.exists() {
-                let raw = serde_json::to_vec(tree.as_ref())
-                    .map_err(|e| format!("serialize tree {tree_sha}: {e}"))?;
-                write_file_atomic(&tp, &raw)
-                    .map_err(|e| format!("write tree {tree_sha}: {e}"))?;
-            }
+            ensure_cas_tree_verified(&trees_dir, tree_sha, tree.as_ref())?;
         }
         for snap in &latest.surface_snaps {
-            for sha in std::iter::once(&snap.png_sha256).chain(snap.rects_sha256.iter()) {
-                let bp = blobs_dir.join(sha);
-                if !bp.exists() {
-                    if let Some(bytes) = self.blobs.get(sha) {
-                        write_file_atomic(&bp, bytes.as_ref())
-                            .map_err(|e| format!("write snap blob {sha}: {e}"))?;
-                    }
-                }
+            ensure_cas_blob_verified(
+                &blobs_dir,
+                &snap.png_sha256,
+                &self.blobs,
+                &format!("beat `{}` surface snap png", latest.id),
+            )?;
+            if let Some(ref rects_sha) = snap.rects_sha256 {
+                ensure_cas_blob_verified(
+                    &blobs_dir,
+                    rects_sha,
+                    &self.blobs,
+                    &format!("beat `{}` surface snap rects", latest.id),
+                )?;
             }
         }
         let mut line = serde_json::to_string(latest)
@@ -570,6 +741,8 @@ impl GraphHistoryStore {
             .len();
 
         let next_gen = prev.generation.saturating_add(1);
+        let committed_tx_ids =
+            push_committed_tx_ring(prev.committed_tx_ids, prev.last_committed_tx_id.clone(), None);
         #[derive(Serialize)]
         struct HeadMeta<'a> {
             generation: u64,
@@ -582,6 +755,10 @@ impl GraphHistoryStore {
             rev: u64,
             next_seq: u64,
             committed_journal_bytes: u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            last_committed_tx_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            committed_tx_ids: &'a Vec<String>,
             #[serde(skip_serializing_if = "Option::is_none")]
             draft_meta: Option<&'a PersistedDraftMeta>,
         }
@@ -596,6 +773,8 @@ impl GraphHistoryStore {
             rev: self.rev,
             next_seq: self.next_seq,
             committed_journal_bytes,
+            last_committed_tx_id: prev.last_committed_tx_id.as_deref(),
+            committed_tx_ids: &committed_tx_ids,
             draft_meta,
         })
         .map_err(|e| format!("serialize head.json: {e}"))?;
@@ -759,9 +938,9 @@ impl GraphHistoryStore {
                 ));
             }
             if live_text_shas.contains(sha.as_str()) {
-                blobs.put_resident_with_hash(sha, bytes);
+                blobs.put_resident_with_hash(sha, bytes)?;
             } else {
-                blobs.put_with_hash(sha, bytes);
+                blobs.put_with_hash(sha, bytes)?;
             }
         }
 

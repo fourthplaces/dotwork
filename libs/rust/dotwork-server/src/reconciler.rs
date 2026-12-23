@@ -39,20 +39,57 @@ impl FieldPath {
         Self::new(raw.split('/').map(str::to_string).collect())
     }
 
+    /// P1.4: Canonical [`FieldPath`] for any workspace document path (`pc/<rel>`, `design/...`,
+    /// `thread/...`, `file/...`, or non-`.pc` host files like `code/app.ts` -> `["file", "code", "app.ts"]`),
+    /// matching the exact addressing used by `StateOp::field_path()` and reconciler locks!
+    pub fn from_workspace_path(ws_path: &str) -> Self {
+        let trimmed = ws_path.trim().trim_start_matches('/');
+        if let Some(rel) = trimmed.strip_prefix("pc/") {
+            return Self::pc_file(rel);
+        }
+        if trimmed.starts_with("design/")
+            || trimmed.starts_with("thread/")
+            || trimmed.starts_with("file/")
+        {
+            return Self::parse(trimmed);
+        }
+        Self::workspace_file(trimmed)
+    }
+
+    /// Canonicalize `["pc", "components", "card.pc", "el", "root"]` into
+    /// `["pc", "components/card.pc", "el", "root"]` so nested `.pc` paths match identically
+    /// whether constructed via `FieldPath::pc_file`/`pc_field` or `FieldPath::parse` (P1.4)!
+    fn canonical_segments_for_conflict(&self) -> Vec<String> {
+        if self.0.first().map(String::as_str) == Some("pc") && self.0.len() >= 3 {
+            if !self.0[1].ends_with(".pc") {
+                if let Some(pc_idx) = self.0.iter().skip(1).position(|s| s.ends_with(".pc")) {
+                    let end_idx = 1 + pc_idx;
+                    let joined = self.0[1..=end_idx].join("/");
+                    let mut out = Vec::with_capacity(self.0.len() - pc_idx);
+                    out.push("pc".to_string());
+                    out.push(joined);
+                    out.extend(self.0[(end_idx + 1)..].iter().cloned());
+                    return out;
+                }
+            }
+        }
+        self.0.clone()
+    }
+
     pub fn display(&self) -> String {
         self.0.join("/")
     }
 
     /// Returns `true` iff both paths are non-empty and `self` is equal to or an ancestor of `other`.
     pub fn is_prefix_of(&self, other: &FieldPath) -> bool {
-        collab_guard::FieldPath(self.0.clone())
-            .is_prefix_of(&collab_guard::FieldPath(other.0.clone()))
+        collab_guard::FieldPath(self.canonical_segments_for_conflict())
+            .is_prefix_of(&collab_guard::FieldPath(other.canonical_segments_for_conflict()))
     }
 
     /// Two field paths conflict iff both are non-empty and one is a prefix of the other.
     pub fn conflicts_with(&self, other: &FieldPath) -> bool {
-        collab_guard::FieldPath(self.0.clone())
-            .conflicts_with(&collab_guard::FieldPath(other.0.clone()))
+        collab_guard::FieldPath(self.canonical_segments_for_conflict())
+            .conflicts_with(&collab_guard::FieldPath(other.canonical_segments_for_conflict()))
     }
 
     pub fn pc_field(rel_path: &str, op: &paperclip::MutationOp) -> Self {

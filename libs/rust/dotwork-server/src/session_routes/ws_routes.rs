@@ -798,8 +798,26 @@ pub(super) async fn mcp_rpc(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    let alloc_server_mcp_id = |prefix: &str| -> String {
+        let n = NEXT_MCP_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let entropy = crate::dotproj::sha256_hex(
+            format!("{prefix}:{ts}:{}:{n}", std::process::id()).as_bytes(),
+        );
+        format!("{prefix}-{}-{n}", &entropy[..16])
+    };
+
+    // P0.6: Unproxied HTTP MCP actor identity MUST NEVER be caller-controlled!
+    // - On `initialize`, ALWAYS mint a fresh server-issued session ID (ignoring caller headers)
+    //   and register it in `SessionStore`.
+    // - On subsequent requests, accept `incoming_sid` ONLY when it matches a server-issued session;
+    //   missing or unrecognized headers receive a unique ephemeral per-request actor ID instead of
+    //   trusting the header or colliding on a shared `"mcp-http"` fallback!
     let mut issued_sid: Option<String> = None;
-    let session_client_name = if method == "initialize" {
+    let (verified_sid, session_client_name) = if method == "initialize" {
         let client_name = val
             .get("params")
             .and_then(|p| p.get("clientInfo"))
@@ -808,26 +826,21 @@ pub(super) async fn mcp_rpc(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let sid = incoming_sid.clone().unwrap_or_else(|| {
-            let n = NEXT_MCP_SESSION_ID.fetch_add(1, Ordering::Relaxed);
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
-            format!("mcp-sess-{ts:x}-{}-{n}", std::process::id())
-        });
-        if let Some(ref name) = client_name {
-            store.register_mcp_client(sid.clone(), name.clone());
+        let sid = alloc_server_mcp_id("mcp-sess");
+        store.register_mcp_session(sid.clone(), client_name.clone());
+        issued_sid = Some(sid.clone());
+        (sid, client_name)
+    } else if let Some(ref sid) = incoming_sid {
+        if store.is_registered_mcp_session(sid) {
+            (sid.clone(), store.mcp_client_name(sid))
+        } else {
+            (alloc_server_mcp_id("mcp-anon"), None)
         }
-        issued_sid = Some(sid);
-        client_name
     } else {
-        incoming_sid
-            .as_deref()
-            .and_then(|sid| store.mcp_client_name(sid))
+        (alloc_server_mcp_id("mcp-anon"), None)
     };
 
-    let effective_mcp_sid = issued_sid.as_deref().or(incoming_sid.as_deref());
+    let effective_mcp_sid = Some(verified_sid.as_str());
     let explicit_window_id = headers
         .get("x-dotwork-window")
         .and_then(|v| v.to_str().ok())

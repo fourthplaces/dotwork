@@ -230,12 +230,15 @@ impl BlobStore {
         let hash = sha256_hex(bytes);
         let len = bytes.len() as u64;
         if bytes.len() >= BLOB_DISK_SPILL_THRESHOLD {
-            if self.spilled.contains(&hash) || self.write_spilled(&hash, bytes) {
+            // P1.6: NEVER short-circuit on `self.spilled.contains(&hash)` — always run
+            // `write_spilled` so a corrupted/truncated local spill file is verified & repaired!
+            if self.write_spilled(&hash, bytes) {
                 self.spilled.insert(hash.clone());
                 self.blobs.remove(&hash);
                 return (hash, len);
             }
         }
+        self.spilled.remove(&hash);
         self.blobs
             .entry(hash.clone())
             .or_insert_with(|| Arc::from(bytes));
@@ -250,6 +253,12 @@ impl BlobStore {
     /// if a resident or spilled blob is missing, unreadable, or fails content-hash verification!
     pub fn get_checked(&self, sha256: &str) -> Result<Arc<[u8]>, String> {
         if let Some(mem) = self.blobs.get(sha256) {
+            let actual = sha256_hex(mem.as_ref());
+            if actual != sha256 {
+                return Err(format!(
+                    "Blob integrity error: resident blob `{sha256}` hash mismatch (found `{actual}`)"
+                ));
+            }
             return Ok(mem.clone());
         }
         if self.spilled.contains(sha256) {
@@ -313,11 +322,18 @@ impl BlobStore {
         self.spilled.retain(|k| keep(k));
     }
 
-    pub fn put_resident_with_hash(&mut self, sha256: String, bytes: Vec<u8>) {
+    pub fn put_resident_with_hash(&mut self, sha256: String, bytes: Vec<u8>) -> Result<(), String> {
+        let actual = sha256_hex(&bytes);
+        if actual != sha256 {
+            return Err(format!(
+                "Blob integrity error: supplied hash `{sha256}` does not match content `{actual}`"
+            ));
+        }
         self.spilled.remove(&sha256);
         self.blobs
             .entry(sha256)
             .or_insert_with(|| Arc::from(bytes.into_boxed_slice()));
+        Ok(())
     }
 
     /// Extract a lightweight owned subset containing only `Arc<[u8]>` handles and spilled flags
@@ -339,15 +355,23 @@ impl BlobStore {
         }
     }
 
-    pub fn put_with_hash(&mut self, sha256: String, bytes: Vec<u8>) {
+    pub fn put_with_hash(&mut self, sha256: String, bytes: Vec<u8>) -> Result<(), String> {
+        let actual = sha256_hex(&bytes);
+        if actual != sha256 {
+            return Err(format!(
+                "Blob integrity error: supplied hash `{sha256}` does not match content `{actual}`"
+            ));
+        }
         if bytes.len() >= BLOB_DISK_SPILL_THRESHOLD && self.write_spilled(&sha256, &bytes) {
             self.spilled.insert(sha256.clone());
             self.blobs.remove(&sha256);
-            return;
+            return Ok(());
         }
+        self.spilled.remove(&sha256);
         self.blobs
             .entry(sha256)
             .or_insert_with(|| Arc::from(bytes.into_boxed_slice()));
+        Ok(())
     }
 }
 

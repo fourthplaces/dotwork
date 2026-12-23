@@ -1203,6 +1203,7 @@ impl SessionStore {
             } else {
                 Vec::new()
             };
+            let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let res = match apply_prepared_commit(s.workspace.history_mut(), prepared, author, label) {
                 Ok(out) => out,
@@ -1291,6 +1292,7 @@ impl SessionStore {
                         &empty_explicit_deletes,
                         verified_main_prior_fps.as_ref(),
                         cas_commit_marker,
+                        &pre_mutation_beat_id,
                     ) {
                         Ok(pair) => pair,
                         Err(err) => {

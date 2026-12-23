@@ -8253,7 +8253,9 @@ fn m22_cas_two_phase_faults_conflict_rollback_spilled_compose_replace_sources_an
         let mut blobs2 = dotwork_server::workspace_store::BlobStore::with_cas_dir(
             vite_dir.join("_m22_spill_verify"),
         );
-        blobs2.put_with_hash(sha.clone(), big_bytes.clone());
+        blobs2
+            .put_with_hash(sha.clone(), big_bytes.clone())
+            .expect("put_with_hash valid bytes");
         assert_eq!(
             blobs2.get_checked(&sha).expect("P1.10: corrupt spill file must be healed!").as_ref(),
             big_bytes.as_slice()
@@ -8343,4 +8345,901 @@ fn m22_cas_two_phase_faults_conflict_rollback_spilled_compose_replace_sources_an
     );
 
     let _ = fs::remove_dir_all(&vite_dir);
+}
+
+#[tokio::test]
+async fn m23_dir_fsync_recovery_cas_integrity_dest_locks_retention_mcp_identity_fieldlocks_and_permissions() {
+    use dotwork_server::history_engine::{
+        prepare_commit_with_pipeline, splice_element_time_machine_view, CommitCompatibility,
+        CommitScope,
+    };
+    use dotwork_server::ingest::AttachmentInput;
+    use dotwork_server::reconciler::FieldPath;
+    use dotwork_server::sessions::{
+        OpenSessionInput, TestDiskBatchFault, __test_install_disk_batch_fault,
+    };
+    use dotwork_server::workspace_store::{BlobStore, DocOp, RetentionPolicy, WorkspaceTransaction};
+    use std::collections::BTreeMap;
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let make_dir = |tag: &str| {
+        let p = std::env::temp_dir().join(format!("{tag}_{ts}"));
+        fs::create_dir_all(&p).unwrap();
+        p
+    };
+    let make_store = || {
+        SessionStore::new(
+            LlmDesignerProvider::from_env(),
+            AutoVisionProvider::disabled(),
+            false,
+        )
+    };
+    let hist_dir = make_dir("dw_m23_hist");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let vite_dir = make_dir("dw_m23_proj");
+    fs::create_dir_all(vite_dir.join("pc/components")).unwrap();
+    fs::create_dir_all(vite_dir.join("code")).unwrap();
+    fs::create_dir_all(vite_dir.join("scripts")).unwrap();
+    fs::write(
+        vite_dir.join("project.json"),
+        serde_json::json!({
+            "format": "dotwork.project",
+            "version": 1,
+            "id": "m23-proj",
+            "title": "M23 Project",
+            "engine": "html",
+            "designs": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let card_v0 = "target html\n\npublic component Card {\n  render div root {\n    text \"Card V0\"\n  }\n}\n";
+    fs::write(vite_dir.join("pc/components/card.pc"), card_v0).unwrap();
+    let btn_v0 = "target html\n\npublic component Btn {\n  render button root {\n    text \"Btn V0\"\n  }\n}\n";
+    fs::write(vite_dir.join("pc/btn.pc"), btn_v0).unwrap();
+    fs::write(vite_dir.join("code/app.ts"), "export const v = 0;\n").unwrap();
+    let script_path = vite_dir.join("scripts/run.sh");
+    fs::write(&script_path, "#!/bin/sh\necho v0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // P2.1: Put a single oversized (>2 MB) file in the repo BEFORE opening session so we can prove
+    // it ONLY marks itself unscanned and does NOT taint unrelated paths!
+    let big_host = vite_dir.join("code/huge.bin");
+    fs::write(&big_host, vec![0x42u8; 2 * 1024 * 1024 + 64]).unwrap();
+
+    let store = make_store();
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..Default::default()
+        })
+        .expect("open project session");
+
+    let find_live_draft_dir = |hist_root: &std::path::Path| -> std::path::PathBuf {
+        fs::read_dir(hist_root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path().join("live-draft"))
+            .find(|p| p.join("head.json").is_file() || p.join("disk-tx").is_dir())
+            .expect("live-draft dir under hist_dir")
+    };
+
+    // 1. P0.1: CAS dir-fsync failure on Keep retains `pending.json` AND recovery retries CAS dir
+    //    fsync BEFORE deleting `pending.json` (failing closed while CAS dir sync still fails)!
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/p01"),
+            vec![("pc/btn.pc".to_string(), btn_v0.replace("Btn V0", "Btn V1"))],
+            Vec::new(),
+            "live-bar",
+            "Btn V1",
+            None,
+        )
+        .expect("stage p01");
+    {
+        let _fault = __test_install_disk_batch_fault(TestDiskBatchFault::FailCasDirSync);
+        let save_res = store
+            .live_draft_save_checked(
+                &sid,
+                Some("take/p01"),
+                None,
+                false,
+                false,
+                false,
+                None,
+                "live-bar",
+                "Keep p01 with CAS dir-sync fault",
+            )
+            .expect("Keep must succeed with warning when CAS head rename succeeded but dir fsync failed");
+        assert!(
+            save_res["persistenceWarning"].as_str().is_some(),
+            "P0.1: CAS dir-sync failure must surface durability warning: {save_res}"
+        );
+    }
+    let ld_dir = find_live_draft_dir(&hist_dir);
+    let pending_json = ld_dir.join("disk-tx").join("pending.json");
+    assert!(
+        pending_json.is_file(),
+        "P0.1: unconfirmed CAS dir-fsync must retain pending.json"
+    );
+    // Recovery while CAS dir-fsync STILL fails MUST fail closed and keep `pending.json`!
+    {
+        let _fault = __test_install_disk_batch_fault(TestDiskBatchFault::FailCasDirSync);
+        let rec_store = make_store();
+        let rec_err = rec_store
+            .open_session(OpenSessionInput {
+                source_path: Some(vite_dir.clone()),
+                ..Default::default()
+            })
+            .expect_err("P0.1: recovery must NOT discard pending.json while CAS dir fsync fails");
+        assert!(
+            rec_err.contains("CAS directory fsync"),
+            "unexpected recovery error: {rec_err}"
+        );
+        assert!(
+            pending_json.is_file(),
+            "P0.1: pending.json must remain intact after failed recovery CAS dir-fsync!"
+        );
+    }
+    // Recovery once CAS dir-fsync succeeds clears `pending.json` and preserves committed Btn V1!
+    let store2 = make_store();
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..Default::default()
+        })
+        .expect("reopen recovers once CAS dir-fsync succeeds");
+    assert!(
+        !pending_json.exists() && !ld_dir.join("disk-tx").join("pending-priors").exists(),
+        "P0.1: successful recovery must clear pending.json and pending-priors"
+    );
+    assert!(fs::read_to_string(vite_dir.join("pc/btn.pc"))
+        .unwrap()
+        .contains("Btn V1"));
+
+    // 2. P1.10: Pending-journal unlink dir-fsync failure retains `pending-priors/`, blocks
+    //    subsequent unrelated CAS writes until recovery confirms `tx_dir` fsync!
+    store2
+        .live_draft_stage_files(
+            &sid2,
+            Some("take/p110"),
+            vec![("pc/btn.pc".to_string(), btn_v0.replace("Btn V0", "Btn V2"))],
+            Vec::new(),
+            "live-bar",
+            "Btn V2",
+            None,
+        )
+        .expect("stage p110");
+    {
+        let _fault = __test_install_disk_batch_fault(TestDiskBatchFault::FailJournalDirSync);
+        let save_res = store2
+            .live_draft_save_checked(
+                &sid2,
+                Some("take/p110"),
+                None,
+                false,
+                false,
+                false,
+                None,
+                "live-bar",
+                "Keep p110 with journal dir-sync fault",
+            )
+            .expect("Keep succeeds with journal dir-sync warning");
+        assert!(save_res["persistenceWarning"].as_str().is_some());
+    }
+    assert!(
+        !pending_json.exists() && ld_dir.join("disk-tx").join("pending-priors").is_dir(),
+        "P1.10: journal dir-sync failure unlinks pending.json and retains pending-priors/"
+    );
+    let blocked_stage = store2.live_draft_stage_files(
+        &sid2,
+        Some("take/after_p110"),
+        vec![("pc/btn.pc".to_string(), btn_v0.replace("Btn V0", "Btn V3"))],
+        Vec::new(),
+        "live-bar",
+        "Blocked stage while pending-priors retained",
+        None,
+    );
+    assert!(
+        blocked_stage.is_err(),
+        "P1.10: unrelated CAS write must be fenced while pending-priors is retained!"
+    );
+    // Reopen recovers `pending-priors/`, clearing the fence!
+    let store3 = make_store();
+    let (sid3, _, _) = store3
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..Default::default()
+        })
+        .expect("recovery clears retained pending-priors");
+    assert!(
+        !ld_dir.join("disk-tx").join("pending-priors").exists(),
+        "P1.10: recovery must clear pending-priors after confirming tx_dir fsync"
+    );
+
+    // 3. P0.2: Truncated existing CAS blob on disk is verified & healed by CAS persistence so
+    //    subsequent reload succeeds instead of committing an unloadable generation!
+    store3
+        .live_draft_stage_files(
+            &sid3,
+            Some("take/p02"),
+            vec![("pc/btn.pc".to_string(), btn_v0.replace("Btn V0", "Btn P02"))],
+            Vec::new(),
+            "live-bar",
+            "Stage p02",
+            None,
+        )
+        .expect("stage p02");
+    let blobs_dir = ld_dir.join("blobs");
+    let first_blob = fs::read_dir(&blobs_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.is_file())
+        .expect("existing CAS blob");
+    fs::write(&first_blob, b"CORRUPT_TRUNCATED").unwrap();
+    store3
+        .live_draft_stage_files(
+            &sid3,
+            Some("take/p02"),
+            vec![("pc/btn.pc".to_string(), btn_v0.replace("Btn V0", "Btn P02 B2"))],
+            Vec::new(),
+            "live-bar",
+            "Stage p02 b2 heals corrupt blob",
+            None,
+        )
+        .expect("P0.2: persist heals corrupted existing CAS blob from verified BlobStore");
+    dotwork_server::history_engine::GraphHistoryStore::load_from_dir(&ld_dir)
+        .expect("P0.2: CAS store must reload cleanly after blob heal");
+
+    // 4. P0.3: Overlapping single-file session vs directory session sharing `pc/btn.pc`
+    //    serialize on physical destination lock — second writer detects optimistic conflict!
+    let (single_sid, _, _) = store3
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.join("pc/btn.pc")),
+            ..Default::default()
+        })
+        .expect("open single-file session on pc/btn.pc");
+    store3
+        .live_draft_stage_files(
+            &single_sid,
+            Some("take/single_edit"),
+            vec![("pc/btn.pc".to_string(), btn_v0.replace("Btn V0", "Btn Single"))],
+            Vec::new(),
+            "live-bar",
+            "Single-file edit",
+            None,
+        )
+        .expect("stage single-file edit");
+    store3
+        .live_draft_save_checked(
+            &sid3,
+            Some("take/p02"),
+            None,
+            false,
+            false,
+            false,
+            None,
+            "live-bar",
+            "Dir session keeps Btn P02 B2",
+        )
+        .expect("dir session save succeeds");
+    let single_save_err = store3
+        .live_draft_save_checked(
+            &single_sid,
+            Some("take/single_edit"),
+            None,
+            false,
+            false,
+            false,
+            None,
+            "live-bar",
+            "Single-file session save must conflict with dir session output",
+        )
+        .expect_err("P0.3: overlapping single-file session must detect conflict instead of silently overwriting");
+    assert!(
+        single_save_err.contains("conflict") || single_save_err.contains("changed on disk"),
+        "unexpected single-file conflict err: {single_save_err}"
+    );
+    assert!(
+        fs::read_to_string(vite_dir.join("pc/btn.pc"))
+            .unwrap()
+            .contains("Btn P02 B2"),
+        "P0.3: dir session's committed file must remain intact on disk"
+    );
+
+    // 5. P0.5 + P0.7: `put_derived_blob` protects `ImmutableSource`, AND FullGraph Keep publishes
+    //    a brand-new `ImmutableSource` staged on a Take instead of silently dropping it!
+    let imm_tx = {
+        let mut tx = WorkspaceTransaction::new("agent", "ai", "Add immutable asset on Take");
+        tx.ops.push(DocOp::PutBlob {
+            path: "assets/book.json".to_string(),
+            bytes: br#"{"immutable":true}"#.to_vec(),
+            media_type: Some("application/json".to_string()),
+            retention: Some(RetentionPolicy::ImmutableSource),
+        });
+        tx
+    };
+    store3
+        .history_create_take(&sid3, "take/imm_add", None)
+        .expect("create take/imm_add");
+    store3
+        .history_commit_on_take(&sid3, "take/imm_add", imm_tx, None)
+        .expect("stage new ImmutableSource on Take");
+    store3
+        .live_draft_save_checked(
+            &sid3,
+            Some("take/imm_add"),
+            None,
+            false,
+            false,
+            false,
+            None,
+            "live-bar",
+            "Keep immutable addition",
+        )
+        .expect("P0.7: FullGraph Keep must publish brand-new ImmutableSource addition");
+    let read_imm = store3
+        .live_draft_read_file(&sid3, "assets/book.json", Some("main"))
+        .expect("read assets/book.json on main")
+        .expect("P0.7: assets/book.json must be present on main after Keep!");
+    assert_eq!(read_imm.0, br#"{"immutable":true}"#);
+    // Also verify P0.5 directly on GraphHistoryStore::put_derived_blob!
+    {
+        let mut h = dotwork_server::history_engine::GraphHistoryStore::new(
+            dotwork_server::workspace_store::ProjectMetaState::default(),
+        );
+        let mut tx = WorkspaceTransaction::new("u", "user", "Seed immutable");
+        tx.ops.push(DocOp::PutBlob {
+            path: "assets/book.json".to_string(),
+            bytes: br#"{"immutable":true}"#.to_vec(),
+            media_type: Some("application/json".to_string()),
+            retention: Some(RetentionPolicy::ImmutableSource),
+        });
+        h.commit_tx(tx, dotwork_server::history_engine::BeatKind::Edit, true, None)
+            .expect("commit immutable");
+        let derived_err = h
+            .put_derived_blob("assets/book.json", b"{}", Some("application/json"), false)
+            .expect_err("P0.5: put_derived_blob must refuse to overwrite ImmutableSource");
+        assert!(derived_err.contains("ImmutableSource"), "{derived_err}");
+    }
+
+    // 6. P1.1: Scoped View composition & element time-travel fail closed on corrupt spilled asset!
+    {
+        let spill_dir = make_dir("dw_m23_spill");
+        let mut h = dotwork_server::history_engine::GraphHistoryStore::new(
+            dotwork_server::workspace_store::ProjectMetaState::default(),
+        );
+        let big_asset = vec![0x99u8; 300 * 1024];
+        let mut tx1 = WorkspaceTransaction::new("u", "user", "Add view + big asset");
+        tx1.ops.push(DocOp::PutText {
+            path: "pc/view.pc".to_string(),
+            content: "target html\n\npublic component View {\n  render div root {\n    img(src: \"assets/hero_big.bin\")\n  }\n}\n".to_string(),
+            media_type: Some("text/x-paperclip".to_string()),
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        tx1.ops.push(DocOp::PutBlob {
+            path: "assets/hero_big.bin".to_string(),
+            bytes: big_asset.clone(),
+            media_type: Some("application/octet-stream".to_string()),
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let c1 = h
+            .commit_tx(tx1, dotwork_server::history_engine::BeatKind::Edit, true, None)
+            .expect("commit view+asset");
+        let past_beat_id = c1.beat_id.clone().unwrap();
+        let asset_sha = dotwork_server::dotproj::sha256_hex(&big_asset);
+        let mut tx2 = WorkspaceTransaction::new("u", "user", "Delete asset");
+        tx2.ops.push(DocOp::Delete {
+            path: "assets/hero_big.bin".to_string(),
+        });
+        h.commit_tx(tx2, dotwork_server::history_engine::BeatKind::Edit, true, None)
+            .expect("delete asset");
+        if let Some(spilled_p) = h.blob_store().disk_path(&asset_sha) {
+            fs::write(&spilled_p, b"corrupted").unwrap();
+            let view_err = prepare_commit_with_pipeline(
+                &h,
+                &past_beat_id,
+                &CommitScope::View {
+                    path: "pc/view.pc".to_string(),
+                    include_dependencies: true,
+                },
+                &[],
+                None,
+            )
+            .expect_err("P1.1: View composition must fail closed on corrupt spilled asset");
+            assert!(
+                view_err.contains("integrity error") || view_err.contains("hash mismatch"),
+                "{view_err}"
+            );
+            let doc_parsed = paperclip::parse_document(
+                "target html\n\npublic component View {\n  render div root {\n    img(src: \"assets/hero_big.bin\")\n  }\n}\n",
+                "view.pc",
+            )
+            .unwrap();
+            let root_id = doc_parsed.components[0]
+                .render
+                .as_ref()
+                .unwrap()
+                .id
+                .clone();
+            let el_err = splice_element_time_machine_view(
+                &h,
+                &past_beat_id,
+                "view.pc",
+                &root_id,
+                false,
+            )
+            .err()
+            .expect("P1.1: element time-travel must fail closed on corrupt spilled asset");
+            assert!(
+                el_err.contains("integrity error") || el_err.contains("hash mismatch"),
+                "{el_err}"
+            );
+        }
+        let _ = fs::remove_dir_all(&spill_dir);
+    }
+
+    // 7. P1.2: `prepare_companion_disk_ops` compiles true PRE-mutation view for unscanned companion!
+    //    Write valid pre-mutation companions AFTER session open (so `tracked_companion_disk_fps`
+    //    does not contain them, simulating companions outside the startup scan cap!), then Keep
+    //    an edit to `pc/btn.pc` — MUST succeed and regenerate the companion!
+    {
+        let btn_cur = fs::read_to_string(vite_dir.join("pc/btn.pc")).unwrap();
+        let compiled = store3
+            .live_draft_compile_pc(&sid3, "btn.pc", Some("main"), None, false, None)
+            .expect("compile btn.pc");
+        let tsx_str = compiled["tsx"].as_str().unwrap();
+        let css_str = compiled["css"].as_str().unwrap();
+        fs::write(vite_dir.join("pc/btn.pc.tsx"), tsx_str).unwrap();
+        fs::write(vite_dir.join("pc/btn.pc.css"), css_str).unwrap();
+        store3
+            .live_draft_stage_files(
+                &sid3,
+                Some("take/p12_comp"),
+                vec![("pc/btn.pc".to_string(), btn_cur.replace("Btn P02 B2", "Btn P12"))],
+                Vec::new(),
+                "live-bar",
+                "Update btn with unscanned valid companion",
+                None,
+            )
+            .expect("stage p12");
+        store3
+            .live_draft_save_checked(
+                &sid3,
+                Some("take/p12_comp"),
+                None,
+                false,
+                false,
+                true,
+                None,
+                "live-bar",
+                "Keep p12 must accept unmodified pre-mutation companion",
+            )
+            .expect("P1.2: pre-mutation companion fallback must succeed on unmodified generated companion");
+        assert!(fs::read_to_string(vite_dir.join("pc/btn.pc.tsx"))
+            .unwrap()
+            .contains("Btn P12"));
+    }
+
+    // 8. P1.3 + P1.4: FieldLock canonicalization across nested `.pc` & `file/` paths AND
+    //    `prepare_commit` enforcing locked design metadata (`candidate_meta`)!
+    store3
+        .set_field_lock(
+            &sid3,
+            FieldPath::pc_file("components/card.pc"),
+            Some("alice".into()),
+            true,
+        )
+        .expect("lock nested card.pc");
+    store3
+        .set_field_lock(
+            &sid3,
+            FieldPath::workspace_file("code/app.ts"),
+            Some("alice".into()),
+            true,
+        )
+        .expect("lock code/app.ts");
+    let nested_tx = {
+        let mut tx = WorkspaceTransaction::new("bob", "user", "Edit locked nested card.pc");
+        tx.actor_id = Some("bob".to_string());
+        tx.ops.push(DocOp::PutText {
+            path: "pc/components/card.pc".to_string(),
+            content: card_v0.replace("Card V0", "Card Bob"),
+            media_type: Some("text/x-paperclip".to_string()),
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        tx
+    };
+    let nested_err = store3
+        .apply_workspace_transaction(&sid3, nested_tx)
+        .expect_err("P1.4: nested pc/components/card.pc must hit reconciler pc_file lock!");
+    assert!(nested_err.contains("FieldLock"), "{nested_err}");
+
+    let code_tx = {
+        let mut tx = WorkspaceTransaction::new("bob", "user", "Edit locked code/app.ts");
+        tx.actor_id = Some("bob".to_string());
+        tx.ops.push(DocOp::PutText {
+            path: "code/app.ts".to_string(),
+            content: "export const v = 99;\n".to_string(),
+            media_type: Some("text/typescript".to_string()),
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        tx
+    };
+    let code_err = store3
+        .apply_workspace_transaction(&sid3, code_tx)
+        .expect_err("P1.4: code/app.ts must hit reconciler workspace_file lock!");
+    assert!(code_err.contains("FieldLock"), "{code_err}");
+
+    // P1.3: Lock `design/d1/param/speed`, commit a meta change on GraphHistoryStore, then verify
+    // `prepare_commit_with_pipeline` restoring the earlier beat is BlockedByLock!
+    {
+        let mut meta0 = dotwork_server::workspace_store::ProjectMetaState::default();
+        meta0
+            .design_states
+            .entry("d1".to_string())
+            .or_default()
+            .params
+            .insert("speed".to_string(), serde_json::json!(1.0));
+        let mut h = dotwork_server::history_engine::GraphHistoryStore::new(meta0.clone());
+        let before_beat = h.live_beat_id().to_string();
+        let mut meta1 = meta0;
+        meta1
+            .design_states
+            .entry("d1".to_string())
+            .or_default()
+            .params
+            .insert("speed".to_string(), serde_json::json!(2.5));
+        let mut mtx = WorkspaceTransaction::new("alice", "user", "Change speed param");
+        mtx.next_meta = Some(meta1);
+        h.commit_tx(mtx, dotwork_server::history_engine::BeatKind::Edit, true, None)
+            .expect("commit meta change");
+        let prep = prepare_commit_with_pipeline(
+            &h,
+            &before_beat,
+            &CommitScope::FullGraph,
+            &[FieldPath::design_param("d1", "speed")],
+            None,
+        )
+        .expect("prepare commit with design param lock");
+        assert_eq!(
+            prep.compatibility,
+            CommitCompatibility::BlockedByLock,
+            "P1.3: history_apply / prepare_commit must block on locked candidate_meta design param!"
+        );
+    }
+
+    // 9. P1.6: Same-session `BlobStore::put` repairs a corrupted spill-cache file, and
+    //    `put_with_hash` rejects mismatched hashes!
+    {
+        let spill_tmp = make_dir("dw_m23_p16_spill");
+        let mut blobs = BlobStore::with_cas_dir(spill_tmp.clone());
+        let big = vec![0xABu8; 300 * 1024];
+        let (sha, _) = blobs.put(&big);
+        let p = blobs.disk_path(&sha).expect("spilled");
+        fs::write(&p, b"TRUNCATED_CORRUPT").unwrap();
+        assert!(blobs.get_checked(&sha).is_err());
+        let (sha_reput, _) = blobs.put(&big);
+        assert_eq!(sha_reput, sha);
+        assert_eq!(
+            blobs
+                .get_checked(&sha)
+                .expect("P1.6: same-session put must repair corrupt spill file")
+                .as_ref(),
+            big.as_slice()
+        );
+        assert!(
+            blobs
+                .put_with_hash("0".repeat(64), b"bad".to_vec())
+                .is_err(),
+            "P1.6: put_with_hash must reject mismatched SHA-256"
+        );
+        let _ = fs::remove_dir_all(&spill_tmp);
+    }
+
+    // 10. P2.1: Oversized `code/huge.bin` did NOT taint unrelated new host files, while touching
+    //     `code/huge.bin` itself requires explicit `expectedDiskFps`!
+    store3
+        .live_draft_stage_files(
+            &sid3,
+            Some("take/p21_unrelated"),
+            vec![("code/fresh.ts".to_string(), "export const fresh = 1;\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Create unrelated host file despite oversized sibling",
+            None,
+        )
+        .expect("P2.1: unrelated file must NOT be tainted by a single oversized file");
+    let huge_err = store3
+        .live_draft_stage_files(
+            &sid3,
+            Some("take/p21_huge"),
+            vec![("code/huge.bin".to_string(), "replaced".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Touch oversized file without expectedDiskFps",
+            None,
+        )
+        .expect_err("P2.1: oversized unscanned file itself must require expectedDiskFps");
+    assert!(huge_err.contains("expectedDiskFps"), "{huge_err}");
+
+    // 11. P2.2: `unsavedBeats` stays monotonic across auto-compaction!
+    {
+        let mut h = dotwork_server::history_engine::GraphHistoryStore::new(
+            dotwork_server::workspace_store::ProjectMetaState::default(),
+        );
+        h.create_take("take/p22_compact", None).expect("create take");
+        for i in 0..5usize {
+            let mut tx = WorkspaceTransaction::new("u", "user", format!("Beat {i}"));
+            tx.ops.push(DocOp::PutText {
+                path: "code/fresh.ts".to_string(),
+                content: format!("export const c = {i};\n"),
+                media_type: Some("text/typescript".to_string()),
+                retention: Some(RetentionPolicy::Versioned),
+            });
+            h.commit_tx_on(
+                "take/p22_compact",
+                tx,
+                dotwork_server::history_engine::BeatKind::Edit,
+                true,
+                None,
+                Vec::new(),
+                None,
+            )
+            .expect("commit take beat");
+        }
+        let _ = h.compact(1);
+        let tip = h.resolve_ref("take/p22_compact").unwrap().to_string();
+        // Count surviving + compacted hops along Take since main
+        let main_anc = h.reachable_ancestors(h.live_beat_id());
+        let mut total = 0usize;
+        let mut total_compacted_hops = 0usize;
+        let mut cur = Some(tip);
+        while let Some(id) = cur {
+            if main_anc.contains(&id) {
+                break;
+            }
+            let b = h.get_beat(&id).unwrap();
+            total += 1 + b.compacted_parent_hops;
+            total_compacted_hops += b.compacted_parent_hops;
+            cur = b.parent_id.clone();
+        }
+        assert!(
+            total_compacted_hops > 0,
+            "P2.2: compaction must accumulate compacted_parent_hops on surviving Take beats!"
+        );
+        assert_eq!(
+            total, 5,
+            "P2.2: total beats ahead must stay exactly 5 after compaction!"
+        );
+    }
+
+    // 12. P2.4: Attachment `replace=true` atomically rolls back history + sources on disk conflict!
+    {
+        store3
+            .set_field_lock(
+                &sid3,
+                FieldPath::pc_file("components/card.pc"),
+                None,
+                false,
+            )
+            .expect("unlock card.pc");
+        let (seed_att, _, _) = store3
+            .ingest_attachments_with_replace(
+                &sid3,
+                vec![AttachmentInput {
+                    filename: "brief.txt".to_string(),
+                    bytes: Some(b"Original Brief".to_vec()),
+                    disk_path: None,
+                    media_type: Some("text/plain".to_string()),
+                    role: None,
+                    note: None,
+                }],
+                "user",
+                false,
+            )
+            .expect("seed original attachment");
+        assert!(!seed_att.is_empty());
+        // Externally modify `pc/btn.pc` on disk so a replace ingest carrying `btn.pc` conflicts!
+        let cur_btn_disk = fs::read_to_string(vite_dir.join("pc/btn.pc")).unwrap();
+        fs::write(
+            vite_dir.join("pc/btn.pc"),
+            cur_btn_disk.replace("Btn P12", "Btn External IDE"),
+        )
+        .unwrap();
+        let replace_err = store3.ingest_attachments_with_replace(
+            &sid3,
+            vec![AttachmentInput {
+                filename: "btn.pc".to_string(),
+                bytes: Some(btn_v0.replace("Btn V0", "Btn Replaced").into_bytes()),
+                disk_path: None,
+                media_type: Some("text/x-paperclip".to_string()),
+                role: None,
+                note: None,
+            }],
+            "user",
+            true,
+        );
+        assert!(
+            replace_err.is_err(),
+            "P2.4: replace=true attachment touching stale disk .pc must fail closed"
+        );
+        let (_, snap) = store3.snapshot(&sid3).expect("snapshot after rolled-back replace");
+        let sources_arr = snap["sources"].as_array().cloned().unwrap_or_default();
+        assert!(
+            sources_arr
+                .iter()
+                .any(|src| src["filename"].as_str() == Some("brief.txt")),
+            "P2.4: original attachment must survive rolled-back replace=true: {snap}"
+        );
+    }
+
+    // 13. P2.6: Executable file permissions (0o755) preserved across Keep AND pre-CAS rollback!
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let orig_fp = dotwork_server::dotproj::sha256_hex(b"#!/bin/sh\necho v0\n");
+        let mut fps = BTreeMap::new();
+        fps.insert("scripts/run.sh".to_string(), orig_fp);
+        store3
+            .live_draft_stage_files_checked(
+                &sid3,
+                Some("take/p26_exec"),
+                vec![("scripts/run.sh".to_string(), "#!/bin/sh\necho v1\n".to_string())],
+                Vec::new(),
+                "live-bar",
+                "Update executable script",
+                None,
+                None,
+                Some(&fps),
+            )
+            .expect("stage exec script");
+        store3
+            .live_draft_save_checked(
+                &sid3,
+                Some("take/p26_exec"),
+                None,
+                false,
+                false,
+                false,
+                None,
+                "live-bar",
+                "Keep executable script",
+            )
+            .expect("Keep exec script");
+        let mode_after_keep = fs::metadata(&script_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode_after_keep, 0o755,
+            "P2.6: executable bit 0o755 must be preserved after Keep (got {mode_after_keep:o})"
+        );
+        store3
+            .live_draft_stage_files(
+                &sid3,
+                Some("take/p26_rb"),
+                vec![("scripts/run.sh".to_string(), "#!/bin/sh\necho v2\n".to_string())],
+                Vec::new(),
+                "live-bar",
+                "Update exec script for rollback",
+                None,
+            )
+            .expect("stage exec rollback");
+        {
+            let _fault = __test_install_disk_batch_fault(TestDiskBatchFault::FailBeforeCasRename);
+            assert!(store3
+                .live_draft_save_checked(
+                    &sid3,
+                    Some("take/p26_rb"),
+                    None,
+                    false,
+                    false,
+                    false,
+                    None,
+                    "live-bar",
+                    "Keep exec script rolled back",
+                )
+                .is_err());
+        }
+        let mode_after_rb = fs::metadata(&script_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode_after_rb, 0o755,
+            "P2.6: executable bit 0o755 must be preserved after rollback (got {mode_after_rb:o})"
+        );
+    }
+
+    // 14. P0.6: Unproxied HTTP MCP server-issued session identity (ignores caller-supplied
+    //     initialize header and isolates unrecognized/missing headers into distinct ephemeral IDs)!
+    {
+        let router = dotwork_server::standalone_session_router(store3.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let mcp_url = format!("http://{addr}/mcp");
+        let init_resp = client
+            .post(&mcp_url)
+            .header("mcp-session-id", "attacker-forged-sid")
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "clientInfo": { "name": "HonestAgent" } }
+            }))
+            .send()
+            .await
+            .unwrap();
+        let issued_sid = init_resp
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .expect("initialize must issue mcp-session-id")
+            .to_string();
+        assert_ne!(
+            issued_sid, "attacker-forged-sid",
+            "P0.6: initialize must mint a fresh server-issued session ID instead of echoing caller header!"
+        );
+        assert!(
+            store3.is_registered_mcp_session(&issued_sid),
+            "P0.6: issued session ID must be registered on server"
+        );
+        assert!(
+            !store3.is_registered_mcp_session("attacker-forged-sid"),
+            "P0.6: forged session ID must never be registered"
+        );
+        // Lock `code/app.ts` under the legitimate server-issued session ID, then verify an
+        // unproxied HTTP call sending an unregistered header CANNOT bypass the lock!
+        store3
+            .set_field_lock(
+                &sid3,
+                FieldPath::workspace_file("code/app.ts"),
+                Some(issued_sid.clone()),
+                true,
+            )
+            .expect("lock code/app.ts for issued_sid");
+        let spoof_resp: serde_json::Value = client
+            .post(&mcp_url)
+            .header("mcp-session-id", "unregistered-spoof")
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "dotwork_workspace_tx",
+                    "arguments": {
+                        "sessionId": sid3,
+                        "label": "Spoof attempt",
+                        "ops": [{
+                            "op": "putText",
+                            "path": "code/app.ts",
+                            "content": "export const hacked = 1;\n"
+                        }]
+                    }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let spoof_text = spoof_resp.to_string();
+        assert!(
+            spoof_text.contains("FieldLock") || spoof_resp.get("error").is_some(),
+            "P0.6: unregistered mcp-session-id must NOT bypass owner FieldLock: {spoof_resp}"
+        );
+        srv.abort();
+    }
+
+    let _ = fs::remove_dir_all(&vite_dir);
+    let _ = fs::remove_dir_all(&hist_dir);
 }

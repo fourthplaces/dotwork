@@ -198,31 +198,38 @@ pub(super) fn diff_tree_paths(base: &TreeView<'_>, draft: &TreeView<'_>) -> Vec<
     out
 }
 
+/// P2.2: Count ALL beats reachable from `ref_name`'s tip (traversing BOTH `parent_id` AND
+/// `merge_parents`) that are NOT reachable from `main`, adding each beat's `compacted_parent_hops`
+/// so displayed unsaved beat counts stay monotonic across auto-compaction and merge commits!
 fn count_beats_ahead(h: &GraphHistoryStore, ref_name: &str) -> usize {
     let Some(tip) = h.resolve_ref(ref_name).map(str::to_string) else {
         return 0;
     };
     let main_id = h.live_beat_id();
-    // P2-5: Anchor on the exact fork-point LCA(main, ref) so divergent Takes count ONLY beats
-    // authored on the Take rather than walking past the fork point into shared historical ancestors!
-    let stop_id = h
-        .lca_beat(main_id, &tip)
-        .unwrap_or_else(|| main_id.to_string());
-    let mut cur_id = tip;
+    if tip == main_id {
+        return 0;
+    }
+    let main_ancestors = h.reachable_ancestors(main_id);
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut stack: Vec<String> = vec![tip];
     let mut count = 0usize;
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let max_hops = h.beats().len() + 2;
-    while cur_id != stop_id && cur_id != main_id && seen.insert(cur_id.clone()) {
-        let Some(beat) = h.get_beat(&cur_id) else {
-            break;
-        };
-        count += 1;
-        match &beat.parent_id {
-            Some(parent) => cur_id = parent.clone(),
-            None => break,
+    while let Some(cur_id) = stack.pop() {
+        if main_ancestors.contains(&cur_id) || !visited.insert(cur_id.clone()) {
+            continue;
         }
-        if count >= max_hops {
-            break;
+        let Some(beat) = h.get_beat(&cur_id) else {
+            continue;
+        };
+        count = count.saturating_add(1 + beat.compacted_parent_hops);
+        if let Some(ref parent) = beat.parent_id {
+            if !main_ancestors.contains(parent) && !visited.contains(parent) {
+                stack.push(parent.clone());
+            }
+        }
+        for mp in &beat.merge_parents {
+            if !main_ancestors.contains(mp) && !visited.contains(mp) {
+                stack.push(mp.clone());
+            }
         }
     }
     count
@@ -1218,6 +1225,7 @@ pub(super) fn prepare_companion_disk_ops(
     removed_pc: &[String],
     pre_existing_companions: Option<&BTreeSet<PathBuf>>,
     allowed_roots: &[PathBuf],
+    pre_mutation_beat_id: &str,
 ) -> Result<
     (
         Vec<super::DiskBatchOp>,
@@ -1244,7 +1252,10 @@ pub(super) fn prepare_companion_disk_ops(
                 .any(|r| canon.starts_with(&SessionStore::canonical_or_absolute(r)))
     };
     // Build prospective view containing the exact `.pc` sources being written/removed in this batch!
-    let pre_live_view = s.workspace.history().live_view();
+    // P1.2: Project `pre_mutation_beat_id` (captured BEFORE `apply_prepared_commit` /
+    // `workspace.commit` / `undo`) so unscanned companion fallback compiles the TRUE pre-mutation
+    // `.pc` source rather than the already-mutated workspace!
+    let pre_mutation_view = s.workspace.history().project_beat(pre_mutation_beat_id);
     let mut prospective_view = s.workspace.history().live_view();
     for (rel, text) in written_pc {
         prospective_view = prospective_view.with_text_overlay(&format!("pc/{rel}"), text)?;
@@ -1252,27 +1263,29 @@ pub(super) fn prepare_companion_disk_ops(
     for rel in removed_pc {
         prospective_view = prospective_view.with_delete_overlay(&format!("pc/{rel}"))?;
     }
-    // P1.14: For companions outside the startup scan cap, verify whether the on-disk companion
-    // matches the exact compiled output of `pre_live_view` (proving it is an unmodified generated
-    // companion) rather than blocking large workspaces; hand-edited companions still fail closed!
+    // P1.14 + P1.2: For companions outside the startup scan cap, verify whether the on-disk
+    // companion matches the exact compiled output of `pre_mutation_view` (proving it is an
+    // unmodified generated companion); hand-edited companions still fail closed!
     let expected_companion_fp = |rel: &str, ext: &str, abs: &Path, canon: &Path| -> String {
         if let Some(tracked) = s.tracked_companion_disk_fps.get(canon) {
             return tracked.clone();
         }
         if abs.is_file() {
-            if let Ok(disk_bytes) = std::fs::read(abs) {
-                if let Ok(pre_compiled) = compile_pc_from_view(
-                    &pre_live_view,
-                    rel,
-                    None,
-                    false,
-                    None,
-                    &s.project_fonts,
-                    &s.project_global_styles,
-                ) {
-                    if let Some(expected_str) = pre_compiled.get(ext).and_then(Value::as_str) {
-                        if disk_bytes == expected_str.as_bytes() {
-                            return super::sha256_hex(&disk_bytes);
+            if let Some(ref pre_view) = pre_mutation_view {
+                if let Ok(disk_bytes) = std::fs::read(abs) {
+                    if let Ok(pre_compiled) = compile_pc_from_view(
+                        pre_view,
+                        rel,
+                        None,
+                        false,
+                        None,
+                        &s.project_fonts,
+                        &s.project_global_styles,
+                    ) {
+                        if let Some(expected_str) = pre_compiled.get(ext).and_then(Value::as_str) {
+                            if disk_bytes == expected_str.as_bytes() {
+                                return super::sha256_hex(&disk_bytes);
+                            }
                         }
                     }
                 }
@@ -1423,18 +1436,22 @@ pub(super) fn record_take_first_touch_baselines(
             } else if let Some(last_fp) = s.last_disk_flushed_non_pc.get(ws_path) {
                 disk_fps.push((ws_path.clone(), last_fp.clone()));
             } else if let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? {
-                // P0.5 + P1-3: Anchor on the session-open disk fingerprint (`initial_host_disk_fps`)
-                // and distinguish known-missing (complete scan) vs unscanned (truncated scan) —
-                // NEVER silently bless live disk bytes for a file outside the startup scan or
-                // created externally after session open!
+                // P0.5 + P1-3 + P2.1: Anchor on the session-open disk fingerprint
+                // (`initial_host_disk_fps`) and distinguish known-missing paths from specifically
+                // unscanned files/directories or budget-truncated scans!
                 let canon = SessionStore::canonical_or_absolute(&dst);
+                let path_unscanned = s.initial_host_unscanned_files.contains(&canon)
+                    || s.initial_host_unscanned_dirs
+                        .iter()
+                        .any(|d| canon == *d || canon.starts_with(d))
+                    || !s.initial_host_scan_complete;
                 if let Some(open_fp) = s.initial_host_disk_fps.get(&canon) {
                     disk_fps.push((ws_path.clone(), open_fp.clone()));
-                } else if s.initial_host_scan_complete {
+                } else if !path_unscanned {
                     disk_fps.push((ws_path.clone(), MISSING_BASELINE_SENTINEL.to_string()));
                 } else if dst.exists() {
                     return Err(format!(
-                        "Cannot establish first-touch baseline for `{ws_path}` without explicit `expectedDiskFps`: file was outside startup scan budget."
+                        "Cannot establish first-touch baseline for `{ws_path}` without explicit `expectedDiskFps`: file was outside startup scan coverage."
                     ));
                 } else {
                     disk_fps.push((ws_path.clone(), MISSING_BASELINE_SENTINEL.to_string()));
@@ -1619,6 +1636,7 @@ pub(super) fn flush_main_commit_to_disk_two_phase(
     explicit_deletes: &BTreeSet<String>,
     expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
     cas_commit: Option<super::DiskTxCasCommitMarker>,
+    pre_mutation_beat_id: &str,
 ) -> Result<(PreparedMainDiskCommit, super::PreparedDiskTxCommit), String> {
     let mut written_pc: Vec<(String, String)> = Vec::new();
     let mut removed_pc: Vec<String> = Vec::new();
@@ -1668,6 +1686,7 @@ pub(super) fn flush_main_commit_to_disk_two_phase(
             &removed_pc,
             pre_existing_companions,
             allowed_roots,
+            pre_mutation_beat_id,
         )?;
         batch_ops.extend(companion_ops);
         (rem_comp, res_comp, comp_fps)
@@ -1863,20 +1882,20 @@ impl SessionStore {
             return Ok(None);
         };
         let dir = live_draft_persist_dir(&root);
-        let _lock = crate::history_engine::persist::acquire_persist_lock(&dir)?;
+        let lock = crate::history_engine::persist::acquire_persist_lock(&dir)?;
         self.verify_persisted_generation_for_write(s, &dir)?;
         let draft_meta = Self::build_persisted_draft_meta(s);
         let (new_gen, head_sync_warn) = if s.persisted_draft_needs_full_rewrite {
             let res = s
                 .workspace
                 .history()
-                .save_to_dir_with_meta(&dir, Some(&draft_meta))?;
+                .save_to_dir_with_meta_and_tx_locked(&dir, &lock, Some(&draft_meta), None)?;
             s.persisted_draft_needs_full_rewrite = false;
             res
         } else {
             s.workspace
                 .history()
-                .append_latest_beat_to_dir_with_meta(&dir, Some(&draft_meta))?
+                .append_latest_beat_to_dir_with_meta_locked(&dir, &lock, Some(&draft_meta))?
         };
         s.persisted_draft_generation = new_gen;
         s.persisted_draft_head_exists = true;
@@ -1896,7 +1915,7 @@ impl SessionStore {
         &self,
         s: &mut super::Session,
         dir: &Path,
-        _lock: &crate::history_engine::persist::PersistDirLock,
+        lock: &crate::history_engine::persist::PersistDirLock,
         committed_tx_id: Option<&str>,
     ) -> Result<Option<String>, String> {
         self.verify_persisted_generation_for_write(s, dir)?;
@@ -1904,7 +1923,7 @@ impl SessionStore {
         let (new_gen, head_sync_warn) = s
             .workspace
             .history()
-            .save_to_dir_with_meta_and_tx(dir, Some(&draft_meta), committed_tx_id)?;
+            .save_to_dir_with_meta_and_tx_locked(dir, lock, Some(&draft_meta), committed_tx_id)?;
         s.persisted_draft_needs_full_rewrite = false;
         s.persisted_draft_generation = new_gen;
         s.persisted_draft_head_exists = true;
@@ -3470,6 +3489,7 @@ impl SessionStore {
             let prev_beat_baselines = s.beat_disk_baselines.clone();
             let prev_pending_deletes = s.draft_pending_deletes.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
+            let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let res = match maybe_prepared {
                 Some(mut prepared) => {
@@ -3740,6 +3760,7 @@ impl SessionStore {
                         Some(&expected_prior_fps)
                     },
                     cas_commit_marker,
+                    &pre_mutation_beat_id,
                 ) {
                     Ok(pair) => pair,
                     Err(err) => {

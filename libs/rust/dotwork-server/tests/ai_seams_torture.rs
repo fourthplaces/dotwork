@@ -863,14 +863,60 @@ public component StatusBar {
         let _ = child.wait();
     }
 
-    // 4. Real OS `watch.rs` watcher S1 concurrent Studio flush + stale external disk write
-    //    -> 3-way merge + write-back + echo suppression (rev stabilizes, zero infinite loop!).
+    // 4. M23 (P0.4): Real OS `watch.rs` watcher ingests an unattributed external disk write
+    //    WITHOUT guessing a stale base or silently overwriting the user's disk file, AND a
+    //    proven-base cooperating 3-way merge writes back with real `watch.rs` echo suppression!
+    let initial_sha = dotwork_server::dotproj::sha256_hex(initial_pc.as_bytes());
     let studio_pc = initial_pc.replace("\"Online\"", "\"Connected\"");
     let studio_rec = store
         .reconcile_batch(
             &sid,
-            human,
+            human.clone(),
             "Studio status label update",
+            None,
+            vec![dotwork_server::StateOp::PcReplace {
+                path: "app.pc".to_string(),
+                content: studio_pc.clone(),
+            }],
+            dotwork_server::ConflictPolicy::LastWriteWins,
+        )
+        .unwrap();
+    let rev_after_studio = studio_rec.rev;
+
+    // Wait briefly so mtime advances cleanly on macOS HFS+/APFS, then write unattributed external edit.
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    let external_pc = initial_pc.replace("\"v1\"", "\"v2\"");
+    std::fs::write(&app_path, &external_pc).unwrap();
+
+    // Poll until real `watch.rs` ingests the external disk edit cleanly (preserving exact disk bytes!).
+    let mut ingested = false;
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        if let Ok(Some(mem)) = store.read_pc_file(&sid, "app.pc") {
+            if mem.contains("\"Online\"") && mem.contains("\"v2\"") {
+                ingested = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        ingested,
+        "P0.4: real OS watch.rs must ingest unattributed external disk edit without silently reversing it:\n{:?}",
+        store.read_pc_file(&sid, "app.pc")
+    );
+    let disk_after_unattributed = std::fs::read_to_string(&app_path).unwrap();
+    assert!(
+        disk_after_unattributed.contains("\"Online\"") && disk_after_unattributed.contains("\"v2\""),
+        "P0.4: unattributed external disk file must stay untouched on disk:\n{disk_after_unattributed}"
+    );
+
+    // Re-apply Studio edit `"Connected"` and exercise proven-base cooperating S1 3-way merge +
+    // write-back + real `watch.rs` echo suppression (rev stabilizes, zero infinite loop!).
+    store
+        .reconcile_batch(
+            &sid,
+            human,
+            "Studio status label update 2",
             None,
             vec![dotwork_server::StateOp::PcReplace {
                 path: "app.pc".to_string(),
@@ -879,33 +925,16 @@ public component StatusBar {
             dotwork_server::ConflictPolicy::LastWriteWins,
         )
         .unwrap();
-    let rev_after_studio = studio_rec.rev;
-
-    // Wait briefly so mtime advances cleanly on macOS HFS+/APFS, then write stale external agent edit.
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-    let stale_agent_pc = initial_pc.replace("\"v1\"", "\"v2\"");
-    std::fs::write(&app_path, &stale_agent_pc).unwrap();
-
-    // Poll until real `watch.rs` ingests the external disk edit and merges it (max 2.5s).
-    let mut converged = false;
-    for _ in 0..50 {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        if let Ok(Some(mem)) = store.read_pc_file(&sid, "app.pc") {
-            if mem.contains("\"Connected\"") && mem.contains("\"v2\"") {
-                converged = true;
-                break;
-            }
-        }
-    }
-    assert!(
-        converged,
-        "real OS watch.rs must 3-way merge Studio edit + stale external disk write:\n{:?}",
-        store.read_pc_file(&sid, "app.pc")
-    );
+    let proven_base_pc = initial_pc.replace("\"v1\"", "\"v3\"");
+    std::fs::write(&app_path, &proven_base_pc).unwrap();
+    let merge_out = store
+        .ingest_disk_pc_change_with_base(&sid, "app.pc", &proven_base_pc, false, Some(&initial_sha))
+        .expect("proven-base S1 3-way merge");
+    assert!(merge_out.merged_with_studio_head);
     let disk_after = std::fs::read_to_string(&app_path).unwrap();
     assert!(
-        disk_after.contains("\"Connected\"") && disk_after.contains("\"v2\""),
-        "merged result must be written back to disk:\n{disk_after}"
+        disk_after.contains("\"Connected\"") && disk_after.contains("\"v3\""),
+        "proven-base merged result must be written back to disk:\n{disk_after}"
     );
     let rev_converged = store.snapshot(&sid).unwrap().0;
     assert!(rev_converged > rev_after_studio);

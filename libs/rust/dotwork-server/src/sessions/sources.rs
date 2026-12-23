@@ -179,6 +179,7 @@ impl SessionStore {
             };
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
+            let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let commit = match s.workspace.commit(tx) {
                 Ok(c) => c,
@@ -197,6 +198,7 @@ impl SessionStore {
                 &commit.changed_paths,
                 &allowed_roots,
                 verified_prior_fps.as_ref(),
+                &pre_mutation_beat_id,
             ) {
                 Ok((_, warn)) => warn,
                 Err(err) => {
@@ -557,6 +559,7 @@ impl SessionStore {
             };
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
+            let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let commit = match s.workspace.commit(tx) {
                 Ok(c) => c,
@@ -578,6 +581,7 @@ impl SessionStore {
                         &pc_only_paths,
                         &allowed_roots,
                         verified_prior_fps.as_ref(),
+                        &pre_mutation_beat_id,
                     ) {
                         Ok((_, warn)) => {
                             durability_warning = warn;
@@ -953,6 +957,7 @@ impl SessionStore {
             };
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
+            let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let commit = match s.workspace.commit(tx) {
                 Ok(c) => c,
@@ -971,6 +976,7 @@ impl SessionStore {
                 &commit.changed_paths,
                 &self.allowed_roots(),
                 verified_prior_fps.as_ref(),
+                &pre_mutation_beat_id,
             ) {
                 Ok((_, warn)) => warn,
                 Err(err) => {

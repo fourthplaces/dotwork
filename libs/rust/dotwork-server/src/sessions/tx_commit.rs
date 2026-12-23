@@ -575,6 +575,7 @@ pub(super) fn commit_validated_state_ops(
         staged_pc_entries.as_deref(),
     ));
     let prev_undo = s.workspace.history().undo_snapshot();
+    let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
     s.workspace.history_mut().begin_deferred_compaction();
     let commit = match s.workspace.commit(tx) {
         Ok(c) => c,
@@ -603,6 +604,7 @@ pub(super) fn commit_validated_state_ops(
             &staged_pc_removed,
             allowed_roots,
             verified_prior_fps.as_ref(),
+            &pre_mutation_beat_id,
         ) {
             Ok((_, warn)) => {
                 durability_warning = warn;

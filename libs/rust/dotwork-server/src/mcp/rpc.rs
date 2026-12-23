@@ -97,7 +97,7 @@ pub async fn handle_rpc_with_proxy_window_profile(
         .and_then(crate::channel::sanitize_window_id)
         .or_else(|| {
             clean_mcp_sid
-                .filter(|sid| *sid != "mcp-http")
+                .filter(|sid| *sid != "mcp-http" && !sid.starts_with("mcp-anon-"))
                 .map(crate::channel::derive_mcp_window_id)
         });
     // P0.7: Derive `actor.id` strictly from server-issued transport/connection identity (and

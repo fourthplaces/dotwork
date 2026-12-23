@@ -532,3 +532,550 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
   assert.equal(staleDiscard.ok, false);
   assert.match(staleDiscard.error ?? '', /Stale discard rejected/);
 });
+
+test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlapping source-maps, HMR settlements, and stale Save/Revert', async () => {
+  // Minimal zero-dependency DOM shim so we mount and exercise the REAL `mountLiveDesignBarApp`!
+  class MiniNode {
+    nodeType = 1;
+    parentNode: MiniNode | null = null;
+    childNodes: MiniNode[] = [];
+    textContent = '';
+    get firstChild() {
+      return this.childNodes[0] ?? null;
+    }
+    get lastChild() {
+      return this.childNodes[this.childNodes.length - 1] ?? null;
+    }
+    get nextSibling(): MiniNode | null {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+    }
+    get previousSibling(): MiniNode | null {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      return idx > 0 ? (this.parentNode.childNodes[idx - 1] ?? null) : null;
+    }
+    get children(): MiniElement[] {
+      return this.childNodes.filter((c): c is MiniElement => c instanceof MiniElement);
+    }
+    get firstElementChild(): MiniElement | null {
+      return this.children[0] ?? null;
+    }
+    get data() {
+      return this.textContent;
+    }
+    set data(v: string) {
+      this.textContent = String(v ?? '');
+    }
+    appendChild<T extends MiniNode>(child: T): T {
+      if (child.nodeType === 11) {
+        const kids = [...child.childNodes];
+        for (const k of kids) this.appendChild(k);
+        return child;
+      }
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    }
+    insertBefore<T extends MiniNode>(child: T, ref: MiniNode | null): T {
+      if (!ref) return this.appendChild(child);
+      if (child.nodeType === 11) {
+        const kids = [...child.childNodes];
+        for (const k of kids) this.insertBefore(k, ref);
+        return child;
+      }
+      if (child.parentNode) child.parentNode.removeChild(child);
+      const idx = this.childNodes.indexOf(ref);
+      child.parentNode = this;
+      if (idx < 0) this.childNodes.push(child);
+      else this.childNodes.splice(idx, 0, child);
+      return child;
+    }
+    removeChild<T extends MiniNode>(child: T): T {
+      const idx = this.childNodes.indexOf(child);
+      if (idx >= 0) this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+      return child;
+    }
+    remove() {
+      this.parentNode?.removeChild(this);
+    }
+    replaceChildren(...nodes: MiniNode[]) {
+      for (const c of this.childNodes) c.parentNode = null;
+      this.childNodes = [];
+      for (const n of nodes) this.appendChild(n);
+    }
+    cloneNode(deep = false): MiniNode {
+      const copy = new MiniNode();
+      copy.nodeType = this.nodeType;
+      copy.textContent = this.textContent;
+      if (deep) {
+        for (const c of this.childNodes) copy.appendChild(c.cloneNode(true));
+      }
+      return copy;
+    }
+    contains(other: MiniNode | null): boolean {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+  }
+
+  function parseHtmlInto(parent: MiniNode, html: string) {
+    parent.replaceChildren();
+    const stack: MiniNode[] = [parent];
+    const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+    const re = /<!--([\s\S]*?)-->|<(\/)?([a-zA-Z0-9:-]+)([^>]*?)(\/)?>|([^<]+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(html)) !== null) {
+      const cur = stack[stack.length - 1];
+      if (m[1] !== undefined) {
+        const c = new MiniNode();
+        c.nodeType = 8;
+        c.textContent = m[1];
+        cur.appendChild(c);
+      } else if (m[3] !== undefined) {
+        const isClose = Boolean(m[2]);
+        const tag = m[3];
+        const attrsRaw = m[4] ?? '';
+        const selfClose = Boolean(m[5]) || voidTags.has(tag.toLowerCase());
+        if (isClose) {
+          if (stack.length > 1) stack.pop();
+        } else {
+          const el = new MiniElement(tag);
+          const attrRe = /([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+          let am: RegExpExecArray | null;
+          while ((am = attrRe.exec(attrsRaw)) !== null) {
+            el.setAttribute(am[1], am[2] ?? am[3] ?? am[4] ?? '');
+          }
+          cur.appendChild(el);
+          if (!selfClose) stack.push(el);
+        }
+      } else if (m[6] !== undefined) {
+        const t = new MiniNode();
+        t.nodeType = 3;
+        t.textContent = m[6];
+        cur.appendChild(t);
+      }
+    }
+  }
+
+  class MiniElement extends MiniNode {
+    tagName: string;
+    attrs = new Map<string, string>();
+    listeners = new Map<string, Set<(e: unknown) => void>>();
+    content: MiniNode;
+    style: Record<string, string> = new Proxy(
+      { cssText: '', setProperty() {}, removeProperty() {} } as Record<string, unknown>,
+      {
+        set(target, prop, val) {
+          target[prop as string] = val;
+          return true;
+        },
+      },
+    ) as Record<string, string>;
+    dataset: Record<string, string> = {};
+    disabled = false;
+    value = '';
+    isConnected = true;
+    classList = {
+      add() {},
+      remove() {},
+      toggle() {},
+      contains() {
+        return false;
+      },
+    };
+    constructor(tag: string) {
+      super();
+      this.tagName = tag.toUpperCase();
+      this.content = new MiniNode();
+      this.content.nodeType = 11;
+    }
+    set innerHTML(html: string) {
+      if (this.tagName === 'TEMPLATE') {
+        parseHtmlInto(this.content, html);
+      } else {
+        parseHtmlInto(this, html);
+      }
+    }
+    get innerHTML() {
+      return '';
+    }
+    override cloneNode(deep = false): MiniElement {
+      const copy = new MiniElement(this.tagName);
+      for (const [k, v] of this.attrs) copy.attrs.set(k, v);
+      copy.textContent = this.textContent;
+      if (deep) {
+        for (const c of this.childNodes) copy.appendChild(c.cloneNode(true));
+      }
+      return copy;
+    }
+    get id() {
+      return this.attrs.get('id') ?? '';
+    }
+    set id(v: string) {
+      this.attrs.set('id', v);
+    }
+    get className() {
+      return this.attrs.get('class') ?? '';
+    }
+    set className(v: string) {
+      this.attrs.set('class', v);
+    }
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k: string) {
+      return this.attrs.get(k) ?? null;
+    }
+    removeAttribute(k: string) {
+      this.attrs.delete(k);
+    }
+    hasAttribute(k: string) {
+      return this.attrs.has(k);
+    }
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      let set = this.listeners.get(type);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(type, set);
+      }
+      set.add(fn);
+    }
+    removeEventListener(type: string, fn: (e: unknown) => void) {
+      this.listeners.get(type)?.delete(fn);
+    }
+    dispatchEvent(ev: { type: string; detail?: unknown }) {
+      for (const fn of this.listeners.get(ev.type) ?? []) fn(ev);
+      return true;
+    }
+    click() {
+      this.dispatchEvent({ type: 'click' });
+    }
+    focus() {}
+    getBoundingClientRect() {
+      return { x: 0, y: 0, width: 100, height: 32, top: 0, left: 0, right: 100, bottom: 32 };
+    }
+    querySelector(sel: string): MiniElement | null {
+      return this.querySelectorAll(sel)[0] ?? null;
+    }
+    querySelectorAll(sel: string): MiniElement[] {
+      const out: MiniElement[] = [];
+      const walk = (n: MiniNode) => {
+        if (n instanceof MiniElement && n !== this) {
+          const matchId = sel.startsWith('#') && n.id === sel.slice(1);
+          const matchAttr =
+            sel.startsWith('[') &&
+            sel.endsWith(']') &&
+            (() => {
+              const inner = sel.slice(1, -1);
+              const eq = inner.indexOf('=');
+              if (eq < 0) return n.hasAttribute(inner);
+              const k = inner.slice(0, eq);
+              const v = inner.slice(eq + 1).replace(/^["']|["']$/g, '');
+              return n.getAttribute(k) === v;
+            })();
+          const tagAttrMatch = /^([a-zA-Z0-9-]+)\[([^\]]+)\]$/.exec(sel);
+          const matchTagAttr = tagAttrMatch
+            ? n.tagName.toLowerCase() === tagAttrMatch[1].toLowerCase() &&
+              n.hasAttribute(tagAttrMatch[2].split('=')[0])
+            : false;
+          const matchTag = n.tagName.toLowerCase() === sel.toLowerCase();
+          if (matchId || matchAttr || matchTagAttr || matchTag) out.push(n);
+        }
+        for (const c of n.childNodes) walk(c);
+      };
+      walk(this);
+      return out;
+    }
+  }
+
+  const winListeners = new Map<string, Set<(e: unknown) => void>>();
+  const headEl = new MiniElement('head');
+  const bodyEl = new MiniElement('body');
+  const rootEl = new MiniElement('div');
+  const hostEl = new MiniElement('div');
+  bodyEl.appendChild(hostEl);
+  hostEl.appendChild(rootEl);
+
+  const origWindow = (globalThis as Record<string, unknown>).window;
+  const origDocument = (globalThis as Record<string, unknown>).document;
+  const origFetch = globalThis.fetch;
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  const origEventSource = (globalThis as Record<string, unknown>).EventSource;
+  const origCustomEvent = (globalThis as Record<string, unknown>).CustomEvent;
+  const origNode = (globalThis as Record<string, unknown>).Node;
+  const origElement = (globalThis as Record<string, unknown>).Element;
+
+  let lastSse: { emitMessage(data: string): void; close(): void } | null = null;
+  class MockEventSource {
+    onmessage?: (ev: { data: string }) => void;
+    onerror?: () => void;
+    listeners = new Map<string, Set<(ev: { data: string }) => void>>();
+    constructor() {
+      lastSse = this;
+    }
+    addEventListener(type: string, fn: (ev: { data: string }) => void) {
+      let set = this.listeners.get(type);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(type, set);
+      }
+      set.add(fn);
+    }
+    removeEventListener(type: string, fn: (ev: { data: string }) => void) {
+      this.listeners.get(type)?.delete(fn);
+    }
+    emitMessage(data: string) {
+      const ev = { data };
+      this.onmessage?.(ev);
+      for (const fn of this.listeners.get('message') ?? []) fn(ev);
+    }
+    close() {}
+  }
+
+  const fakeDoc = {
+    head: headEl,
+    body: bodyEl,
+    activeElement: null,
+    createElement: (tag: string) => new MiniElement(tag),
+    createElementNS: (_ns: string, tag: string) => new MiniElement(tag),
+    createTextNode: (t: string) => {
+      const n = new MiniNode();
+      n.nodeType = 3;
+      n.textContent = t;
+      return n;
+    },
+    createComment: (t: string) => {
+      const n = new MiniNode();
+      n.nodeType = 8;
+      n.textContent = t;
+      return n;
+    },
+    createDocumentFragment: () => {
+      const n = new MiniNode();
+      n.nodeType = 11;
+      return n;
+    },
+    getElementById: (id: string) =>
+      headEl.querySelector(`#${id}`) ?? bodyEl.querySelector(`#${id}`),
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const fakeWin = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (e: unknown) => void) {
+      winListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(ev: { type: string; detail?: unknown }) {
+      for (const fn of winListeners.get(ev.type) ?? []) fn(ev);
+      return true;
+    },
+    open() {},
+    location: { assign() {} },
+  };
+
+  (globalThis as Record<string, unknown>).window = fakeWin;
+  (globalThis as Record<string, unknown>).document = fakeDoc;
+  (globalThis as Record<string, unknown>).Node = MiniNode;
+  (globalThis as Record<string, unknown>).Element = MiniElement;
+  (globalThis as Record<string, unknown>).EventSource = MockEventSource;
+  (globalThis as Record<string, unknown>).CustomEvent = class {
+    type: string;
+    detail: unknown;
+    constructor(type: string, init?: { detail?: unknown }) {
+      this.type = type;
+      this.detail = init?.detail;
+    }
+  };
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    cb(0);
+    return 1;
+  }) as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = () => {};
+
+  const fetchedSourceMapUrls: string[] = [];
+  let currentCfg = {
+    sessionId: 'sess-1',
+    refName: 'take/empty',
+    mode: 'draft' as 'draft' | 'disk',
+    manifest: {
+      sessionId: 'sess-1',
+      refName: 'take/empty',
+      hasDraft: false,
+      unsavedBeats: 0,
+      mainBeatId: 'b-main-1',
+      mainTreeSha256: 'tree-main-1',
+      draftBeatId: null as string | null,
+      draftTreeSha256: null as string | null,
+      changedPaths: [] as Array<{ path: string; changeKind: string; sha256: string }>,
+      designerReady: true,
+      designerProvider: 'mock',
+      designerModel: 'mock',
+    },
+  };
+  let releaseDelayedDiscard!: () => void;
+  const delayedDiscardGate = new Promise<void>((r) => {
+    releaseDelayedDiscard = r;
+  });
+
+  globalThis.fetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url === '/__dotwork/config') {
+      return new Response(JSON.stringify(currentCfg), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url.includes('/draft/source-map')) {
+      fetchedSourceMapUrls.push(url);
+      return new Response(
+        JSON.stringify({
+          refName: 'main',
+          treeSha256: currentCfg.manifest.mainTreeSha256,
+          sourceMap: { byPcId: {} },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url.includes('/draft/discard')) {
+      await delayedDiscardGate;
+      return new Response(JSON.stringify({ ok: false, error: 'Stale session discard error' }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const nodeMod = await import('node:module');
+    if (typeof nodeMod.registerHooks === 'function') {
+      nodeMod.registerHooks({
+        load(url, context, nextLoad) {
+          if (url.endsWith('.css')) {
+            return { format: 'module', shortCircuit: true, source: 'export default "";' };
+          }
+          return nextLoad(url, context);
+        },
+      });
+    }
+    const { mountLiveDesignBarApp } = await import('../src/LiveDesignBarApp.ts');
+    const mounted = mountLiveDesignBarApp(rootEl as unknown as HTMLElement, hostEl as unknown as HTMLElement);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // 1. P1.7: When `hasDraft === false` in draft mode, the mounted bar MUST fetch `ref=main`
+    //    (matching `smEffectiveRef`) instead of the empty `take/empty` ref!
+    assert.ok(
+      fetchedSourceMapUrls.some((u) => u.includes('ref=main')),
+      `P1.7: empty draft must request ref=main source-map, got: ${JSON.stringify(fetchedSourceMapUrls)}`,
+    );
+
+    // 2. P1.8: Apply active flight CSS for `tree-B` via SSE, then dispatch a delayed
+    //    `dotwork:hmr-settled` for `tree-A` (`generation: 1`) -> `tree-B`'s flight CSS MUST remain!
+    assert.ok(lastSse, 'SSE listener must be attached');
+    lastSse.emitMessage(
+      JSON.stringify({
+        eventType: 'live_draft_updated',
+        payload: {
+          refName: 'take/empty',
+          treeSha256: 'tree-B',
+          liveCssPatch: { 'button.pc': '.btn { color: blue; }' },
+        },
+      }),
+    );
+    const styleNodeBefore = headEl.querySelector('style');
+    assert.ok(styleNodeBefore, 'flight CSS style node must be installed for tree-B');
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-settled', {
+        detail: { kind: 'draft_updated', treeSha256: 'tree-A', generation: 1 },
+      }),
+    );
+    assert.ok(
+      headEl.querySelector('style'),
+      'P1.8: delayed HMR settlement for tree-A must NOT clear active flight CSS for tree-B!',
+    );
+    // Settling matching `tree-B` (`generation: 2`) clears flight CSS cleanly!
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-settled', {
+        detail: { kind: 'draft_updated', treeSha256: 'tree-B', generation: 2 },
+      }),
+    );
+    assert.equal(
+      headEl.querySelector('style'),
+      null,
+      'P1.8: matching tree-B settlement clears flight CSS',
+    );
+
+    // 3. P2.3: Arm the bar, click Revert while a draft is active, switch sessions mid-flight,
+    //    then resolve the stale Revert failure -> MUST NOT show a stale error toast on the new session!
+    const openBtn = rootEl.querySelector('[aria-label="Open Dotwork Live Design"]');
+    assert.ok(openBtn, 'Open button must exist');
+    openBtn.click();
+    currentCfg = {
+      ...currentCfg,
+      manifest: {
+        ...currentCfg.manifest,
+        hasDraft: true,
+        unsavedBeats: 1,
+        draftBeatId: 'b-draft-1',
+        draftTreeSha256: 'tree-draft-1',
+      },
+    };
+    fakeWin.dispatchEvent(new CustomEvent('dotwork:hmr-settled', { detail: { kind: 'draft_updated' } }));
+    await new Promise((r) => setTimeout(r, 20));
+    const revertBtn = rootEl.querySelector('[aria-label="Revert changes"]');
+    assert.ok(revertBtn, 'Revert button must exist on mounted armed bar');
+    revertBtn.click();
+    // Switch to session `sess-2` BEFORE the stale Revert resolves!
+    currentCfg = {
+      ...currentCfg,
+      sessionId: 'sess-2',
+      manifest: { ...currentCfg.manifest, sessionId: 'sess-2' },
+    };
+    fakeWin.dispatchEvent(new CustomEvent('dotwork:hmr-settled', { detail: { kind: 'draft_updated' } }));
+    await new Promise((r) => setTimeout(r, 20));
+    releaseDelayedDiscard();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const dumpText = (n: MiniNode): string =>
+      (n.nodeType === 3 ? n.textContent : '') + n.childNodes.map(dumpText).join('');
+    assert.equal(
+      dumpText(rootEl).includes('Stale session discard error'),
+      false,
+      'P2.3: stale Revert failure after session switch must NOT render error toast on new session!',
+    );
+
+    mounted.destroy();
+  } finally {
+    (globalThis as Record<string, unknown>).window = origWindow;
+    (globalThis as Record<string, unknown>).document = origDocument;
+    globalThis.fetch = origFetch;
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+    (globalThis as Record<string, unknown>).EventSource = origEventSource;
+    (globalThis as Record<string, unknown>).CustomEvent = origCustomEvent;
+    (globalThis as Record<string, unknown>).Node = origNode;
+    (globalThis as Record<string, unknown>).Element = origElement;
+  }
+});

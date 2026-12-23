@@ -408,9 +408,15 @@ pub struct Session {
     /// flush (P1-3), so first-touch Take baselines anchor on the file the session opened with
     /// rather than silently blessing an intervening IDE edit!
     pub initial_host_disk_fps: BTreeMap<PathBuf, String>,
-    /// True when the startup host-file scan finished without hitting file-count, depth, or size
-    /// truncation bounds (P0.5: distinguishes known-missing files at open from unscanned files!).
+    /// True when the startup host-file scan finished without hitting the global file-count budget.
     pub initial_host_scan_complete: bool,
+    /// Specific canonical host files that existed at open time but could not be fingerprinted
+    /// (e.g. oversized >2 MB, unreadable, or symlinked) so ONLY those paths require explicit
+    /// `expectedDiskFps` instead of tainting unrelated files (P2.1).
+    pub initial_host_unscanned_files: std::collections::BTreeSet<PathBuf>,
+    /// Canonical directories skipped, unreadable, or truncated by depth/budget during startup scan
+    /// so any file underneath them is treated as unscanned rather than known-missing (P2.1).
+    pub initial_host_unscanned_dirs: std::collections::BTreeSet<PathBuf>,
     /// Staged host-file deletions rehydrated after a server restart when plain-folder `main` does
     /// not materialize the host file in its initial tree (`take_ref -> { ws_path }`).
     pub draft_pending_deletes: BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -887,6 +893,7 @@ pub struct SessionStore {
     server_mode: RwLock<String>,
     studio_ui_dir: RwLock<Option<PathBuf>>,
     mcp_clients: Mutex<HashMap<String, String>>,
+    mcp_issued_sessions: Mutex<std::collections::HashSet<String>>,
     mcp_channel_sessions: Mutex<HashMap<(String, String), String>>,
     surface_host_bindings: Mutex<HashMap<String, String>>,
     managed_web_stages: Mutex<HashMap<PathBuf, std::sync::Weak<dotwork_env::ManagedWebStage>>>,
@@ -950,6 +957,7 @@ impl SessionStore {
             server_mode: RwLock::new("standalone".to_string()),
             studio_ui_dir: RwLock::new(None),
             mcp_clients: Mutex::new(HashMap::new()),
+            mcp_issued_sessions: Mutex::new(std::collections::HashSet::new()),
             mcp_channel_sessions: Mutex::new(HashMap::new()),
             surface_host_bindings: Mutex::new(HashMap::new()),
             managed_web_stages: Mutex::new(HashMap::new()),
@@ -1135,6 +1143,28 @@ impl SessionStore {
     pub fn studio_url_for(&self, session_id: &str) -> Option<String> {
         self.http_base()
             .map(|base| format!("{base}/studio/?session={session_id}&layout=slim"))
+    }
+
+    /// Register a server-issued Streamable HTTP MCP session ID (and optional `clientInfo.name`).
+    pub fn register_mcp_session(&self, mcp_session_id: String, client_name: Option<String>) {
+        const MAX_MCP_CLIENTS: usize = 1024;
+        {
+            let mut issued = self.mcp_issued_sessions.lock();
+            if !issued.contains(&mcp_session_id) && issued.len() >= MAX_MCP_CLIENTS {
+                if let Some(evict_key) = issued.iter().next().cloned() {
+                    issued.remove(&evict_key);
+                }
+            }
+            issued.insert(mcp_session_id.clone());
+        }
+        if let Some(name) = client_name {
+            self.register_mcp_client(mcp_session_id, name);
+        }
+    }
+
+    /// True ONLY when `mcp_session_id` was legitimately issued by this server during `initialize`.
+    pub fn is_registered_mcp_session(&self, mcp_session_id: &str) -> bool {
+        self.mcp_issued_sessions.lock().contains(mcp_session_id)
     }
 
     /// Register a Streamable HTTP MCP session's client display name (from `initialize.params.clientInfo.name`).
@@ -1649,7 +1679,17 @@ impl SessionStore {
                 if !is_archive_file {
                     let persist_dir = live_draft::live_draft_persist_dir(src_path);
                     let tx_dir = persist_dir.join("disk-tx");
-                    if tx_dir.join("pending.json").is_file() {
+                    // P1.9 + P1.10: Enter locked recovery whenever EITHER `pending.json` OR
+                    // `pending-priors` is not proven `NotFound` (never collapsing stat errors into
+                    // absence or skipping retained `pending-priors/` cleanup!).
+                    let needs_recovery = !matches!(
+                        std::fs::symlink_metadata(tx_dir.join("pending.json")),
+                        Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+                    ) || !matches!(
+                        std::fs::symlink_metadata(tx_dir.join("pending-priors")),
+                        Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+                    );
+                    if needs_recovery {
                         let _lock =
                             crate::history_engine::persist::acquire_persist_lock(&persist_dir)?;
                         recover_pending_disk_tx_if_present(&tx_dir)?;
@@ -2279,6 +2319,8 @@ impl SessionStore {
             tracked_companion_disk_fps: BTreeMap::new(),
             initial_host_disk_fps: BTreeMap::new(),
             initial_host_scan_complete: false,
+            initial_host_unscanned_files: std::collections::BTreeSet::new(),
+            initial_host_unscanned_dirs: std::collections::BTreeSet::new(),
             draft_pending_deletes: BTreeMap::new(),
             last_disk_flushed_non_pc: BTreeMap::new(),
             draft_requested_scopes: BTreeMap::new(),
@@ -2581,6 +2623,7 @@ impl Session {
         removed: &[String],
         allowed_roots: &[PathBuf],
         expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
+        pre_mutation_beat_id: &str,
     ) -> Result<(Vec<String>, Option<String>), String> {
         if written.is_empty() && removed.is_empty() {
             return Ok((Vec::new(), None));
@@ -2606,7 +2649,14 @@ impl Session {
         let (mut ops, persisted_written, persisted_removed, persisted_paths) =
             self.prepare_pc_disk_ops(written, removed, allowed_roots)?;
         let (companion_ops, removed_companions, restored_companions, companion_expected_fps) =
-            live_draft::prepare_companion_disk_ops(self, written, removed, None, allowed_roots)?;
+            live_draft::prepare_companion_disk_ops(
+                self,
+                written,
+                removed,
+                None,
+                allowed_roots,
+                pre_mutation_beat_id,
+            )?;
         ops.extend(companion_ops);
         let merged_expected_fps = expected_prior_fps.map(|base| {
             let mut m = base.clone();
@@ -2910,6 +2960,7 @@ impl Session {
         changed_paths: &[String],
         allowed_roots: &[PathBuf],
         expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
+        pre_mutation_beat_id: &str,
     ) -> Result<(Vec<String>, Option<String>), String> {
         if self.is_archive_session() {
             return Ok((Vec::new(), None));
@@ -2980,7 +3031,14 @@ impl Session {
         // Regenerate or remove paired `.pc.tsx`/`.pc.css` companions INSIDE the same atomic batch,
         // failing closed on compile errors or externally modified companions (P0-3)!
         let (companion_ops, removed_companions, restored_companions, companion_expected_fps) =
-            live_draft::prepare_companion_disk_ops(self, &written, &removed, None, allowed_roots)?;
+            live_draft::prepare_companion_disk_ops(
+                self,
+                &written,
+                &removed,
+                None,
+                allowed_roots,
+                pre_mutation_beat_id,
+            )?;
         batch_ops.extend(companion_ops);
         for (_, dst, maybe_bytes) in &non_pc_writes {
             match maybe_bytes {
@@ -3075,7 +3133,8 @@ impl Session {
     }
 
     /// Seed initial companion (`.pc.tsx`/`.pc.css`) and bounded non-`.pc` host-file disk
-    /// baselines at session open for directory-backed sessions (skipping heavy build/VCS dirs).
+    /// baselines at session open for directory-backed sessions, accurately tracking any unreadable,
+    /// skipped, symlinked, depth-exceeded, or oversized paths instead of one coarse boolean (P2.1).
     pub(crate) fn seed_initial_disk_baselines(&mut self) {
         if self.is_archive_session() {
             return;
@@ -3085,23 +3144,32 @@ impl Session {
             depth: usize,
             max_depth: usize,
             budget: &mut usize,
-            truncated: &mut bool,
+            budget_exhausted: &mut bool,
+            unscanned_dirs: &mut std::collections::BTreeSet<PathBuf>,
+            unscanned_files: &mut std::collections::BTreeSet<PathBuf>,
             out: &mut Vec<PathBuf>,
         ) {
             if depth > max_depth {
-                *truncated = true;
+                unscanned_dirs.insert(SessionStore::canonical_or_absolute(root));
                 return;
             }
             if *budget == 0 {
-                *truncated = true;
+                *budget_exhausted = true;
+                unscanned_dirs.insert(SessionStore::canonical_or_absolute(root));
                 return;
             }
             let Ok(rd) = std::fs::read_dir(root) else {
+                unscanned_dirs.insert(SessionStore::canonical_or_absolute(root));
                 return;
             };
-            for entry in rd.flatten() {
+            for entry_res in rd {
+                let Ok(entry) = entry_res else {
+                    unscanned_dirs.insert(SessionStore::canonical_or_absolute(root));
+                    continue;
+                };
                 if *budget == 0 {
-                    *truncated = true;
+                    *budget_exhausted = true;
+                    unscanned_dirs.insert(SessionStore::canonical_or_absolute(root));
                     break;
                 }
                 let p = entry.path();
@@ -3111,16 +3179,31 @@ impl Session {
                     name_str.as_ref(),
                     ".git" | "node_modules" | "target" | "dist" | ".next" | ".dotwork" | "build" | ".turbo"
                 ) {
+                    unscanned_dirs.insert(SessionStore::canonical_or_absolute(&p));
                     continue;
                 }
                 let Ok(ft) = entry.file_type() else {
+                    unscanned_files.insert(SessionStore::canonical_or_absolute(&p));
+                    unscanned_dirs.insert(SessionStore::canonical_or_absolute(&p));
                     continue;
                 };
                 if ft.is_symlink() {
+                    let canon = SessionStore::canonical_or_absolute(&p);
+                    unscanned_files.insert(canon.clone());
+                    unscanned_dirs.insert(canon);
                     continue;
                 }
                 if ft.is_dir() {
-                    walk_bounded(&p, depth + 1, max_depth, budget, truncated, out);
+                    walk_bounded(
+                        &p,
+                        depth + 1,
+                        max_depth,
+                        budget,
+                        budget_exhausted,
+                        unscanned_dirs,
+                        unscanned_files,
+                        out,
+                    );
                 } else if ft.is_file() {
                     *budget = budget.saturating_sub(1);
                     out.push(p);
@@ -3131,8 +3214,19 @@ impl Session {
             if pc_base.is_dir() {
                 let mut budget = 1000usize;
                 let mut comp_trunc = false;
+                let mut comp_unscanned_dirs = std::collections::BTreeSet::new();
+                let mut comp_unscanned_files = std::collections::BTreeSet::new();
                 let mut files = Vec::new();
-                walk_bounded(&pc_base, 0, 6, &mut budget, &mut comp_trunc, &mut files);
+                walk_bounded(
+                    &pc_base,
+                    0,
+                    6,
+                    &mut budget,
+                    &mut comp_trunc,
+                    &mut comp_unscanned_dirs,
+                    &mut comp_unscanned_files,
+                    &mut files,
+                );
                 for p in files {
                     let s = p.to_string_lossy();
                     if s.ends_with(".pc.tsx") || s.ends_with(".pc.css") {
@@ -3167,29 +3261,49 @@ impl Session {
             }
         }
         let mut budget = 2000usize;
-        let mut host_truncated = false;
+        let mut budget_exhausted = false;
+        let mut unscanned_dirs = std::collections::BTreeSet::new();
+        let mut unscanned_files = std::collections::BTreeSet::new();
         for root in scan_roots {
             let mut files = Vec::new();
-            walk_bounded(&root, 0, 5, &mut budget, &mut host_truncated, &mut files);
+            walk_bounded(
+                &root,
+                0,
+                5,
+                &mut budget,
+                &mut budget_exhausted,
+                &mut unscanned_dirs,
+                &mut unscanned_files,
+                &mut files,
+            );
             for p in files {
                 let s = p.to_string_lossy();
                 if s.ends_with(".pc") || s.ends_with(".pc.tsx") || s.ends_with(".pc.css") {
                     continue;
                 }
-                if let Ok(meta) = std::fs::metadata(&p) {
-                    if meta.len() <= 2 * 1024 * 1024 {
-                        if let Ok(bytes) = std::fs::read(&p) {
+                let canon = SessionStore::canonical_or_absolute(&p);
+                match std::fs::metadata(&p) {
+                    Ok(meta) if meta.len() <= 2 * 1024 * 1024 => match std::fs::read(&p) {
+                        Ok(bytes) => {
                             self.initial_host_disk_fps
-                                .entry(SessionStore::canonical_or_absolute(&p))
+                                .entry(canon)
                                 .or_insert_with(|| sha256_hex(&bytes));
                         }
-                    } else {
-                        host_truncated = true;
+                        Err(_) => {
+                            unscanned_files.insert(canon);
+                        }
+                    },
+                    Ok(_) | Err(_) => {
+                        // P2.1: Only mark THIS specific oversized/unreadable file as unscanned
+                        // rather than tainting unrelated paths across the whole repo!
+                        unscanned_files.insert(canon);
                     }
                 }
             }
         }
-        self.initial_host_scan_complete = !host_truncated;
+        self.initial_host_scan_complete = !budget_exhausted;
+        self.initial_host_unscanned_dirs = unscanned_dirs;
+        self.initial_host_unscanned_files = unscanned_files;
     }
 
     /// Evict abandoned live-streaming buffers past `STREAM_IDLE_TTL_MS` and drop `live_html_cache`
@@ -3950,6 +4064,14 @@ fn fsync_dir_checked(_dir: &Path) -> Result<(), String> {
 }
 
 fn write_file_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_file_synced_with_mode(path, bytes, None)
+}
+
+fn write_file_synced_with_mode(
+    path: &Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+) -> std::io::Result<()> {
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
@@ -3957,7 +4079,71 @@ fn write_file_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .truncate(true)
         .open(path)?;
     f.write_all(bytes)?;
+    #[cfg(unix)]
+    if let Some(m) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(m))?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
     f.sync_all()
+}
+
+/// P0.3: Cross-session & cross-process exclusive locks keyed by canonical physical destination
+/// path (acquired strictly in ascending lexicographic order AFTER any `PersistDirLock`), so
+/// overlapping single-file and directory Dotwork sessions NEVER concurrently publish to the same
+/// physical file under independent locks!
+struct PhysicalDestLocks {
+    _guards: Vec<(std::sync::MutexGuard<'static, ()>, std::fs::File)>,
+}
+
+fn inproc_dest_mutex(canon: &Path) -> &'static std::sync::Mutex<()> {
+    static DEST_LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<PathBuf, &'static std::sync::Mutex<()>>>,
+    > = std::sync::OnceLock::new();
+    let map = DEST_LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .entry(canon.to_path_buf())
+        .or_insert_with(|| Box::leak(Box::new(std::sync::Mutex::new(()))))
+}
+
+fn physical_dest_lock_dir() -> PathBuf {
+    let base = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join(".dotwork").join("dest-locks")
+}
+
+fn acquire_physical_dest_locks(
+    sorted_canon_dsts: &std::collections::BTreeSet<PathBuf>,
+) -> Result<PhysicalDestLocks, String> {
+    if sorted_canon_dsts.is_empty() {
+        return Ok(PhysicalDestLocks { _guards: Vec::new() });
+    }
+    let lock_dir = physical_dest_lock_dir();
+    std::fs::create_dir_all(&lock_dir)
+        .map_err(|e| format!("create destination lock dir {}: {e}", lock_dir.display()))?;
+    let mut guards = Vec::with_capacity(sorted_canon_dsts.len());
+    for canon in sorted_canon_dsts {
+        let inproc = inproc_dest_mutex(canon)
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let key_hash = sha256_hex(canon.to_string_lossy().as_bytes());
+        let lock_path = lock_dir.join(format!("dest-{key_hash}.lock"));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| format!("open destination lock {}: {e}", lock_path.display()))?;
+        file.lock()
+            .map_err(|e| format!("acquire OS destination lock {}: {e}", lock_path.display()))?;
+        guards.push((inproc, file));
+    }
+    Ok(PhysicalDestLocks { _guards: guards })
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -3969,6 +4155,8 @@ struct DiskTxManifestEntry {
     prior_file: Option<String>,
     #[serde(default)]
     prior_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prior_mode: Option<u32>,
     #[serde(default)]
     op_kind: String, // "write" | "remove"
     #[serde(default)]
@@ -3994,21 +4182,38 @@ struct DiskTxManifest {
 
 /// Atomically clear the durable commit-authority marker (`pending.json`) FIRST.
 /// Once `pending.json` is unlinked, the disk batch IS committed in-process:
-/// - If `fsync_dir_checked(tx_dir)` succeeds, clean up `pending-priors/` best-effort and return `Ok(None)`.
-/// - If `fsync_dir_checked(tx_dir)` fails, RETAIN `pending-priors/` (do not delete recovery material
-///   while directory durability is unconfirmed) and return `Ok(Some(durability_warning))` so callers
-///   keep in-memory history committed and surface the durability warning!
+/// - If `fsync_dir_checked(tx_dir)` succeeds, clean up `pending-priors/` and fsync `tx_dir` again,
+///   returning `Ok(None)`.
+/// - If `fsync_dir_checked(tx_dir)` fails, RETAIN `pending-priors/` (which also fences subsequent
+///   CAS writers until recovery confirms durability — P1.10!) and return `Ok(Some(warning))`!
 fn finalize_disk_tx_commit(tx_dir: &Path) -> Result<Option<String>, String> {
     let pending = tx_dir.join("pending.json");
-    if pending.exists() {
-        std::fs::remove_file(&pending)
-            .map_err(|e| format!("remove disk-tx pending.json {}: {e}", pending.display()))?;
+    match std::fs::symlink_metadata(&pending) {
+        Ok(m) if m.is_file() => {
+            std::fs::remove_file(&pending)
+                .map_err(|e| format!("remove disk-tx pending.json {}: {e}", pending.display()))?;
+        }
+        Ok(_) => {
+            return Err(format!(
+                "unexpected non-regular file at disk-tx pending.json {}",
+                pending.display()
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "stat disk-tx pending.json {}: {e}",
+                pending.display()
+            ));
+        }
     }
     // `pending.json` is now unlinked (commit boundary crossed). Confirm `tx_dir` fsync BEFORE
-    // removing `pending-priors/`; if fsync fails, keep `pending-priors/` intact and surface a
-    // warning without triggering an in-memory rollback!
+    // removing `pending-priors/`; if fsync fails, keep `pending-priors/` intact so subsequent
+    // writers remain fenced until recovery confirms directory durability (P1.10)!
     if tx_dir.is_dir() {
-        if let Err(err) = fsync_dir_checked(tx_dir) {
+        let dir_sync_res = maybe_inject_test_journal_dir_sync_fault()
+            .and_then(|_| fsync_dir_checked(tx_dir));
+        if let Err(err) = dir_sync_res {
             return Ok(Some(format!(
                 "Disk batch committed, but fsync of {} failed (recovery priors retained): {err}",
                 tx_dir.display()
@@ -4018,6 +4223,9 @@ fn finalize_disk_tx_commit(tx_dir: &Path) -> Result<Option<String>, String> {
     let priors_dir = tx_dir.join("pending-priors");
     if priors_dir.exists() {
         let _ = std::fs::remove_dir_all(&priors_dir);
+        if tx_dir.is_dir() {
+            let _ = fsync_dir_checked(tx_dir);
+        }
     }
     Ok(None)
 }
@@ -4031,21 +4239,56 @@ fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Conflict-aware crash recovery for an unfinished `disk-tx/pending.json` batch left behind by a
-/// prior crash:
-/// 1. Validates manifest version, operation shape, ALL destinations, AND ALL required prior
-///    payload files + SHA-256 checksums BEFORE modifying any file on disk:
-///    - Already matches `prior` -> skip (never applied or already rolled back).
-///    - Matches `expected_after` -> pre-load & SHA-256 verify prior bytes, schedule rollback.
-///    - Matches neither (third state: developer edited/created the file after the crash!), OR any
-///      prior payload is missing/corrupt -> FAIL CLOSED and leave ALL files and `pending.json` untouched!
-/// 2. Rolls back only exact transaction-produced files in reverse order using the verified
-///    in-memory bytes, fsyncs touched parent directories, and clears `pending.json` only once
-///    rollback succeeds.
+/// Conflict-aware crash recovery for an unfinished `disk-tx/pending.json` (or retained
+/// `pending-priors/` after an unconfirmed unlink dir-fsync) left behind by a prior crash:
+/// 1. Fail closed on metadata errors (never collapsing errors into `NotFound` — P1.9).
+/// 2. If `pending.json` is absent (`NotFound`) but `pending-priors/` remains (P1.10), retry
+///    `fsync_dir_checked(tx_dir)?`, remove `pending-priors/`, and sync `tx_dir` again!
+/// 3. For 2PC CAS commits (`manifest.cas_commit`): check exact durable `tx_id` match (`head_tx_id`
+///    or `committed_tx_ids` ring), AND RETRY `sync_dir_checked(&cas_dir)?` BEFORE removing
+///    `pending.json` so recovery NEVER discards an unconfirmed CAS rename (P0.1)!
+/// 4. Otherwise, validate manifest version, operation shape, ALL destinations, AND ALL required
+///    prior payload files + SHA-256 checksums BEFORE modifying any file on disk, then roll back
+///    in reverse order restoring original file permissions (`prior_mode` — P2.6).
 pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, String> {
     let pending_path = tx_dir.join("pending.json");
-    if !pending_path.is_file() {
-        return Ok(false);
+    match std::fs::symlink_metadata(&pending_path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {
+            return Err(format!(
+                "Crash recovery refused: unexpected non-regular file at {}.",
+                pending_path.display()
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // P1.10: Check whether `pending-priors` was retained after an unconfirmed unlink
+            // dir-fsync; if so, confirm `tx_dir` durability BEFORE clearing `pending-priors`!
+            let priors_dir = tx_dir.join("pending-priors");
+            match std::fs::symlink_metadata(&priors_dir) {
+                Err(pe) if pe.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Ok(_) => {
+                    maybe_inject_test_journal_dir_sync_fault()?;
+                    fsync_dir_checked(tx_dir)?;
+                    std::fs::remove_dir_all(&priors_dir).map_err(|re| {
+                        format!("remove retained disk-tx priors {}: {re}", priors_dir.display())
+                    })?;
+                    let _ = fsync_dir_checked(tx_dir);
+                    return Ok(true);
+                }
+                Err(pe) => {
+                    return Err(format!(
+                        "Crash recovery refused: cannot inspect disk-tx priors {}: {pe}",
+                        priors_dir.display()
+                    ));
+                }
+            }
+        }
+        Err(e) => {
+            return Err(format!(
+                "Crash recovery refused: cannot inspect {}: {e}",
+                pending_path.display()
+            ));
+        }
     }
     let raw = std::fs::read(&pending_path)
         .map_err(|e| format!("read pending disk-tx {}: {e}", pending_path.display()))?;
@@ -4058,18 +4301,24 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
             pending_path.display()
         ));
     }
-    // P0.2 (2PC coordinator recovery): Finalize ONLY when CAS `head.json` carries THIS EXACT
-    // transaction's durable `tx_id` at `>= target_generation` (never trusting an unrelated CAS
-    // advance by another writer!). Otherwise, run full conflict-aware rollback!
+    // P0.1 + P0.2 + P1.10 (2PC coordinator recovery): Finalize ONLY when CAS `head.json` proves
+    // THIS EXACT transaction's durable `tx_id` committed at `>= target_generation`, AND ONLY AFTER
+    // confirming `sync_dir_checked(&cas_dir)?` succeeds (never confusing visibility with durability!).
     if let Some(ref marker) = manifest.cas_commit {
         let cas_dir = PathBuf::from(&marker.cas_dir);
         let commit_info = crate::history_engine::persist::read_head_commit_info_strict(&cas_dir)?;
-        if let Some((cas_gen, head_tx_id)) = commit_info {
-            if !marker.tx_id.is_empty()
-                && cas_gen >= marker.target_generation
-                && head_tx_id.as_deref() == Some(marker.tx_id.as_str())
-            {
-                let _ = finalize_disk_tx_commit(tx_dir)?;
+        if let Some((cas_gen, head_tx_id, committed_tx_ids)) = commit_info {
+            let tx_recorded = !marker.tx_id.is_empty()
+                && (head_tx_id.as_deref() == Some(marker.tx_id.as_str())
+                    || committed_tx_ids.iter().any(|id| id == &marker.tx_id));
+            if cas_gen >= marker.target_generation && tx_recorded {
+                // P0.1: Confirm CAS directory fsync BEFORE deleting `pending.json`!
+                crate::history_engine::persist::sync_dir_checked(&cas_dir)?;
+                if let Some(warn) = finalize_disk_tx_commit(tx_dir)? {
+                    return Err(format!(
+                        "Crash recovery finalized CAS head sync, but disk-tx journal directory fsync failed: {warn}"
+                    ));
+                }
                 return Ok(true);
             }
         }
@@ -4271,7 +4520,9 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
                     .parent()
                     .unwrap_or_else(|| Path::new("."))
                     .join(format!(".{fname}.dotwork-recover-{pid}-{nonce}-{}.tmp", entry.idx));
-                if let Err(e) = write_file_synced(&rb_tmp, &orig_bytes) {
+                if let Err(e) =
+                    write_file_synced_with_mode(&rb_tmp, &orig_bytes, entry.prior_mode)
+                {
                     let _ = std::fs::remove_file(&rb_tmp);
                     errors.push(format!("write recovery temp {}: {e}", rb_tmp.display()));
                     continue;
@@ -4306,13 +4557,15 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
 }
 
 /// Thread-local deterministic fault-injection actions for testing 2PC rollback, CAS-transition
-/// crash safety, and conflict-aware runtime rollback without cross-thread global state (P2.7).
+/// crash safety, directory-fsync failure durability, and conflict-aware runtime rollback (P2.4 + P2.7).
 #[doc(hidden)]
 #[derive(Debug, Clone)]
 pub enum TestDiskBatchFault {
     FailAfterDiskOp(usize),
     FailBeforeCasRename,
+    FailCasDirSync,
     FailPendingUnlinkAfterCas,
+    FailJournalDirSync,
     ExternalEditBeforeRollback {
         after_op: usize,
         target: PathBuf,
@@ -4357,6 +4610,28 @@ pub(crate) fn maybe_inject_test_cas_pre_rename_fault() -> Result<(), String> {
     })
 }
 
+pub(crate) fn maybe_inject_test_cas_dir_sync_fault() -> Result<(), String> {
+    TEST_DISK_BATCH_FAULT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if matches!(&*slot, Some(TestDiskBatchFault::FailCasDirSync)) {
+            *slot = None;
+            return Err("Injected test failure on CAS directory fsync".to_string());
+        }
+        Ok(())
+    })
+}
+
+fn maybe_inject_test_journal_dir_sync_fault() -> Result<(), String> {
+    TEST_DISK_BATCH_FAULT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if matches!(&*slot, Some(TestDiskBatchFault::FailJournalDirSync)) {
+            *slot = None;
+            return Err("Injected test failure on disk-tx journal directory fsync".to_string());
+        }
+        Ok(())
+    })
+}
+
 fn maybe_inject_test_pending_unlink_fault() -> Result<(), String> {
     TEST_DISK_BATCH_FAULT.with(|cell| {
         let mut slot = cell.borrow_mut();
@@ -4376,17 +4651,16 @@ enum DiskBatchPriorState {
 struct AppliedOpRecord {
     dst: PathBuf,
     prior: DiskBatchPriorState,
+    prior_mode: Option<u32>,
     op_kind: &'static str,
     expected_after_sha256: Option<String>,
 }
 
 /// Live 2PC disk-batch commit handle returned by [`apply_disk_batch_atomic_two_phase`]:
-/// all renames/removals and parent-dir fsyncs have succeeded while `tx_dir/pending.json` remains
-/// on disk so a paired CAS head write can either:
-/// - succeed -> [`PreparedDiskTxCommit::finalize_after_cas_commit`] (IRREVERSIBLE — NEVER rolls
-///   back committed disk files!), OR
-/// - fail BEFORE CAS head install -> [`PreparedDiskTxCommit::rollback`] restores exact disk
-///   before-images conflict-aware so disk and CAS stay atomically in sync!
+/// holds canonical physical destination locks (`_dest_locks` — P0.3) across BOTH disk staging and
+/// CAS head installation while `tx_dir/pending.json` remains on disk until either:
+/// - [`PreparedDiskTxCommit::finalize_after_cas_commit`] (IRREVERSIBLE — NEVER rolls back!), OR
+/// - [`PreparedDiskTxCommit::rollback`] (pre-CAS failure: conflict-aware restores before-images).
 pub(crate) struct PreparedDiskTxCommit {
     tx_dir: Option<PathBuf>,
     records: Vec<AppliedOpRecord>,
@@ -4394,6 +4668,7 @@ pub(crate) struct PreparedDiskTxCommit {
     applied_count: usize,
     pid: u32,
     nonce: u128,
+    _dest_locks: PhysicalDestLocks,
 }
 
 impl PreparedDiskTxCommit {
@@ -4540,7 +4815,9 @@ fn rollback_applied_disk_batch(
             DiskBatchPriorState::File(orig_bytes) => {
                 match make_disk_batch_tmp(&rec.dst, pid, nonce, 100_000 + ridx) {
                     Ok(rb_tmp) => {
-                        if let Err(e) = write_file_synced(&rb_tmp, orig_bytes) {
+                        if let Err(e) =
+                            write_file_synced_with_mode(&rb_tmp, orig_bytes, rec.prior_mode)
+                        {
                             let _ = std::fs::remove_file(&rb_tmp);
                             rollback_errors
                                 .push(format!("write rollback temp {}: {e}", rb_tmp.display()));
@@ -4600,32 +4877,60 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
             applied_count: 0,
             pid,
             nonce,
+            _dest_locks: PhysicalDestLocks { _guards: Vec::new() },
         });
     }
-    // Enforce unique canonical physical destinations across the entire batch (including generated
-    // companions and non-`.pc` targets) BEFORE touching temp files, journals, or disk!
-    {
-        let mut seen_dsts: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
-        for op in ops {
-            let dst = match op {
-                DiskBatchOp::Write { dst, .. } | DiskBatchOp::Remove { dst } => dst,
-            };
-            let canon = SessionStore::canonical_or_absolute(dst);
-            if !seen_dsts.insert(canon.clone()) {
+    // Enforce unique canonical physical destinations across the entire batch AND acquire
+    // deterministic sorted cross-session/cross-process locks keyed by canonical destination path
+    // (P0.3) BEFORE inspecting priors or writing temp files!
+    let mut seen_dsts: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+    for op in ops {
+        let dst = match op {
+            DiskBatchOp::Write { dst, .. } | DiskBatchOp::Remove { dst } => dst,
+        };
+        let canon = SessionStore::canonical_or_absolute(dst);
+        if !seen_dsts.insert(canon.clone()) {
+            return Err(format!(
+                "Refusing disk batch with duplicate physical destination `{}`.",
+                canon.display()
+            ));
+        }
+    }
+    let dest_locks = acquire_physical_dest_locks(&seen_dsts)?;
+    // P1.9 + P1.10: Fail closed on unresolved `pending.json` OR retained `pending-priors` (never
+    // collapsing metadata lookup errors into absence)!
+    if let Some(dir) = tx_dir {
+        let pending_p = dir.join("pending.json");
+        match std::fs::symlink_metadata(&pending_p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
                 return Err(format!(
-                    "Refusing disk batch with duplicate physical destination `{}`.",
-                    canon.display()
+                    "Pending disk-transaction recovery journal exists at {}; reopen or recover the workspace before publishing a new batch.",
+                    dir.display()
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Cannot inspect disk-transaction journal at {}: {e}",
+                    pending_p.display()
                 ));
             }
         }
-    }
-    // NEVER overwrite an unresolved recovery journal left behind by a prior crash or failed rollback!
-    if let Some(dir) = tx_dir {
-        if dir.join("pending.json").is_file() {
-            return Err(format!(
-                "Pending disk-transaction recovery journal exists at {}; reopen or recover the workspace before publishing a new batch.",
-                dir.display()
-            ));
+        let priors_p = dir.join("pending-priors");
+        match std::fs::symlink_metadata(&priors_p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(format!(
+                    "Unconfirmed disk-transaction cleanup (pending-priors retained) exists at {}; recover the workspace before publishing a new batch.",
+                    dir.display()
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Cannot inspect disk-transaction priors at {}: {e}",
+                    priors_p.display()
+                ));
+            }
         }
     }
     let cleanup_tmps = |tmps: &[Option<PathBuf>]| {
@@ -4646,9 +4951,18 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
         if let Some(parent) = dst.parent() {
             touched_parents.insert(parent.to_path_buf());
         }
-        let prior = match std::fs::metadata(dst) {
+        let (prior, prior_mode) = match std::fs::metadata(dst) {
             Ok(meta) if meta.is_file() => match std::fs::read(dst) {
-                Ok(bytes) => DiskBatchPriorState::File(bytes),
+                Ok(bytes) => {
+                    #[cfg(unix)]
+                    let mode = {
+                        use std::os::unix::fs::PermissionsExt;
+                        Some(meta.permissions().mode())
+                    };
+                    #[cfg(not(unix))]
+                    let mode = None;
+                    (DiskBatchPriorState::File(bytes), mode)
+                }
                 Err(e) => {
                     cleanup_tmps(&staged_tmps);
                     return Err(format!("read prior {}: {e}", dst.display()));
@@ -4658,7 +4972,9 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                 cleanup_tmps(&staged_tmps);
                 return Err(format!("target path is not a regular file: {}", dst.display()));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => DiskBatchPriorState::Missing,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                (DiskBatchPriorState::Missing, None)
+            }
             Err(e) => {
                 cleanup_tmps(&staged_tmps);
                 return Err(format!("stat prior {}: {e}", dst.display()));
@@ -4696,6 +5012,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
         records.push(AppliedOpRecord {
             dst: dst.clone(),
             prior,
+            prior_mode,
             op_kind,
             expected_after_sha256,
         });
@@ -4716,7 +5033,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                         return Err(e);
                     }
                 };
-                if let Err(e) = write_file_synced(&tmp, bytes) {
+                if let Err(e) = write_file_synced_with_mode(&tmp, bytes, prior_mode) {
                     let _ = std::fs::remove_file(&tmp);
                     cleanup_tmps(&staged_tmps);
                     return Err(format!("write temp file {}: {e}", tmp.display()));
@@ -4746,6 +5063,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                     prior_kind: "missing".to_string(),
                     prior_file: None,
                     prior_sha256: None,
+                    prior_mode: None,
                     op_kind: rec.op_kind.to_string(),
                     expected_after_sha256: rec.expected_after_sha256.clone(),
                 }),
@@ -4763,6 +5081,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                         prior_kind: "file".to_string(),
                         prior_file: Some(rel_file),
                         prior_sha256: Some(sha256_hex(orig_bytes)),
+                        prior_mode: rec.prior_mode,
                         op_kind: rec.op_kind.to_string(),
                         expected_after_sha256: rec.expected_after_sha256.clone(),
                     });
@@ -4944,6 +5263,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
         applied_count,
         pid,
         nonce,
+        _dest_locks: dest_locks,
     })
 }
 

@@ -348,6 +348,24 @@ impl SessionStore {
         content: &str,
         force_epoch_bump: bool,
     ) -> Result<DiskIngestOutcome, String> {
+        self.ingest_disk_pc_change_with_base(workspace_id, rel_path, content, force_epoch_bump, None)
+    }
+
+    /// Cooperating disk-ingestion entry point accepting an optional proven ancestor hash
+    /// (`explicit_base_sha256`).
+    /// - P0.4: When `explicit_base_sha256` is `None` (unattributed OS file-watcher event), Dotwork
+    ///   NEVER guesses a stale ancestor or silently overwrites the developer's disk file!
+    /// - When `explicit_base_sha256` matches a verified historical snapshot for `rel_path`, performs
+    ///   a conflict-free 3-way AST merge against that proven ancestor (failing closed to verbatim
+    ///   disk preservation on any same-property collision).
+    pub fn ingest_disk_pc_change_with_base(
+        &self,
+        workspace_id: &str,
+        rel_path: &str,
+        content: &str,
+        force_epoch_bump: bool,
+        explicit_base_sha256: Option<&str>,
+    ) -> Result<DiskIngestOutcome, String> {
         let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
         if clean.is_empty() || has_parent_dir_component(Path::new(clean)) {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
@@ -425,28 +443,40 @@ impl SessionStore {
                     hist.iter().any(|(r, src)| *r < s.rev && src.trim() == trimmed_inc)
                 });
 
-            // Stage 3 — Safe S1 concurrent-edit 3-way merge: when an active `FieldLease` on this
-            // file OR a recent (<15s) non-disk Studio commit `V_k -> V_head` exists and an external
-            // agent wrote a stale-base edit `V_k -> V1'`, algebraically 3-way merge (Studio HEAD
-            // wins exact property ties) and write `merged_doc` back to disk so both converge.
-            const S1_RECENT_COMMIT_WINDOW_MS: u64 = 15_000;
+            // Stage 3 — Proven-base S1 concurrent-edit 3-way merge (P0.4):
+            // NEVER guess a stale ancestor from wall-clock timing or leases for unattributed file
+            // watcher saves (which could silently reverse an intentional external revert + edit!).
+            // Perform a conflict-free 3-way AST merge ONLY when the caller explicitly proves the
+            // exact ancestor snapshot (`explicit_base_sha256`) it edited from!
             let mut merged_with_studio_head = false;
             if !is_gross_rewrite && !is_intentional_revert {
-                if let (Some(head_doc), Some(head_src)) = (old_doc.as_ref(), old_src.as_deref()) {
-                    let has_active_lease = s.reconciler.active_leases().iter().any(|l| {
-                        l.path.0.first().is_some_and(|seg| seg == "pc")
-                            && l.path.0.get(1).is_some_and(|seg| seg == clean)
-                    });
-                    let pinned_ancestor = s.last_flushed_disk_pc.get(clean).and_then(|snap| {
-                        let recent_flush = snap.flushed_at_ms > 0
-                            && now_ms.saturating_sub(snap.flushed_at_ms) <= S1_RECENT_COMMIT_WINDOW_MS;
-                        if has_active_lease || recent_flush {
-                            snap.prev_source.as_deref()
-                        } else {
-                            None
-                        }
-                    });
-                    if let Some(base_src) = pinned_ancestor {
+                if let (Some(base_sha), Some(head_doc), Some(head_src)) = (
+                    explicit_base_sha256.map(str::trim).filter(|h| !h.is_empty()),
+                    old_doc.as_ref(),
+                    old_src.as_deref(),
+                ) {
+                    let proven_base: Option<String> = s
+                        .pc_rev_history
+                        .get(clean)
+                        .and_then(|hist| {
+                            hist.iter()
+                                .rev()
+                                .find(|(_, src)| sha256_hex(src.as_bytes()) == base_sha)
+                                .map(|(_, src)| src.clone())
+                        })
+                        .or_else(|| {
+                            s.last_flushed_disk_pc.get(clean).and_then(|snap| {
+                                if snap.sha256 == base_sha {
+                                    Some(snap.source.clone())
+                                } else {
+                                    snap.prev_source
+                                        .as_ref()
+                                        .filter(|ps| sha256_hex(ps.as_bytes()) == base_sha)
+                                        .cloned()
+                                }
+                            })
+                        });
+                    if let Some(base_src) = proven_base.as_deref() {
                         if base_src.trim() != head_src.trim()
                             && base_src.trim() != normalized_text.trim()
                             && head_src.trim() != normalized_text.trim()
@@ -536,11 +566,13 @@ impl SessionStore {
                     m
                 });
                 let allowed = self.allowed_roots();
+                let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
                 match s.persist_pc_changes_to_disk_checked(
                     &[(clean.to_string(), normalized_text.clone())],
                     &[],
                     &allowed,
                     expected_disk_fps.as_ref(),
+                    &pre_mutation_beat_id,
                 ) {
                     Ok((_, warn)) => {
                         durability_warning = warn;

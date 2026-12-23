@@ -134,8 +134,15 @@ pub fn prepare_commit_with_pipeline(
 ) -> Result<PreparedCommit, String> {
     let mut prepared = prepare_commit_mechanical(store, beat_id, scope)?;
 
-    // Stage 2B — Enforce `reconciler::FieldLock`s mechanically before allowing commit or AI repair!
-    let lock_hits = find_locked_path_conflicts(&prepared.changed_paths, locked_paths);
+    // Stage 2B — Enforce `reconciler::FieldLock`s mechanically on BOTH changed document paths AND
+    // changed design metadata (`candidate_meta` — P1.3) before allowing commit or AI repair!
+    let mut lock_check_paths = prepared.changed_paths.clone();
+    if let Some(ref next_meta) = prepared.candidate_meta {
+        if let Some(head_tree) = store.get_tree(store.live_tree_sha256()) {
+            lock_check_paths.extend(collect_meta_changed_field_paths(&head_tree.meta, next_meta));
+        }
+    }
+    let lock_hits = find_locked_path_conflicts(&lock_check_paths, locked_paths);
     if !lock_hits.is_empty() {
         prepared.locked_conflicts = lock_hits;
         prepared.compatibility = CommitCompatibility::BlockedByLock;
@@ -152,6 +159,51 @@ pub fn prepare_commit_with_pipeline(
     Ok(prepared)
 }
 
+/// P1.3: Compute all changed design-metadata `FieldPath` strings (`design/{id}/param/{k}`,
+/// `design/{id}/role/{k}`, `design/{id}/scene`, `design/{id}/trigger`) between two
+/// [`ProjectMetaState`] snapshots so BOTH global Undo/Redo/Restore AND `history_apply` enforce
+/// design-metadata `FieldLock`s uniformly!
+pub(crate) fn collect_meta_changed_field_paths(
+    before: &crate::workspace_store::ProjectMetaState,
+    after: &crate::workspace_store::ProjectMetaState,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut all_ids: BTreeSet<&str> = BTreeSet::new();
+    for id in before.design_states.keys().chain(after.design_states.keys()) {
+        all_ids.insert(id.as_str());
+    }
+    let empty_design = crate::workspace_store::DesignMetaState::default();
+    for id in all_ids {
+        let b = before.design_states.get(id).unwrap_or(&empty_design);
+        let a = after.design_states.get(id).unwrap_or(&empty_design);
+        let mut param_keys: BTreeSet<&str> = BTreeSet::new();
+        for k in b.params.keys().chain(a.params.keys()) {
+            param_keys.insert(k.as_str());
+        }
+        for k in param_keys {
+            if b.params.get(k) != a.params.get(k) {
+                out.push(format!("design/{id}/param/{k}"));
+            }
+        }
+        let mut role_keys: BTreeSet<&str> = BTreeSet::new();
+        for k in b.roles.keys().chain(a.roles.keys()) {
+            role_keys.insert(k.as_str());
+        }
+        for k in role_keys {
+            if b.roles.get(k) != a.roles.get(k) {
+                out.push(format!("design/{id}/role/{k}"));
+            }
+        }
+        if b.scene != a.scene {
+            out.push(format!("design/{id}/scene"));
+        }
+        if b.active_trigger != a.active_trigger {
+            out.push(format!("design/{id}/trigger"));
+        }
+    }
+    out
+}
+
 pub(crate) fn find_locked_path_conflicts(
     changed_ws_paths: &[String],
     locks: &[FieldPath],
@@ -161,10 +213,13 @@ pub(crate) fn find_locked_path_conflicts(
     }
     let mut hits = Vec::new();
     for ws_path in changed_ws_paths {
-        let candidate_fp = FieldPath::parse(ws_path);
+        // P1.4: Check BOTH canonical reconciler addressing (`pc/<nested>.pc`, `file/<path>`) AND
+        // raw slash-parsed paths so locks acquired via reconciler ops OR raw API paths ALWAYS match!
+        let canonical_fp = FieldPath::from_workspace_path(ws_path);
+        let raw_fp = FieldPath::parse(ws_path);
         if locks
             .iter()
-            .any(|lock| lock.conflicts_with(&candidate_fp))
+            .any(|lock| lock.conflicts_with(&canonical_fp) || lock.conflicts_with(&raw_fp))
         {
             hits.push(ws_path.clone());
         }
@@ -172,14 +227,15 @@ pub(crate) fn find_locked_path_conflicts(
     hits
 }
 
-/// Scan `.pc` text for referenced non-`.pc` assets (`assets/*`, `shaders/*`) that
-/// existed in `past_tree` but were deleted in `head_tree`, so restoring a view/element never 404s.
+/// Scan `.pc` text for referenced non-`.pc` assets (`assets/*`, `shaders/*`, `code/*`) that
+/// existed in `past_tree` but were deleted in `head_tree`, failing closed on unreadable/corrupt
+/// blobs (`get_checked` — P1.1) so scoped restoration never silently omits broken dependencies!
 fn collect_missing_non_pc_assets(
     store: &GraphHistoryStore,
     past_tree: &TreeSnapshot,
     head_tree: &TreeSnapshot,
     pc_text: &str,
-) -> Vec<(String, DocOp)> {
+) -> Result<Vec<(String, DocOp)>, String> {
     let mut out = Vec::new();
     for (path, past_doc) in &past_tree.docs {
         if !(path.starts_with("assets/")
@@ -196,27 +252,31 @@ fn collect_missing_non_pc_assets(
             .and_then(|s| s.to_str())
             .unwrap_or(path);
         if pc_text.contains(path) || pc_text.contains(file_name) {
-            if let Some(bytes) = store.blob_store().get(&past_doc.sha256) {
-                let op = if past_doc.kind == DocKind::Text {
-                    DocOp::PutText {
-                        path: path.clone(),
-                        content: String::from_utf8_lossy(&bytes).into_owned(),
-                        media_type: Some(past_doc.media_type.clone()),
-                        retention: Some(past_doc.retention),
-                    }
-                } else {
-                    DocOp::PutBlob {
-                        path: path.clone(),
-                        bytes: bytes.to_vec(),
-                        media_type: Some(past_doc.media_type.clone()),
-                        retention: Some(past_doc.retention),
-                    }
-                };
-                out.push((path.clone(), op));
-            }
+            let bytes = store.blob_store().get_checked(&past_doc.sha256).map_err(|e| {
+                format!("Composition integrity error for referenced asset `{path}`: {e}")
+            })?;
+            let op = if past_doc.kind == DocKind::Text {
+                let text = String::from_utf8(bytes.to_vec()).map_err(|e| {
+                    format!("Composition non-UTF-8 text error for referenced asset `{path}`: {e}")
+                })?;
+                DocOp::PutText {
+                    path: path.clone(),
+                    content: text,
+                    media_type: Some(past_doc.media_type.clone()),
+                    retention: Some(past_doc.retention),
+                }
+            } else {
+                DocOp::PutBlob {
+                    path: path.clone(),
+                    bytes: bytes.to_vec(),
+                    media_type: Some(past_doc.media_type.clone()),
+                    retention: Some(past_doc.retention),
+                }
+            };
+            out.push((path.clone(), op));
         }
     }
-    out
+    Ok(out)
 }
 
 fn prepare_commit_mechanical(
@@ -272,10 +332,28 @@ fn prepare_commit_mechanical(
                     let base_doc = lca_tree.docs.get(path);
                     let head_doc = head_tree.docs.get(path);
                     let take_doc = past_tree.docs.get(path);
+                    // P0.7: Protect existing `ImmutableSource` documents on `base`/`head`, while
+                    // ALLOWING brand-new `ImmutableSource` additions staged on the Take (when
+                    // absent from `base` and `head`) to publish cleanly instead of being silently
+                    // dropped when the Take is retired!
                     if base_doc.map(|d| d.retention) == Some(RetentionPolicy::ImmutableSource)
                         || head_doc.map(|d| d.retention) == Some(RetentionPolicy::ImmutableSource)
-                        || take_doc.map(|d| d.retention) == Some(RetentionPolicy::ImmutableSource)
                     {
+                        continue;
+                    }
+                    if take_doc.map(|d| d.retention) == Some(RetentionPolicy::ImmutableSource)
+                        && (base_doc.is_some() || head_doc.is_some())
+                    {
+                        if head_doc != take_doc {
+                            conflicts.push(CompositionConflict {
+                                pick_a_index: 0,
+                                pick_b_index: 0,
+                                path: path.to_string(),
+                                reason: format!(
+                                    "Cannot publish ImmutableSource `{path}` over an existing document on `main`."
+                                ),
+                            });
+                        }
                         continue;
                     }
                     // Take did not touch this path since LCA -> preserve `main` as-is.
@@ -332,47 +410,54 @@ fn prepare_commit_mechanical(
                             && h_doc.kind == DocKind::Text
                             && t_doc.kind == DocKind::Text
                         {
-                            let base_s = store
-                                .blob_store()
-                                .get(&b_doc.sha256)
-                                .and_then(|b| String::from_utf8(b.to_vec()).ok());
-                            let head_s = store
-                                .blob_store()
-                                .get(&h_doc.sha256)
-                                .and_then(|b| String::from_utf8(b.to_vec()).ok());
-                            let take_s = store
-                                .blob_store()
-                                .get(&t_doc.sha256)
-                                .and_then(|b| String::from_utf8(b.to_vec()).ok());
-                            if let (Some(bs), Some(hs), Some(ts)) = (base_s, head_s, take_s) {
-                                if let (Ok(bd), Ok(hd), Ok(td)) = (
-                                    paperclip::parse_document(&bs, rel),
-                                    paperclip::parse_document(&hs, rel),
-                                    paperclip::parse_document(&ts, rel),
-                                ) {
-                                    let mres = merge_pc_documents(&bd, &hd, &td);
-                                    let merged_text =
-                                        paperclip::serialize::serialize_document(&mres.merged);
-                                    for c in mres.conflicts {
-                                        conflicts.push(CompositionConflict {
-                                            pick_a_index: 0,
-                                            pick_b_index: 0,
-                                            path: path.to_string(),
-                                            reason: format!(
-                                                "3-way .pc conflict on `{path}` vs LCA `{lca_id}`: {}",
-                                                c.reason
-                                            ),
-                                        });
-                                    }
-                                    ops.push(DocOp::PutText {
+                            let base_bytes =
+                                store.blob_store().get_checked(&b_doc.sha256).map_err(|e| {
+                                    format!("Composition integrity error for LCA `{path}`: {e}")
+                                })?;
+                            let head_bytes =
+                                store.blob_store().get_checked(&h_doc.sha256).map_err(|e| {
+                                    format!("Composition integrity error for HEAD `{path}`: {e}")
+                                })?;
+                            let take_bytes =
+                                store.blob_store().get_checked(&t_doc.sha256).map_err(|e| {
+                                    format!("Composition integrity error for Take `{path}`: {e}")
+                                })?;
+                            let bs = String::from_utf8(base_bytes.to_vec()).map_err(|e| {
+                                format!("Composition non-UTF-8 text error for LCA `{path}`: {e}")
+                            })?;
+                            let hs = String::from_utf8(head_bytes.to_vec()).map_err(|e| {
+                                format!("Composition non-UTF-8 text error for HEAD `{path}`: {e}")
+                            })?;
+                            let ts = String::from_utf8(take_bytes.to_vec()).map_err(|e| {
+                                format!("Composition non-UTF-8 text error for Take `{path}`: {e}")
+                            })?;
+                            if let (Ok(bd), Ok(hd), Ok(td)) = (
+                                paperclip::parse_document(&bs, rel),
+                                paperclip::parse_document(&hs, rel),
+                                paperclip::parse_document(&ts, rel),
+                            ) {
+                                let mres = merge_pc_documents(&bd, &hd, &td);
+                                let merged_text =
+                                    paperclip::serialize::serialize_document(&mres.merged);
+                                for c in mres.conflicts {
+                                    conflicts.push(CompositionConflict {
+                                        pick_a_index: 0,
+                                        pick_b_index: 0,
                                         path: path.to_string(),
-                                        content: merged_text,
-                                        media_type: Some(t_doc.media_type.clone()),
-                                        retention: Some(t_doc.retention),
+                                        reason: format!(
+                                            "3-way .pc conflict on `{path}` vs LCA `{lca_id}`: {}",
+                                            c.reason
+                                        ),
                                     });
-                                    changed.insert(path.to_string());
-                                    continue;
                                 }
+                                ops.push(DocOp::PutText {
+                                    path: path.to_string(),
+                                    content: merged_text,
+                                    media_type: Some(t_doc.media_type.clone()),
+                                    retention: Some(t_doc.retention),
+                                });
+                                changed.insert(path.to_string());
+                                continue;
                             }
                         }
                     }
@@ -396,10 +481,29 @@ fn prepare_commit_mechanical(
                 }
             } else {
                 for (path, past_doc) in &past_tree.docs {
-                    if past_doc.retention == RetentionPolicy::ImmutableSource {
+                    let head_doc = head_tree.docs.get(path);
+                    if head_doc.map(|d| d.retention) == Some(RetentionPolicy::ImmutableSource) {
                         continue;
                     }
-                    if head_tree.docs.get(path) != Some(past_doc) {
+                    // P0.7: Allow brand-new `ImmutableSource` additions staged on the Take (when
+                    // absent from `head_tree`) to publish; flag conflict if overwriting an
+                    // existing differing doc on `head_tree`!
+                    if past_doc.retention == RetentionPolicy::ImmutableSource {
+                        if let Some(h) = head_doc {
+                            if h != past_doc {
+                                conflicts.push(CompositionConflict {
+                                    pick_a_index: 0,
+                                    pick_b_index: 0,
+                                    path: path.clone(),
+                                    reason: format!(
+                                        "Cannot publish ImmutableSource `{path}` over an existing document on `main`."
+                                    ),
+                                });
+                            }
+                            continue;
+                        }
+                    }
+                    if head_doc != Some(past_doc) {
                         // P0.4: Strictly read required blob — fail closed on missing/corrupt spill!
                         let bytes =
                             store.blob_store().get_checked(&past_doc.sha256).map_err(|e| {
@@ -494,11 +598,11 @@ fn prepare_commit_mechanical(
                 .docs
                 .get(&past_ws)
                 .ok_or_else(|| format!("View `{past_ws}` did not exist in beat `{beat_id}`"))?;
-            let past_text = store
-                .blob_store()
-                .get(&past_doc.sha256)
-                .and_then(|b| String::from_utf8(b.to_vec()).ok())
-                .ok_or_else(|| format!("Missing text blob for `{past_ws}`"))?;
+            let past_bytes = store.blob_store().get_checked(&past_doc.sha256).map_err(|e| {
+                format!("Composition integrity error for view `{past_ws}`: {e}")
+            })?;
+            let past_text = String::from_utf8(past_bytes.to_vec())
+                .map_err(|e| format!("Composition non-UTF-8 text error for view `{past_ws}`: {e}"))?;
 
             // Compute transitive `.pc` dependencies + referenced deleted non-`.pc` assets/shaders
             let past_view = store.project_beat(beat_id).unwrap();
@@ -516,7 +620,7 @@ fn prepare_commit_mechanical(
                 }
             }
             let missing_assets =
-                collect_missing_non_pc_assets(store, &past_tree, &head_tree, &past_text);
+                collect_missing_non_pc_assets(store, &past_tree, &head_tree, &past_text)?;
             for (asset_p, _) in &missing_assets {
                 if !missing_deps.contains(asset_p) {
                     missing_deps.push(asset_p.clone());
@@ -536,28 +640,35 @@ fn prepare_commit_mechanical(
             if *include_dependencies {
                 for dep_ws in &missing_deps {
                     if let Some(dep_doc) = past_tree.docs.get(dep_ws) {
-                        if let Some(bytes) = store.blob_store().get(&dep_doc.sha256) {
-                            if dep_doc.kind == DocKind::Text {
-                                if let Ok(dep_text) = String::from_utf8(bytes.to_vec()) {
-                                    tentative_view =
-                                        tentative_view.with_text_overlay(dep_ws, &dep_text)?;
-                                    ops.push(DocOp::PutText {
-                                        path: dep_ws.clone(),
-                                        content: dep_text,
-                                        media_type: Some(dep_doc.media_type.clone()),
-                                        retention: Some(dep_doc.retention),
-                                    });
-                                    changed_paths.push(dep_ws.clone());
-                                }
-                            } else {
-                                ops.push(DocOp::PutBlob {
-                                    path: dep_ws.clone(),
-                                    bytes: bytes.to_vec(),
-                                    media_type: Some(dep_doc.media_type.clone()),
-                                    retention: Some(dep_doc.retention),
-                                });
-                                changed_paths.push(dep_ws.clone());
-                            }
+                        let bytes =
+                            store.blob_store().get_checked(&dep_doc.sha256).map_err(|e| {
+                                format!(
+                                    "Composition integrity error for dependency `{dep_ws}`: {e}"
+                                )
+                            })?;
+                        if dep_doc.kind == DocKind::Text {
+                            let dep_text = String::from_utf8(bytes.to_vec()).map_err(|e| {
+                                format!(
+                                    "Composition non-UTF-8 text error for dependency `{dep_ws}`: {e}"
+                                )
+                            })?;
+                            tentative_view =
+                                tentative_view.with_text_overlay(dep_ws, &dep_text)?;
+                            ops.push(DocOp::PutText {
+                                path: dep_ws.clone(),
+                                content: dep_text,
+                                media_type: Some(dep_doc.media_type.clone()),
+                                retention: Some(dep_doc.retention),
+                            });
+                            changed_paths.push(dep_ws.clone());
+                        } else {
+                            ops.push(DocOp::PutBlob {
+                                path: dep_ws.clone(),
+                                bytes: bytes.to_vec(),
+                                media_type: Some(dep_doc.media_type.clone()),
+                                retention: Some(dep_doc.retention),
+                            });
+                            changed_paths.push(dep_ws.clone());
                         }
                     }
                 }
@@ -664,7 +775,7 @@ fn prepare_commit_mechanical(
                     let serialized = paperclip::serialize::serialize_document(doc);
                     // Also restore any deleted non-`.pc` asset/shader referenced by the grafted subtree!
                     for (asset_p, asset_op) in
-                        collect_missing_non_pc_assets(store, &past_tree, &head_tree, &serialized)
+                        collect_missing_non_pc_assets(store, &past_tree, &head_tree, &serialized)?
                     {
                         if !changed_ws.contains(&asset_p) {
                             ops.push(asset_op);
@@ -1257,10 +1368,16 @@ pub fn prepare_composition(
     let mut net_ops = Vec::new();
     let mut changed_paths = BTreeSet::new();
     for (p, doc) in &final_tree.docs {
-        if doc.retention == RetentionPolicy::ImmutableSource {
+        let base_doc = base_tree.docs.get(p);
+        if base_doc.map(|d| d.retention) == Some(RetentionPolicy::ImmutableSource) {
             continue;
         }
-        if base_tree.docs.get(p) != Some(doc) {
+        // P0.7: Allow brand-new `ImmutableSource` additions to flow into net_ops when absent on
+        // `base_tree`, while skipping already-existing immutable docs!
+        if doc.retention == RetentionPolicy::ImmutableSource && base_doc.is_some() {
+            continue;
+        }
+        if base_doc != Some(doc) {
             let bytes = scratch.blob_store().get_checked(&doc.sha256).map_err(|e| {
                 format!("Composition integrity error for `{p}`: {e}")
             })?;
@@ -1295,6 +1412,19 @@ pub fn prepare_composition(
     }
 
     let changed_vec: Vec<String> = changed_paths.into_iter().collect();
+    // P1.3: Enforce FieldLock checks across BOTH final document diffs AND final `candidate_meta`
+    // changes (design params, roles, scene, trigger) against `base_tree.meta`!
+    {
+        let mut final_lock_check = changed_vec.clone();
+        if let Some(ref next_meta) = final_meta {
+            final_lock_check.extend(collect_meta_changed_field_paths(&base_tree.meta, next_meta));
+        }
+        for hit in find_locked_path_conflicts(&final_lock_check, locked_paths) {
+            if !locked_conflicts.contains(&hit) {
+                locked_conflicts.push(hit);
+            }
+        }
+    }
     // Anchor blast-radius computation at `target_ref`!
     let mut base_scratch = store.clone();
     let _ = base_scratch.switch_live_to_existing_beat(&target_beat_id);

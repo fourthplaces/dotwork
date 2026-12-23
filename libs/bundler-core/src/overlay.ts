@@ -361,12 +361,22 @@ export class DraftOverlayController {
       }),
     });
     const compiled = (await res.json()) as CompiledPcModule;
-    if (compiled.ok) {
+    // P1.8: Verify the daemon's returned `(refName, treeSha256)` matches the captured cache key
+    // identity before storing under `cacheKey` (never poisoning the cache with a newer/older tree
+    // when an overlapping revision changed mid-flight!).
+    if (compiled.ok && compiled.refName && compiled.treeSha256) {
+      const refMatches = compiled.refName === refName;
+      const treeMatches =
+        Boolean(refNameOverride?.trim()) || !treeSha || compiled.treeSha256 === treeSha;
+      const effectiveKey =
+        refMatches && treeMatches
+          ? cacheKey
+          : `${pcRel}|${compiled.refName}|${compiled.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
       if (this.compileCache.size > 256) {
         const firstKey = this.compileCache.keys().next().value;
         if (firstKey !== undefined) this.compileCache.delete(firstKey);
       }
-      this.compileCache.set(cacheKey, compiled);
+      this.compileCache.set(effectiveKey, compiled);
     }
     return compiled;
   }

@@ -553,9 +553,11 @@ impl SessionStore {
         }
         // Route valid external `.pc` edits through the unified `p:filesystem` Disk Participant
         // (AST tree-diff lowering, duplicate-ID dedupe, epoch bump on gross rewrites, and live HMR
-        // reactor compilation). Fall back to legacy raw write only when the file has a syntax error
-        // so parse diagnostics still surface cleanly in Studio.
-        if let Ok(disk_out) = self.ingest_disk_pc_change(session_id, clean, content, false) {
+        // reactor compilation). Fall back to legacy raw write ONLY when the file has a genuine
+        // Paperclip syntax error so parse diagnostics still surface cleanly — NEVER suppress disk
+        // flush, lock, or optimistic-concurrency errors from `ingest_disk_pc_change` (P1.5)!
+        if paperclip::parse_document(content, clean).is_ok() {
+            let disk_out = self.ingest_disk_pc_change(session_id, clean, content, false)?;
             if let Some(s) = self.try_read_session(session_id) {
                 let html_output = s.html_cache.get(clean).cloned();
                 return Ok(Some(WritePcOutcome {
@@ -570,6 +572,7 @@ impl SessionStore {
                     refactor_suggestions: disk_out.refactor_suggestions,
                 }));
             }
+            return Ok(None);
         }
         let outcome = self.write_pc_file_reconciled(
             session_id,

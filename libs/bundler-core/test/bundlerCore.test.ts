@@ -396,3 +396,74 @@ test('M20 P2-5 & P2-7: refreshManifest ignores stale out-of-order responses and 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('M23 (P1.8): overlay compilePc fences cache storage by returned (refName, treeSha256)', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dw_bc_m23_'));
+  const origFetch = globalThis.fetch;
+  let compileCalls = 0;
+  try {
+    globalThis.fetch = (async (input: string | URL) => {
+      const url = String(input);
+      if (url.includes('/draft/manifest')) {
+        return new Response(
+          JSON.stringify({
+            sessionId: 's-m23',
+            refName: 'take/active',
+            hasDraft: true,
+            unsavedBeats: 1,
+            mainBeatId: 'b-0',
+            mainTreeSha256: 'main-0',
+            draftBeatId: 'b-1',
+            draftTreeSha256: 'tree-A',
+            changedPaths: [],
+            pcFiles: ['button.pc'],
+            designerReady: true,
+            designerProvider: 'mock',
+            designerModel: 'mock',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/draft/compile-pc')) {
+        compileCalls += 1;
+        // First response simulates a race where daemon already moved to `tree-B` mid-flight!
+        const returnedTree = compileCalls === 1 ? 'tree-B' : 'tree-A';
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            pcPath: 'button.pc',
+            refName: 'take/active',
+            treeSha256: returnedTree,
+            tsx: `export const v = "${returnedTree}";`,
+            css: `.btn { color: ${returnedTree === 'tree-B' ? 'blue' : 'red'}; }`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      refName: 'take/active',
+      daemon: {
+        endpoint: 'http://127.0.0.1:1',
+        sessionId: 's-m23',
+        projectRoot: tmp,
+        repoRoot: tmp,
+        spawned: false,
+        async close() {},
+      },
+    });
+    await ctrl.refreshManifest();
+    const first = await ctrl.compilePc('button.pc');
+    assert.equal(first.treeSha256, 'tree-B');
+    // Because `first` returned `tree-B` instead of captured `tree-A`, `tree-A`'s cache slot MUST
+    // NOT be poisoned by `tree-B`, so a second compile for `tree-A` re-fetches!
+    const second = await ctrl.compilePc('button.pc');
+    assert.equal(compileCalls, 2, 'P1.8: mismatched returned treeSha256 must not poison tree-A cache slot');
+    assert.equal(second.treeSha256, 'tree-A');
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -1052,6 +1052,19 @@ export function mountLiveDesignBarApp(
   let configReqSeq = 0;
   let appliedConfigReqSeq = 0;
   let appliedTreeSha: string | null = null;
+  let activeFlightTreeSha: string | null = null;
+  let activeSaveOpSeq = 0;
+  let lastSettledHmrGen = 0;
+
+  function setFlightCss(treeSha: string, patch: Record<string, string>) {
+    activeFlightTreeSha = treeSha;
+    applyFlightCssPatch(treeSha, patch);
+  }
+
+  function dropFlightCss() {
+    activeFlightTreeSha = null;
+    clearFlightCssPatch();
+  }
 
   function effectiveTreeShaForConfig(cfg: BarConfigResponse | null): string {
     if (!cfg) return '';
@@ -1097,7 +1110,7 @@ export function mountLiveDesignBarApp(
       if (data.sessionId && data.sessionId !== prevSessionId) {
         connectSse(data.sessionId);
       } else if (prevRefName && prevRefName !== data.refName) {
-        clearFlightCssPatch();
+        dropFlightCss();
       }
       render();
       if (data.sessionId) {
@@ -1106,12 +1119,12 @@ export function mountLiveDesignBarApp(
         const smMode = data.mode;
         const smEffectiveRef = smMode === 'disk' || !data.manifest?.hasDraft ? 'main' : smRefName;
         const smExpectedTree = nextTreeSha;
+        // P1.7: Request the exact `smEffectiveRef` being rendered (falling back to `main` when
+        // there is no active draft), AND require non-empty matching `(refName, treeSha256)`!
         const smRes = await fetch(
-          `/__dotwork/api/sessions/${encodeURIComponent(smSessionId)}/draft/source-map?ref=${encodeURIComponent(smMode === 'disk' ? 'main' : smRefName)}`,
+          `/__dotwork/api/sessions/${encodeURIComponent(smSessionId)}/draft/source-map?ref=${encodeURIComponent(smEffectiveRef)}`,
           { cache: 'no-store' },
         );
-        // P1-13 + P1.12: Couple source-map acceptance strictly to appliedConfigReqSeq, active
-        // (sessionId, refName, mode), AND exact returned (refName, treeSha256) identity!
         if (
           smRes.ok &&
           !destroyed &&
@@ -1126,9 +1139,11 @@ export function mountLiveDesignBarApp(
             treeSha256?: string;
             sourceMap?: PcSourceMap;
           };
-          const refMatches = !smData.refName || smData.refName === smEffectiveRef;
+          const refMatches = typeof smData.refName === 'string' && smData.refName === smEffectiveRef;
           const treeMatches =
-            !smExpectedTree || !smData.treeSha256 || smData.treeSha256 === smExpectedTree;
+            typeof smData.treeSha256 === 'string' &&
+            smData.treeSha256.length > 0 &&
+            (!smExpectedTree || smData.treeSha256 === smExpectedTree);
           if (
             smData.sourceMap &&
             refMatches &&
@@ -1267,7 +1282,7 @@ export function mountLiveDesignBarApp(
         data.liveCssPatch &&
         data.treeSha256
       ) {
-        applyFlightCssPatch(data.treeSha256, data.liveCssPatch);
+        setFlightCss(data.treeSha256, data.liveCssPatch);
       }
 
       if (!isValidPinSuccess) {
@@ -1373,7 +1388,7 @@ export function mountLiveDesignBarApp(
     const prevMode = compareMode;
     const nextMode: 'draft' | 'disk' = compareMode === 'draft' ? 'disk' : 'draft';
     strategyPrepareSeq += 1;
-    clearFlightCssPatch();
+    dropFlightCss();
     compareMode = nextMode;
     render();
     try {
@@ -1492,8 +1507,14 @@ export function mountLiveDesignBarApp(
   ) {
     if (!targetSessionId) return;
     const saveOpSeq = ++strategyPrepareSeq;
+    activeSaveOpSeq = saveOpSeq;
     saving = true;
     render();
+    const isCurrentSaveContext = () =>
+      !destroyed &&
+      saveOpSeq === strategyPrepareSeq &&
+      config?.sessionId === targetSessionId &&
+      config?.refName === targetRefName;
     try {
       const result = await commitLiveDraftSave(fetch, {
         sessionId: targetSessionId,
@@ -1506,22 +1527,26 @@ export function mountLiveDesignBarApp(
         expectedMainTreeSha256,
         allowWarnings,
       });
+      // P1.6 + P2.3: Guard ALL post-Save UI effects (toasts, state clears, busy reset) against
+      // stale completions after a session/ref switch or newer interaction!
+      if (!isCurrentSaveContext()) {
+        return;
+      }
       if (!result.ok) {
         showToast(result.error ?? 'Save failed', 'error');
         return;
       }
-      // P1.6: Verify BOTH active context AND interaction epoch (`saveOpSeq === strategyPrepareSeq`)
-      // before clearing live modal/CSS state so a delayed Save completion NEVER wipes newer same-ref UI!
+      dropFlightCss();
+      strategyPrepareSeq += 1;
+      saveState = null;
+      compareMode = 'draft';
+      await refreshConfig();
       if (
-        saveOpSeq === strategyPrepareSeq &&
-        config?.sessionId === targetSessionId &&
-        config?.refName === targetRefName
+        destroyed ||
+        config?.sessionId !== targetSessionId ||
+        config?.refName !== targetRefName
       ) {
-        clearFlightCssPatch();
-        strategyPrepareSeq += 1;
-        saveState = null;
-        compareMode = 'draft';
-        await refreshConfig();
+        return;
       }
       const count = result.diskWrittenPaths?.length ?? 0;
       const warnings = [
@@ -1537,10 +1562,14 @@ export function mountLiveDesignBarApp(
         showToast(`Saved ${count} file${count === 1 ? '' : 's'}`, 'ok');
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Save failed', 'error');
+      if (isCurrentSaveContext()) {
+        showToast(err instanceof Error ? err.message : 'Save failed', 'error');
+      }
     } finally {
-      saving = false;
-      render();
+      if (activeSaveOpSeq === saveOpSeq) {
+        saving = false;
+        render();
+      }
     }
   }
 
@@ -1549,35 +1578,44 @@ export function mountLiveDesignBarApp(
     const revertOpSeq = ++strategyPrepareSeq;
     const targetSessionId = config.sessionId;
     const targetRefName = config.refName;
+    const isCurrentRevertContext = () =>
+      !destroyed &&
+      revertOpSeq === strategyPrepareSeq &&
+      config?.sessionId === targetSessionId &&
+      config?.refName === targetRefName;
     const guards = {
       expectedBeatId: config.manifest?.draftBeatId ?? undefined,
       expectedTreeSha256: config.manifest?.draftTreeSha256 ?? undefined,
     };
     try {
       const result = await discardLiveDraft(fetch, targetSessionId, targetRefName, guards);
+      // P1-9 + P1.6 + P2.3: Guard ALL post-Revert UI effects (including error toasts) against
+      // stale completions after session/ref switch or newer interaction!
+      if (!isCurrentRevertContext()) {
+        return;
+      }
       if (!result.ok) {
         showToast(result.error ?? 'Failed to revert changes', 'error');
         return;
       }
-      // P1-9 + P1.6: Verify BOTH active context AND interaction epoch (`revertOpSeq === strategyPrepareSeq`)
-      // before clearing live UI state so a delayed Revert NEVER wipes newer same-ref pins/modals!
-      if (
-        revertOpSeq !== strategyPrepareSeq ||
-        config?.sessionId !== targetSessionId ||
-        config?.refName !== targetRefName
-      ) {
-        return;
-      }
-      clearFlightCssPatch();
+      dropFlightCss();
       strategyPrepareSeq += 1;
       saveState = null;
       pins = [];
       activePinId = null;
       compareMode = 'draft';
       await refreshConfig();
-      showToast('Reverted changes', 'info');
+      if (
+        !destroyed &&
+        config?.sessionId === targetSessionId &&
+        config?.refName === targetRefName
+      ) {
+        showToast('Reverted changes', 'info');
+      }
     } catch {
-      showToast('Failed to revert changes', 'error');
+      if (isCurrentRevertContext()) {
+        showToast('Failed to revert changes', 'error');
+      }
     }
   }
 
@@ -1870,7 +1908,7 @@ export function mountLiveDesignBarApp(
             parsed.payload?.liveCssPatch &&
             parsed.payload.treeSha256
           ) {
-            applyFlightCssPatch(parsed.payload.treeSha256, parsed.payload.liveCssPatch);
+            setFlightCss(parsed.payload.treeSha256, parsed.payload.liveCssPatch);
           }
           void refreshConfig();
         } else if (
@@ -1883,7 +1921,7 @@ export function mountLiveDesignBarApp(
               : '';
           const matchesActiveRef = !config?.refName || (evRef.length > 0 && evRef === config.refName);
           if (!matchesActiveRef) return;
-          clearFlightCssPatch();
+          dropFlightCss();
           void refreshConfig();
         } else if (
           parsed.eventType === 'room_message_appended' ||
@@ -1970,8 +2008,21 @@ export function mountLiveDesignBarApp(
   window.addEventListener('scroll', onViewportChange, { passive: true, capture: true });
 
   const onHmrSettled = (ev: Event) => {
-    const detail = (ev as CustomEvent<{ kind?: string }>).detail;
-    requestAnimationFrame(() => clearFlightCssPatch());
+    const detail = (
+      ev as CustomEvent<{ kind?: string; treeSha256?: string; generation?: number }>
+    ).detail;
+    // P1.8: Reject out-of-order HMR settlements and ONLY clear in-flight CSS when the settled
+    // tree matches the active flight patch (so delayed update A never wipes update B's live CSS!).
+    if (typeof detail?.generation === 'number') {
+      if (detail.generation < lastSettledHmrGen) return;
+      lastSettledHmrGen = detail.generation;
+    }
+    const settledTree = typeof detail?.treeSha256 === 'string' ? detail.treeSha256 : '';
+    requestAnimationFrame(() => {
+      if (activeFlightTreeSha === null || !settledTree || settledTree === activeFlightTreeSha) {
+        dropFlightCss();
+      }
+    });
     if (detail?.kind) void refreshConfig();
   };
   window.addEventListener('dotwork:hmr-settled', onHmrSettled);

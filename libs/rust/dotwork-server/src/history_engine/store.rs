@@ -214,6 +214,14 @@ pub struct HistoryBeat {
     pub tree_sha256: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surface_snaps: Vec<SurfaceSnap>,
+    /// Number of intermediate parent beats collapsed into this beat's edge during compaction (P2.2),
+    /// ensuring Take `unsavedBeats` counts remain monotonic across auto-compaction!
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub compacted_parent_hops: usize,
+}
+
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
 }
 
 impl HistoryBeat {
@@ -737,6 +745,7 @@ impl GraphHistoryStore {
             meta_after: initial_meta.clone(),
             tree_sha256: tree_sha.clone(),
             surface_snaps: Vec::new(),
+            compacted_parent_hops: 0,
         };
         let mut beat_index = HashMap::new();
         beat_index.insert(root_id.clone(), 0);
@@ -855,6 +864,14 @@ impl GraphHistoryStore {
     ) -> Result<(), String> {
         let norm = normalize_doc_path(path)?;
         let before = self.live_docs.get(&norm).cloned();
+        // P0.5: NEVER allow derived/reactor outputs to overwrite or downgrade an ImmutableSource!
+        if let Some(prev) = before.as_ref() {
+            if prev.retention == RetentionPolicy::ImmutableSource {
+                return Err(format!(
+                    "Refusing to overwrite ImmutableSource document `{norm}` with derived output."
+                ));
+            }
+        }
         let (sha256, bytes_len) = self.blobs.put(bytes);
         let after = DocRef {
             kind: DocKind::Blob,
@@ -1136,6 +1153,7 @@ impl GraphHistoryStore {
             meta_after: self.live_meta.clone(),
             tree_sha256: tree_sha.clone(),
             surface_snaps: Vec::new(),
+            compacted_parent_hops: 0,
         };
         let idx = self.beats.len();
         self.beats.push(beat);
@@ -1587,6 +1605,7 @@ impl GraphHistoryStore {
                     meta_after,
                     tree_sha256: next_tree_sha.clone(),
                     surface_snaps: Vec::new(),
+                    compacted_parent_hops: 0,
                 };
                 let idx = self.beats.len();
                 self.beats.push(beat);
@@ -1665,6 +1684,7 @@ impl GraphHistoryStore {
             meta_after,
             tree_sha256: next_tree_sha.clone(),
             surface_snaps: Vec::new(),
+            compacted_parent_hops: 0,
         };
 
         let idx = self.beats.len();
@@ -1850,6 +1870,7 @@ impl GraphHistoryStore {
             meta_after: self.live_meta.clone(),
             tree_sha256: self.live_tree_sha256.clone(),
             surface_snaps: Vec::new(),
+            compacted_parent_hops: 0,
         };
         let idx = self.beats.len();
         self.beats.push(beat);
@@ -2165,6 +2186,31 @@ impl GraphHistoryStore {
         cur_path
     }
 
+    /// Return the full DAG ancestor set of `beat_id` (traversing BOTH `parent_id` and
+    /// `merge_parents`) so Take beat counts and DAG reachability honor merge parents (P2.2).
+    pub fn reachable_ancestors(&self, beat_id: &str) -> BTreeSet<String> {
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut stack: Vec<String> = vec![beat_id.to_string()];
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id.clone()) {
+                continue;
+            }
+            if let Some(beat) = self.get_beat(&id) {
+                if let Some(ref pid) = beat.parent_id {
+                    if !visited.contains(pid) {
+                        stack.push(pid.clone());
+                    }
+                }
+                for mp in &beat.merge_parents {
+                    if !visited.contains(mp) {
+                        stack.push(mp.clone());
+                    }
+                }
+            }
+        }
+        visited
+    }
+
     fn ancestor_chain(&self, beat_id: &str) -> Vec<String> {
         let mut out = Vec::new();
         let mut cur = Some(beat_id.to_string());
@@ -2212,10 +2258,10 @@ impl GraphHistoryStore {
             .map(|b| b.id.clone())
             .collect();
 
-        let pre_parents: HashMap<String, Option<String>> = self
+        let pre_parents: HashMap<String, (Option<String>, usize)> = self
             .beats
             .iter()
-            .map(|b| (b.id.clone(), b.parent_id.clone()))
+            .map(|b| (b.id.clone(), (b.parent_id.clone(), b.compacted_parent_hops)))
             .collect();
 
         let unprotected_indices: Vec<usize> = self
@@ -2255,26 +2301,41 @@ impl GraphHistoryStore {
             .collect();
         let fallback_root_id = kept_beats.first().map(|r| r.id.clone());
         let max_hops = pre_parents.len() + 2;
+        let resolve_surviving_ancestor_with_hops =
+            |start_id: &str, exclude_id: &str| -> (Option<String>, usize) {
+                let mut cur = Some(start_id.to_string());
+                let mut hops = 0usize;
+                let mut collapsed_beats = 0usize;
+                while let Some(anc) = cur {
+                    hops += 1;
+                    if hops > max_hops {
+                        break;
+                    }
+                    if kept_id_set.contains(&anc) && anc != exclude_id {
+                        return (Some(anc), collapsed_beats);
+                    }
+                    if let Some((next_parent, extra_hops)) = pre_parents.get(&anc) {
+                        collapsed_beats = collapsed_beats.saturating_add(1 + *extra_hops);
+                        cur = next_parent.clone();
+                    } else {
+                        break;
+                    }
+                }
+                (None, collapsed_beats)
+            };
         let resolve_surviving_ancestor = |start_id: &str, exclude_id: &str| -> Option<String> {
-            let mut cur = pre_parents.get(start_id).cloned().flatten();
-            let mut hops = 0usize;
-            while let Some(anc) = cur {
-                hops += 1;
-                if hops > max_hops {
-                    break;
-                }
-                if kept_id_set.contains(&anc) && anc != exclude_id {
-                    return Some(anc);
-                }
-                cur = pre_parents.get(&anc).cloned().flatten();
-            }
-            None
+            let next_start = pre_parents
+                .get(start_id)
+                .and_then(|(p, _)| p.as_deref())?;
+            resolve_surviving_ancestor_with_hops(next_start, exclude_id).0
         };
         for b in &mut kept_beats {
             if let Some(ref pid) = b.parent_id {
                 if !kept_id_set.contains(pid) {
-                    let new_parent = resolve_surviving_ancestor(pid, &b.id)
+                    let (resolved, collapsed) = resolve_surviving_ancestor_with_hops(pid, &b.id);
+                    let new_parent = resolved
                         .or_else(|| fallback_root_id.clone().filter(|r| r != &b.id));
+                    b.compacted_parent_hops = b.compacted_parent_hops.saturating_add(collapsed);
                     b.parent_id = new_parent.clone();
                     // Recompute exact minimal `HistoryOp` delta `new_parent -> b` so operation
                     // replay from root produces the exact `b.tree_sha256` snapshot!

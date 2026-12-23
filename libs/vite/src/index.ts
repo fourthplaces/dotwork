@@ -689,8 +689,14 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     return result;
   };
 
-  const pushSurgicalHmr = async (server: ViteDevServerLike, ev: OverlayUpdateEvent): Promise<void> => {
-    if (!overlay) return;
+  let hmrGeneration = 0;
+
+  const pushSurgicalHmr = async (
+    server: ViteDevServerLike,
+    ev: OverlayUpdateEvent,
+    myGen: number,
+  ): Promise<void> => {
+    if (!overlay || myGen !== hmrGeneration) return;
     const timestamp = Date.now();
     const updates: Array<{
       type: 'js-update' | 'css-update';
@@ -781,6 +787,8 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       if (jsMods.length > 0 && prevJs) {
         try {
           const recompiled = await overlay.compilePc(rel, prevJs.cssImportPath, true);
+          // P1.8: Abort stale HMR completion if a newer overlay update superseded this generation!
+          if (myGen !== hmrGeneration) return;
           if (recompiled.ok) {
             const nextCode = prevJs.isDirectPc
               ? (recompiled.js ?? recompiled.tsx ?? '')
@@ -790,6 +798,7 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
             }
           }
         } catch {
+          if (myGen !== hmrGeneration) return;
           jsChanged = true;
         }
       }
@@ -825,6 +834,8 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       }
     }
 
+    // P1.8: Final generation fence before emitting Vite WS updates or `dotwork:hmr-settled`!
+    if (myGen !== hmrGeneration) return;
     if (needFullReload) {
       server.ws.send({ type: 'full-reload', path: '*' });
     } else if (updates.length > 0) {
@@ -839,6 +850,7 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
         mode: ev.mode,
         changedPaths: ev.changedPaths,
         liveCssPatch: ev.liveCssPatch,
+        generation: myGen,
       },
     });
   };
@@ -857,7 +869,8 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       const ctrl = await ensureOverlay();
       server.watcher?.add?.(ctrl.pcDir);
       const unsub = ctrl.onUpdate((ev) => {
-        void pushSurgicalHmr(server, ev);
+        const gen = ++hmrGeneration;
+        void pushSurgicalHmr(server, ev, gen);
       });
 
       server.httpServer?.once('close', () => {
@@ -1128,12 +1141,17 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
         return [];
       }
       if (!sync.ingested) {
-        await pushSurgicalHmr(ctx.server, {
-          kind: 'draft_updated',
-          treeSha256: activeOverlay.effectiveTreeSha(),
-          mode: activeOverlay.getMode(),
-          changedPaths: [`pc/${target.pcRel}`],
-        });
+        const gen = ++hmrGeneration;
+        await pushSurgicalHmr(
+          ctx.server,
+          {
+            kind: 'draft_updated',
+            treeSha256: activeOverlay.effectiveTreeSha(),
+            mode: activeOverlay.getMode(),
+            changedPaths: [`pc/${target.pcRel}`],
+          },
+          gen,
+        );
       }
       return [];
     },
