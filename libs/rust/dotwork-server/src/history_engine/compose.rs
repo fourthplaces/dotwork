@@ -1230,11 +1230,15 @@ pub fn prepare_composition(
         diagnostics = step.diagnostics;
 
         // Apply merged step ops onto scratch so subsequent picks compose cleanly on top!
+        // P1-6: NEVER silently ignore a failed scratch transaction (e.g. retention/invariant
+        // violation) and return a partial subset candidate!
         if !merged_ops.is_empty() || step.candidate_meta.is_some() {
             let mut tx = WorkspaceTransaction::new("compose", "system", "Compose pick");
             tx.ops = merged_ops;
             tx.next_meta = step.candidate_meta;
-            let _ = scratch.commit_tx(tx, BeatKind::Edit, true, None);
+            scratch
+                .commit_tx(tx, BeatKind::Edit, true, None)
+                .map_err(|err| format!("Composition step failed: {err}"))?;
         }
     }
 
@@ -1249,26 +1253,27 @@ pub fn prepare_composition(
             continue;
         }
         if base_tree.docs.get(p) != Some(doc) {
-            if let Some(bytes) = scratch.blob_store().get(&doc.sha256) {
-                if doc.kind == DocKind::Text {
-                    if let Ok(text) = String::from_utf8(bytes.to_vec()) {
-                        net_ops.push(DocOp::PutText {
-                            path: p.clone(),
-                            content: text,
-                            media_type: Some(doc.media_type.clone()),
-                            retention: Some(doc.retention),
-                        });
-                    }
-                } else {
-                    net_ops.push(DocOp::PutBlob {
-                        path: p.clone(),
-                        bytes: bytes.to_vec(),
-                        media_type: Some(doc.media_type.clone()),
-                        retention: Some(doc.retention),
-                    });
-                }
-                changed_paths.insert(p.clone());
+            let bytes = scratch.blob_store().get_checked(&doc.sha256).map_err(|e| {
+                format!("Composition integrity error for `{p}`: {e}")
+            })?;
+            if doc.kind == DocKind::Text {
+                let text = String::from_utf8(bytes.to_vec())
+                    .map_err(|e| format!("Composition text decode failed for `{p}`: {e}"))?;
+                net_ops.push(DocOp::PutText {
+                    path: p.clone(),
+                    content: text,
+                    media_type: Some(doc.media_type.clone()),
+                    retention: Some(doc.retention),
+                });
+            } else {
+                net_ops.push(DocOp::PutBlob {
+                    path: p.clone(),
+                    bytes: bytes.to_vec(),
+                    media_type: Some(doc.media_type.clone()),
+                    retention: Some(doc.retention),
+                });
             }
+            changed_paths.insert(p.clone());
         }
     }
     for (p, doc) in &base_tree.docs {

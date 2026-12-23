@@ -494,4 +494,41 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
     'take/live-bar/default',
   );
   assert.equal(malformedOkPrep.ok, false);
+
+  // M21 (P1-9): `discardLiveDraft` forwards `expectedBeatId` & `expectedTreeSha256` guards and
+  // fails closed when the server rejects a stale discard!
+  let discardBody: Record<string, unknown> = {};
+  const guardedDiscard = await discardLiveDraft(
+    async (_url, init) => {
+      discardBody = JSON.parse(init?.body ?? '{}') as Record<string, unknown>;
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: true };
+        },
+      };
+    },
+    's1',
+    'take/live-bar/default',
+    { expectedBeatId: 'b-42', expectedTreeSha256: 'sha_draft_42' },
+  );
+  assert.equal(guardedDiscard.ok, true);
+  assert.equal(discardBody.expectedBeatId, 'b-42');
+  assert.equal(discardBody.expectedTreeSha256, 'sha_draft_42');
+
+  const staleDiscard = await discardLiveDraft(
+    async () => ({
+      ok: false,
+      status: 400,
+      async json() {
+        return { error: 'Stale discard rejected: draft moved.' };
+      },
+    }),
+    's1',
+    'take/live-bar/default',
+    { expectedBeatId: 'b-old', expectedTreeSha256: 'sha_old' },
+  );
+  assert.equal(staleDiscard.ok, false);
+  assert.match(staleDiscard.error ?? '', /Stale discard rejected/);
 });

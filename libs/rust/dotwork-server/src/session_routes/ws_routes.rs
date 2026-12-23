@@ -487,11 +487,38 @@ pub(super) async fn drive_bridge_ws(mut socket: WebSocket, store: Arc<SessionSto
                         continue;
                     }
                 };
-                let dry_run = req.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
-                let include_snapshot = req
-                    .get("includeSnapshot")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let dry_run = match req.get("dryRun") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => {
+                        let reply = json!({
+                            "type": "refactor_pc_reply",
+                            "id": req_id,
+                            "ok": false,
+                            "error": "`dryRun` must be a boolean.",
+                        });
+                        if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+                let include_snapshot = match req.get("includeSnapshot") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => {
+                        let reply = json!({
+                            "type": "refactor_pc_reply",
+                            "id": req_id,
+                            "ok": false,
+                            "error": "`includeSnapshot` must be a boolean.",
+                        });
+                        if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                };
                 match op_res {
                     Err(err) => json!({
                         "type": "refactor_pc_reply",

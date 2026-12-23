@@ -355,7 +355,7 @@ impl SessionStore {
         let now_ms = now_epoch_ms();
         let disk_actor = Actor::new("p:filesystem", ParticipantKind::Tool, "Disk");
 
-        let (outcome, epoch_bumped, reactor_events) = {
+        let (outcome, epoch_bumped, reactor_events, durability_warning) = {
             let mut guard = self.write_session(workspace_id)?;
             let s = &mut *guard;
             let full = format!("pc/{clean}");
@@ -413,7 +413,7 @@ impl SessionStore {
                 })
             };
 
-            let is_gross_rewrite =
+            let mut is_gross_rewrite =
                 force_epoch_bump || git_head_changed || (old_src.is_some() && lowered_ops.is_none());
 
             // Stage 2 — Intentional revert guard: if incoming bytes match an earlier recorded
@@ -455,15 +455,24 @@ impl SessionStore {
                                 let mres = paperclip::graft::merge_pc_documents(
                                     &base_doc, head_doc, &new_doc,
                                 );
-                                let merged_text = paperclip::serialize_document(&mres.merged);
-                                if merged_text.trim() != normalized_text.trim() {
-                                    new_doc = mres.merged;
-                                    normalized_text = merged_text;
-                                    lowered_ops = lower_ast_diff_to_ops(clean, head_doc, &new_doc)
-                                        .or_else(|| {
-                                            lower_component_upserts_to_ops(clean, head_doc, &new_doc)
-                                        });
-                                    merged_with_studio_head = true;
+                                // P0-1: NEVER silently overwrite a conflicting external edit on the
+                                // same property with left-winning Studio HEAD! Only auto-merge when
+                                // `mres.conflicts` is empty (true disjoint changes). On a genuine
+                                // same-property collision, preserve the developer's disk file and
+                                // treat as an epoch-bumping external update so Studio converges.
+                                if mres.conflicts.is_empty() {
+                                    let merged_text = paperclip::serialize_document(&mres.merged);
+                                    if merged_text.trim() != normalized_text.trim() {
+                                        new_doc = mres.merged;
+                                        normalized_text = merged_text;
+                                        lowered_ops = lower_ast_diff_to_ops(clean, head_doc, &new_doc)
+                                            .or_else(|| {
+                                                lower_component_upserts_to_ops(clean, head_doc, &new_doc)
+                                            });
+                                        merged_with_studio_head = true;
+                                    }
+                                } else {
+                                    is_gross_rewrite = true;
                                 }
                             }
                         }
@@ -511,6 +520,7 @@ impl SessionStore {
                 retention: Some(RetentionPolicy::Versioned),
             }];
             disk_tx.next_meta = Some(s.capture_meta());
+            let mut durability_warning: Option<String> = None;
             if merged_with_studio_head {
                 // Push merged hash FIRST so the file watcher suppresses self-echo, then flush
                 // `merged_doc` atomically to disk BEFORE advancing `s.workspace` so a disk write
@@ -541,18 +551,23 @@ impl SessionStore {
                     m
                 });
                 let allowed = self.allowed_roots();
-                if let Err(err) = s.persist_pc_changes_to_disk_checked(
+                match s.persist_pc_changes_to_disk_checked(
                     &[(clean.to_string(), normalized_text.clone())],
                     &[],
                     &allowed,
                     expected_disk_fps.as_ref(),
                 ) {
-                    if let Some(h) = s.recent_studio_pc_hashes.get_mut(clean) {
-                        if h.back().is_some_and(|x| x == &merged_hash) {
-                            h.pop_back();
-                        }
+                    Ok((_, warn)) => {
+                        durability_warning = warn;
                     }
-                    return Err(err);
+                    Err(err) => {
+                        if let Some(h) = s.recent_studio_pc_hashes.get_mut(clean) {
+                            if h.back().is_some_and(|x| x == &merged_hash) {
+                                h.pop_back();
+                            }
+                        }
+                        return Err(err);
+                    }
                 }
             }
 
@@ -618,8 +633,18 @@ impl SessionStore {
                 },
                 is_gross_rewrite,
                 reactor_report.events,
+                durability_warning,
             )
         };
+
+        if let Some(warn) = durability_warning {
+            self.emit(
+                workspace_id,
+                "durability_warning",
+                outcome.rev,
+                json!({ "warning": warn, "source": "disk_ingest_merge" }),
+            );
+        }
 
         if epoch_bumped {
             self.emit(

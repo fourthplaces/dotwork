@@ -588,7 +588,7 @@ impl SessionStore {
             ));
         }
         let label = tx.label.clone();
-        let (rev, out, takes_payload) = {
+        let (rev, out, takes_payload, live_draft_payload) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
             self.hydrate_persisted_live_draft_if_present(s, ref_key)?;
@@ -675,9 +675,19 @@ impl SessionStore {
                 "latestRef": ref_key,
                 "latestLabel": label,
             });
-            (s.rev, out, ev_payload)
+            // P1-10: Also emit `live_draft_updated` so `LiveOverlayController` and `LiveDesignBarApp`
+            // immediately invalidate when a generic Take commit mutates the active Live Bar Take!
+            let live_draft_payload = json!({
+                "refName": ref_key,
+                "beatId": outcome.beat_id,
+                "treeSha256": outcome.tree_sha256,
+                "changedPaths": outcome.changed_paths,
+                "label": label,
+            });
+            (s.rev, out, ev_payload, live_draft_payload)
         };
         self.emit(session_id, "takes_updated", rev, takes_payload);
+        self.emit(session_id, "live_draft_updated", rev, live_draft_payload);
         Ok(out)
     }
 
@@ -847,7 +857,7 @@ impl SessionStore {
                 }
             }
         }
-        let (rev, outcome_json, events, restored_payload, snap) = {
+        let (rev, outcome_json, events, restored_payload, live_draft_payload, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
             self.hydrate_persisted_live_draft_if_present(s, tgt)?;
@@ -1273,6 +1283,17 @@ impl SessionStore {
                 s.workspace.history_mut().maybe_auto_compact();
             }
 
+            let live_draft_payload = if tgt != crate::history_engine::MAIN_REF && res.mutated {
+                Some(json!({
+                    "refName": tgt,
+                    "beatId": res.beat_id,
+                    "treeSha256": res.tree_sha256,
+                    "changedPaths": res.changed_paths,
+                    "label": label,
+                }))
+            } else {
+                None
+            };
             let out = json!({
                 "targetRef": tgt,
                 "rev": res.rev,
@@ -1283,7 +1304,7 @@ impl SessionStore {
                 "mutated": res.mutated,
                 "durabilityWarnings": durability_warnings,
             });
-            (s.rev, out, events, restored_payload, s.snapshot_json())
+            (s.rev, out, events, restored_payload, live_draft_payload, s.snapshot_json())
         };
 
         for ev in events {
@@ -1291,6 +1312,9 @@ impl SessionStore {
         }
         if let Some(payload) = restored_payload {
             self.emit(session_id, "project_restored", rev, payload);
+        }
+        if let Some(payload) = live_draft_payload {
+            self.emit(session_id, "live_draft_updated", rev, payload);
         }
 
         Ok(json!({

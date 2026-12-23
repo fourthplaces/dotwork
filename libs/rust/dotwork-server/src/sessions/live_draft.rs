@@ -199,13 +199,19 @@ fn diff_tree_paths(base: &TreeView<'_>, draft: &TreeView<'_>) -> Vec<Value> {
 }
 
 fn count_beats_ahead(h: &GraphHistoryStore, ref_name: &str) -> usize {
-    let Some(mut cur_id) = h.resolve_ref(ref_name).map(str::to_string) else {
+    let Some(tip) = h.resolve_ref(ref_name).map(str::to_string) else {
         return 0;
     };
     let main_id = h.live_beat_id();
+    // P2-5: Anchor on the exact fork-point LCA(main, ref) so divergent Takes count ONLY beats
+    // authored on the Take rather than walking past the fork point into shared historical ancestors!
+    let stop_id = h
+        .lca_beat(main_id, &tip)
+        .unwrap_or_else(|| main_id.to_string());
+    let mut cur_id = tip;
     let mut count = 0usize;
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    while cur_id != main_id && seen.insert(cur_id.clone()) {
+    while cur_id != stop_id && cur_id != main_id && seen.insert(cur_id.clone()) {
         let Some(beat) = h.get_beat(&cur_id) else {
             break;
         };
@@ -918,16 +924,44 @@ fn compute_review_draft_hash(tree_sha: &str, pending_deletes: &[String]) -> Stri
 }
 
 /// Single canonical owner for reconciling `draft_pending_deletes` after ANY Take write/compose
-/// (`live_draft_stage_files`, `history_commit_on_take`, `history_apply(take)`): any write, patch,
-/// or Move destination clears a stale pending deletion for that normalized path so a Take can
-/// NEVER simultaneously carry live content and an unresolved tombstone for the same path!
+/// (`live_draft_stage_files`, `history_commit_on_take`, `history_apply(take)`):
+/// - Any write, patch, or Move destination clears a stale pending deletion for that normalized
+///   path so a Take can NEVER simultaneously carry live content and an unresolved tombstone!
+/// - P1-4: Any Delete (or Move source) of a non-`.pc` path that is NOT materialized in `main`
+///   (`live_view`) yet exists on disk (or was tracked in `initial_host_disk_fps` /
+///   `last_disk_flushed_non_pc`) records a pending tombstone so write-then-delete on a restarted
+///   host deletion stays closed and NEVER silently drops the deletion!
 pub(super) fn reconcile_take_pending_deletes_after_ops(
     s: &mut super::Session,
     ref_key: &str,
     ops: &[DocOp],
 ) {
-    let Some(del_set) = s.draft_pending_deletes.get_mut(ref_key) else {
-        return;
+    let mut to_remove: Vec<String> = Vec::new();
+    let mut to_add: Vec<String> = Vec::new();
+    let is_unmaterialized_disk_host_file = |s: &super::Session, norm: &str| -> bool {
+        if norm.starts_with("pc/") || !is_publishable_non_pc_path(norm) {
+            return false;
+        }
+        if s.workspace.history().live_view().effective_doc_ref(norm).is_some() {
+            return false;
+        }
+        if s.last_disk_flushed_non_pc
+            .get(norm)
+            .is_some_and(|fp| fp != MISSING_BASELINE_SENTINEL)
+        {
+            return true;
+        }
+        if let Some(dst) = resolve_ws_path_on_disk(s, norm) {
+            let canon = SessionStore::canonical_or_absolute(&dst);
+            if dst.is_file()
+                || s.initial_host_disk_fps
+                    .get(&canon)
+                    .is_some_and(|fp| fp != MISSING_BASELINE_SENTINEL)
+            {
+                return true;
+            }
+        }
+        false
     };
     for op in ops {
         match op {
@@ -935,19 +969,50 @@ pub(super) fn reconcile_take_pending_deletes_after_ops(
             | DocOp::PutBlob { path, .. }
             | DocOp::PatchText { path, .. } => {
                 if let Ok(norm) = crate::workspace_store::normalize_doc_path(path) {
-                    del_set.remove(&norm);
+                    to_add.retain(|p| p != &norm);
+                    to_remove.push(norm);
                 }
             }
-            DocOp::Move { to, .. } => {
+            DocOp::Move { from, to } => {
+                if let Ok(norm_from) = crate::workspace_store::normalize_doc_path(from) {
+                    if is_unmaterialized_disk_host_file(s, &norm_from) {
+                        to_remove.retain(|p| p != &norm_from);
+                        to_add.push(norm_from);
+                    }
+                }
                 if let Ok(norm_to) = crate::workspace_store::normalize_doc_path(to) {
-                    del_set.remove(&norm_to);
+                    to_add.retain(|p| p != &norm_to);
+                    to_remove.push(norm_to);
                 }
             }
-            DocOp::Delete { .. } => {}
+            DocOp::Delete { path } => {
+                if let Ok(norm) = crate::workspace_store::normalize_doc_path(path) {
+                    if is_unmaterialized_disk_host_file(s, &norm) {
+                        to_remove.retain(|p| p != &norm);
+                        to_add.push(norm);
+                    }
+                }
+            }
         }
     }
-    if del_set.is_empty() {
-        s.draft_pending_deletes.remove(ref_key);
+    if !to_remove.is_empty() {
+        if let Some(del_set) = s.draft_pending_deletes.get_mut(ref_key) {
+            for p in &to_remove {
+                del_set.remove(p);
+            }
+            if del_set.is_empty() {
+                s.draft_pending_deletes.remove(ref_key);
+            }
+        }
+    }
+    if !to_add.is_empty() {
+        let del_set = s
+            .draft_pending_deletes
+            .entry(ref_key.to_string())
+            .or_default();
+        for p in to_add {
+            del_set.insert(p);
+        }
     }
 }
 
@@ -1139,21 +1204,37 @@ pub(super) fn commit_post_publish_disk_images(
 /// so Keep, `history_apply(main)`, AND Undo/Redo/Restore regenerate, restore, or remove companions
 /// atomically inside the SAME journaled disk batch as the `.pc` source files, failing closed on
 /// compilation errors!
+///
+/// - P1-2: Compiles companions from a **prospective `TreeView`** overlaid with `written_pc` and
+///   `removed_pc` so callers flushing BEFORE `s.workspace.commit` (such as S1 3-way disk merges)
+///   NEVER regenerate stale companions from the pre-merge workspace!
+/// - P0-3: Returns `companion_expected_fps` populated from `s.tracked_companion_disk_fps`
+///   (defaulting to `__MISSING__` for untracked companions) so every companion op carries a strict
+///   optimistic-concurrency expectation into `apply_disk_batch_atomic_two_phase`!
 pub(super) fn prepare_companion_disk_ops(
     s: &super::Session,
     written_pc: &[(String, String)],
     removed_pc: &[String],
     pre_existing_companions: Option<&BTreeSet<PathBuf>>,
     allowed_roots: &[PathBuf],
-) -> Result<(Vec<super::DiskBatchOp>, Vec<(String, String)>, Vec<(String, String)>), String> {
+) -> Result<
+    (
+        Vec<super::DiskBatchOp>,
+        Vec<(String, String)>,
+        Vec<(String, String)>,
+        BTreeMap<PathBuf, String>,
+    ),
+    String,
+> {
     let mut ops = Vec::new();
     let mut removed_companions: Vec<(String, String)> = Vec::new();
     let mut restored_companions: Vec<(String, String)> = Vec::new();
+    let mut companion_expected_fps: BTreeMap<PathBuf, String> = BTreeMap::new();
     if (written_pc.is_empty() && removed_pc.is_empty()) || s.is_archive_session() {
-        return Ok((ops, removed_companions, restored_companions));
+        return Ok((ops, removed_companions, restored_companions, companion_expected_fps));
     }
     let Some(pc_base) = s.pc_disk_base_dir() else {
-        return Ok((ops, removed_companions, restored_companions));
+        return Ok((ops, removed_companions, restored_companions, companion_expected_fps));
     };
     let allowed_ok = |canon: &Path| {
         allowed_roots.is_empty()
@@ -1161,7 +1242,20 @@ pub(super) fn prepare_companion_disk_ops(
                 .iter()
                 .any(|r| canon.starts_with(&SessionStore::canonical_or_absolute(r)))
     };
-    let live_view = s.workspace.history().live_view();
+    // Build prospective view containing the exact `.pc` sources being written/removed in this batch!
+    let mut prospective_view = s.workspace.history().live_view();
+    for (rel, text) in written_pc {
+        prospective_view = prospective_view.with_text_overlay(&format!("pc/{rel}"), text)?;
+    }
+    for rel in removed_pc {
+        prospective_view = prospective_view.with_delete_overlay(&format!("pc/{rel}"))?;
+    }
+    let expected_companion_fp = |canon: &Path| -> String {
+        s.tracked_companion_disk_fps
+            .get(canon)
+            .cloned()
+            .unwrap_or_else(|| MISSING_BASELINE_SENTINEL.to_string())
+    };
     for (rel, _) in written_pc {
         let pc_abs = pc_base.join(rel);
         let tsx_abs = PathBuf::from(format!("{}.tsx", pc_abs.display()));
@@ -1188,7 +1282,7 @@ pub(super) fn prepare_companion_disk_ops(
             continue;
         }
         let compiled = compile_pc_from_view(
-            &live_view,
+            &prospective_view,
             rel,
             None,
             false,
@@ -1202,6 +1296,7 @@ pub(super) fn prepare_companion_disk_ops(
                 .get("tsx")
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("Compiled output for `{rel}` missing `tsx` payload."))?;
+            companion_expected_fps.insert(canon_tsx.clone(), expected_companion_fp(&canon_tsx));
             ops.push(super::DiskBatchOp::Write {
                 dst: tsx_abs,
                 bytes: tsx.as_bytes().to_vec(),
@@ -1215,6 +1310,7 @@ pub(super) fn prepare_companion_disk_ops(
                 .get("css")
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("Compiled output for `{rel}` missing `css` payload."))?;
+            companion_expected_fps.insert(canon_css.clone(), expected_companion_fp(&canon_css));
             ops.push(super::DiskBatchOp::Write {
                 dst: css_abs,
                 bytes: css.as_bytes().to_vec(),
@@ -1234,12 +1330,14 @@ pub(super) fn prepare_companion_disk_ops(
                     .map(|set| set.contains(&canon_comp))
                     .unwrap_or_else(|| comp_abs.is_file());
             if should_remove && comp_abs.is_file() {
+                companion_expected_fps
+                    .insert(canon_comp.clone(), expected_companion_fp(&canon_comp));
                 ops.push(super::DiskBatchOp::Remove { dst: comp_abs });
                 removed_companions.push((rel.clone(), ext.to_string()));
             }
         }
     }
-    Ok((ops, removed_companions, restored_companions))
+    Ok((ops, removed_companions, restored_companions, companion_expected_fps))
 }
 
 /// Record per-Take first-touch baseline fingerprints (`Missing` or `sha256`) for any workspace
@@ -1285,13 +1383,21 @@ pub(super) fn record_take_first_touch_baselines(
             } else if let Some(orig_fp) = expected_disk_fps.and_then(|m| m.get(ws_path)) {
                 disk_fps.push((ws_path.clone(), orig_fp.clone()));
             } else if let Some(ref lv) = lca_view {
-                let fp = match lv.read_bytes(ws_path) {
+                let fp = match lv.read_bytes_strict(ws_path)? {
                     Some(b) => super::sha256_hex(b.as_ref()),
                     None => MISSING_BASELINE_SENTINEL.to_string(),
                 };
                 disk_fps.push((ws_path.clone(), fp));
+            } else if let Some(last_fp) = s.last_disk_flushed_non_pc.get(ws_path) {
+                disk_fps.push((ws_path.clone(), last_fp.clone()));
             } else if let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? {
-                if let Ok(fp) = disk_baseline_fingerprint(&dst) {
+                // P1-3: Anchor on the session-open disk fingerprint (`initial_host_disk_fps`)
+                // when this host file existed at session open so an intervening IDE edit before
+                // first stage is NEVER silently blessed as the Take's baseline!
+                let canon = SessionStore::canonical_or_absolute(&dst);
+                if let Some(open_fp) = s.initial_host_disk_fps.get(&canon) {
+                    disk_fps.push((ws_path.clone(), open_fp.clone()));
+                } else if let Ok(fp) = disk_baseline_fingerprint(&dst) {
                     disk_fps.push((ws_path.clone(), fp));
                 }
             }
@@ -1399,14 +1505,181 @@ pub(super) fn prevalidate_main_disk_destinations(
     Ok((validated_non_pc_dsts, pre_existing_companions))
 }
 
+pub(super) struct PreparedMainDiskCommit {
+    pub written_pc: Vec<(String, String)>,
+    pub removed_pc: Vec<String>,
+    pub persisted_pc_written: Vec<(String, String)>,
+    pub persisted_pc_removed: Vec<String>,
+    pub persisted_pc_paths: Vec<String>,
+    pub non_pc_writes: Vec<(String, PathBuf, Option<Vec<u8>>)>,
+    pub batch_ops: Vec<super::DiskBatchOp>,
+    pub removed_companions: Vec<(String, String)>,
+    pub restored_companions: Vec<(String, String)>,
+}
+
+impl PreparedMainDiskCommit {
+    pub(super) fn commit_session_trackers(
+        self,
+        s: &mut super::Session,
+    ) -> (
+        Vec<(String, String)>,
+        Vec<String>,
+        Vec<String>,
+        Vec<(String, PathBuf, Option<Vec<u8>>)>,
+    ) {
+        s.record_persisted_companion_fps(&self.batch_ops);
+        for (rel, ext) in self.removed_companions {
+            s.removed_pc_companions.entry(rel).or_default().insert(ext);
+        }
+        for (rel, ext) in self.restored_companions {
+            if let Some(set) = s.removed_pc_companions.get_mut(&rel) {
+                set.remove(&ext);
+                if set.is_empty() {
+                    s.removed_pc_companions.remove(&rel);
+                }
+            }
+        }
+        s.record_persisted_pc_flush(&self.persisted_pc_written, &self.persisted_pc_removed);
+        let mut disk_written_paths = Vec::new();
+        for rel in &self.persisted_pc_paths {
+            disk_written_paths.push(format!("pc/{rel}"));
+        }
+        let mut written_non_pc_images = Vec::with_capacity(self.non_pc_writes.len());
+        for (ws_path, dst, maybe_bytes) in self.non_pc_writes {
+            let fp = match maybe_bytes {
+                Some(ref bytes) => super::sha256_hex(bytes),
+                None => MISSING_BASELINE_SENTINEL.to_string(),
+            };
+            s.last_disk_flushed_non_pc
+                .insert(ws_path.clone(), fp.clone());
+            s.initial_host_disk_fps
+                .insert(SessionStore::canonical_or_absolute(&dst), fp);
+            disk_written_paths.push(ws_path.clone());
+            written_non_pc_images.push((ws_path, dst, maybe_bytes));
+        }
+        (
+            self.written_pc,
+            self.removed_pc,
+            disk_written_paths,
+            written_non_pc_images,
+        )
+    }
+}
+
+/// Phase-1 two-store publication helper: executes complete fingerprint verification, journaled
+/// disk renames/removals, and parent-dir fsyncs while keeping `disk-tx/pending.json` (with
+/// optional `cas_commit` generation marker) intact so paired CAS head persistence can atomically
+/// commit or roll back BOTH stores (P1-1)!
+pub(super) fn flush_main_commit_to_disk_two_phase(
+    s: &super::Session,
+    changed_paths: &[String],
+    validated_non_pc_dsts: &BTreeMap<String, PathBuf>,
+    allowed_roots: &[PathBuf],
+    regenerate_compiled: bool,
+    pre_existing_companions: Option<&BTreeSet<PathBuf>>,
+    explicit_deletes: &BTreeSet<String>,
+    expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
+    cas_commit: Option<super::DiskTxCasCommitMarker>,
+) -> Result<(PreparedMainDiskCommit, super::PreparedDiskTxCommit), String> {
+    let mut written_pc: Vec<(String, String)> = Vec::new();
+    let mut removed_pc: Vec<String> = Vec::new();
+    let mut non_pc_writes: Vec<(String, PathBuf, Option<Vec<u8>>)> = Vec::new();
+    {
+        let live_view = s.workspace.history().live_view();
+        for ws_path in changed_paths {
+            if let Some(rel) = ws_path.strip_prefix("pc/") {
+                if explicit_deletes.contains(ws_path)
+                    || live_view.effective_doc_ref(ws_path).is_none()
+                {
+                    removed_pc.push(rel.to_string());
+                } else if let Some(text) = live_view.read_text_strict(ws_path)? {
+                    written_pc.push((rel.to_string(), text));
+                } else {
+                    removed_pc.push(rel.to_string());
+                }
+            } else if let Some(dst) = validated_non_pc_dsts.get(ws_path).cloned() {
+                if explicit_deletes.contains(ws_path) {
+                    // Explicit deletion ALWAYS removes on disk and NEVER infers Write from a
+                    // memory-only document!
+                    non_pc_writes.push((ws_path.clone(), dst, None));
+                } else {
+                    // P0-8: Strictly distinguish absent document (`Ok(None)`) from unreadable/
+                    // corrupt spilled blob (`Err(...)`) so a missing spill file NEVER becomes a
+                    // disk deletion!
+                    match live_view.read_bytes_strict(ws_path)? {
+                        Some(bytes) => {
+                            non_pc_writes.push((ws_path.clone(), dst, Some(bytes.as_ref().to_vec())));
+                        }
+                        None => {
+                            non_pc_writes.push((ws_path.clone(), dst, None));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let (mut batch_ops, persisted_pc_written, persisted_pc_removed, persisted_pc_paths) = s
+        .prepare_pc_disk_ops(&written_pc, &removed_pc, allowed_roots)
+        .map_err(|err| format!("Failed to prepare saved draft .pc files for disk: {err}"))?;
+    let (removed_companions, restored_companions, companion_expected_fps) = if regenerate_compiled {
+        let (companion_ops, rem_comp, res_comp, comp_fps) = prepare_companion_disk_ops(
+            s,
+            &written_pc,
+            &removed_pc,
+            pre_existing_companions,
+            allowed_roots,
+        )?;
+        batch_ops.extend(companion_ops);
+        (rem_comp, res_comp, comp_fps)
+    } else {
+        (Vec::new(), Vec::new(), BTreeMap::new())
+    };
+    for (_, dst, maybe_bytes) in &non_pc_writes {
+        match maybe_bytes {
+            Some(bytes) => batch_ops.push(super::DiskBatchOp::Write {
+                dst: dst.clone(),
+                bytes: bytes.clone(),
+            }),
+            None => batch_ops.push(super::DiskBatchOp::Remove { dst: dst.clone() }),
+        }
+    }
+    let merged_expected_fps = expected_prior_fps.map(|base| {
+        let mut m = base.clone();
+        for (k, v) in &companion_expected_fps {
+            m.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        m
+    });
+    let tx_dir = s
+        .draft_persist_anchor()
+        .map(|root| live_draft_persist_dir(root).join("disk-tx"));
+    let disk_guard = super::apply_disk_batch_atomic_two_phase(
+        &batch_ops,
+        tx_dir.as_deref(),
+        merged_expected_fps.as_ref(),
+        cas_commit,
+    )
+    .map_err(|err| format!("Failed to persist saved draft files to disk: {err}"))?;
+    Ok((
+        PreparedMainDiskCommit {
+            written_pc,
+            removed_pc,
+            persisted_pc_written,
+            persisted_pc_removed,
+            persisted_pc_paths,
+            non_pc_writes,
+            batch_ops,
+            removed_companions,
+            restored_companions,
+        },
+        disk_guard,
+    ))
+}
+
 /// Stage & commit ALL `.pc`, paired `.pc.tsx`/`.pc.css` companions (when requested), and
 /// non-`.pc` file writes/removals from a freshly committed `main` tree in ONE journaled
-/// `apply_disk_batch_atomic_with_journal_checked` transaction.
-///
-/// - `explicit_deletes`: paths explicitly slated for removal (e.g. rehydrated `pending_deletes`),
-///   which ALWAYS emit `DiskBatchOp::Remove` and NEVER read fallback bytes from `live_view`.
-/// - `expected_prior_fps`: optional `canon_dst -> expected_fp` map verified right at prior-capture
-///   time inside the disk batch to close the check-to-stage race window!
+/// `apply_disk_batch_atomic_two_phase` + `finalize` transaction.
 pub(super) fn flush_main_commit_to_disk(
     s: &mut super::Session,
     changed_paths: &[String],
@@ -1426,98 +1699,22 @@ pub(super) fn flush_main_commit_to_disk(
     ),
     String,
 > {
-    let mut written_pc: Vec<(String, String)> = Vec::new();
-    let mut removed_pc: Vec<String> = Vec::new();
-    let mut non_pc_writes: Vec<(String, PathBuf, Option<Vec<u8>>)> = Vec::new();
-    {
-        let live_view = s.workspace.history().live_view();
-        for ws_path in changed_paths {
-            if let Some(rel) = ws_path.strip_prefix("pc/") {
-                if explicit_deletes.contains(ws_path)
-                    || live_view.effective_doc_ref(ws_path).is_none()
-                {
-                    removed_pc.push(rel.to_string());
-                } else if let Some(text) = live_view.read_text(ws_path) {
-                    written_pc.push((rel.to_string(), text));
-                } else {
-                    return Err(format!(
-                        "Refusing to persist non-UTF-8 Paperclip document `{ws_path}`."
-                    ));
-                }
-            } else if let Some(dst) = validated_non_pc_dsts.get(ws_path).cloned() {
-                if explicit_deletes.contains(ws_path) {
-                    // Explicit deletion ALWAYS removes on disk and NEVER infers Write from a
-                    // memory-only document!
-                    non_pc_writes.push((ws_path.clone(), dst, None));
-                } else if let Some(bytes) = live_view.read_bytes(ws_path) {
-                    non_pc_writes.push((ws_path.clone(), dst, Some(bytes.as_ref().to_vec())));
-                } else {
-                    non_pc_writes.push((ws_path.clone(), dst, None));
-                }
-            }
-        }
-    }
-
-    let (mut batch_ops, persisted_pc_written, persisted_pc_removed, persisted_pc_paths) = s
-        .prepare_pc_disk_ops(&written_pc, &removed_pc, allowed_roots)
-        .map_err(|err| format!("Failed to prepare saved draft .pc files for disk: {err}"))?;
-    let (removed_companions, restored_companions) = if regenerate_compiled {
-        let (companion_ops, rem_comp, res_comp) = prepare_companion_disk_ops(
-            s,
-            &written_pc,
-            &removed_pc,
-            pre_existing_companions,
-            allowed_roots,
-        )?;
-        batch_ops.extend(companion_ops);
-        (rem_comp, res_comp)
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    for (_, dst, maybe_bytes) in &non_pc_writes {
-        match maybe_bytes {
-            Some(bytes) => batch_ops.push(super::DiskBatchOp::Write {
-                dst: dst.clone(),
-                bytes: bytes.clone(),
-            }),
-            None => batch_ops.push(super::DiskBatchOp::Remove { dst: dst.clone() }),
-        }
-    }
-    let tx_dir = s
-        .draft_persist_anchor()
-        .map(|root| live_draft_persist_dir(root).join("disk-tx"));
-    let durability_warning = super::apply_disk_batch_atomic_with_journal_checked(
-        &batch_ops,
-        tx_dir.as_deref(),
+    let (prepared_commit, disk_guard) = flush_main_commit_to_disk_two_phase(
+        s,
+        changed_paths,
+        validated_non_pc_dsts,
+        allowed_roots,
+        regenerate_compiled,
+        pre_existing_companions,
+        explicit_deletes,
         expected_prior_fps,
-    )
-    .map_err(|err| format!("Failed to persist saved draft files to disk: {err}"))?;
-    for (rel, ext) in removed_companions {
-        s.removed_pc_companions.entry(rel).or_default().insert(ext);
-    }
-    for (rel, ext) in restored_companions {
-        if let Some(set) = s.removed_pc_companions.get_mut(&rel) {
-            set.remove(&ext);
-            if set.is_empty() {
-                s.removed_pc_companions.remove(&rel);
-            }
-        }
-    }
-    s.record_persisted_pc_flush(&persisted_pc_written, &persisted_pc_removed);
-    let mut disk_written_paths = Vec::new();
-    for rel in &persisted_pc_paths {
-        disk_written_paths.push(format!("pc/{rel}"));
-    }
-    let mut written_non_pc_images = Vec::with_capacity(non_pc_writes.len());
-    for (ws_path, dst, maybe_bytes) in non_pc_writes {
-        let fp = match maybe_bytes {
-            Some(ref bytes) => super::sha256_hex(bytes),
-            None => MISSING_BASELINE_SENTINEL.to_string(),
-        };
-        s.last_disk_flushed_non_pc.insert(ws_path.clone(), fp);
-        disk_written_paths.push(ws_path.clone());
-        written_non_pc_images.push((ws_path, dst, maybe_bytes));
-    }
+        None,
+    )?;
+    let durability_warning = disk_guard
+        .finalize()
+        .map_err(|err| format!("Failed to finalize saved draft disk batch: {err}"))?;
+    let (written_pc, removed_pc, disk_written_paths, written_non_pc_images) =
+        prepared_commit.commit_session_trackers(s);
     let warnings = durability_warning.into_iter().collect();
     Ok((
         written_pc,
@@ -2441,16 +2638,19 @@ impl SessionStore {
 
             // 4. Persist git-clean CAS journal + baselines + scopes; fail closed & roll back Take
             //    beat + ref + baselines cleanly on I/O error (zero orphaned beats!).
-            if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
-                s.draft_disk_baselines = prev_baselines;
-                s.beat_disk_baselines = prev_beat_baselines;
-                s.draft_pending_deletes = prev_pending_deletes;
-                s.draft_requested_scopes = prev_scopes;
-                s.workspace
-                    .history_mut()
-                    .rollback_failed_take_commit(take_abort_snap);
-                return Err(format!("Failed to persist live draft to disk: {err}"));
-            }
+            let cas_durability_warning = match self.persist_live_draft_store_if_disk_backed(s) {
+                Ok(warn) => warn,
+                Err(err) => {
+                    s.draft_disk_baselines = prev_baselines;
+                    s.beat_disk_baselines = prev_beat_baselines;
+                    s.draft_pending_deletes = prev_pending_deletes;
+                    s.draft_requested_scopes = prev_scopes;
+                    s.workspace
+                        .history_mut()
+                        .rollback_failed_take_commit(take_abort_snap);
+                    return Err(format!("Failed to persist live draft to disk: {err}"));
+                }
+            };
             s.workspace.history_mut().maybe_auto_compact();
 
             // 5. Build Layer-1 instant CSS patch map + Blast-Radius gate & gallery preview.
@@ -2477,6 +2677,7 @@ impl SessionStore {
 
             let changed_paths = diff_tree_paths(&h.live_view(), &draft_view);
             let unsaved_beats = count_beats_ahead(h, &ref_key);
+            let durability_warnings: Vec<String> = cas_durability_warning.into_iter().collect();
 
             // Keep `draft/stage` blazing fast (< 30 ms even on 50+ file repos like Mothership!):
             // heavy blast-radius gallery projection runs strictly on demand during `draft/prepare`
@@ -2490,6 +2691,7 @@ impl SessionStore {
                 "unsavedBeats": unsaved_beats,
                 "changedPaths": changed_paths,
                 "liveCssPatch": live_css_patch,
+                "durabilityWarnings": durability_warnings,
             });
             let ev = json!({
                 "refName": ref_key,
@@ -3226,6 +3428,11 @@ impl SessionStore {
             } else {
                 BTreeSet::new()
             };
+            let prev_take_abort = s.workspace.history().take_abort_snapshot(&ref_key);
+            let prev_draft_baselines = s.draft_disk_baselines.clone();
+            let prev_beat_baselines = s.beat_disk_baselines.clone();
+            let prev_pending_deletes = s.draft_pending_deletes.clone();
+            let prev_scopes = s.draft_requested_scopes.clone();
             s.workspace.history_mut().begin_deferred_compaction();
             let res = match maybe_prepared {
                 Some(mut prepared) => {
@@ -3255,11 +3462,17 @@ impl SessionStore {
                         }
                     };
                     if !outcome.mutated && !pending_deletes.is_empty() {
-                        outcome = s.workspace.history_mut().record_disk_delete_checkpoint(
+                        outcome = match s.workspace.history_mut().record_disk_delete_checkpoint(
                             author,
                             label,
                             &pending_deletes,
-                        );
+                        ) {
+                            Ok(o) => o,
+                            Err(err) => {
+                                s.workspace.history_mut().maybe_auto_compact();
+                                return Err(err);
+                            }
+                        };
                     } else if !pending_deletes.is_empty() {
                         for del_p in &pending_deletes {
                             if !outcome.changed_paths.contains(del_p) {
@@ -3269,44 +3482,290 @@ impl SessionStore {
                     }
                     outcome
                 }
-                None => s.workspace.history_mut().record_disk_delete_checkpoint(
+                None => match s.workspace.history_mut().record_disk_delete_checkpoint(
                     author,
                     label,
                     &pending_deletes,
-                ),
+                ) {
+                    Ok(o) => o,
+                    Err(err) => {
+                        s.workspace.history_mut().maybe_auto_compact();
+                        return Err(err);
+                    }
+                },
             };
-            let mut disk_written_paths: Vec<String> = Vec::new();
+            let rollback_in_memory = |s: &mut super::Session,
+                                      prev_rev,
+                                      prev_undo,
+                                      prev_take_abort,
+                                      prev_draft_baselines,
+                                      prev_beat_baselines,
+                                      prev_pending_deletes,
+                                      prev_scopes| {
+                    let _ = s
+                        .workspace
+                        .history_mut()
+                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    s.workspace
+                        .history_mut()
+                        .rollback_failed_take_commit(prev_take_abort);
+                    s.draft_disk_baselines = prev_draft_baselines;
+                    s.beat_disk_baselines = prev_beat_baselines;
+                    s.draft_pending_deletes = prev_pending_deletes;
+                    s.draft_requested_scopes = prev_scopes;
+                    s.workspace.history_mut().maybe_auto_compact();
+                };
 
             if res.mutated {
-                let (written_pc, written_non_pc, regeneration_warnings) =
-                    match flush_main_commit_to_disk(
-                        s,
-                        &res.changed_paths,
-                        &validated_non_pc_dsts,
-                        &allowed_roots,
-                        regenerate_compiled,
-                        Some(&pre_existing_companions),
-                        &explicit_deletes,
-                        if allow_disk_overwrite {
-                            None
+                // P0-6 & P1-1: Prepare & validate the complete post-Keep Take state (including
+                // scoped residual Take rebase + strict blob reads + checked `create_take` /
+                // `commit_tx_on`) BEFORE touching disk or CAS, so ANY residual failure fails
+                // closed with ZERO disk writes and ZERO silently lost residual edits!
+                let mut remaining_unsaved_paths: Vec<String> = Vec::new();
+                let take_transition_res: Result<(), String> = (|| {
+                    if is_full_graph_save {
+                        s.draft_pending_deletes.remove(&ref_key);
+                        s.draft_disk_baselines.remove(&ref_key);
+                        s.draft_requested_scopes.remove(&ref_key);
+                        let _ = s.workspace.history_mut().delete_take(&ref_key)?;
+                    } else {
+                        let mut residual_ops: Vec<DocOp> = Vec::new();
+                        if let Some(old_draft_view) = s.workspace.history().project_ref(&ref_key) {
+                            let new_main_view = s.workspace.history().live_view();
+                            for item in diff_tree_paths(&new_main_view, &old_draft_view) {
+                                let Some(p) = item.get("path").and_then(Value::as_str) else {
+                                    continue;
+                                };
+                                if !pre_keep_take_authored_paths.contains(p) {
+                                    continue;
+                                }
+                                remaining_unsaved_paths.push(p.to_string());
+                                let kind = item
+                                    .get("changeKind")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("modified");
+                                if kind == "removed" {
+                                    residual_ops.push(DocOp::Delete {
+                                        path: p.to_string(),
+                                    });
+                                } else if let Some(doc_ref) = old_draft_view.effective_doc_ref(p) {
+                                    if doc_ref.kind == crate::workspace_store::DocKind::Text {
+                                        let text = old_draft_view
+                                            .read_text_strict(p)?
+                                            .ok_or_else(|| {
+                                                format!("Missing residual text document `{p}`.")
+                                            })?;
+                                        residual_ops.push(DocOp::PutText {
+                                            path: p.to_string(),
+                                            content: text,
+                                            media_type: Some(doc_ref.media_type.clone()),
+                                            retention: Some(doc_ref.retention),
+                                        });
+                                    } else {
+                                        let bytes = old_draft_view
+                                            .read_bytes_strict(p)?
+                                            .ok_or_else(|| {
+                                                format!("Missing residual blob document `{p}`.")
+                                            })?;
+                                        residual_ops.push(DocOp::PutBlob {
+                                            path: p.to_string(),
+                                            media_type: Some(doc_ref.media_type.clone()),
+                                            bytes: bytes.to_vec(),
+                                            retention: Some(doc_ref.retention),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        for dp in &all_ref_pending_deletes {
+                            if !remaining_unsaved_paths.contains(dp) {
+                                remaining_unsaved_paths.push(dp.clone());
+                            }
+                        }
+                        if remaining_unsaved_paths.is_empty() {
+                            s.draft_disk_baselines.remove(&ref_key);
+                            s.draft_pending_deletes.remove(&ref_key);
+                            s.draft_requested_scopes.remove(&ref_key);
+                            let _ = s.workspace.history_mut().delete_take(&ref_key)?;
                         } else {
-                            Some(&expected_prior_fps)
-                        },
-                    ) {
-                        Ok((w_pc, _r_pc, written_paths, w_non_pc, regen_warnings)) => {
-                            disk_written_paths = written_paths;
-                            (w_pc, w_non_pc, regen_warnings)
+                            let remain_set: std::collections::BTreeSet<&str> =
+                                remaining_unsaved_paths.iter().map(String::as_str).collect();
+                            let mut refreshed_fps: Vec<(String, String)> = Vec::new();
+                            {
+                                let new_main_view = s.workspace.history().live_view();
+                                for saved_path in &res.changed_paths {
+                                    if remain_set.contains(saved_path.as_str()) {
+                                        let fp = match new_main_view.read_bytes_strict(saved_path)? {
+                                            Some(b) => super::sha256_hex(b.as_ref()),
+                                            None => MISSING_BASELINE_SENTINEL.to_string(),
+                                        };
+                                        refreshed_fps.push((saved_path.clone(), fp));
+                                    }
+                                }
+                            }
+                            if let Some(ref_map) = s.draft_disk_baselines.get_mut(&ref_key) {
+                                ref_map.retain(|k, _| remain_set.contains(k.as_str()));
+                                for (p, fp) in &refreshed_fps {
+                                    ref_map.insert(p.clone(), fp.clone());
+                                }
+                            }
+                            // P0-6: NEVER discard `create_take` or residual `commit_tx_on` errors!
+                            s.workspace.history_mut().create_take(&ref_key, None)?;
+                            if !residual_ops.is_empty() {
+                                let mut residual_tx = WorkspaceTransaction::new(
+                                    author,
+                                    "user",
+                                    "Residual unsaved edits after scoped Keep",
+                                );
+                                residual_tx.ops = residual_ops;
+                                s.workspace.history_mut().commit_tx_on(
+                                    &ref_key,
+                                    residual_tx,
+                                    crate::history_engine::BeatKind::Edit,
+                                    true,
+                                    None,
+                                    Vec::new(),
+                                    None,
+                                )?;
+                            }
+                            if let Some(tip_bid) =
+                                s.workspace.history().resolve_ref(&ref_key).map(str::to_string)
+                            {
+                                if let Some(ref_map) = s.draft_disk_baselines.get(&ref_key).cloned() {
+                                    s.beat_disk_baselines.insert(tip_bid, ref_map);
+                                }
+                            }
                         }
-                        Err(err) => {
-                            let _ = s
-                                .workspace
-                                .history_mut()
-                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                            return Err(err);
-                        }
-                    };
+                    }
+                    Ok(())
+                })();
+                if let Err(err) = take_transition_res {
+                    rollback_in_memory(
+                        s,
+                        prev_rev,
+                        prev_undo,
+                        prev_take_abort,
+                        prev_draft_baselines,
+                        prev_beat_baselines,
+                        prev_pending_deletes,
+                        prev_scopes,
+                    );
+                    return Err(format!("Failed to prepare residual draft state: {err}"));
+                }
 
-                // Record per-beat published disk images ONLY AFTER the disk batch succeeded!
+                // P1-1: Compute target CAS generation for two-phase commit so `disk-tx/pending.json`
+                // stays alive until CAS `head.json` atomically reaches `target_generation`!
+                let cas_commit_marker = match held_persist_lock {
+                    Some((ref dir, _)) => {
+                        match crate::history_engine::persist::next_head_generation_strict(dir) {
+                            Ok(target_gen) => Some(super::DiskTxCasCommitMarker {
+                                cas_dir: dir.to_string_lossy().to_string(),
+                                target_generation: target_gen,
+                            }),
+                            Err(err) => {
+                                rollback_in_memory(
+                                    s,
+                                    prev_rev,
+                                    prev_undo,
+                                    prev_take_abort,
+                                    prev_draft_baselines,
+                                    prev_beat_baselines,
+                                    prev_pending_deletes,
+                                    prev_scopes,
+                                );
+                                return Err(err);
+                            }
+                        }
+                    }
+                    None => None,
+                };
+
+                let (prepared_disk_commit, disk_guard) = match flush_main_commit_to_disk_two_phase(
+                    s,
+                    &res.changed_paths,
+                    &validated_non_pc_dsts,
+                    &allowed_roots,
+                    regenerate_compiled,
+                    Some(&pre_existing_companions),
+                    &explicit_deletes,
+                    if allow_disk_overwrite {
+                        None
+                    } else {
+                        Some(&expected_prior_fps)
+                    },
+                    cas_commit_marker,
+                ) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        rollback_in_memory(
+                            s,
+                            prev_rev,
+                            prev_undo,
+                            prev_take_abort,
+                            prev_draft_baselines,
+                            prev_beat_baselines,
+                            prev_pending_deletes,
+                            prev_scopes,
+                        );
+                        return Err(err);
+                    }
+                };
+
+                // Two-store atomic commit point: install CAS `head.json` BEFORE unlinking
+                // `disk-tx/pending.json`! If CAS persistence fails before reaching
+                // `target_generation`, roll back BOTH disk AND in-memory state cleanly!
+                let cas_warn = if let Some((ref dir, ref lock)) = held_persist_lock {
+                    match self.persist_live_draft_store_full_with_held_lock(s, dir, lock) {
+                        Ok(warn) => warn,
+                        Err(err) => {
+                            let rb_err = match disk_guard.rollback(format!(
+                                "Failed to persist CAS draft head after disk staging: {err}"
+                            )) {
+                                Err(e) => e,
+                                Ok(_) => err,
+                            };
+                            rollback_in_memory(
+                                s,
+                                prev_rev,
+                                prev_undo,
+                                prev_take_abort,
+                                prev_draft_baselines,
+                                prev_beat_baselines,
+                                prev_pending_deletes,
+                                prev_scopes,
+                            );
+                            return Err(rb_err);
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                // CAS head is now durably committed (or session is non-disk-backed): finalize
+                // `disk-tx/pending.json`! Even if unlinking `pending.json` fails now, crash
+                // recovery checks `cas_commit.target_generation` and finishes finalization cleanly.
+                let disk_finalize_warn = match disk_guard.finalize() {
+                    Ok(warn) => warn,
+                    Err(err) => Some(err),
+                };
+
+                let (written_pc, _removed_pc, disk_written_paths, written_non_pc) =
+                    prepared_disk_commit.commit_session_trackers(s);
+                let mut durability_warnings: Vec<String> = Vec::new();
+                if let Some(w) = cas_warn {
+                    durability_warnings.push(w);
+                }
+                if let Some(w) = disk_finalize_warn {
+                    durability_warnings.push(w);
+                }
+                let persistence_warning = if durability_warnings.is_empty() {
+                    None
+                } else {
+                    Some(durability_warnings.join("; "))
+                };
+                let regeneration_warnings: Vec<String> = durability_warnings.clone();
+
+                // Record per-beat published disk images ONLY AFTER both disk + CAS committed!
                 let new_main_beat_id = s.workspace.history().live_beat_id().to_string();
                 commit_post_publish_disk_images(
                     s,
@@ -3315,9 +3774,6 @@ impl SessionStore {
                     prev_disk_images,
                     &written_non_pc,
                 );
-                if is_full_graph_save {
-                    s.draft_pending_deletes.remove(&ref_key);
-                }
 
                 // Explicit Save (`Keep`) establishes a new clean disk baseline: clear the S1
                 // burst ancestor so subsequent editor saves on the same property within 15s are
@@ -3329,126 +3785,6 @@ impl SessionStore {
                     }
                 }
 
-                // Clear baselines & draft Take ref ONLY FOR `ref_key` and ONLY AFTER disk
-                // persistence succeeded! On scoped (`Detach`/`Fork`) commits, union tree residuals
-                // WITH any remaining out-of-graph `draft_pending_deletes` so a scoped Keep NEVER
-                // retires a Take while host deletions remain pending!
-                let mut remaining_unsaved_paths: Vec<String> = Vec::new();
-                if is_full_graph_save {
-                    s.draft_disk_baselines.remove(&ref_key);
-                    s.draft_requested_scopes.remove(&ref_key);
-                    let _ = s.workspace.history_mut().delete_take(&ref_key);
-                } else {
-                    // P1-6: Compute TRUE remaining Take-authored residuals (intersecting
-                    // `diff_tree_paths(new_main, old_draft)` with `pre_keep_take_authored_paths`)
-                    // and rebuild a clean residual Take based on NEW `main` so already-published
-                    // files NEVER resurrect on restart and unrelated `main`-only edits are NEVER
-                    // misclassified as Take edits!
-                    let mut residual_ops: Vec<DocOp> = Vec::new();
-                    if let Some(old_draft_view) = s.workspace.history().project_ref(&ref_key) {
-                        let new_main_view = s.workspace.history().live_view();
-                        for item in diff_tree_paths(&new_main_view, &old_draft_view) {
-                            let Some(p) = item.get("path").and_then(Value::as_str) else {
-                                continue;
-                            };
-                            if !pre_keep_take_authored_paths.contains(p) {
-                                continue;
-                            }
-                            remaining_unsaved_paths.push(p.to_string());
-                            let kind = item
-                                .get("changeKind")
-                                .and_then(Value::as_str)
-                                .unwrap_or("modified");
-                            if kind == "removed" {
-                                residual_ops.push(DocOp::Delete {
-                                    path: p.to_string(),
-                                });
-                            } else if let Some(doc_ref) = old_draft_view.effective_doc_ref(p) {
-                                if doc_ref.kind == crate::workspace_store::DocKind::Text {
-                                    if let Some(text) = old_draft_view.read_text(p) {
-                                        residual_ops.push(DocOp::PutText {
-                                            path: p.to_string(),
-                                            content: text,
-                                            media_type: Some(doc_ref.media_type.clone()),
-                                            retention: Some(doc_ref.retention),
-                                        });
-                                    }
-                                } else if let Some(bytes) = old_draft_view.read_bytes(p) {
-                                    residual_ops.push(DocOp::PutBlob {
-                                        path: p.to_string(),
-                                        media_type: Some(doc_ref.media_type.clone()),
-                                        bytes: bytes.to_vec(),
-                                        retention: Some(doc_ref.retention),
-                                    });
-                                }
-                            }
-                        }
-                    }
-                    for dp in &all_ref_pending_deletes {
-                        if !remaining_unsaved_paths.contains(dp) {
-                            remaining_unsaved_paths.push(dp.clone());
-                        }
-                    }
-                    if remaining_unsaved_paths.is_empty() {
-                        s.draft_disk_baselines.remove(&ref_key);
-                        s.draft_pending_deletes.remove(&ref_key);
-                        s.draft_requested_scopes.remove(&ref_key);
-                        let _ = s.workspace.history_mut().delete_take(&ref_key);
-                    } else {
-                        let remain_set: std::collections::BTreeSet<&str> =
-                            remaining_unsaved_paths.iter().map(String::as_str).collect();
-                        let mut refreshed_fps: Vec<(String, String)> = Vec::new();
-                        for saved_path in &res.changed_paths {
-                            if remain_set.contains(saved_path.as_str()) {
-                                if let Some(dst) = resolve_ws_path_on_disk(s, saved_path) {
-                                    if let Ok(fp) = disk_baseline_fingerprint(&dst) {
-                                        refreshed_fps.push((saved_path.clone(), fp));
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(ref_map) = s.draft_disk_baselines.get_mut(&ref_key) {
-                            ref_map.retain(|k, _| remain_set.contains(k.as_str()));
-                            for (p, fp) in &refreshed_fps {
-                                ref_map.insert(p.clone(), fp.clone());
-                            }
-                        }
-                        // Re-anchor the residual Take cleanly onto new `main`!
-                        let _ = s.workspace.history_mut().create_take(&ref_key, None);
-                        if !residual_ops.is_empty() {
-                            let mut residual_tx = WorkspaceTransaction::new(
-                                author,
-                                "user",
-                                "Residual unsaved edits after scoped Keep",
-                            );
-                            residual_tx.ops = residual_ops;
-                            let _ = s.workspace.history_mut().commit_tx_on(
-                                &ref_key,
-                                residual_tx,
-                                crate::history_engine::BeatKind::Edit,
-                                true,
-                                None,
-                                Vec::new(),
-                                None,
-                            );
-                        }
-                        if let Some(tip_bid) =
-                            s.workspace.history().resolve_ref(&ref_key).map(str::to_string)
-                        {
-                            if let Some(ref_map) = s.draft_disk_baselines.get(&ref_key).cloned() {
-                                s.beat_disk_baselines.insert(tip_bid, ref_map);
-                            }
-                        }
-                    }
-                }
-                let persistence_warning = if let Some((ref dir, ref lock)) = held_persist_lock {
-                    match self.persist_live_draft_store_full_with_held_lock(s, dir, lock) {
-                        Ok(warn) => warn,
-                        Err(err) => Some(err),
-                    }
-                } else {
-                    None
-                };
                 // Run deferred compaction ONLY AFTER both disk flush AND CAS head persistence finish!
                 s.workspace.history_mut().maybe_auto_compact();
 
@@ -3478,6 +3814,7 @@ impl SessionStore {
                     "remainingUnsavedPaths": remaining_unsaved_paths,
                     "mutated": res.mutated,
                     "regenerationWarnings": regeneration_warnings,
+                    "durabilityWarnings": durability_warnings,
                     "persistenceWarning": persistence_warning,
                 });
                 (s.rev, out, events, restored_payload)
@@ -3525,7 +3862,7 @@ impl SessionStore {
                     "beatId": res.beat_id,
                     "treeSha256": res.tree_sha256,
                     "changedPaths": res.changed_paths,
-                    "diskWrittenPaths": disk_written_paths,
+                    "diskWrittenPaths": Vec::<String>::new(),
                     "remainingUnsavedPaths": remaining_unsaved_paths,
                     "mutated": res.mutated,
                     "regenerationWarnings": Vec::<String>::new(),
@@ -3547,10 +3884,24 @@ impl SessionStore {
     }
 
     /// Discard the active live-bar Draft Take cleanly (zero disk files touched!).
+    /// Discard (revert) a Draft Take cleanly without touching `main` or disk.
     pub fn live_draft_discard(
         &self,
         session_id: &str,
         ref_name: Option<&str>,
+    ) -> Result<Value, String> {
+        self.live_draft_discard_checked(session_id, ref_name, None, None)
+    }
+
+    /// Guarded Discard (P1-9): optionally enforces `expected_beat_id` and
+    /// `expected_draft_tree_sha256` (tombstone-inclusive!) before discarding so a stale Revert
+    /// click NEVER wipes newer draft work staged concurrently by a collaborator or agent!
+    pub fn live_draft_discard_checked(
+        &self,
+        session_id: &str,
+        ref_name: Option<&str>,
+        expected_beat_id: Option<&str>,
+        expected_draft_tree_sha256: Option<&str>,
     ) -> Result<Value, String> {
         let ref_key = ref_name
             .map(str::trim)
@@ -3567,6 +3918,33 @@ impl SessionStore {
             let s = &mut *guard;
             self.hydrate_persisted_live_draft_if_present(s, &ref_key)?;
             let prev_ref_head = s.workspace.history().resolve_ref(&ref_key).map(str::to_string);
+            if let Some(exp_beat) = expected_beat_id {
+                let actual_beat = prev_ref_head.as_deref().unwrap_or("");
+                if actual_beat != exp_beat {
+                    return Err(format!(
+                        "Stale discard rejected: draft `{ref_key}` moved to `{actual_beat}` (expected `{exp_beat}`)."
+                    ));
+                }
+            }
+            if let Some(exp_tree) = expected_draft_tree_sha256 {
+                let pending_dels: Vec<String> = s
+                    .draft_pending_deletes
+                    .get(&ref_key)
+                    .map(|set| set.iter().cloned().collect())
+                    .unwrap_or_default();
+                let base_draft_tree = s
+                    .workspace
+                    .history()
+                    .project_ref(&ref_key)
+                    .map(|v| v.tree_snapshot().compute_hash())
+                    .unwrap_or_else(|| s.workspace.history().live_tree_sha256().to_string());
+                let actual_tree = compute_review_draft_hash(&base_draft_tree, &pending_dels);
+                if actual_tree != exp_tree {
+                    return Err(format!(
+                        "Stale discard rejected: draft tree hash `{actual_tree}` changed (expected `{exp_tree}`)."
+                    ));
+                }
+            }
             let prev_baselines = s.draft_disk_baselines.clone();
             let prev_pending_deletes = s.draft_pending_deletes.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
@@ -3585,15 +3963,19 @@ impl SessionStore {
             s.draft_disk_baselines.remove(&ref_key);
             s.draft_pending_deletes.remove(&ref_key);
             s.draft_requested_scopes.remove(&ref_key);
-            if let Err(err) = self.persist_live_draft_store_full(s) {
-                s.draft_disk_baselines = prev_baselines;
-                s.draft_pending_deletes = prev_pending_deletes;
-                s.draft_requested_scopes = prev_scopes;
-                if let Some(old_beat) = prev_ref_head {
-                    let _ = s.workspace.history_mut().create_take(&ref_key, Some(&old_beat));
+            let durability_warning = match self.persist_live_draft_store_full(s) {
+                Ok(warn) => warn,
+                Err(err) => {
+                    s.draft_disk_baselines = prev_baselines;
+                    s.draft_pending_deletes = prev_pending_deletes;
+                    s.draft_requested_scopes = prev_scopes;
+                    if let Some(old_beat) = prev_ref_head {
+                        let _ = s.workspace.history_mut().create_take(&ref_key, Some(&old_beat));
+                    }
+                    return Err(format!("Failed to persist live draft discard to disk: {err}"));
                 }
-                return Err(format!("Failed to persist live draft discard to disk: {err}"));
-            }
+            };
+            let durability_warnings: Vec<String> = durability_warning.into_iter().collect();
             let out = json!({
                 "ok": true,
                 "refName": ref_key,
@@ -3601,6 +3983,7 @@ impl SessionStore {
                 "changedPaths": discarded_paths,
                 "mainBeatId": s.workspace.history().live_beat_id(),
                 "mainTreeSha256": s.workspace.history().live_tree_sha256(),
+                "durabilityWarnings": durability_warnings,
             });
             (s.rev, out)
         };
@@ -3919,11 +4302,33 @@ impl SessionStore {
             .and_then(Value::as_str)
             .unwrap_or("Updated live draft.")
             .to_string();
-        let next_content = if let Some(edits_arr) = ai_val.get("edits").and_then(Value::as_array) {
-            if !edits_arr.is_empty() {
-                // P2-8: Validate and apply EVERY edit against a scratch document; reject the
-                // entire batch if ANY edit is malformed or fails to match (never claim full
-                // success on a partial edit application!).
+        let next_content = if let Some(edits_val) = ai_val.get("edits") {
+            if edits_val.is_null() {
+                None
+            } else {
+                // P2-2: If `edits` is present and non-null, it MUST be a non-empty array of valid
+                // unambiguous edits — NEVER silently ignore a malformed `edits` container and fall
+                // through to `content`!
+                let Some(edits_arr) = edits_val.as_array() else {
+                    return Ok(json!({
+                        "ok": false,
+                        "mode": "error",
+                        "threadId": thread_id,
+                        "refName": ref_key,
+                        "reply": reply,
+                        "error": "Designer `edits` field must be an array.",
+                    }));
+                };
+                if edits_arr.is_empty() {
+                    return Ok(json!({
+                        "ok": false,
+                        "mode": "error",
+                        "threadId": thread_id,
+                        "refName": ref_key,
+                        "reply": reply,
+                        "error": "Designer `edits` array must not be empty.",
+                    }));
+                }
                 let mut patched = file_content.clone();
                 for (idx, ed) in edits_arr.iter().enumerate() {
                     let Some(find) = ed.get("find").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
@@ -3946,7 +4351,8 @@ impl SessionStore {
                             "error": format!("Designer edit #{idx} is missing a `replace` string."),
                         }));
                     };
-                    if !patched.contains(find) {
+                    let match_count = patched.matches(find).count();
+                    if match_count == 0 {
                         return Ok(json!({
                             "ok": false,
                             "mode": "error",
@@ -3956,11 +4362,19 @@ impl SessionStore {
                             "error": format!("Designer edit #{idx} did not match current file content."),
                         }));
                     }
+                    if match_count > 1 {
+                        return Ok(json!({
+                            "ok": false,
+                            "mode": "error",
+                            "threadId": thread_id,
+                            "refName": ref_key,
+                            "reply": reply,
+                            "error": format!("Designer edit #{idx} matched {match_count} locations ambiguously; provide more context."),
+                        }));
+                    }
                     patched = patched.replacen(find, replace, 1);
                 }
                 Some(patched)
-            } else {
-                None
             }
         } else {
             None

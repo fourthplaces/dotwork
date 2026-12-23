@@ -984,6 +984,10 @@ pub(super) async fn post_live_draft_save(
 pub(super) struct LiveDraftDiscardRequest {
     #[serde(default, alias = "ref")]
     pub(super) ref_name: Option<String>,
+    #[serde(default)]
+    pub(super) expected_beat_id: Option<String>,
+    #[serde(default, alias = "expectedDraftTreeSha256")]
+    pub(super) expected_tree_sha256: Option<String>,
 }
 
 pub(super) async fn post_live_draft_discard(
@@ -992,8 +996,34 @@ pub(super) async fn post_live_draft_discard(
     Json(body): Json<LiveDraftDiscardRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ref_name = validate_optional_ref_name(body.ref_name.as_deref())?;
+    let expected_beat_id = match body.expected_beat_id.as_deref() {
+        None => None,
+        Some(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "`expectedBeatId` must not be empty." })),
+                ));
+            }
+            Some(trimmed)
+        }
+    };
+    let expected_tree_sha256 = match body.expected_tree_sha256.as_deref() {
+        None => None,
+        Some(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "`expectedTreeSha256` must not be empty." })),
+                ));
+            }
+            Some(trimmed)
+        }
+    };
     store
-        .live_draft_discard(&id, ref_name)
+        .live_draft_discard_checked(&id, ref_name, expected_beat_id, expected_tree_sha256)
         .map(Json)
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
 }

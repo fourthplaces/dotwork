@@ -69,17 +69,26 @@ export async function toggleCompareMode(
   return { ok: true };
 }
 
+export interface DiscardDraftGuards {
+  expectedBeatId?: string;
+  expectedTreeSha256?: string;
+}
+
 export async function discardLiveDraft(
   fetchFn: FetchLike,
   sessionId: string,
   refName: string,
+  guards?: DiscardDraftGuards,
 ): Promise<DraftActionResult> {
+  const payload: Record<string, unknown> = { refName };
+  if (guards?.expectedBeatId) payload.expectedBeatId = guards.expectedBeatId;
+  if (guards?.expectedTreeSha256) payload.expectedTreeSha256 = guards.expectedTreeSha256;
   const res = await fetchFn(
     `/__dotwork/api/sessions/${encodeURIComponent(sessionId)}/draft/discard`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ refName }),
+      body: JSON.stringify(payload),
     },
   );
   const data = await parseJsonSafe(res);

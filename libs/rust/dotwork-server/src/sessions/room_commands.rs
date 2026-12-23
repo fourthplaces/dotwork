@@ -1490,9 +1490,34 @@ impl SessionStore {
                     .collect()
             };
             let mut events = Vec::new();
+            let mut durability_warnings: Vec<String> = Vec::new();
             let cp = if let Some(res) = s.workspace.undo() {
                 let nav_changed_paths =
                     s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
+                // P1-7: Enforce active FieldLocks on global Undo before mutating disk!
+                let active_locks: Vec<_> = s
+                    .reconciler
+                    .active_locks()
+                    .into_iter()
+                    .map(|l| l.path)
+                    .collect();
+                let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
+                    &nav_changed_paths,
+                    &active_locks,
+                );
+                if !lock_hits.is_empty() {
+                    let _ = s
+                        .workspace
+                        .history_mut()
+                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    let next_meta = s.workspace.meta().clone();
+                    s.apply_meta(&next_meta);
+                    s.rev = prev_rev;
+                    return Err(format!(
+                        "Undo blocked by active FieldLock(s): {}",
+                        lock_hits.join(", ")
+                    ));
+                }
                 let verified_fps = if !s.is_archive_session() {
                     match super::live_draft::verify_disk_matches_snapshot_fps(
                         s,
@@ -1516,24 +1541,37 @@ impl SessionStore {
                 };
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
-                if let Err(err) = s.persist_changed_workspace_pc_to_disk_checked(
+                match s.persist_changed_workspace_pc_to_disk_checked(
                     &nav_changed_paths,
                     &allowed_roots,
                     verified_fps.as_ref(),
                 ) {
-                    let _ = s
-                        .workspace
-                        .history_mut()
-                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                    let next_meta = s.workspace.meta().clone();
-                    s.apply_meta(&next_meta);
-                    s.rev = prev_rev;
-                    return Err(format!("Undo failed to persist files to disk: {err}"));
+                    Ok((_, warn)) => {
+                        if let Some(w) = warn {
+                            durability_warnings.push(w);
+                        }
+                    }
+                    Err(err) => {
+                        let _ = s
+                            .workspace
+                            .history_mut()
+                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                        let next_meta = s.workspace.meta().clone();
+                        s.apply_meta(&next_meta);
+                        s.rev = prev_rev;
+                        return Err(format!("Undo failed to persist files to disk: {err}"));
+                    }
                 }
                 s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
                 let report =
                     s.run_reactors(&self.reactors, &nav_changed_paths, WorkspaceChangeReason::Undo);
                 events = report.events;
+                for w in &durability_warnings {
+                    events.push(crate::workspace_reactors::ReactorEvent {
+                        event_type: "durability_warning".to_string(),
+                        payload: json!({ "warning": w, "source": "undo" }),
+                    });
+                }
                 Some(res.checkpoint)
             } else {
                 None
@@ -1548,6 +1586,7 @@ impl SessionStore {
                     "engine": s.engine,
                     "renderModuleId": s.render_module_id,
                     "history": s.workspace.history_summaries(),
+                    "durabilityWarnings": durability_warnings,
                 })
             });
             (s.rev, cp, payload, events, s.snapshot_json())
@@ -1614,9 +1653,34 @@ impl SessionStore {
                     .collect()
             };
             let mut events = Vec::new();
+            let mut durability_warnings: Vec<String> = Vec::new();
             let cp = if let Some(res) = s.workspace.redo() {
                 let nav_changed_paths =
                     s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
+                // P1-7: Enforce active FieldLocks on global Redo before mutating disk!
+                let active_locks: Vec<_> = s
+                    .reconciler
+                    .active_locks()
+                    .into_iter()
+                    .map(|l| l.path)
+                    .collect();
+                let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
+                    &nav_changed_paths,
+                    &active_locks,
+                );
+                if !lock_hits.is_empty() {
+                    let _ = s
+                        .workspace
+                        .history_mut()
+                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    let next_meta = s.workspace.meta().clone();
+                    s.apply_meta(&next_meta);
+                    s.rev = prev_rev;
+                    return Err(format!(
+                        "Redo blocked by active FieldLock(s): {}",
+                        lock_hits.join(", ")
+                    ));
+                }
                 let verified_fps = if !s.is_archive_session() {
                     match super::live_draft::verify_disk_matches_snapshot_fps(
                         s,
@@ -1640,24 +1704,37 @@ impl SessionStore {
                 };
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
-                if let Err(err) = s.persist_changed_workspace_pc_to_disk_checked(
+                match s.persist_changed_workspace_pc_to_disk_checked(
                     &nav_changed_paths,
                     &allowed_roots,
                     verified_fps.as_ref(),
                 ) {
-                    let _ = s
-                        .workspace
-                        .history_mut()
-                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                    let next_meta = s.workspace.meta().clone();
-                    s.apply_meta(&next_meta);
-                    s.rev = prev_rev;
-                    return Err(format!("Redo failed to persist files to disk: {err}"));
+                    Ok((_, warn)) => {
+                        if let Some(w) = warn {
+                            durability_warnings.push(w);
+                        }
+                    }
+                    Err(err) => {
+                        let _ = s
+                            .workspace
+                            .history_mut()
+                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                        let next_meta = s.workspace.meta().clone();
+                        s.apply_meta(&next_meta);
+                        s.rev = prev_rev;
+                        return Err(format!("Redo failed to persist files to disk: {err}"));
+                    }
                 }
                 s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
                 let report =
                     s.run_reactors(&self.reactors, &nav_changed_paths, WorkspaceChangeReason::Redo);
                 events = report.events;
+                for w in &durability_warnings {
+                    events.push(crate::workspace_reactors::ReactorEvent {
+                        event_type: "durability_warning".to_string(),
+                        payload: json!({ "warning": w, "source": "redo" }),
+                    });
+                }
                 Some(res.checkpoint)
             } else {
                 None
@@ -1672,6 +1749,7 @@ impl SessionStore {
                     "engine": s.engine,
                     "renderModuleId": s.render_module_id,
                     "history": s.workspace.history_summaries(),
+                    "durabilityWarnings": durability_warnings,
                 })
             });
             (s.rev, cp, payload, events, s.snapshot_json())
@@ -1760,6 +1838,30 @@ impl SessionStore {
                 .ok_or_else(|| "Requested history checkpoint not found.".to_string())?;
             let nav_changed_paths =
                 s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
+            // P1-7: Enforce active FieldLocks on global Restore before mutating disk!
+            let active_locks: Vec<_> = s
+                .reconciler
+                .active_locks()
+                .into_iter()
+                .map(|l| l.path)
+                .collect();
+            let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
+                &nav_changed_paths,
+                &active_locks,
+            );
+            if !lock_hits.is_empty() {
+                let _ = s
+                    .workspace
+                    .history_mut()
+                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                let next_meta = s.workspace.meta().clone();
+                s.apply_meta(&next_meta);
+                s.rev = prev_rev;
+                return Err(format!(
+                    "Restore blocked by active FieldLock(s): {}",
+                    lock_hits.join(", ")
+                ));
+            }
             let verified_fps = if !s.is_archive_session() {
                 match super::live_draft::verify_disk_matches_snapshot_fps(
                     s,
@@ -1783,23 +1885,37 @@ impl SessionStore {
             };
             s.apply_meta(&res.meta);
             s.rev = res.rev;
-            if let Err(err) = s.persist_changed_workspace_pc_to_disk_checked(
+            let mut durability_warnings: Vec<String> = Vec::new();
+            match s.persist_changed_workspace_pc_to_disk_checked(
                 &nav_changed_paths,
                 &allowed_roots,
                 verified_fps.as_ref(),
             ) {
-                let _ = s
-                    .workspace
-                    .history_mut()
-                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                let next_meta = s.workspace.meta().clone();
-                s.apply_meta(&next_meta);
-                s.rev = prev_rev;
-                return Err(format!("Restore failed to persist files to disk: {err}"));
+                Ok((_, warn)) => {
+                    if let Some(w) = warn {
+                        durability_warnings.push(w);
+                    }
+                }
+                Err(err) => {
+                    let _ = s
+                        .workspace
+                        .history_mut()
+                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    let next_meta = s.workspace.meta().clone();
+                    s.apply_meta(&next_meta);
+                    s.rev = prev_rev;
+                    return Err(format!("Restore failed to persist files to disk: {err}"));
+                }
             }
             s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
-            let report =
+            let mut report =
                 s.run_reactors(&self.reactors, &nav_changed_paths, WorkspaceChangeReason::Restore);
+            for w in &durability_warnings {
+                report.events.push(crate::workspace_reactors::ReactorEvent {
+                    event_type: "durability_warning".to_string(),
+                    payload: json!({ "warning": w, "source": "restore" }),
+                });
+            }
             let cp = res.checkpoint;
             let payload = json!({
                 "rev": s.rev,
@@ -1810,6 +1926,7 @@ impl SessionStore {
                 "engine": s.engine,
                 "renderModuleId": s.render_module_id,
                 "history": s.workspace.history_summaries(),
+                "durabilityWarnings": durability_warnings,
             });
             (s.rev, cp, payload, report.events, s.snapshot_json())
         };

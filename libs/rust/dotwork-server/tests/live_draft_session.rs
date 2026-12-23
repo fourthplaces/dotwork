@@ -4847,8 +4847,13 @@ async fn m15_memory_only_existing_host_ide_v5_override_delete_redo_companions_fo
 
     let app_v5 = "export const app = 'IDE_V5';\n";
     fs::write(&app_path, app_v5).unwrap();
+    let mut v5_fps = std::collections::BTreeMap::new();
+    v5_fps.insert(
+        "code/src/App.tsx".to_string(),
+        dotwork_server::dotproj::sha256_hex(app_v5.as_bytes()),
+    );
     store1
-        .live_draft_stage_files(
+        .live_draft_stage_files_checked(
             &sid1,
             None,
             vec![("code/src/App.tsx".to_string(), "export const app = 'APP_V6';\n".to_string())],
@@ -4856,6 +4861,8 @@ async fn m15_memory_only_existing_host_ide_v5_override_delete_redo_companions_fo
             "live-bar",
             "App V6 from V5",
             None,
+            None,
+            Some(&v5_fps),
         )
         .expect("stage V6");
     store1
@@ -7485,7 +7492,7 @@ async fn m20_reconciled_pc_freshness_generic_take_tombstone_mixed_forced_delete_
             &gh,
             MAIN_REF,
             &[DraftPick {
-                beat_id: take_tip,
+                beat_id: take_tip.clone(),
                 scope: CommitScope::FullGraph,
             }],
             &[],
@@ -7498,6 +7505,393 @@ async fn m20_reconciled_pc_freshness_generic_take_tombstone_mixed_forced_delete_
             "P1-4: Post-compaction composition must ONLY touch pc/y.pc (NEVER reintroduce X1!): {:?}",
             prep.changed_paths
         );
+        // M21 (P1-5): Compaction MUST preserve exact operation-replay parity (`replay_ops_to_beat`
+        // produces the exact same tree hash as stored `tree_sha256` on BOTH live `main` AND Take!).
+        let replayed_live = gh
+            .replay_ops_to_beat(gh.live_beat_id())
+            .expect("replay_ops_to_beat(main) after compaction");
+        assert_eq!(
+            replayed_live.compute_hash(),
+            gh.live_tree_sha256(),
+            "P1-5: Post-compaction operation replay on main must match stored tree_sha256!"
+        );
+        let replayed_take = gh
+            .replay_ops_to_beat(&take_tip)
+            .expect("replay_ops_to_beat(take) after compaction");
+        let stored_take_sha = gh.get_beat(&take_tip).unwrap().tree_sha256.clone();
+        assert_eq!(
+            replayed_take.compute_hash(),
+            stored_take_sha,
+            "P1-5: Post-compaction operation replay on Take must match stored tree_sha256!"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&vite_dir);
+}
+
+#[test]
+fn m21_two_phase_rollback_companion_check_immutable_guards_host_baseline_tombstone_closure_and_discard_guards() {
+    let vite_dir = make_temp_project("m21_unified_publication_protocol");
+    let _ = fs::remove_file(vite_dir.join("project.json"));
+    let hist_dir = vite_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let card_v0 = "public component Card {\n  render div {\n    text \"Card V0\"\n  }\n}\n";
+    let other_v0 = "public component Other {\n  render div {\n    text \"Other V0\"\n  }\n}\n";
+    let card_path = vite_dir.join("pc/card.pc");
+    let other_path = vite_dir.join("pc/other.pc");
+    let card_tsx_path = vite_dir.join("pc/card.pc.tsx");
+    fs::write(&card_path, card_v0).unwrap();
+    fs::write(&other_path, other_v0).unwrap();
+    fs::write(&card_tsx_path, "// initial compiled card tsx\n").unwrap();
+
+    let host_app_path = vite_dir.join("src/App.tsx");
+    fs::create_dir_all(host_app_path.parent().unwrap()).unwrap();
+    let host_v0 = "export const app = 'HOST_V0';\n";
+    fs::write(&host_app_path, host_v0).unwrap();
+
+    let del_host_path = vite_dir.join("src/tombstone.ts");
+    fs::write(&del_host_path, "export const t = 1;\n").unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open m21 session");
+
+    // 1. P2-3: REAL post-rename multi-file rollback fault-injection test!
+    // Inject failure AFTER op #1 (op #0 has already been renamed on disk!) so `rollback_applied_disk_batch`
+    // MUST actually run and restore op #0's exact original bytes AND clean `pending.json`!
+    let card_v1 = card_v0.replace("Card V0", "Card V1_RB");
+    let other_v1 = other_v0.replace("Other V0", "Other V1_RB");
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/rb_inject"),
+            vec![
+                ("pc/card.pc".to_string(), card_v1.clone()),
+                ("pc/other.pc".to_string(), other_v1.clone()),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Two-file stage for real post-rename rollback",
+            None,
+        )
+        .expect("stage rb_inject");
+    dotwork_server::sessions::__test_set_disk_batch_fail_after_op(Some(1));
+    let rb_err = store
+        .live_draft_save_checked(
+            &sid,
+            Some("take/rb_inject"),
+            None,
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Keep with injected post-rename fault",
+        )
+        .expect_err("P2-3: injected post-rename failure must abort Keep!");
+    dotwork_server::sessions::__test_set_disk_batch_fail_after_op(None);
+    assert!(rb_err.contains("Injected test failure after op #1"), "got: {rb_err}");
+    assert_eq!(
+        fs::read_to_string(&card_path).unwrap(),
+        card_v0,
+        "P2-3: Op #0 (pc/card.pc) MUST be rolled back to exact original bytes after post-rename fault!"
+    );
+    assert_eq!(
+        fs::read_to_string(&other_path).unwrap(),
+        other_v0,
+        "P2-3: Op #1 (pc/other.pc) MUST remain at exact original bytes!"
+    );
+    assert!(
+        !hist_dir.join("live-draft/disk-tx/pending.json").exists(),
+        "P2-3: Clean rollback must clear pending.json!"
+    );
+
+    // 2. P0-3: Independently hand-edited `.pc.tsx` companion MUST fail closed on Keep!
+    let custom_tsx = "// developer hand-edited companion after open!\n";
+    fs::write(&card_tsx_path, custom_tsx).unwrap();
+    let comp_err = store
+        .live_draft_save_checked(
+            &sid,
+            Some("take/rb_inject"),
+            None,
+            false,
+            false,
+            true, // regenerate_compiled = true
+            None,
+            "user",
+            "Keep must not clobber externally modified companion",
+        )
+        .expect_err("P0-3: Keep must fail closed when .pc.tsx companion was modified externally!");
+    assert!(
+        comp_err.contains("Optimistic concurrency conflict"),
+        "got: {comp_err}"
+    );
+    assert_eq!(
+        fs::read_to_string(&card_tsx_path).unwrap(),
+        custom_tsx,
+        "P0-3: Externally modified .pc.tsx must remain intact!"
+    );
+    // Restore original companion baseline so subsequent tests proceed cleanly
+    fs::write(&card_tsx_path, "// initial compiled card tsx\n").unwrap();
+
+    // 3. P1-9: Guarded Discard (`live_draft_discard_checked`) rejects stale expectedBeatId / treeSha!
+    let bad_discard = store
+        .live_draft_discard_checked(&sid, Some("take/rb_inject"), Some("b-stale-999"), None)
+        .expect_err("P1-9: stale expectedBeatId on discard must fail closed!");
+    assert!(bad_discard.contains("Stale discard rejected"), "got: {bad_discard}");
+    let rb_manifest = store
+        .live_draft_manifest(&sid, Some("take/rb_inject"))
+        .expect("manifest rb_inject");
+    let rb_beat = rb_manifest["draftBeatId"].as_str().unwrap().to_string();
+    let rb_tree = rb_manifest["draftTreeSha256"].as_str().unwrap().to_string();
+    store
+        .live_draft_discard_checked(&sid, Some("take/rb_inject"), Some(&rb_beat), Some(&rb_tree))
+        .expect("P1-9: matching beat+tree guard on discard succeeds!");
+
+    // 4. P1-3: First-touch host baseline anchors on session-open fingerprint (`initial_host_disk_fps`)
+    // so an intervening IDE edit (V0 -> V1_IDE) BEFORE first stage is NOT silently blessed!
+    let host_v1_ide = "export const app = 'HOST_V1_IDE';\n";
+    fs::write(&host_app_path, host_v1_ide).unwrap();
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/stale_host"),
+            vec![("code/src/App.tsx".to_string(), "export const app = 'STALE_AGENT';\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Stage stale host edit after IDE modified file",
+            None,
+        )
+        .expect("stage stale_host");
+    let host_err = store
+        .live_draft_save_checked(
+            &sid,
+            Some("take/stale_host"),
+            None,
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Keep stale host edit must fail closed",
+        )
+        .expect_err("P1-3: Keep must fail closed when IDE modified host file between session open and first stage!");
+    assert!(
+        host_err.contains("modified on disk") || host_err.contains("Optimistic concurrency"),
+        "got: {host_err}"
+    );
+    assert_eq!(fs::read_to_string(&host_app_path).unwrap(), host_v1_ide);
+    store
+        .live_draft_discard(&sid, Some("take/stale_host"))
+        .expect("discard stale_host");
+
+    // 5. P1-4: Write-then-delete on a restarted host deletion preserves pending tombstone!
+    store
+        .write_code_file(&sid, "code/src/tombstone.ts", "export const t = 1;\n")
+        .expect("track tombstone.ts in workspace history");
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/wtd"),
+            Vec::new(),
+            vec!["code/src/tombstone.ts".to_string()],
+            "live-bar",
+            "Delete tombstone.ts",
+            None,
+        )
+        .expect("stage delete tombstone");
+    // Simulate restart
+    drop(store);
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("reopen m21 session");
+    // Write replacement on Take (clears tombstone), then delete again (must re-establish tombstone!)
+    store2
+        .live_draft_stage_files(
+            &sid2,
+            Some("take/wtd"),
+            vec![("code/src/tombstone.ts".to_string(), "export const t = 2;\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Recreate tombstone.ts",
+            None,
+        )
+        .expect("recreate tombstone");
+    store2
+        .live_draft_stage_files(
+            &sid2,
+            Some("take/wtd"),
+            Vec::new(),
+            vec!["code/src/tombstone.ts".to_string()],
+            "live-bar",
+            "Delete tombstone.ts again",
+            None,
+        )
+        .expect("delete tombstone again");
+    let wtd_manifest = store2
+        .live_draft_manifest(&sid2, Some("take/wtd"))
+        .expect("manifest wtd");
+    assert_eq!(
+        wtd_manifest["hasDraft"].as_bool(),
+        Some(true),
+        "P1-4: Write-then-delete on restarted host file must keep hasDraft=true: {wtd_manifest}"
+    );
+    store2
+        .live_draft_save_checked(
+            &sid2,
+            Some("take/wtd"),
+            None,
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Keep write-then-delete tombstone",
+        )
+        .expect("keep wtd");
+    assert!(
+        !del_host_path.exists(),
+        "P1-4: Keep after write-then-delete MUST delete src/tombstone.ts from disk!"
+    );
+
+    // 6. P0-7: Forced deletion-only Keep MUST NOT bypass ImmutableSource protection!
+    let imm_host_path = vite_dir.join("sources/locked.txt");
+    fs::create_dir_all(imm_host_path.parent().unwrap()).unwrap();
+    fs::write(&imm_host_path, "IMMUTABLE_DISK").unwrap();
+    let mut tx_imm = dotwork_server::workspace_store::WorkspaceTransaction::new(
+        "user",
+        "user",
+        "Seed immutable source doc",
+    );
+    tx_imm.ops.push(dotwork_server::workspace_store::DocOp::PutText {
+        path: "sources/locked.txt".to_string(),
+        content: "IMMUTABLE_DISK".to_string(),
+        media_type: Some("text/plain".to_string()),
+        retention: Some(dotwork_server::workspace_store::RetentionPolicy::ImmutableSource),
+    });
+    store2
+        .apply_workspace_transaction(&sid2, tx_imm)
+        .expect("seed immutable source");
+    // Directly test GraphHistoryStore::record_disk_delete_checkpoint rejects ImmutableSource!
+    {
+        let mut gh = dotwork_server::history_engine::GraphHistoryStore::new(
+            dotwork_server::workspace_store::ProjectMetaState::default(),
+        );
+        let mut t = dotwork_server::workspace_store::WorkspaceTransaction::new("u", "user", "add imm");
+        t.ops.push(dotwork_server::workspace_store::DocOp::PutText {
+            path: "sources/locked.txt".to_string(),
+            content: "IMM".to_string(),
+            media_type: Some("text/plain".to_string()),
+            retention: Some(dotwork_server::workspace_store::RetentionPolicy::ImmutableSource),
+        });
+        gh.commit_tx(t, dotwork_server::history_engine::BeatKind::Edit, true, None).unwrap();
+        let imm_del_err = gh
+            .record_disk_delete_checkpoint("user", "force delete", &["sources/locked.txt".to_string()])
+            .expect_err("P0-7: record_disk_delete_checkpoint must reject ImmutableSource!");
+        assert!(imm_del_err.contains("Immutable source"), "got: {imm_del_err}");
+    }
+
+    // 7. P1-7: Global Undo MUST be blocked by an active FieldLock on changed paths!
+    let card_v2 = card_v0.replace("Card V0", "Card V2_LOCK");
+    store2
+        .live_draft_stage_files(
+            &sid2,
+            Some("take/lock_undo"),
+            vec![("pc/card.pc".to_string(), card_v2.clone())],
+            Vec::new(),
+            "live-bar",
+            "Edit card before FieldLock undo test",
+            None,
+        )
+        .expect("stage lock_undo");
+    store2
+        .live_draft_save_checked(
+            &sid2,
+            Some("take/lock_undo"),
+            None,
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Keep card V2",
+        )
+        .expect("keep lock_undo");
+    let card_lock = dotwork_server::reconciler::FieldPath::parse("pc/card.pc");
+    store2
+        .set_field_lock(&sid2, card_lock.clone(), Some("actor:alice".to_string()), true)
+        .expect("lock pc/card.pc");
+    let undo_lock_err = store2
+        .undo(&sid2)
+        .expect_err("P1-7: Global Undo touching a FieldLocked path must fail closed!");
+    assert!(undo_lock_err.contains("FieldLock"), "got: {undo_lock_err}");
+    assert_eq!(fs::read_to_string(&card_path).unwrap(), card_v2);
+    store2
+        .set_field_lock(&sid2, card_lock, None, false)
+        .expect("unlock pc/card.pc");
+
+    // 8. P2-5: Divergent Take `unsavedBeats` MUST count ONLY Take-authored beats (LCA-anchored)!
+    store2
+        .live_draft_stage_files(
+            &sid2,
+            Some("take/div_count"),
+            vec![("pc/other.pc".to_string(), other_v0.replace("Other V0", "Other TAKE_1"))],
+            Vec::new(),
+            "live-bar",
+            "Single Take beat",
+            None,
+        )
+        .expect("stage div_count");
+    // Advance main 5 unrelated commits on pc/card.pc so main diverges from take/div_count!
+    for i in 0..5usize {
+        let mut t = dotwork_server::workspace_store::WorkspaceTransaction::new("u", "user", "advance main");
+        t.ops.push(dotwork_server::workspace_store::DocOp::PutText {
+            path: "pc/card.pc".to_string(),
+            content: card_v0.replace("Card V0", &format!("Card M{i}")),
+            media_type: Some("text/x-paperclip".to_string()),
+            retention: None,
+        });
+        store2.apply_workspace_transaction(&sid2, t).expect("advance main");
+    }
+    let div_manifest = store2
+        .live_draft_manifest(&sid2, Some("take/div_count"))
+        .expect("manifest div_count");
+    assert_eq!(
+        div_manifest["unsavedBeats"].as_u64(),
+        Some(1),
+        "P2-5: Divergent Take with 1 beat must report unsavedBeats == 1 (not shared ancestors!): {div_manifest}"
+    );
+
+    // 9. P0-8: Unreadable spilled blob MUST fail closed with integrity error (never become deletion)!
+    {
+        let mut blobs = dotwork_server::workspace_store::BlobStore::with_cas_dir(
+            vite_dir.join("_test_spill_cas"),
+        );
+        let big = vec![b'X'; 300 * 1024]; // > 256KB spill threshold
+        let (sha, _) = blobs.put(&big);
+        let spilled_path = blobs.disk_path(&sha).expect("blob > 256KB must spill to disk");
+        fs::remove_file(&spilled_path).unwrap();
+        let err = blobs
+            .get_checked(&sha)
+            .expect_err("P0-8: deleted spilled blob must return Blob integrity error!");
+        assert!(err.contains("Blob integrity error"), "got: {err}");
     }
 
     let _ = fs::remove_dir_all(&vite_dir);

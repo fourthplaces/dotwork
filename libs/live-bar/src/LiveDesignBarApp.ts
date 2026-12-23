@@ -1049,7 +1049,6 @@ export function mountLiveDesignBarApp(
 
   let configReqSeq = 0;
   let appliedConfigReqSeq = 0;
-  let appliedSourceMapReqSeq = 0;
 
   async function refreshConfig() {
     const reqSeq = ++configReqSeq;
@@ -1061,8 +1060,18 @@ export function mountLiveDesignBarApp(
       appliedConfigReqSeq = reqSeq;
       const prevSessionId = config?.sessionId;
       const prevRefName = config?.refName;
+      const prevMode = config?.mode;
+      const contextChanged =
+        (prevSessionId !== undefined && prevSessionId !== data.sessionId) ||
+        (prevRefName !== undefined && prevRefName !== data.refName) ||
+        (prevMode !== undefined && prevMode !== data.mode);
       config = data;
       compareMode = data.mode;
+      // P1-13: Clear stale sourceMap immediately on (sessionId, refName, mode) change so old
+      // provenance NEVER leaks across config switches even if the new source-map request fails!
+      if (contextChanged) {
+        sourceMap = null;
+      }
       // P1-10: Invalidate any open review modal if owning session or refName changed!
       if (
         saveState &&
@@ -1078,14 +1087,31 @@ export function mountLiveDesignBarApp(
       }
       render();
       if (data.sessionId) {
+        const smSessionId = data.sessionId;
+        const smRefName = data.refName;
+        const smMode = data.mode;
         const smRes = await fetch(
-          `/__dotwork/api/sessions/${encodeURIComponent(data.sessionId)}/draft/source-map?ref=${encodeURIComponent(data.mode === 'disk' ? 'main' : data.refName)}`,
+          `/__dotwork/api/sessions/${encodeURIComponent(smSessionId)}/draft/source-map?ref=${encodeURIComponent(smMode === 'disk' ? 'main' : smRefName)}`,
           { cache: 'no-store' },
         );
-        if (smRes.ok && !destroyed && reqSeq >= appliedSourceMapReqSeq) {
+        // P1-13: Couple source-map acceptance strictly to the currently applied config seq AND
+        // active (sessionId, refName, mode) ownership!
+        if (
+          smRes.ok &&
+          !destroyed &&
+          reqSeq === appliedConfigReqSeq &&
+          config?.sessionId === smSessionId &&
+          config?.refName === smRefName &&
+          config?.mode === smMode
+        ) {
           const smData = (await smRes.json()) as { sourceMap?: PcSourceMap };
-          if (smData.sourceMap && reqSeq >= appliedSourceMapReqSeq) {
-            appliedSourceMapReqSeq = reqSeq;
+          if (
+            smData.sourceMap &&
+            reqSeq === appliedConfigReqSeq &&
+            config?.sessionId === smSessionId &&
+            config?.refName === smRefName &&
+            config?.mode === smMode
+          ) {
             sourceMap = smData.sourceMap;
           }
         }
@@ -1486,10 +1512,21 @@ export function mountLiveDesignBarApp(
 
   async function handleRevertDraft() {
     if (!config?.sessionId) return;
+    const targetSessionId = config.sessionId;
+    const targetRefName = config.refName;
+    const guards = {
+      expectedBeatId: config.manifest?.draftBeatId ?? undefined,
+      expectedTreeSha256: config.manifest?.draftTreeSha256 ?? undefined,
+    };
     try {
-      const result = await discardLiveDraft(fetch, config.sessionId, config.refName);
+      const result = await discardLiveDraft(fetch, targetSessionId, targetRefName, guards);
       if (!result.ok) {
         showToast(result.error ?? 'Failed to revert changes', 'error');
+        return;
+      }
+      // P1-9: Verify active context still matches the discarded (sessionId, refName) before
+      // clearing live UI state so a delayed Revert NEVER wipes pins/modals for a newer context!
+      if (config?.sessionId !== targetSessionId || config?.refName !== targetRefName) {
         return;
       }
       clearFlightCssPatch();

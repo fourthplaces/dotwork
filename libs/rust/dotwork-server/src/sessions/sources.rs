@@ -28,9 +28,19 @@ impl SessionStore {
         }
 
         let allowed_roots = self.allowed_roots();
-        let (added_items, suggestions, rev, snap) = {
+        let (added_items, suggestions, rev, snap, durability_warning) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            let _held_persist_lock = if let Some(root) =
+                s.draft_persist_anchor().map(std::path::Path::to_path_buf)
+            {
+                let dir = super::live_draft::live_draft_persist_dir(&root);
+                Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+            } else {
+                None
+            };
+            let prev_sources = s.sources.clone();
+            let prev_pc_entries = s.pc_entries.clone();
             if replace {
                 s.sources.clear();
                 s.workspace.clear_sources();
@@ -114,30 +124,78 @@ impl SessionStore {
                 );
             }
             tx.next_meta = Some(s.capture_meta());
+            // P0-4: Verify prior disk freshness of ALL `.pc` files targeted by attachment ingest
+            // under `acquire_persist_lock` BEFORE mutating `s.workspace`!
+            let pc_tx_paths: Vec<String> = tx
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    DocOp::PutText { path, .. }
+                    | DocOp::PutBlob { path, .. }
+                    | DocOp::PatchText { path, .. }
+                    | DocOp::Delete { path } => crate::workspace_store::normalize_doc_path(path)
+                        .ok()
+                        .filter(|p| p.starts_with("pc/")),
+                    DocOp::Move { to, .. } => crate::workspace_store::normalize_doc_path(to)
+                        .ok()
+                        .filter(|p| p.starts_with("pc/")),
+                })
+                .collect();
+            let verified_prior_fps = if !s.is_archive_session() && !pc_tx_paths.is_empty() {
+                let pre_fps: BTreeMap<String, String> = {
+                    let lv = s.workspace.history().live_view();
+                    lv.tree_snapshot()
+                        .docs
+                        .keys()
+                        .filter(|p| p.starts_with("pc/"))
+                        .filter_map(|p| {
+                            lv.read_bytes(p)
+                                .map(|b| (p.clone(), super::sha256_hex(b.as_ref())))
+                        })
+                        .collect()
+                };
+                match super::live_draft::verify_disk_matches_snapshot_fps(s, &pc_tx_paths, &pre_fps) {
+                    Ok(fps) => Some(fps),
+                    Err(err) => {
+                        s.sources = prev_sources;
+                        s.pc_entries = prev_pc_entries;
+                        return Err(format!("Attachment ingest blocked by newer disk edits: {err}"));
+                    }
+                }
+            } else {
+                None
+            };
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
             s.workspace.history_mut().begin_deferred_compaction();
             let commit = match s.workspace.commit(tx) {
                 Ok(c) => c,
                 Err(err) => {
+                    s.sources = prev_sources;
+                    s.pc_entries = prev_pc_entries;
                     s.workspace.history_mut().maybe_auto_compact();
                     return Err(err);
                 }
             };
-            if let Err(err) = s.persist_changed_workspace_pc_to_disk_checked(
+            let durability_warning = match s.persist_changed_workspace_pc_to_disk_checked(
                 &commit.changed_paths,
                 &allowed_roots,
-                None,
+                verified_prior_fps.as_ref(),
             ) {
-                let _ = s
-                    .workspace
-                    .history_mut()
-                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                let next_meta = s.workspace.meta().clone();
-                s.apply_meta(&next_meta);
-                s.rev = prev_rev;
-                return Err(format!("Attachment ingest failed to persist `.pc` files: {err}"));
-            }
+                Ok((_, warn)) => warn,
+                Err(err) => {
+                    let _ = s
+                        .workspace
+                        .history_mut()
+                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    let next_meta = s.workspace.meta().clone();
+                    s.apply_meta(&next_meta);
+                    s.sources = prev_sources;
+                    s.pc_entries = prev_pc_entries;
+                    s.rev = prev_rev;
+                    return Err(format!("Attachment ingest failed to persist `.pc` files: {err}"));
+                }
+            };
             s.workspace.history_mut().maybe_auto_compact();
             s.rev = commit.rev;
 
@@ -165,8 +223,17 @@ impl SessionStore {
                 s.record_room_legacy_message(MAIN_THREAD_ID, msg);
             }
 
-            (added, suggestions, s.rev, s.snapshot_json())
+            (added, suggestions, s.rev, s.snapshot_json(), durability_warning)
         };
+
+        if let Some(warn) = durability_warning {
+            self.emit(
+                session_id,
+                "durability_warning",
+                rev,
+                json!({ "warning": warn, "source": "add_source_attachments" }),
+            );
+        }
 
         self.emit(
             session_id,
@@ -478,6 +545,7 @@ impl SessionStore {
                     return Err(err);
                 }
             };
+            let mut durability_warning: Option<String> = None;
             if commit.mutated && !s.is_archive_session() {
                 let pc_only_paths: Vec<String> = commit
                     .changed_paths
@@ -486,29 +554,40 @@ impl SessionStore {
                     .cloned()
                     .collect();
                 if !pc_only_paths.is_empty() {
-                    if let Err(err) = s.persist_changed_workspace_pc_to_disk_checked(
+                    match s.persist_changed_workspace_pc_to_disk_checked(
                         &pc_only_paths,
                         &allowed_roots,
                         verified_prior_fps.as_ref(),
                     ) {
-                        let _ = s
-                            .workspace
-                            .history_mut()
-                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                        let next_meta = s.workspace.meta().clone();
-                        s.apply_meta(&next_meta);
-                        s.rev = prev_rev;
-                        return Err(format!("Workspace transaction failed to persist `.pc` files: {err}"));
+                        Ok((_, warn)) => {
+                            durability_warning = warn;
+                        }
+                        Err(err) => {
+                            let _ = s
+                                .workspace
+                                .history_mut()
+                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                            let next_meta = s.workspace.meta().clone();
+                            s.apply_meta(&next_meta);
+                            s.rev = prev_rev;
+                            return Err(format!("Workspace transaction failed to persist `.pc` files: {err}"));
+                        }
                     }
                 }
             }
             s.workspace.history_mut().maybe_auto_compact();
             s.rev = commit.rev;
-            let report = s.run_reactors(
+            let mut report = s.run_reactors(
                 &self.reactors,
                 &commit.changed_paths,
                 WorkspaceChangeReason::Commit,
             );
+            if let Some(warn) = durability_warning {
+                report.events.push(crate::workspace_reactors::ReactorEvent {
+                    event_type: "durability_warning".to_string(),
+                    payload: json!({ "warning": warn, "source": "workspace_tx" }),
+                });
+            }
             if commit.mutated && !commit.changed_paths.is_empty() {
                 let pc_touched: Vec<String> = commit
                     .changed_paths
@@ -728,6 +807,20 @@ impl SessionStore {
                 }
             }
 
+            let _held_persist_lock = if let Some(root) =
+                s.draft_persist_anchor().map(std::path::Path::to_path_buf)
+            {
+                let dir = super::live_draft::live_draft_persist_dir(&root);
+                Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+            } else {
+                None
+            };
+            let prev_pc_entries = s.pc_entries.clone();
+            let prev_engine = s.engine.clone();
+            let prev_render_module_id = s.render_module_id.clone();
+            let prev_last_style_id = s.last_style_id.clone();
+            let prev_designs = s.designs.clone();
+
             let palette = ingest::merged_project_palette(&s.sources);
 
             let mut touched = Vec::new();
@@ -787,37 +880,90 @@ impl SessionStore {
             }
 
             tx.next_meta = Some(s.capture_meta());
+            // P0-4: Verify prior disk freshness of ALL `.pc` files targeted by synthesis under
+            // `acquire_persist_lock` BEFORE mutating `s.workspace`!
+            let pc_tx_paths: Vec<String> = synth
+                .pc_files
+                .iter()
+                .map(|(p, _)| format!("pc/{p}"))
+                .collect();
+            let verified_prior_fps = if !s.is_archive_session() && !pc_tx_paths.is_empty() {
+                let pre_fps: BTreeMap<String, String> = {
+                    let lv = s.workspace.history().live_view();
+                    lv.tree_snapshot()
+                        .docs
+                        .keys()
+                        .filter(|p| p.starts_with("pc/"))
+                        .filter_map(|p| {
+                            lv.read_bytes(p)
+                                .map(|b| (p.clone(), super::sha256_hex(b.as_ref())))
+                        })
+                        .collect()
+                };
+                match super::live_draft::verify_disk_matches_snapshot_fps(s, &pc_tx_paths, &pre_fps) {
+                    Ok(fps) => Some(fps),
+                    Err(err) => {
+                        s.pc_entries = prev_pc_entries;
+                        s.engine = prev_engine;
+                        s.render_module_id = prev_render_module_id;
+                        s.last_style_id = prev_last_style_id;
+                        s.designs = prev_designs;
+                        return Err(format!("Synthesis blocked by newer disk edits: {err}"));
+                    }
+                }
+            } else {
+                None
+            };
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
             s.workspace.history_mut().begin_deferred_compaction();
             let commit = match s.workspace.commit(tx) {
                 Ok(c) => c,
                 Err(err) => {
+                    s.pc_entries = prev_pc_entries;
+                    s.engine = prev_engine;
+                    s.render_module_id = prev_render_module_id;
+                    s.last_style_id = prev_last_style_id;
+                    s.designs = prev_designs;
                     s.workspace.history_mut().maybe_auto_compact();
                     return Err(err);
                 }
             };
-            if let Err(err) = s.persist_changed_workspace_pc_to_disk_checked(
+            let durability_warning = match s.persist_changed_workspace_pc_to_disk_checked(
                 &commit.changed_paths,
                 &self.allowed_roots(),
-                None,
+                verified_prior_fps.as_ref(),
             ) {
-                let _ = s
-                    .workspace
-                    .history_mut()
-                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                let next_meta = s.workspace.meta().clone();
-                s.apply_meta(&next_meta);
-                s.rev = prev_rev;
-                return Err(format!("Synthesis failed to persist `.pc` files: {err}"));
-            }
+                Ok((_, warn)) => warn,
+                Err(err) => {
+                    let _ = s
+                        .workspace
+                        .history_mut()
+                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    let next_meta = s.workspace.meta().clone();
+                    s.apply_meta(&next_meta);
+                    s.pc_entries = prev_pc_entries;
+                    s.engine = prev_engine;
+                    s.render_module_id = prev_render_module_id;
+                    s.last_style_id = prev_last_style_id;
+                    s.designs = prev_designs;
+                    s.rev = prev_rev;
+                    return Err(format!("Synthesis failed to persist `.pc` files: {err}"));
+                }
+            };
             s.workspace.history_mut().maybe_auto_compact();
             s.rev = commit.rev;
-            let report = s.run_reactors(
+            let mut report = s.run_reactors(
                 &self.reactors,
                 &commit.changed_paths,
                 WorkspaceChangeReason::Commit,
             );
+            if let Some(warn) = durability_warning {
+                report.events.push(crate::workspace_reactors::ReactorEvent {
+                    event_type: "durability_warning".to_string(),
+                    payload: json!({ "warning": warn, "source": "synthesize_from_sources" }),
+                });
+            }
             let cp_id = commit.checkpoint_id.unwrap_or_default();
 
             let source_ids: Vec<String> = s.sources.iter().map(|src| src.id.clone()).collect();

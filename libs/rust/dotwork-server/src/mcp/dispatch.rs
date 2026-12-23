@@ -1675,11 +1675,12 @@ pub async fn dispatch_session_tool(
                 "label": format!("Scaffold custom engine {}", plan.target_id),
                 "ops": ops
             });
-            let tx = crate::workspace_store::parse_workspace_tx_from_json(
+            let mut tx = crate::workspace_store::parse_workspace_tx_from_json(
                 &tx_json,
                 &mcp_client_name,
                 "ai",
             )?;
+            tx.actor_id = Some(ctx.actor.id.clone());
             let (commit, report, snap) = store.apply_workspace_transaction(&sid, tx)?;
             Ok(ToolReply::json(&json!({
                 "ok": true,
@@ -1805,11 +1806,12 @@ pub async fn dispatch_session_tool(
                     { "op": "put_text", "path": format!("pc/{slug}.pc"), "content": scene_pc }
                 ]
             });
-            let tx = crate::workspace_store::parse_workspace_tx_from_json(
+            let mut tx = crate::workspace_store::parse_workspace_tx_from_json(
                 &tx_json,
                 &mcp_client_name,
                 "ai",
             )?;
+            tx.actor_id = Some(ctx.actor.id.clone());
             let (commit, report, snap) = store.apply_workspace_transaction(&sid, tx)?;
             let alias = slug.replace('-', "_");
             let scene_comp = extract_last_component_name(&scene_pc).unwrap_or_else(|| "Scene".to_string());
@@ -1896,7 +1898,18 @@ pub async fn dispatch_session_tool(
             let sid = str_arg("sessionId")?;
             let file = str_arg("file")?;
             let element_id = str_arg("elementId")?;
-            let beats = store.history_element_beats(&sid, &file, &element_id)?;
+            let ref_name = match args.get("refName").or_else(|| args.get("ref")) {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return Err("`refName` must not be empty.".to_string());
+                    }
+                    Some(trimmed)
+                }
+                Some(_) => return Err("`refName` must be a string.".to_string()),
+            };
+            let beats = store.history_element_beats_on_ref(&sid, &file, &element_id, ref_name)?;
             Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "beats": beats })))
         }
         "dotwork_take_create" => {
@@ -3082,10 +3095,11 @@ pub async fn dispatch_session_tool(
             let op_val = dotwork_mcp_schema::build_graph_mutation_op_json(&args)?;
             let op: paperclip::GraphMutationOp = serde_json::from_value(op_val)
                 .map_err(|e| format!("Invalid dotwork_refactor op: {e}"))?;
-            let dry_run = args
-                .get("dryRun")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let dry_run = match args.get("dryRun") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err("`dryRun` must be a boolean.".to_string()),
+            };
             let base_rev = ctx
                 .expected_rev
                 .or_else(|| args.get("baseRev").and_then(Value::as_u64));
@@ -3095,10 +3109,11 @@ pub async fn dispatch_session_tool(
                     serde_json::from_value::<crate::reconciler::ConflictPolicy>(v.clone()).ok()
                 })
                 .unwrap_or(crate::reconciler::ConflictPolicy::DeferOnLease);
-            let include_snapshot = args
-                .get("includeSnapshot")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let include_snapshot = match args.get("includeSnapshot") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err("`includeSnapshot` must be a boolean.".to_string()),
+            };
             let result = store.apply_pc_graph_op_with_options(
                 &sid,
                 op,
@@ -3284,7 +3299,31 @@ pub async fn dispatch_session_tool(
                     Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "saved": saved })))
                 }
                 "discard" => {
-                    let res = store.live_draft_discard(&sid, Some(ref_name))?;
+                    let expected_beat_id = match args.get("expectedBeatId") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim()),
+                        Some(Value::String(_)) => {
+                            return Err("`expectedBeatId` must not be empty.".to_string());
+                        }
+                        Some(_) => return Err("`expectedBeatId` must be a string.".to_string()),
+                    };
+                    let expected_tree_sha256 = match args
+                        .get("expectedTreeSha256")
+                        .or_else(|| args.get("expectedDraftTreeSha256"))
+                    {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim()),
+                        Some(Value::String(_)) => {
+                            return Err("`expectedTreeSha256` must not be empty.".to_string());
+                        }
+                        Some(_) => return Err("`expectedTreeSha256` must be a string.".to_string()),
+                    };
+                    let res = store.live_draft_discard_checked(
+                        &sid,
+                        Some(ref_name),
+                        expected_beat_id,
+                        expected_tree_sha256,
+                    )?;
                     Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "discarded": res })))
                 }
                 "status" => {

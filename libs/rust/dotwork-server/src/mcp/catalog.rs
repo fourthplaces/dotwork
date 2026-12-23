@@ -898,7 +898,8 @@ pub fn tools_list_for_profile(profile: dotwork_mcp_schema::ToolProfile) -> Value
                 "properties": {
                     "sessionId": { "type": "string" },
                     "file": { "type": "string", "description": "Relative .pc path (e.g. \"checkout.pc\")." },
-                    "elementId": { "type": "string" }
+                    "elementId": { "type": "string" },
+                    "refName": { "type": "string", "description": "Optional history ref (defaults to `main`; pass e.g. `take/live-bar/default` to inspect a Take's timeline)." }
                 },
                 "required": ["sessionId", "file", "elementId"]
             }

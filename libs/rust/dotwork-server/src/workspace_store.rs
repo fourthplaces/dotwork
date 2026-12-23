@@ -234,15 +234,32 @@ impl BlobStore {
     }
 
     pub fn get(&self, sha256: &str) -> Option<Arc<[u8]>> {
+        self.get_checked(sha256).ok()
+    }
+
+    /// Strictly retrieve blob bytes by SHA-256, failing closed with an explicit integrity error
+    /// if a resident or spilled blob is missing, unreadable, or fails content-hash verification!
+    pub fn get_checked(&self, sha256: &str) -> Result<Arc<[u8]>, String> {
         if let Some(mem) = self.blobs.get(sha256) {
-            return Some(mem.clone());
+            return Ok(mem.clone());
         }
         if self.spilled.contains(sha256) {
-            if let Ok(bytes) = std::fs::read(self.cas_path_for(sha256)) {
-                return Some(Arc::from(bytes.into_boxed_slice()));
+            let p = self.cas_path_for(sha256);
+            let bytes = std::fs::read(&p).map_err(|e| {
+                format!(
+                    "Blob integrity error: spilled blob `{sha256}` unreadable at {}: {e}",
+                    p.display()
+                )
+            })?;
+            let actual = sha256_hex(&bytes);
+            if actual != sha256 {
+                return Err(format!(
+                    "Blob integrity error: spilled blob `{sha256}` hash mismatch (found `{actual}`)"
+                ));
             }
+            return Ok(Arc::from(bytes.into_boxed_slice()));
         }
-        None
+        Err(format!("Blob integrity error: referenced blob `{sha256}` is missing from BlobStore."))
     }
 
     /// Return the content-addressed disk CAS file path if this blob is spilled on disk (enables

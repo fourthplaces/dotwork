@@ -332,6 +332,33 @@ impl<'a> TreeView<'a> {
             .or_else(|| self.blobs.get(sha256))
     }
 
+    /// Strictly read document bytes from this view, distinguishing an absent document (`Ok(None)`)
+    /// from an existing `DocRef` whose resident or spilled blob is missing/unreadable (`Err(...)`)!
+    pub fn read_bytes_strict(&self, path: &str) -> Result<Option<Arc<[u8]>>, String> {
+        let norm = normalize_doc_path(path)?;
+        let Some(doc) = self.effective_doc_ref(&norm) else {
+            return Ok(None);
+        };
+        if let Some(mem) = self.overlay_blobs.get(&doc.sha256) {
+            return Ok(Some(mem.clone()));
+        }
+        self.blobs
+            .get_checked(&doc.sha256)
+            .map(Some)
+            .map_err(|e| format!("Document `{norm}` blob failure: {e}"))
+    }
+
+    /// Strictly read UTF-8 text from this view (`Ok(None)` only when absent; `Err` on missing blob
+    /// or non-UTF-8 content).
+    pub fn read_text_strict(&self, path: &str) -> Result<Option<String>, String> {
+        let Some(bytes) = self.read_bytes_strict(path)? else {
+            return Ok(None);
+        };
+        String::from_utf8(bytes.as_ref().to_vec())
+            .map(Some)
+            .map_err(|e| format!("Refusing non-UTF-8 document `{path}`: {e}"))
+    }
+
     pub fn list_pc_rel_paths(&self) -> Vec<String> {
         let mut paths = BTreeSet::new();
         for p in self.tree.docs.keys().chain(self.overlay_docs.keys()) {
@@ -413,6 +440,33 @@ impl OwnedTreeView {
             .get(sha256)
             .cloned()
             .or_else(|| self.blobs.get(sha256))
+    }
+
+    /// Strictly read document bytes from this view, distinguishing an absent document (`Ok(None)`)
+    /// from an existing `DocRef` whose resident or spilled blob is missing/unreadable (`Err(...)`)!
+    pub fn read_bytes_strict(&self, path: &str) -> Result<Option<Arc<[u8]>>, String> {
+        let norm = normalize_doc_path(path)?;
+        let Some(doc) = self.effective_doc_ref(&norm) else {
+            return Ok(None);
+        };
+        if let Some(mem) = self.overlay_blobs.get(&doc.sha256) {
+            return Ok(Some(mem.clone()));
+        }
+        self.blobs
+            .get_checked(&doc.sha256)
+            .map(Some)
+            .map_err(|e| format!("Document `{norm}` blob failure: {e}"))
+    }
+
+    /// Strictly read UTF-8 text from this view (`Ok(None)` only when absent; `Err` on missing blob
+    /// or non-UTF-8 content).
+    pub fn read_text_strict(&self, path: &str) -> Result<Option<String>, String> {
+        let Some(bytes) = self.read_bytes_strict(path)? else {
+            return Ok(None);
+        };
+        String::from_utf8(bytes.as_ref().to_vec())
+            .map(Some)
+            .map_err(|e| format!("Refusing non-UTF-8 document `{path}`: {e}"))
     }
 
     pub fn list_pc_rel_paths(&self) -> Vec<String> {
@@ -1740,7 +1794,16 @@ impl GraphHistoryStore {
         author: &str,
         label: &str,
         deleted_paths: &[String],
-    ) -> HistoryCommitOutcome {
+    ) -> Result<HistoryCommitOutcome, String> {
+        // P0-7: Enforce `ImmutableSource` retention BEFORE mutating `live_docs` even on forced
+        // deletion-only checkpoints — permission to override disk freshness NEVER disables retention!
+        for p in deleted_paths {
+            if let Some(existing) = self.live_docs.get(p) {
+                if existing.retention == RetentionPolicy::ImmutableSource {
+                    return Err(format!("Immutable source \"{p}\" cannot be deleted."));
+                }
+            }
+        }
         let now = now_epoch_ms();
         let parent_id = self.live_beat_id.clone();
         let mut recorded_ops: Vec<HistoryOp> = Vec::new();
@@ -1799,14 +1862,14 @@ impl GraphHistoryStore {
         self.undo_stack.push(beat_id.clone());
         self.undo_cursor = self.undo_stack.len().saturating_sub(1);
         self.last_coalesce_key = None;
-        HistoryCommitOutcome {
+        Ok(HistoryCommitOutcome {
             rev: self.rev,
             beat_id: Some(beat_id),
             tree_sha256: self.live_tree_sha256.clone(),
             changed_paths: deleted_paths.to_vec(),
             mutated: true,
             coalesced: false,
-        }
+        })
     }
 
     /// Roll back the most recent `main` commit after a downstream disk-persistence failure:
@@ -2180,30 +2243,94 @@ impl GraphHistoryStore {
                 kept_beats.push(b);
             }
         }
-        // Re-link any surviving beat whose immediate parent was compacted away to its NEAREST
-        // surviving ancestor along the original parent chain (preserving merge-base semantics!).
+        // Re-link any surviving beat whose immediate parent (or `merge_parents`) was compacted
+        // away to its NEAREST surviving ancestor along the original parent chain, AND recompute
+        // exact net `HistoryOp` deltas against the newly linked parent tree so `replay_ops_to_beat`
+        // stays 100% hash-identical to `tree_sha256` after compaction (P1-5)!
         let kept_id_set: BTreeSet<String> = kept_beats.iter().map(|b| b.id.clone()).collect();
+        let kept_tree_shas: HashMap<String, String> = kept_beats
+            .iter()
+            .map(|b| (b.id.clone(), b.tree_sha256.clone()))
+            .collect();
         let fallback_root_id = kept_beats.first().map(|r| r.id.clone());
         let max_hops = pre_parents.len() + 2;
+        let resolve_surviving_ancestor = |start_id: &str, exclude_id: &str| -> Option<String> {
+            let mut cur = pre_parents.get(start_id).cloned().flatten();
+            let mut hops = 0usize;
+            while let Some(anc) = cur {
+                hops += 1;
+                if hops > max_hops {
+                    break;
+                }
+                if kept_id_set.contains(&anc) && anc != exclude_id {
+                    return Some(anc);
+                }
+                cur = pre_parents.get(&anc).cloned().flatten();
+            }
+            None
+        };
         for b in &mut kept_beats {
             if let Some(ref pid) = b.parent_id {
                 if !kept_id_set.contains(pid) {
-                    let mut cur = pre_parents.get(pid).cloned().flatten();
-                    let mut hops = 0usize;
-                    let mut resolved = None;
-                    while let Some(anc) = cur {
-                        hops += 1;
-                        if hops > max_hops {
-                            break;
+                    let new_parent = resolve_surviving_ancestor(pid, &b.id)
+                        .or_else(|| fallback_root_id.clone().filter(|r| r != &b.id));
+                    b.parent_id = new_parent.clone();
+                    // Recompute exact minimal `HistoryOp` delta `new_parent -> b` so operation
+                    // replay from root produces the exact `b.tree_sha256` snapshot!
+                    if let (Some(parent_tree), Some(child_tree)) = (
+                        new_parent
+                            .as_deref()
+                            .and_then(|id| kept_tree_shas.get(id))
+                            .and_then(|sha| self.trees.get(sha)),
+                        self.trees.get(&b.tree_sha256),
+                    ) {
+                        let mut recomputed: Vec<HistoryOp> = Vec::new();
+                        for (path, after) in &child_tree.docs {
+                            match parent_tree.docs.get(path) {
+                                None => recomputed.push(HistoryOp::Add {
+                                    path: path.clone(),
+                                    after: after.clone(),
+                                }),
+                                Some(before) if before != after => {
+                                    recomputed.push(HistoryOp::Edit {
+                                        path: path.clone(),
+                                        before: before.clone(),
+                                        after: after.clone(),
+                                    });
+                                }
+                                Some(_) => {}
+                            }
                         }
-                        if kept_id_set.contains(&anc) && anc != b.id {
-                            resolved = Some(anc);
-                            break;
+                        for (path, before) in &parent_tree.docs {
+                            if !child_tree.docs.contains_key(path) {
+                                recomputed.push(HistoryOp::Delete {
+                                    path: path.clone(),
+                                    before: before.clone(),
+                                });
+                            }
                         }
-                        cur = pre_parents.get(&anc).cloned().flatten();
+                        b.ops = recomputed;
+                        b.meta_before = parent_tree.meta.clone();
                     }
-                    b.parent_id = resolved.or_else(|| fallback_root_id.clone());
                 }
+            }
+            if !b.merge_parents.is_empty() {
+                let mut repaired: Vec<String> = Vec::with_capacity(b.merge_parents.len());
+                for mp in &b.merge_parents {
+                    let candidate = if kept_id_set.contains(mp) && mp != &b.id {
+                        Some(mp.clone())
+                    } else {
+                        resolve_surviving_ancestor(mp, &b.id)
+                    };
+                    if let Some(anc) = candidate {
+                        if b.parent_id.as_deref() != Some(anc.as_str())
+                            && !repaired.contains(&anc)
+                        {
+                            repaired.push(anc);
+                        }
+                    }
+                }
+                b.merge_parents = repaired;
             }
         }
         self.beats = kept_beats;

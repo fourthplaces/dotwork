@@ -592,35 +592,41 @@ pub(super) fn commit_validated_state_ops(
 
     // Flush committed `.pc` edits back to disk BEFORE finalizing in-memory echoes/reactors so a
     // failed disk write rolls back cleanly instead of reporting false success.
+    let mut durability_warning: Option<String> = None;
     if is_external_fs {
         for clean in &touched_pc_paths {
             s.recent_studio_pc_hashes.remove(clean);
         }
     } else if !written_pc_files.is_empty() || !staged_pc_removed.is_empty() {
-        if let Err(err) = s.persist_pc_changes_to_disk_checked(
+        match s.persist_pc_changes_to_disk_checked(
             &written_pc_files,
             &staged_pc_removed,
             allowed_roots,
             verified_prior_fps.as_ref(),
         ) {
-            if s.workspace
-                .history_mut()
-                .rollback_failed_commit_with_undo(prev_rev, prev_undo)
-                .is_some()
-            {
-                let next_meta = s.workspace.meta().clone();
-                s.apply_meta(&next_meta);
-                s.rev = prev_rev;
-            } else {
-                s.rev = prev_rev;
+            Ok((_, warn)) => {
+                durability_warning = warn;
             }
-            if let Some(orig) = prev_designs {
-                s.designs = orig;
+            Err(err) => {
+                if s.workspace
+                    .history_mut()
+                    .rollback_failed_commit_with_undo(prev_rev, prev_undo)
+                    .is_some()
+                {
+                    let next_meta = s.workspace.meta().clone();
+                    s.apply_meta(&next_meta);
+                    s.rev = prev_rev;
+                } else {
+                    s.rev = prev_rev;
+                }
+                if let Some(orig) = prev_designs {
+                    s.designs = orig;
+                }
+                if let Some(orig) = prev_pc_entries {
+                    s.pc_entries = orig;
+                }
+                return Err(format!("Failed to persist committed .pc files to disk: {err}"));
             }
-            if let Some(orig) = prev_pc_entries {
-                s.pc_entries = orig;
-            }
-            return Err(format!("Failed to persist committed .pc files to disk: {err}"));
         }
         record_studio_pc_hashes(s, committed_pc_hashes, &staged_pc_removed);
     }
@@ -637,11 +643,17 @@ pub(super) fn commit_validated_state_ops(
 
     s.snapshot_pc_files_at_current_rev(&touched_pc_paths);
 
-    let reactor_report = if changed_full_paths.is_empty() {
+    let mut reactor_report = if changed_full_paths.is_empty() {
         ReactorReport::default()
     } else {
         s.run_reactors(reactors, &changed_full_paths, WorkspaceChangeReason::Commit)
     };
+    if let Some(warn) = durability_warning {
+        reactor_report.events.push(crate::workspace_reactors::ReactorEvent {
+            event_type: "durability_warning".to_string(),
+            payload: serde_json::json!({ "warning": warn, "source": "reconcile_commit" }),
+        });
+    }
 
     let anchors_changed = if !changed_full_paths.is_empty() {
         s.reconcile_room_anchors()

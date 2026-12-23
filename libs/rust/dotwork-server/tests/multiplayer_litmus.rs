@@ -4433,7 +4433,44 @@ public component HeroCard {
         );
     }
 
-    // 3. Intentional Revert Guard (`git checkout -- pc/app.pc` restoring V1 verbatim):
+    // 3. M21 (P0-1): Same-property external collision MUST NOT silently overwrite disk with
+    //    left-winning Studio HEAD! Studio sets padding: 40px, external IDE sets padding: 20px ->
+    //    disk's 20px MUST be preserved (zero silent clobber!) and epoch bumps cleanly!
+    let studio_pad_40 = in_mem.replace("padding: 28px", "padding: 40px");
+    let human2 = dotwork_server::Actor::new("human:craig", dotwork_server::ParticipantKind::Human, "Craig");
+    store
+        .reconcile_batch(
+            &ws_id,
+            human2,
+            "Studio padding 40px",
+            None,
+            vec![StateOp::PcReplace {
+                path: "app.pc".to_string(),
+                content: studio_pad_40.clone(),
+            }],
+            dotwork_server::ConflictPolicy::LastWriteWins,
+        )
+        .expect("studio commit padding 40px");
+    let ide_pad_20 = in_mem.replace("padding: 28px", "padding: 20px");
+    std::fs::write(root.join("pc/app.pc"), &ide_pad_20).unwrap();
+    let collision_outcome = store
+        .ingest_disk_pc_change(&ws_id, "app.pc", &ide_pad_20, false)
+        .expect("ingest same-property collision");
+    assert!(
+        !collision_outcome.merged_with_studio_head,
+        "P0-1: same-property collision must NOT silently left-win overwrite external disk edit!"
+    );
+    assert!(
+        collision_outcome.epoch_bumped,
+        "P0-1: same-property collision must bump epoch so Studio converges to disk!"
+    );
+    let disk_after_collision = std::fs::read_to_string(root.join("pc/app.pc")).unwrap();
+    assert!(
+        disk_after_collision.contains("padding: 20px"),
+        "P0-1: external IDE padding: 20px must be preserved on disk! got: {disk_after_collision}"
+    );
+
+    // 4. Intentional Revert Guard (`git checkout -- pc/app.pc` restoring V1 verbatim):
     //    MUST NOT 3-way merge old Studio edits back on top!
     let revert_outcome = store
         .ingest_disk_pc_change(&ws_id, "app.pc", v1, false)
@@ -4445,7 +4482,7 @@ public component HeroCard {
     let reverted = store.read_pc_file(&ws_id, "app.pc").unwrap().unwrap();
     assert!(reverted.contains("16px") && reverted.contains("Initial Title"));
 
-    // 4. Litmus L7 Guard: `.git/HEAD` changes (branch switch) -> immediate epoch bump, zero merge!
+    // 5. Litmus L7 Guard: `.git/HEAD` changes (branch switch) -> immediate epoch bump, zero merge!
     std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/feat/other\n").unwrap();
     let branch_v = v1.replace("\"Initial Title\"", "\"Branch Title\"");
     let l7_outcome = store

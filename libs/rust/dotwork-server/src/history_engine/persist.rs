@@ -246,7 +246,7 @@ pub fn read_head_generation(dir: &Path) -> Option<u64> {
     read_head_generation_strict(dir).ok().flatten()
 }
 
-fn next_head_generation_strict(dir: &Path) -> Result<u64, String> {
+pub(crate) fn next_head_generation_strict(dir: &Path) -> Result<u64, String> {
     Ok(read_head_generation_strict(dir)?
         .unwrap_or(0)
         .saturating_add(1))
@@ -291,9 +291,24 @@ impl GraphHistoryStore {
         for sha in self.blobs.all_hashes() {
             let p = blobs_dir.join(&sha);
             if !p.exists() {
-                if let Some(bytes) = self.blobs.get(&sha) {
-                    write_file_atomic(&p, bytes.as_ref())
-                        .map_err(|e| format!("write blob {sha}: {e}"))?;
+                let bytes = self.blobs.get_checked(&sha)?;
+                write_file_atomic(&p, bytes.as_ref())
+                    .map_err(|e| format!("write blob {sha}: {e}"))?;
+            }
+        }
+        // Verify every blob referenced by any live/retained tree exists on disk or in BlobStore
+        // (P0-8: NEVER persist a tree referencing an unreadable/missing blob!).
+        for (tree_sha, tree) in &self.trees {
+            for (doc_path, doc) in &tree.docs {
+                let bp = blobs_dir.join(&doc.sha256);
+                if !bp.exists() {
+                    let bytes = self.blobs.get_checked(&doc.sha256).map_err(|e| {
+                        format!(
+                            "Cannot persist tree `{tree_sha}` doc `{doc_path}`: {e}"
+                        )
+                    })?;
+                    write_file_atomic(&bp, bytes.as_ref())
+                        .map_err(|e| format!("write blob {}: {e}", doc.sha256))?;
                 }
             }
         }
@@ -446,23 +461,27 @@ impl GraphHistoryStore {
             }
         }
         for tree_sha in required_trees {
-            if let Some(tree) = self.trees.get(tree_sha) {
-                for doc in tree.docs.values() {
-                    let bp = blobs_dir.join(&doc.sha256);
-                    if !bp.exists() {
-                        if let Some(bytes) = self.blobs.get(&doc.sha256) {
-                            write_file_atomic(&bp, bytes.as_ref())
-                                .map_err(|e| format!("write blob {}: {e}", doc.sha256))?;
-                        }
-                    }
+            let tree = self.trees.get(tree_sha).ok_or_else(|| {
+                format!("CAS integrity error: required tree `{tree_sha}` missing from store.")
+            })?;
+            for (doc_path, doc) in &tree.docs {
+                let bp = blobs_dir.join(&doc.sha256);
+                if !bp.exists() {
+                    let bytes = self.blobs.get_checked(&doc.sha256).map_err(|e| {
+                        format!(
+                            "Cannot persist tree `{tree_sha}` doc `{doc_path}`: {e}"
+                        )
+                    })?;
+                    write_file_atomic(&bp, bytes.as_ref())
+                        .map_err(|e| format!("write blob {}: {e}", doc.sha256))?;
                 }
-                let tp = trees_dir.join(format!("{tree_sha}.json"));
-                if !tp.exists() {
-                    let raw = serde_json::to_vec(tree.as_ref())
-                        .map_err(|e| format!("serialize tree {tree_sha}: {e}"))?;
-                    write_file_atomic(&tp, &raw)
-                        .map_err(|e| format!("write tree {tree_sha}: {e}"))?;
-                }
+            }
+            let tp = trees_dir.join(format!("{tree_sha}.json"));
+            if !tp.exists() {
+                let raw = serde_json::to_vec(tree.as_ref())
+                    .map_err(|e| format!("serialize tree {tree_sha}: {e}"))?;
+                write_file_atomic(&tp, &raw)
+                    .map_err(|e| format!("write tree {tree_sha}: {e}"))?;
             }
         }
         for snap in &latest.surface_snaps {

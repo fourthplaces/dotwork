@@ -810,7 +810,10 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
 
     for (const wsPath of changedHostPaths) {
       const stripped = wsPath.startsWith('code/') ? wsPath.slice(5) : wsPath;
+      // P1-11: Include BOTH canonical `<project>/code/<rel>` (`wsPath`) AND stripped paths so
+      // canonical `project.json` projects invalidate their real Vite module graph entries!
       const hostMods = collectModulesForAbsPaths(server, [
+        path.join(overlay.daemon.projectRoot, wsPath),
         path.join(overlay.daemon.projectRoot, stripped),
         path.join(path.dirname(overlay.daemon.projectRoot), stripped),
         path.join(rootDir, stripped),

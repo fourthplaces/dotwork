@@ -694,16 +694,30 @@ pub(super) async fn read_workspace_doc(
 pub(super) async fn apply_workspace_tx(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    proxy: Option<axum::Extension<collab_guard::ProxyPrincipal>>,
+    headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> Response {
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
     };
-    let tx = match crate::workspace_store::parse_workspace_tx_from_json(&val, "designer", "user") {
+    let mut tx = match crate::workspace_store::parse_workspace_tx_from_json(&val, "designer", "user") {
         Ok(t) => t,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
     };
+    // P0-5: NEVER let an untrusted JSON body `author` spoof another participant's FieldLock owner!
+    // Bind `tx.actor_id` strictly from the verified transport/proxy principal (defaulting to a
+    // non-spoofable `"http:local"` principal when unproxied).
+    let resolved_actor_id = proxy
+        .map(|axum::Extension(p)| p.principal_id)
+        .or_else(|| {
+            crate::channel_routes::resolve_verified_proxy_principal(&headers)
+                .map(|p| p.principal_id)
+        })
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http:local".to_string());
+    tx.actor_id = Some(resolved_actor_id);
     match store.apply_workspace_transaction(&id, tx) {
         Ok((commit, report, snapshot)) => ok_json(json!({
             "ok": true,
