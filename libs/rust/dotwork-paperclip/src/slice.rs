@@ -753,6 +753,7 @@ fn project_html_dialect(
         // Single-component slices serialize without file-level local `style` declarations,
         // so keep shared workspace `style_mixins` (`styles.pc`) without emitting orphan local mixins.
         auto_dedupe: false,
+        ..ImportOptions::default()
     };
 
     let cleaned = strip_code_fences(raw_html);

@@ -383,6 +383,7 @@ pub(crate) fn prepare_lens_three_way_local(
         strict_tokens: strict,
         auto_a11y: true,
         auto_dedupe: false,
+        ..ImportOptions::default()
     };
 
     let resolved_base = if let Some(explicit) = base_pc_override {

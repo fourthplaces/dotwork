@@ -604,6 +604,7 @@ pub(crate) fn execute_import_local_ext(
         strict_tokens: strict,
         auto_a11y,
         auto_dedupe: true,
+        ..ImportOptions::default()
     };
 
     let imported = import_html_to_pc(source, &opts);

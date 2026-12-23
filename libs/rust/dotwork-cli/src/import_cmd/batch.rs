@@ -169,6 +169,7 @@ pub(crate) fn execute_batch_manifest_import(
             strict_tokens: strict,
             auto_a11y: true,
             auto_dedupe: true,
+            ..ImportOptions::default()
         };
 
         let imported = import_html_to_pc(&html_src, &opts);
@@ -392,6 +393,7 @@ pub(crate) fn execute_bundle_import(
             strict_tokens: strict,
             auto_a11y: true,
             auto_dedupe: true,
+            ..ImportOptions::default()
         };
 
         let imported = import_html_to_pc(&item.html, &opts);
