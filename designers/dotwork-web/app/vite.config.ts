@@ -113,6 +113,9 @@ export default defineConfig({
   },
   server: {
     port: 5185,
+    fs: {
+      allow: [REPO_ROOT, resolve(REPO_ROOT, '../paperclip-next')],
+    },
     proxy: {
       '/api/dotwork': {
         target: `http://127.0.0.1:${Number(process.env.DOTWORK_SERVER_PORT) || DEFAULT_COMPANION_PORT}`,
