@@ -105,6 +105,20 @@ fn lower_ast_diff_to_ops(
         return None;
     }
 
+    // M34 (`P1-01`): Reject fine-grained lowering immediately whenever non-component declarations
+    // changed or any existing token was deleted, so deleted tokens can never be omitted from ops!
+    if non_component_shell_fp(old_doc) != non_component_shell_fp(new_doc) {
+        return None;
+    }
+    let new_tok_names: HashSet<&str> = new_doc.tokens.iter().map(|t| t.name.as_str()).collect();
+    if old_doc
+        .tokens
+        .iter()
+        .any(|old_tok| !new_tok_names.contains(old_tok.name.as_str()))
+    {
+        return None;
+    }
+
     let mut ops = Vec::new();
     // 1. Token changes
     let old_tokens: BTreeMap<&str, &paperclip::Expr> = old_doc
@@ -220,11 +234,31 @@ fn lower_ast_diff_to_ops(
         }
     }
 
-    if ops.is_empty() {
+    if ops.is_empty() || !lowered_ops_reproduce_document(old_doc, new_doc, &ops) {
         None
     } else {
         Some(ops)
     }
+}
+
+/// M34 (`P1-01`): Completeness oracle verifying that replaying lowered `StateOp::Pc` ops on a
+/// clone of `old_doc` reproduces `new_doc` verbatim (zero omitted deletions or structural edits)
+/// before trusting `ops` for fine-grained channel lease authorization!
+fn lowered_ops_reproduce_document(
+    old_doc: &paperclip::Document,
+    new_doc: &paperclip::Document,
+    ops: &[StateOp],
+) -> bool {
+    let mut probe = old_doc.clone();
+    for sop in ops {
+        let StateOp::Pc { op, .. } = sop else {
+            return false;
+        };
+        if !paperclip::apply_mutation(&mut probe, op) {
+            return false;
+        }
+    }
+    paperclip::serialize_document(&probe).trim() == paperclip::serialize_document(new_doc).trim()
 }
 
 fn serialize_single_component(base_doc: &paperclip::Document, comp: &paperclip::ComponentDecl) -> String {
@@ -292,6 +326,20 @@ fn lower_component_upserts_to_ops(
         }
     }
 
+    // M34 (`P1-01`): Reject fine-grained lowering immediately whenever non-component declarations
+    // changed or any existing token was deleted, so deleted tokens can never be omitted from ops!
+    if non_component_shell_fp(old_doc) != non_component_shell_fp(new_doc) {
+        return None;
+    }
+    let new_tok_names: HashSet<&str> = new_doc.tokens.iter().map(|t| t.name.as_str()).collect();
+    if old_doc
+        .tokens
+        .iter()
+        .any(|old_tok| !new_tok_names.contains(old_tok.name.as_str()))
+    {
+        return None;
+    }
+
     let mut ops = Vec::new();
     let old_tokens: BTreeMap<&str, &paperclip::Expr> = old_doc
         .tokens
@@ -326,7 +374,7 @@ fn lower_component_upserts_to_ops(
         }
     }
 
-    if ops.is_empty() {
+    if ops.is_empty() || !lowered_ops_reproduce_document(old_doc, new_doc, &ops) {
         None
     } else {
         Some(ops)
@@ -705,7 +753,7 @@ impl SessionStore {
                     }
                 }
             } else {
-                s.workspace.commit(disk_tx)?
+                s.commit_workspace_preserving_provenance(disk_tx)?
             };
             let _ = &durability_warning;
             // P1.7: Apply epoch bump, lease revocation, roster/reconciler ID remaps, and anchor

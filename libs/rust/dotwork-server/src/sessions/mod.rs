@@ -617,9 +617,10 @@ impl Session {
         }
     }
 
-    /// Snapshot all changed `.pc` files (relative paths without `pc/` prefix) at `self.rev`.
+    /// Snapshot all changed `.pc` files (relative paths without `pc/` prefix) at the authoritative
+    /// post-commit workspace revision (`self.workspace.rev()`), NEVER stale `self.rev` (`P0-03`).
     pub fn snapshot_pc_files_at_current_rev(&mut self, rel_paths: &[String]) {
-        let rev = self.rev;
+        let rev = self.workspace.rev();
         for clean in rel_paths {
             let full = format!("pc/{clean}");
             if let Some(src) = self.workspace.read_text(&full) {
@@ -3364,9 +3365,46 @@ impl Session {
         let mut merged = live_draft::manifest_to_meta_projection(manifest);
         merged.last_style_id = self.workspace.meta().last_style_id.clone();
         if self.workspace.meta() != &merged {
-            self.workspace
+            // M34 (`P0-02`): Capture effective published host disk images for the current beat
+            // BEFORE minting a navigation/metadata sync beat, then transfer them (including
+            // deletion tombstones `None`!) onto the newly minted beat so subsequent Undo/Redo
+            // never loses published host-file provenance!
+            let current_beat_id = self.workspace.history().live_beat_id().to_string();
+            let tracked_host_paths: Vec<String> = self
+                .beat_host_disk_images
+                .values()
+                .flat_map(|m| m.keys().cloned())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let effective_host_images: Vec<(String, PathBuf, Option<Arc<[u8]>>)> = tracked_host_paths
+                .into_iter()
+                .filter_map(|ws_path| {
+                    self.resolve_published_non_pc_disk_image(&current_beat_id, &ws_path)
+                        .map(|(dst, bytes_opt)| {
+                            (ws_path, dst, bytes_opt.map(Arc::<[u8]>::from))
+                        })
+                })
+                .collect();
+            let inherited_baselines = self.beat_disk_baselines.get(&current_beat_id).cloned();
+
+            if let Some((_replaced_id, new_beat_id)) = self
+                .workspace
                 .history_mut()
-                .sync_live_meta_projection_with_mode(merged, preserve_redo_stack);
+                .sync_live_meta_projection_with_mode(merged, preserve_redo_stack)
+            {
+                if !effective_host_images.is_empty() {
+                    let entry = self.beat_host_disk_images.entry(new_beat_id.clone()).or_default();
+                    for (ws_path, dst, bytes_opt) in effective_host_images {
+                        entry.insert(ws_path, (dst, bytes_opt));
+                    }
+                }
+                if let Some(baselines) = inherited_baselines {
+                    self.beat_disk_baselines
+                        .entry(new_beat_id)
+                        .or_insert(baselines);
+                }
+            }
         }
     }
 
@@ -3781,6 +3819,19 @@ impl Session {
             .retain(|beat_id, _| h.get_beat(beat_id).is_some());
     }
 
+    /// M34 (`P1-03`): Commit a workspace transaction while routing any threshold auto-compaction
+    /// strictly through [`Self::maybe_auto_compact_and_prune`] so session-owned provenance
+    /// (`beat_hydrated_meta_conflicts`, `beat_host_disk_images`) is NEVER lost on auto-compaction!
+    pub(crate) fn commit_workspace_preserving_provenance(
+        &mut self,
+        tx: WorkspaceTransaction,
+    ) -> Result<TransactionCommit, String> {
+        self.workspace.history_mut().begin_deferred_compaction();
+        let res = self.workspace.commit(tx);
+        self.maybe_auto_compact_and_prune();
+        res
+    }
+
     /// Run deferred auto-compaction and prune stale beat-keyed session maps (`P1-8`), transferring
     /// effective host disk-image provenance (`P1-15`) AND effective hydrated conflict provenance /
     /// resolution tombstones (`P1-05`) onto surviving boundary beats BEFORE pruning dropped ancestors!
@@ -4119,17 +4170,40 @@ impl Session {
                 }
             }
         }
-        // M27 (`P0-1`, `P0-3`, `P1-11`): Plan any authored `project.json` metadata delta inside
-        // the EXACT SAME atomic disk batch as `.pc`, companion, and host-file writes!
-        let post_meta = self
-            .workspace
-            .history()
-            .live_view()
-            .tree_snapshot()
-            .meta
-            .clone();
+        // M27 (`P0-1`, `P0-3`, `P1-11`) + M34 (`P0-01`): Plan any authored `project.json` metadata
+        // delta inside the EXACT SAME atomic disk batch as `.pc`, companion, and host-file writes!
+        // For navigation (`preserve_redo_stack == true`), use the target checkpoint's original
+        // authored metadata (`historical_meta_for_navigation`) so repeated Undo/Redo never treats
+        // previously synced peer fields as authored reversals!
+        let post_meta = if preserve_redo_stack {
+            self.workspace
+                .history()
+                .historical_meta_for_navigation(&target_beat_id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    self.workspace
+                        .history()
+                        .live_view()
+                        .tree_snapshot()
+                        .meta
+                        .clone()
+                })
+        } else {
+            self.workspace
+                .history()
+                .live_view()
+                .tree_snapshot()
+                .meta
+                .clone()
+        };
         let proj_meta_planned = if let Some(pre_m) = pre_meta {
-            live_draft::prepare_project_json_meta_disk_op(self, pre_m, &post_meta, allowed_roots)?
+            live_draft::prepare_project_json_meta_disk_op_with_mode(
+                self,
+                pre_m,
+                &post_meta,
+                allowed_roots,
+                preserve_redo_stack,
+            )?
         } else {
             None
         };

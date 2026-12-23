@@ -674,6 +674,39 @@ impl SessionStore {
             }
             s.maybe_auto_compact_and_prune();
             s.rev = s.workspace.rev();
+            // M34 (`P0-03`): Ensure `.pc` rev history captures the post-commit revision (including
+            // archive sessions) AND register all touched workspace/metadata paths in `s.reconciler`
+            // concurrency history so stale `base_rev` batches cannot overwrite `/tx` commits!
+            if commit.mutated {
+                let pc_clean_paths: Vec<String> = commit
+                    .changed_paths
+                    .iter()
+                    .filter_map(|p| p.strip_prefix("pc/").map(str::to_string))
+                    .collect();
+                if !pc_clean_paths.is_empty() {
+                    s.snapshot_pc_files_at_current_rev(&pc_clean_paths);
+                }
+                let mut touched_fps: Vec<FieldPath> = commit
+                    .changed_paths
+                    .iter()
+                    .map(|p| FieldPath::from_workspace_path(p))
+                    .collect();
+                if has_meta_delta {
+                    for mp in crate::history_engine::compose::collect_meta_changed_field_paths(
+                        &pre_meta,
+                        s.workspace.meta(),
+                    ) {
+                        touched_fps.push(FieldPath::parse(&mp));
+                    }
+                }
+                s.reconciler.record_concurrency_touch(
+                    s.rev,
+                    now_epoch_ms(),
+                    Actor::from_origin(&author),
+                    label.clone(),
+                    touched_fps,
+                );
+            }
             let mut report = s.run_reactors(
                 &self.reactors,
                 &commit.changed_paths,

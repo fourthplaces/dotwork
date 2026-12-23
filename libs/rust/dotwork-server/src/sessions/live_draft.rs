@@ -1746,6 +1746,21 @@ pub(super) fn prepare_project_json_meta_disk_op(
     post_meta: &crate::workspace_store::ProjectMetaState,
     allowed_roots: &[PathBuf],
 ) -> Result<Option<PlannedProjectManifestMeta>, String> {
+    prepare_project_json_meta_disk_op_with_mode(s, pre_meta, post_meta, allowed_roots, false)
+}
+
+/// M34 (`P0-01`): Mode-aware `project.json` 3-way metadata planner. When `is_navigation == true`
+/// (global Undo / Redo / Restore), BOTH fingerprint branches apply the authored historical
+/// navigation delta (`pre_meta -> post_meta`) against live `disk_meta`, preserving disjoint peer
+/// edits from any number of cooperating sessions even if another session edited `project.json`
+/// between Undo and Redo!
+pub(super) fn prepare_project_json_meta_disk_op_with_mode(
+    s: &super::Session,
+    pre_meta: &crate::workspace_store::ProjectMetaState,
+    post_meta: &crate::workspace_store::ProjectMetaState,
+    allowed_roots: &[PathBuf],
+    is_navigation: bool,
+) -> Result<Option<PlannedProjectManifestMeta>, String> {
     if pre_meta == post_meta || s.is_archive_session() {
         return Ok(None);
     }
@@ -1816,11 +1831,27 @@ pub(super) fn prepare_project_json_meta_disk_op(
         .map_err(|e| format!("Invalid project.json {}: {e}", manifest_path.display()))?;
     let disk_meta = manifest_to_meta_projection(&existing_manifest);
 
-    // M27 (`P0-3`) + M31 (`P0-05`): Never discard 3-way metadata merge conflicts in ANY branch!
-    // Whether `project.json` changed on disk since `observed_project_manifest` OR `pre_proj`
-    // drifted from `disk_meta`, an overlapping modification MUST fail closed instead of silently
-    // keeping stale disk values over the user's explicit edit!
-    let merged_meta = if let Some((ref obs_manifest, ref obs_fp)) = s.observed_project_manifest {
+    // M27 (`P0-3`) + M31 (`P0-05`) + M34 (`P0-01`): Never discard 3-way metadata merge conflicts
+    // in ANY branch! For global Undo/Redo/Restore (`is_navigation == true`), ALWAYS merge the
+    // exact authored historical delta (`pre_proj -> post_proj`) onto `disk_meta` regardless of
+    // whether `observed_project_manifest` drifted, so intervening peer edits are NEVER reverted!
+    let merged_meta = if is_navigation {
+        let (merged, conflicts) = crate::history_engine::compose::three_way_merge_project_meta(
+            &pre_proj,
+            &disk_meta,
+            &post_proj,
+            "local-meta",
+            "nav-historical",
+        );
+        if !conflicts.is_empty() {
+            let paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
+            return Err(format!(
+                "Optimistic concurrency conflict on project.json metadata ({}): disk manifest changed concurrently on a field reverted by navigation.",
+                paths.join(", ")
+            ));
+        }
+        merged
+    } else if let Some((ref obs_manifest, ref obs_fp)) = s.observed_project_manifest {
         if obs_fp != &existing_fp {
             let obs_meta = manifest_to_meta_projection(obs_manifest);
             let (merged, conflicts) =
@@ -2708,13 +2739,19 @@ impl SessionStore {
                             }));
                         }
                     }
-                    // P1-14: Metadata-only Takes (`next_meta` edits without doc diffs) MUST be
-                    // visible as active drafts in the manifest and Live Design Bar!
+                    // P1-14 + M34 (`P1-04`): Metadata-only Takes (`next_meta` edits without doc
+                    // diffs) AND converged Takes with unresolved hydrated conflict provenance MUST
+                    // be visible as active drafts (`hasDraft: true`) in the manifest and Live Bar!
                     let meta_changed = !is_ancestor
                         && draft_view.tree_snapshot().meta != main_view.tree_snapshot().meta;
-                    let has_any_draft = !changes.is_empty() || meta_changed;
+                    let has_unresolved_conflicts = s
+                        .draft_hydrated_meta_conflicts
+                        .get(ref_key)
+                        .is_some_and(|v| !v.is_empty())
+                        || !s.resolve_beat_hydrated_meta_conflicts(&draft_beat).is_empty();
+                    let has_any_draft = !changes.is_empty() || meta_changed || has_unresolved_conflicts;
                     let ahead = if is_ancestor {
-                        if changes.is_empty() { 0 } else { 1 }
+                        if has_any_draft { 1 } else { 0 }
                     } else {
                         count_beats_ahead(h, ref_key)
                     };

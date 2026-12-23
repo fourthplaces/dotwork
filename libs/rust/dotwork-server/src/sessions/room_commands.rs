@@ -1537,17 +1537,12 @@ fn check_direct_metadata_locks(
                     let Some(src) = s.workspace.read_text(&format!("pc/{clean}")) else {
                         return Err(format!("Paperclip file \"pc/{clean}\" not found."));
                     };
-                    let mut touched_meta_paths: Vec<String> = s
-                        .pc_entries
-                        .iter()
-                        .filter(|entry| entry.active != (entry.path == clean))
-                        .map(|entry| format!("design/meta/pcEntries/{}", entry.path))
-                        .collect();
-                    if !s.pc_entries.iter().any(|e| e.path == clean) {
-                        touched_meta_paths.push(format!("design/meta/pcEntries/{clean}"));
-                    }
-                    check_direct_metadata_locks(s, &cmd_actor.id, &touched_meta_paths)?;
-                    if !s.pc_entries.iter().any(|e| e.path == clean) {
+                    // M34 (`P1-02`): Derive authorization paths from the proposed metadata projection
+                    // via `collect_meta_changed_field_paths` so holding `design/meta/activePcEntry`
+                    // (or any `design/meta/pcEntries/{path}`) uniformly blocks `pc.selectEntry`!
+                    let pre_meta = s.capture_meta();
+                    let mut candidate_entries = s.pc_entries.clone();
+                    if !candidate_entries.iter().any(|e| e.path == clean) {
                         let target = paperclip::parse_document(&src, &clean)
                             .map(|d| d.effective_target().to_string())
                             .unwrap_or_else(|_| "any".to_string());
@@ -1556,7 +1551,7 @@ fn check_direct_metadata_locks(
                             .and_then(|st| st.to_str())
                             .unwrap_or("main")
                             .to_string();
-                        s.pc_entries.push(PcEntrypoint {
+                        candidate_entries.push(PcEntrypoint {
                             id: clean.trim_end_matches(".pc").replace('/', "-"),
                             path: clean.clone(),
                             target,
@@ -1564,9 +1559,18 @@ fn check_direct_metadata_locks(
                             active: false,
                         });
                     }
-                    for entry in &mut s.pc_entries {
+                    for entry in &mut candidate_entries {
                         entry.active = entry.path == clean;
                     }
+                    let mut candidate_meta = pre_meta.clone();
+                    candidate_meta.pc_entries = candidate_entries.clone();
+                    let touched_meta_paths =
+                        crate::history_engine::compose::collect_meta_changed_field_paths(
+                            &pre_meta,
+                            &candidate_meta,
+                        );
+                    check_direct_metadata_locks(s, &cmd_actor.id, &touched_meta_paths)?;
+                    s.pc_entries = candidate_entries;
                 }
                 "pc.mutate" => {
                     let path = params
@@ -1809,7 +1813,7 @@ fn check_direct_metadata_locks(
                 tx.actor_id = Some(cmd_actor.id.clone());
                 tx.style_id = s.last_style_id.clone();
                 tx.next_meta = Some(s.capture_meta());
-                let commit = s.workspace.commit(tx)?;
+                let commit = s.commit_workspace_preserving_provenance(tx)?;
                 s.rev = commit.rev;
             } else if restored_cp.is_none() {
                 s.rev = s.workspace.bump_rev();
@@ -1963,7 +1967,7 @@ fn check_direct_metadata_locks(
                 let nav_pre_meta = s
                     .workspace
                     .history()
-                    .meta_sync_pre_meta(&prev_live_beat_id)
+                    .historical_meta_for_navigation(&prev_live_beat_id)
                     .cloned()
                     .unwrap_or_else(|| prev_meta.clone());
                 s.apply_meta(&res.meta);
@@ -2138,7 +2142,7 @@ fn check_direct_metadata_locks(
                 let nav_pre_meta = s
                     .workspace
                     .history()
-                    .meta_sync_pre_meta(&prev_live_beat_id)
+                    .historical_meta_for_navigation(&prev_live_beat_id)
                     .cloned()
                     .unwrap_or_else(|| prev_meta.clone());
                 s.apply_meta(&res.meta);
@@ -2331,7 +2335,7 @@ fn check_direct_metadata_locks(
             let nav_pre_meta = s
                 .workspace
                 .history()
-                .meta_sync_pre_meta(&prev_live_beat_id)
+                .historical_meta_for_navigation(&prev_live_beat_id)
                 .cloned()
                 .unwrap_or_else(|| prev_meta.clone());
             s.apply_meta(&res.meta);

@@ -222,6 +222,11 @@ pub struct HistoryBeat {
     /// enabling diamond-DAG `count_beats_ahead` to deduplicate shared collapsed beats accurately.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub compacted_ancestors: BTreeSet<String>,
+    /// M34 (`P0-01`): Explicit flag marking zero-op metadata-synchronization beats minted when
+    /// absorbing disjoint concurrent `project.json` changes onto a protected/navigated checkpoint.
+    /// `meta_before` on such a beat always preserves the original authored checkpoint metadata.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_meta_sync: bool,
 }
 
 fn is_zero_usize(v: &usize) -> bool {
@@ -748,6 +753,7 @@ impl GraphHistoryStore {
             surface_snaps: Vec::new(),
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
+            is_meta_sync: false,
         };
         let mut beat_index = HashMap::new();
         beat_index.insert(root_id.clone(), 0);
@@ -1001,17 +1007,22 @@ impl GraphHistoryStore {
         self.sync_live_meta_projection_with_mode(merged, false);
     }
 
-    /// M33 (`P0-03`): Navigation-aware variant of [`Self::sync_live_meta_projection`]. When
-    /// `preserve_redo_stack` is true (global Undo / Redo / Restore), committing a forward
-    /// metadata-sync beat replaces only the current `undo_stack[undo_cursor]` slot and preserves
-    /// `undo_stack[undo_cursor + 1..]` so the user's Redo topology is NEVER truncated!
+    /// M33/M34 (`P0-03`, `P0-01`, `P0-02`, `P1-03`): Navigation-aware variant of
+    /// [`Self::sync_live_meta_projection`]. When `preserve_redo_stack` is true (global Undo / Redo /
+    /// Restore), committing a forward metadata-sync beat:
+    /// 1. Defers auto-compaction until after the saved `undo_stack` is restored (`P1-03`),
+    /// 2. Marks `beat.is_meta_sync = true` and preserves the checkpoint's original authored
+    ///    `meta_before` across repeated navigations (`P0-01`),
+    /// 3. Replaces only `undo_stack[undo_cursor]` while preserving `undo_stack[undo_cursor + 1..]`,
+    /// 4. Returns `Some((replaced_beat_id, new_beat_id))` so `Session` transfers effective
+    ///    `beat_host_disk_images` onto the newly minted sync beat (`P0-02`)!
     pub fn sync_live_meta_projection_with_mode(
         &mut self,
         merged: ProjectMetaState,
         preserve_redo_stack: bool,
-    ) {
+    ) -> Option<(String, String)> {
         if self.live_meta == merged {
-            return;
+            return None;
         }
         if self.can_mutate_beat_in_place(&self.live_beat_id) {
             self.live_meta = merged.clone();
@@ -1028,47 +1039,62 @@ impl GraphHistoryStore {
                     beat.meta_after = merged;
                 }
             }
+            None
         } else {
+            let replaced_beat_id = self.live_beat_id.clone();
+            let orig_historical_meta = self
+                .historical_meta_for_navigation(&replaced_beat_id)
+                .cloned()
+                .unwrap_or_else(|| self.live_meta.clone());
             let saved_nav = if preserve_redo_stack {
                 Some((self.undo_stack.clone(), self.undo_cursor))
             } else {
                 None
             };
+            let prev_defer = self.defer_auto_compact;
+            self.defer_auto_compact = true;
             let mut tx = WorkspaceTransaction::new(
                 "dotwork",
                 "user",
                 "Sync merged project.json metadata",
             );
             tx.next_meta = Some(merged);
-            if let Ok(out) = self.commit_tx(tx, BeatKind::Edit, true, None) {
-                if let (Some((mut saved_stack, saved_cursor)), Some(new_beat_id)) =
-                    (saved_nav, out.beat_id)
-                {
-                    if saved_cursor < saved_stack.len() {
-                        saved_stack[saved_cursor] = new_beat_id;
-                    } else {
-                        saved_stack.push(new_beat_id);
+            let commit_res = self.commit_tx(tx, BeatKind::Edit, true, None);
+            let mut minted_pair: Option<(String, String)> = None;
+            if let Ok(out) = commit_res {
+                if let Some(new_beat_id) = out.beat_id {
+                    if let Some(&idx) = self.beat_index.get(&new_beat_id) {
+                        if let Some(beat) = self.beats.get_mut(idx) {
+                            beat.is_meta_sync = true;
+                            beat.meta_before = orig_historical_meta;
+                        }
                     }
-                    self.undo_stack = saved_stack;
-                    self.undo_cursor = saved_cursor.min(self.undo_stack.len().saturating_sub(1));
+                    if let Some((mut saved_stack, saved_cursor)) = saved_nav {
+                        if saved_cursor < saved_stack.len() {
+                            saved_stack[saved_cursor] = new_beat_id.clone();
+                        } else {
+                            saved_stack.push(new_beat_id.clone());
+                        }
+                        self.undo_stack = saved_stack;
+                        self.undo_cursor = saved_cursor.min(self.undo_stack.len().saturating_sub(1));
+                    }
+                    minted_pair = Some((replaced_beat_id, new_beat_id));
                 }
             }
+            self.defer_auto_compact = prev_defer;
+            minted_pair
         }
     }
 
-    /// M33 (`P0-03`): If `beat_id` is a zero-op metadata-sync beat created during navigation,
-    /// return its pre-sync `meta_before` so subsequent Redo/Restore merges only authored deltas
-    /// and never reverts the concurrent session's disjoint metadata fields.
-    pub fn meta_sync_pre_meta(&self, beat_id: &str) -> Option<&ProjectMetaState> {
+    /// M34 (`P0-01`): Return a checkpoint beat's original authored metadata (using `meta_before` on
+    /// explicit `is_meta_sync` beats and `meta_after` on ordinary authored beats) so navigation
+    /// computes the exact authored delta independent of cooperating-session syncs or beat labels.
+    pub fn historical_meta_for_navigation(&self, beat_id: &str) -> Option<&ProjectMetaState> {
         let beat = self.get_beat(beat_id)?;
-        if beat.ops.is_empty()
-            && beat.author == "dotwork"
-            && beat.label == "Sync merged project.json metadata"
-            && beat.meta_before != beat.meta_after
-        {
+        if beat.is_meta_sync {
             Some(&beat.meta_before)
         } else {
-            None
+            Some(&beat.meta_after)
         }
     }
 
@@ -1122,6 +1148,7 @@ impl GraphHistoryStore {
             surface_snaps: Vec::new(),
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
+            is_meta_sync: false,
         };
         let idx = self.beats.len();
         self.beats.push(beat);
@@ -1303,6 +1330,7 @@ impl GraphHistoryStore {
             surface_snaps: Vec::new(),
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
+            is_meta_sync: false,
         };
         let idx = self.beats.len();
         self.beats.push(beat);
@@ -1851,6 +1879,7 @@ impl GraphHistoryStore {
                     surface_snaps: Vec::new(),
                     compacted_parent_hops: 0,
                     compacted_ancestors: BTreeSet::new(),
+                    is_meta_sync: false,
                 };
                 let idx = self.beats.len();
                 self.beats.push(beat);
@@ -1944,6 +1973,7 @@ impl GraphHistoryStore {
             surface_snaps: Vec::new(),
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
+            is_meta_sync: false,
         };
 
         let idx = self.beats.len();
@@ -2131,6 +2161,7 @@ impl GraphHistoryStore {
             surface_snaps: Vec::new(),
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
+            is_meta_sync: false,
         };
         let idx = self.beats.len();
         self.beats.push(beat);

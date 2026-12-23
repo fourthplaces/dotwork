@@ -670,7 +670,7 @@ impl SessionStore {
                 retention: Some(RetentionPolicy::Versioned),
             });
             tx.next_meta = Some(s.capture_meta());
-            let commit = s.workspace.commit(tx)?;
+            let commit = s.commit_workspace_preserving_provenance(tx)?;
             s.rev = commit.rev;
             // M31 (`P0-02`): Advance and RETAIN the disk baseline on successful ingestion (never
             // remove it!) so subsequent unpublished Studio edits are protected from periodic sweeps
@@ -771,7 +771,7 @@ impl SessionStore {
                 path: full_key.clone(),
             });
             tx.next_meta = Some(s.capture_meta());
-            let commit = s.workspace.commit(tx)?;
+            let commit = s.commit_workspace_preserving_provenance(tx)?;
             s.rev = commit.rev;
             s.watched_disk_pc_rels.remove(&clean);
             s.last_flushed_disk_pc.remove(&clean);
@@ -894,7 +894,7 @@ impl SessionStore {
                 path: full_key.clone(),
             });
             tx.next_meta = Some(s.capture_meta());
-            let commit = s.workspace.commit(tx)?;
+            let commit = s.commit_workspace_preserving_provenance(tx)?;
             s.rev = commit.rev;
             s.watched_disk_code_fps.remove(&full_key);
             let report = s.run_reactors(
@@ -1180,7 +1180,7 @@ impl SessionStore {
                     retention: Some(RetentionPolicy::Versioned),
                 }];
                 tx.next_meta = Some(s.capture_meta());
-                let commit = s.workspace.commit(tx)?;
+                let commit = s.commit_workspace_preserving_provenance(tx)?;
                 s.rev = commit.rev;
                 s.recent_studio_pc_hashes.remove(clean);
                 s.last_flushed_disk_pc.insert(
@@ -1413,7 +1413,22 @@ impl SessionStore {
         }
 
         let label = format!("Graph refactor ({})", op.primary_file());
-        let rec = self.reconcile_batch(session_id, actor, &label, base_rev, state_ops, policy)?;
+        // M34 (`P1-05`): `graph.documents` keys are already canonical PC-relative paths — route
+        // directly through `pc_paths_normalized: true` so newly added nested `pc/card.pc` files
+        // never re-enter client normalization and collapse onto root `card.pc`!
+        let rec = self.reconcile_batch_core_inner(
+            session_id,
+            actor,
+            &label,
+            base_rev,
+            state_ops,
+            policy,
+            None,
+            None,
+            true,
+            Vec::new(),
+            true,
+        )?;
         match rec.status {
             ReconcileStatus::Committed { .. } => {
                 // Rewrite Room comment anchors atomically so pins survive file/component renames
@@ -2909,6 +2924,18 @@ public component {comp_name} {{\n\
         if let Some(mut s) = self.try_write_session(session_id) {
             s.streaming_pc_buffers
                 .retain(|k, _| !(k.actor_id() == actor_id && k.stream_id() == stream_id));
+            // M34 (`P2-05`): Remove idle generation record for the cleared preview slot and invoke
+            // centralized idle-stream cleanup so cleared preview slots never leak memory!
+            let slot_key = (actor_id.to_string(), stream_id.to_string());
+            if !s.committing_stream_slots.contains(&slot_key)
+                && !s
+                    .streaming_pc_buffers
+                    .keys()
+                    .any(|k| k.actor_id() == actor_id && k.stream_id() == stream_id)
+            {
+                s.stream_slot_gens.remove(&slot_key);
+            }
+            s.prune_idle_stream_slots(now_epoch_ms());
         }
     }
 
@@ -4566,6 +4593,27 @@ mod m33_stream_gen_tests {
                 "M33 P2-01: TTL expiry must prune idle stream_slot_gens!"
             );
         }
+
+        // M34 (`P2-05`): `clear_streaming_preview` MUST remove the cleared slot's generation entry!
+        let _ = store
+            .stream_pc_chunk_with_options(
+                &sid,
+                "card.pc",
+                "replace",
+                "target html\npublic component Card { render div { text \"cleared\" } }\n",
+                actor.clone(),
+                Some("clear-me"),
+                None,
+                false,
+            )
+            .unwrap();
+        assert_eq!(store.read_session(&sid).unwrap().stream_slot_gens.len(), 1);
+        store.clear_streaming_preview(&sid, &actor.id, "clear-me");
+        assert_eq!(
+            store.read_session(&sid).unwrap().stream_slot_gens.len(),
+            0,
+            "M34 P2-05: clear_streaming_preview must prune cleared slot's stream_slot_gens!"
+        );
     }
 }
 

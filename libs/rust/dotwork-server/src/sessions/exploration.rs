@@ -729,7 +729,7 @@ impl SessionStore {
             }
 
             tx.next_meta = Some(s.capture_meta());
-            let commit = s.workspace.commit(tx)?;
+            let commit = s.commit_workspace_preserving_provenance(tx)?;
             s.rev = commit.rev;
             let report = s.run_reactors(
                 &self.reactors,

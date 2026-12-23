@@ -1914,3 +1914,111 @@ test('M33 P1-08 + P1-09: superseded gap recovery still notifies deleted paths an
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('M34 P1-06 + P2-05: unsubscribed override ref is never resurrected by in-flight fetch or gap recovery and retires sequence fences', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-m34-overlay-'));
+  const origFetch = globalThis.fetch;
+  try {
+    const encoder = new TextEncoder();
+    let sseController!: ReadableStreamDefaultController<Uint8Array>;
+    let sseConnected = false;
+    let releaseRaceFetch: (() => void) | null = null;
+    let raceFetchStartedResolve: (() => void) | null = null;
+    const raceFetchStarted = new Promise<void>((resolve) => {
+      raceFetchStartedResolve = resolve;
+    });
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/events')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            sseController = controller;
+            sseConnected = true;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      if (url.includes('/draft/manifest')) {
+        const parsed = new URL(url);
+        const refParam = parsed.searchParams.get('ref') ?? 'take/main';
+        if (refParam === 'take/unmount-race' && raceFetchStartedResolve) {
+          const started = raceFetchStartedResolve;
+          raceFetchStartedResolve = null;
+          started();
+          await new Promise<void>((resolve) => {
+            releaseRaceFetch = resolve;
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            sessionId: 'sess-m34',
+            refName: refParam,
+            hasDraft: true,
+            mainBeatId: 'b-0',
+            mainTreeSha256: 'main-0',
+            draftBeatId: `b-${refParam}`,
+            draftTreeSha256: `tree-${refParam}`,
+            changedPaths: [],
+            pcFiles: ['card.pc'],
+            designerReady: true,
+            designerProvider: 'mock',
+            designerModel: 'mock',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      daemon: {
+        endpoint: 'http://127.0.0.1:41998',
+        sessionId: 'sess-m34',
+        projectRoot: work,
+        token: 'tok-m34',
+      },
+    });
+    const events: OverlayUpdateEvent[] = [];
+    ctrl.onUpdate((ev) => events.push(ev));
+
+    // Start in-flight manifest fetch for `take/unmount-race`, then unmount BEFORE it resolves!
+    const pendingRefresh = ctrl.refreshManifestForRef('take/unmount-race');
+    await raceFetchStarted;
+    ctrl.unsubscribeOverrideRef('take/unmount-race');
+    releaseRaceFetch?.();
+    const res = await pendingRefresh;
+    assert.equal(res.retired, true, 'M34 P1-06: in-flight fetch for unmounted ref MUST return retired=true');
+
+    ctrl.startEventStream();
+    for (let i = 0; i < 40 && !sseConnected; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await new Promise((r) => setTimeout(r, 40));
+    events.length = 0;
+
+    // Emit SSE update & resync_required -> unmounted ref MUST NOT be resurrected or emit!
+    sseController.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({ eventType: 'live_draft_updated', payload: { refName: 'take/unmount-race', treeSha256: 'ghost-tree', changedPaths: ['pc/card.pc'] } })}\n\n`,
+      ),
+    );
+    sseController.enqueue(
+      encoder.encode(`data: ${JSON.stringify({ eventType: 'resync_required', payload: {} })}\n\n`),
+    );
+    await new Promise((r) => setTimeout(r, 60));
+    ctrl.stopEventStream();
+    assert.equal(
+      events.filter((e) => e.refName === 'take/unmount-race').length,
+      0,
+      `M34 P1-06: unmounted ref must NOT be resurrected by in-flight fetch or gap recovery! got: ${JSON.stringify(events)}`,
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});

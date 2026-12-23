@@ -1142,6 +1142,39 @@ impl SessionReconciler {
         entry
     }
 
+    /// M34 (`P0-03`): Record touched [`FieldPath`]s from a non-reconciler generic workspace
+    /// transaction (`/workspace/tx`) in concurrency history so subsequent stale `base_rev` batches
+    /// detect the concurrent modification without creating a synthetic per-actor undo entry.
+    pub fn record_concurrency_touch(
+        &mut self,
+        rev: u64,
+        at_ms: u64,
+        actor: Actor,
+        label: impl Into<String>,
+        touched_paths: Vec<FieldPath>,
+    ) {
+        if touched_paths.is_empty() {
+            return;
+        }
+        self.next_tx_seq += 1;
+        let entry = ReconcileEntry {
+            id: format!("tx-{}", self.next_tx_seq),
+            rev,
+            at_ms,
+            actor,
+            session_id: None,
+            tx_group_id: None,
+            label: label.into(),
+            forward_ops: Vec::new(),
+            inverse_ops: Vec::new(),
+            touched_paths,
+            undone: true,
+            reverts_tx_id: None,
+        };
+        self.entries.push(entry);
+        self.enforce_retention_bound();
+    }
+
     fn enforce_retention_bound(&mut self) {
         if self.entries.len() <= MAX_RETAINED_RECONCILE_ENTRIES {
             return;

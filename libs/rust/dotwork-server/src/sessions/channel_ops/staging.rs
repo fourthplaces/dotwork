@@ -68,21 +68,40 @@ fn lower_variation_to_state_ops(
         }
     }
 
-    // 2. Paperclip AST / full-file ops
+    // 2. Paperclip AST / full-file ops — M34 (`P1-05`): Canonicalize EVERY `.pc` path ONCE via
+    //    `s.normalize_pc_rel` so staging, diagnostics, touched paths, lease admission, and final
+    //    publication ALL operate on the exact same canonical relative path!
     for sop in &proposal.pc_ops {
         match sop {
-            StateOp::Pc { path, .. }
-            | StateOp::PcReplace { path, .. }
-            | StateOp::PcRemove { path } => {
-                let rel = path
-                    .trim()
-                    .trim_start_matches('/')
-                    .trim_start_matches("pc/");
+            StateOp::Pc { path, op } => {
+                let rel = s.normalize_pc_rel(path);
                 if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
                     return Err(format!("Invalid .pc path \"{path}\"."));
                 }
                 touched.push(format!("pc/{rel}"));
-                ops.push(sop.clone());
+                ops.push(StateOp::Pc {
+                    path: rel,
+                    op: op.clone(),
+                });
+            }
+            StateOp::PcReplace { path, content } => {
+                let rel = s.normalize_pc_rel(path);
+                if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+                    return Err(format!("Invalid .pc path \"{path}\"."));
+                }
+                touched.push(format!("pc/{rel}"));
+                ops.push(StateOp::PcReplace {
+                    path: rel,
+                    content: content.clone(),
+                });
+            }
+            StateOp::PcRemove { path } => {
+                let rel = s.normalize_pc_rel(path);
+                if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+                    return Err(format!("Invalid .pc path \"{path}\"."));
+                }
+                touched.push(format!("pc/{rel}"));
+                ops.push(StateOp::PcRemove { path: rel });
             }
             other => {
                 ops.push(other.clone());
@@ -481,13 +500,14 @@ impl SessionStore {
         let reg = session_engine_registry(&engine_files);
         let schemas = reg.schema_registry();
 
-        // 2. Dry-run every `.pc` op into an isolated in-memory document map and validate with `PcGraph`!
+        // 2. Dry-run every canonical `.pc` op from `ops` into an isolated in-memory document map
+        //    and validate with `PcGraph`! (M34 `P1-05`: reuses the exact canonical `ops` vector!)
         let mut pc_sources = s.workspace.text_map_under("pc/");
         let mut staged_docs: BTreeMap<String, paperclip::Document> = BTreeMap::new();
-        for op in &proposal.pc_ops {
+        for op in &ops {
             match op {
                 StateOp::Pc { path, op: pc_op } => {
-                    let clean = path.trim().trim_start_matches('/').trim_start_matches("pc/");
+                    let clean = path.as_str();
                     let doc = match staged_docs.entry(clean.to_string()) {
                         std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
                         std::collections::btree_map::Entry::Vacant(e) => {
@@ -521,7 +541,7 @@ impl SessionStore {
                     }
                 }
                 StateOp::PcReplace { path, content } => {
-                    let clean = path.trim().trim_start_matches('/').trim_start_matches("pc/");
+                    let clean = path.as_str();
                     match paperclip::parse_document(content, clean) {
                         Ok(d) => {
                             staged_docs.insert(clean.to_string(), d);
@@ -536,7 +556,7 @@ impl SessionStore {
                     }
                 }
                 StateOp::PcRemove { path } => {
-                    let clean = path.trim().trim_start_matches('/').trim_start_matches("pc/");
+                    let clean = path.as_str();
                     staged_docs.remove(clean);
                     pc_sources.remove(clean);
                 }
@@ -577,7 +597,6 @@ impl SessionStore {
 
         // 3. Dry-run stale-base & lease check via a cloned reconciler check (read-only).
         let actor = actor_from_session(&sess);
-        let canonical_ops = s.canonicalize_state_op_pc_paths(ops.clone());
         let mut reconciler_clone = s.reconciler.clone();
         let stale_conflicts = match reconciler_clone.prepare_batch_for_session(
             &actor,
@@ -585,7 +604,7 @@ impl SessionStore {
             &proposal.label,
             proposal.base_rev,
             s.rev,
-            &canonical_ops,
+            &ops,
             ConflictPolicy::RejectOnConflict,
             now_ms,
         ) {
@@ -666,8 +685,8 @@ impl SessionStore {
             format!("Apply: {}", proposal.label.trim())
         };
 
-        // Route through the ONE canonical reconciler kernel!
-        let outcome = self.reconcile_channel_batch_with_epoch(
+        // Route through the ONE canonical reconciler kernel (preserving already-canonical paths)!
+        let outcome = self.reconcile_channel_batch_with_epoch_inner(
             workspace_id,
             session_id,
             &label,
@@ -676,6 +695,7 @@ impl SessionStore {
             ops,
             Some(effective_tx_group),
             effective_thread,
+            true,
         )?;
 
         // ONLY remove from staging on Committed — preserve other participants' concurrent private drafts!

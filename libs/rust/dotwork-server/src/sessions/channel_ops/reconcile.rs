@@ -69,6 +69,32 @@ impl SessionStore {
         tx_group_id: Option<String>,
         thread_id: Option<String>,
     ) -> Result<ChannelBatchOutcome, String> {
+        self.reconcile_channel_batch_with_epoch_inner(
+            workspace_id,
+            session_id,
+            label,
+            base_epoch,
+            base_rev,
+            ops,
+            tx_group_id,
+            thread_id,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn reconcile_channel_batch_with_epoch_inner(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        label: &str,
+        base_epoch: Option<u64>,
+        base_rev: Option<u64>,
+        ops: Vec<StateOp>,
+        tx_group_id: Option<String>,
+        thread_id: Option<String>,
+        pc_paths_normalized: bool,
+    ) -> Result<ChannelBatchOutcome, String> {
         if ops.is_empty() {
             return Err("reconcile_channel_batch requires at least one StateOp.".to_string());
         }
@@ -116,10 +142,14 @@ impl SessionStore {
                 }
             }
 
-            // M33 (`P0-02`): Canonicalize client-supplied `StateOp::Pc*` paths BEFORE stale-replace
-            // resolution and reconciler conflict/lease admission so aliases like `pc/card.pc` can
-            // never bypass a foreign lease on root `card.pc`.
-            let ops = s.canonicalize_state_op_pc_paths(ops);
+            // M33/M34 (`P0-02`, `P1-05`): Canonicalize client-supplied `StateOp::Pc*` paths BEFORE
+            // stale-replace resolution and reconciler conflict/lease admission; skip if the caller
+            // already canonicalized via `lower_variation_to_state_ops` (`pc_paths_normalized: true`).
+            let ops = if pc_paths_normalized {
+                ops
+            } else {
+                s.canonicalize_state_op_pc_paths(ops)
+            };
             let (ops, effective_base_rev) = match resolve_stale_pc_replace_ops(
                 s,
                 base_rev,

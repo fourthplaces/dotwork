@@ -759,13 +759,23 @@ impl SessionStore {
                     if !changed_vs_take.is_empty() {
                         changed_vs_take.into_iter().collect()
                     } else if tx.ops.is_empty() {
-                        // Explicit metadata-only resolution confirming the Take's chosen values.
-                        crate::history_engine::compose::collect_meta_changed_field_paths(
-                            &current_main_meta,
-                            next_meta,
-                        )
-                        .into_iter()
-                        .collect()
+                        // Explicit metadata-only resolution confirming the Take's chosen values
+                        // (including M34 `P1-04`: when a conflicted Take has converged to match
+                        // `main` identically, confirming that identical metadata resolves all
+                        // existing hydrated metadata conflicts on `ref_key`!).
+                        let changed_vs_main =
+                            crate::history_engine::compose::collect_meta_changed_field_paths(
+                                &current_main_meta,
+                                next_meta,
+                            );
+                        if !changed_vs_main.is_empty() {
+                            changed_vs_main.into_iter().collect()
+                        } else {
+                            s.draft_hydrated_meta_conflicts
+                                .get(ref_key)
+                                .map(|list| list.iter().map(|c| c.path.clone()).collect())
+                                .unwrap_or_default()
+                        }
                     } else {
                         std::collections::BTreeSet::new()
                     }

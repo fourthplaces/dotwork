@@ -41,7 +41,7 @@ impl SessionStore {
             let mut tx = WorkspaceTransaction::new(author, "ai", label);
             tx.style_id = s.last_style_id.clone();
             tx.next_meta = Some(s.capture_meta());
-            let commit = s.workspace.commit(tx)?;
+            let commit = s.commit_workspace_preserving_provenance(tx)?;
             s.rev = commit.rev;
             cp_id = commit.checkpoint_id;
         }
@@ -88,7 +88,7 @@ impl SessionStore {
                             .insert("mask".to_string(), ("image/png".to_string(), mask.clone()));
                     }
                 }
-                if let Ok(c) = s.workspace.commit(tx) {
+                if let Ok(c) = s.commit_workspace_preserving_provenance(tx) {
                     s.rev = c.rev;
                 }
                 Some(s.rev)

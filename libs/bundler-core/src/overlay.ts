@@ -168,11 +168,20 @@ export class DraftOverlayController {
   private subscribedOverrideRefs = new Set<string>();
   private subscribedOverrideKnownPaths = new Map<string, string[]>();
   private subscribedOverrideLastTree = new Map<string, string>();
+  // M34 (`P1-06`, `P2-05`): Monotonic per-ref & global retirement generations so in-flight
+  // manifest fetches or gap-recovery loops can NEVER resurrect an unmounted/retired override ref,
+  // and sequence fences are cleanly retired once all in-flight requests settle.
+  private overrideRefSubGen = new Map<string, number>();
+  private globalSubEpoch = 0;
   // M28 (`P1-10`): Track whether any explicit `?take=main` module has been requested so main
   // advances invalidate main-qualified modules even while the default overlay stays on a Take!
   private watchingExplicitMain = false;
   private listeners = new Set<(ev: OverlayUpdateEvent) => void>();
   private sseAbort: AbortController | null = null;
+
+  private currentOverrideSubGen(refName: string): number {
+    return this.globalSubEpoch * 1_000_000 + (this.overrideRefSubGen.get(refName) ?? 0);
+  }
 
   private recordSubscribedOverrideRef(
     refName: string,
@@ -192,20 +201,35 @@ export class DraftOverlayController {
   /** Explicitly retire an unmounted or discarded override-ref subscription. */
   unsubscribeOverrideRef(refName: string): void {
     if (!refName) return;
+    this.overrideRefSubGen.set(refName, (this.overrideRefSubGen.get(refName) ?? 0) + 1);
     this.subscribedOverrideRefs.delete(refName);
     this.subscribedOverrideKnownPaths.delete(refName);
     this.subscribedOverrideLastTree.delete(refName);
     this.overrideRefManifests.delete(refName);
     this.overrideRefLastAccepted.delete(refName);
+    if ((this.overrideRefInFlight.get(refName) ?? 0) === 0) {
+      this.overrideRefReqSeq.delete(refName);
+      this.overrideRefAppliedSeq.delete(refName);
+      this.overrideRefInFlight.delete(refName);
+    }
   }
 
   /** Explicitly clear all mounted override-ref subscriptions (e.g., on host teardown). */
   clearOverrideRefSubscriptions(): void {
+    this.globalSubEpoch += 1;
     this.subscribedOverrideRefs.clear();
     this.subscribedOverrideKnownPaths.clear();
     this.subscribedOverrideLastTree.clear();
     this.overrideRefManifests.clear();
     this.overrideRefLastAccepted.clear();
+    for (const refName of Array.from(this.overrideRefReqSeq.keys())) {
+      if ((this.overrideRefInFlight.get(refName) ?? 0) === 0) {
+        this.overrideRefReqSeq.delete(refName);
+        this.overrideRefAppliedSeq.delete(refName);
+        this.overrideRefInFlight.delete(refName);
+        this.overrideRefSubGen.delete(refName);
+      }
+    }
   }
 
   /**
@@ -319,14 +343,43 @@ export class DraftOverlayController {
    * M27 (`P1-16`, `P1-17`): Fetch and track revision state for an explicit `?take=B` override ref
    * WITHOUT mutating the default overlay `this.manifest` or `this.mode`.
    */
-  async refreshManifestForRef(refName: string): Promise<{
+  async refreshManifestForRef(
+    refName: string,
+    opts?: { requireActiveSubscription?: boolean },
+  ): Promise<{
     manifest: LiveDraftManifest;
     treeSha256: string;
     changedPaths: string[];
     superseded?: boolean;
+    retired?: boolean;
   }> {
     const cleanRef = refName.trim();
-    this.recordSubscribedOverrideRef(cleanRef);
+    if (opts?.requireActiveSubscription && !this.subscribedOverrideRefs.has(cleanRef)) {
+      return {
+        manifest: (this.manifest ?? {
+          sessionId: this.daemon.sessionId,
+          refName: cleanRef,
+          hasDraft: false,
+          mainBeatId: '',
+          mainTreeSha256: '',
+          draftBeatId: '',
+          draftTreeSha256: '',
+          changedPaths: [],
+          pcFiles: [],
+          designerReady: false,
+          designerProvider: '',
+          designerModel: '',
+        }) as LiveDraftManifest,
+        treeSha256: '',
+        changedPaths: [],
+        superseded: true,
+        retired: true,
+      };
+    }
+    const startSubGen = this.currentOverrideSubGen(cleanRef);
+    if (!opts?.requireActiveSubscription) {
+      this.recordSubscribedOverrideRef(cleanRef);
+    }
     const seq = (this.overrideRefReqSeq.get(cleanRef) ?? 0) + 1;
     this.overrideRefReqSeq.set(cleanRef, seq);
     this.overrideRefInFlight.set(cleanRef, (this.overrideRefInFlight.get(cleanRef) ?? 0) + 1);
@@ -344,6 +397,17 @@ export class DraftOverlayController {
             ? (next.draftTreeSha256 ?? next.mainTreeSha256 ?? '')
             : (next.mainTreeSha256 ?? '');
       const changedPaths = (next.changedPaths ?? []).map((c) => c.path);
+      // M34 (`P1-06`): If this override ref was unsubscribed/retired while the fetch was in flight,
+      // DO NOT repopulate caches or resurrect its subscription!
+      if (this.currentOverrideSubGen(cleanRef) !== startSubGen) {
+        return {
+          manifest: next,
+          treeSha256,
+          changedPaths,
+          superseded: true,
+          retired: true,
+        };
+      }
       const appliedSeq = this.overrideRefAppliedSeq.get(cleanRef) ?? 0;
       if (seq >= appliedSeq) {
         this.overrideRefAppliedSeq.set(cleanRef, seq);
@@ -388,6 +452,12 @@ export class DraftOverlayController {
         this.overrideRefInFlight.delete(cleanRef);
         if (!this.overrideRefManifests.has(cleanRef)) {
           this.overrideRefLastAccepted.delete(cleanRef);
+        }
+        // M34 (`P2-05`): Once all in-flight fetches settle for a retired override ref, release its
+        // sequence fences too so long-running sessions never leak per-ref sequence state!
+        if (!this.subscribedOverrideRefs.has(cleanRef) && !this.overrideRefManifests.has(cleanRef)) {
+          this.overrideRefReqSeq.delete(cleanRef);
+          this.overrideRefAppliedSeq.delete(cleanRef);
         }
       } else {
         this.overrideRefInFlight.set(cleanRef, remaining);
@@ -1013,6 +1083,10 @@ export class DraftOverlayController {
           ...this.overrideRefManifests.keys(),
         ]);
         for (const oRef of activeOverrideRefs) {
+          if (!this.subscribedOverrideRefs.has(oRef) && !this.overrideRefManifests.has(oRef)) {
+            continue;
+          }
+          const gapSubGen = this.currentOverrideSubGen(oRef);
           const prevOverride = this.overrideRefManifests.get(oRef);
           const prevOverrideTree =
             prevOverride?.treeSha256 ?? this.subscribedOverrideLastTree.get(oRef) ?? '';
@@ -1024,7 +1098,18 @@ export class DraftOverlayController {
           const prevOverrideSig = [...prevOverridePaths].sort().join('\0');
           const prevOverridePcSig = [...prevOverridePcPaths].sort().join('\0');
           try {
-            const refreshed = await this.refreshManifestForRef(oRef);
+            const refreshed = await this.refreshManifestForRef(oRef, {
+              requireActiveSubscription: true,
+            });
+            // M34 (`P1-06`): Never resurrect or emit notifications for a ref unmounted while
+            // gap recovery was iterating or awaiting!
+            if (
+              refreshed.retired ||
+              this.currentOverrideSubGen(oRef) !== gapSubGen ||
+              !this.subscribedOverrideRefs.has(oRef)
+            ) {
+              continue;
+            }
             // M33 (`P1-08`): Even when a concurrent direct manifest refresh superseded our gap
             // fetch (`refreshed.superseded === true`), `refreshed` ALREADY holds the accepted
             // newer snapshot — NEVER `continue` and drop the pre-refresh deleted-path union!
@@ -1233,8 +1318,14 @@ export class DraftOverlayController {
                   let refreshedOverridePaths: string[] = [];
                   let refreshedOverridePcPaths: string[] = [];
                   const sseFallbackSeq = this.overrideRefReqSeq.get(evRef) ?? 0;
+                  const sseSubGen = this.currentOverrideSubGen(evRef);
                   try {
-                    const refreshed = await this.refreshManifestForRef(evRef);
+                    const refreshed = await this.refreshManifestForRef(evRef, {
+                      requireActiveSubscription: true,
+                    });
+                    if (refreshed.retired || this.currentOverrideSubGen(evRef) !== sseSubGen) {
+                      continue;
+                    }
                     // M32 (`P2-07`): Even when a concurrent direct manifest refresh superseded our
                     // fetch (`refreshed.superseded === true`), `refreshed` ALREADY carries the
                     // newer accepted snapshot — NEVER suppress the HMR invalidation notification!
@@ -1242,6 +1333,9 @@ export class DraftOverlayController {
                     refreshedOverridePaths = refreshed.changedPaths;
                     refreshedOverridePcPaths = this.toWorkspacePcPaths(refreshed.manifest.pcFiles);
                   } catch {
+                    if (this.currentOverrideSubGen(evRef) !== sseSubGen) {
+                      continue;
+                    }
                     // M28/M31 (`P1-09`): Fence error fallback against concurrent fresher manifest
                     // responses AND keep the bounded cache size at <= 32!
                     const appliedSeq = this.overrideRefAppliedSeq.get(evRef) ?? 0;
