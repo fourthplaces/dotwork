@@ -152,7 +152,7 @@ pub fn prepare_commit_with_pipeline(
     Ok(prepared)
 }
 
-pub(super) fn find_locked_path_conflicts(
+pub(crate) fn find_locked_path_conflicts(
     changed_ws_paths: &[String],
     locks: &[FieldPath],
 ) -> Vec<String> {

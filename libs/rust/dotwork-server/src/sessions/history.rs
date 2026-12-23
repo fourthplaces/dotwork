@@ -414,6 +414,7 @@ impl SessionStore {
             }
             let prev_baselines = s.draft_disk_baselines.clone();
             let prev_beat_baselines = s.beat_disk_baselines.clone();
+            let prev_pending_deletes = s.draft_pending_deletes.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
 
             let resolve_raw_beat_source_take = |beat_id: &str| -> Result<Option<String>, String> {
@@ -475,6 +476,12 @@ impl SessionStore {
                         inherited_baselines.insert(k.clone(), v.clone());
                     }
                 }
+                if let Some(src_deletes) = s.draft_pending_deletes.get(src_ref).cloned() {
+                    if !src_deletes.is_empty() {
+                        s.draft_pending_deletes
+                            .insert(ref_key.to_string(), src_deletes);
+                    }
+                }
                 if let Some(src_scope) = s.draft_requested_scopes.get(src_ref).cloned() {
                     s.draft_requested_scopes
                         .insert(ref_key.to_string(), src_scope);
@@ -489,6 +496,7 @@ impl SessionStore {
             if let Err(err) = self.persist_live_draft_store_full(s) {
                 s.draft_disk_baselines = prev_baselines;
                 s.beat_disk_baselines = prev_beat_baselines;
+                s.draft_pending_deletes = prev_pending_deletes;
                 s.draft_requested_scopes = prev_scopes;
                 let _ = s.workspace.history_mut().delete_take(ref_key);
                 return Err(format!("Failed to persist take creation to disk: {err}"));
@@ -529,12 +537,15 @@ impl SessionStore {
             self.hydrate_persisted_live_draft_if_present(s, ref_key)?;
             let prev_ref_head = s.workspace.history().resolve_ref(ref_key).map(str::to_string);
             let prev_baselines = s.draft_disk_baselines.clone();
+            let prev_pending_deletes = s.draft_pending_deletes.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
             let deleted = s.workspace.history_mut().delete_take(ref_key)?;
             s.draft_disk_baselines.remove(ref_key);
+            s.draft_pending_deletes.remove(ref_key);
             s.draft_requested_scopes.remove(ref_key);
             if let Err(err) = self.persist_live_draft_store_full(s) {
                 s.draft_disk_baselines = prev_baselines;
+                s.draft_pending_deletes = prev_pending_deletes;
                 s.draft_requested_scopes = prev_scopes;
                 if let Some(old_beat) = prev_ref_head {
                     let _ = s.workspace.history_mut().create_take(ref_key, Some(&old_beat));
@@ -968,113 +979,172 @@ impl SessionStore {
             } else {
                 std::collections::BTreeMap::new()
             };
-            // Pre-compute target & pick baselines BEFORE commit so cross-Take composition updates
-            // ONLY paths actually changed in `res.changed_paths` without clobbering untouched target paths!
-            let (target_prev_baselines, pick_resolved_baselines): (
-                std::collections::BTreeMap<String, String>,
-                Vec<(String, std::collections::BTreeMap<String, String>)>,
-            ) = if tgt != MAIN_REF {
-                let mut t_map = prev_tgt_head
-                    .as_deref()
-                    .map(|h| super::live_draft::resolve_beat_disk_baselines(s, h))
-                    .unwrap_or_default();
-                if let Some(existing_ref_map) = s.draft_disk_baselines.get(tgt) {
-                    for (k, v) in existing_ref_map {
-                        t_map.entry(k.clone()).or_insert_with(|| v.clone());
+            // Pre-compute target & pick baselines AND validate mixed-origin same-file provenance
+            // against the virtual candidate BEFORE `apply_prepared_commit` mutates the graph, so
+            // any rejected composition leaves `beats`, `beat_index`, `next_seq`, `refs`, and
+            // baseline maps 100% untouched!
+            let precomputed_inherited: Option<std::collections::BTreeMap<String, String>> =
+                if tgt != MAIN_REF {
+                    let mut target_prev_baselines = prev_tgt_head
+                        .as_deref()
+                        .map(|h| super::live_draft::resolve_beat_disk_baselines(s, h))
+                        .unwrap_or_default();
+                    if let Some(existing_ref_map) = s.draft_disk_baselines.get(tgt) {
+                        for (k, v) in existing_ref_map {
+                            target_prev_baselines
+                                .entry(k.clone())
+                                .or_insert_with(|| v.clone());
+                        }
                     }
-                }
-                let p_maps = picks
-                    .iter()
-                    .map(|p| {
-                        (
-                            p.beat_id.clone(),
-                            super::live_draft::resolve_beat_disk_baselines(s, &p.beat_id),
-                        )
-                    })
-                    .collect();
-                (t_map, p_maps)
-            } else {
-                (std::collections::BTreeMap::new(), Vec::new())
-            };
+                    let pick_resolved_baselines: Vec<(
+                        String,
+                        std::collections::BTreeMap<String, String>,
+                    )> = picks
+                        .iter()
+                        .map(|p| {
+                            (
+                                p.beat_id.clone(),
+                                super::live_draft::resolve_beat_disk_baselines(s, &p.beat_id),
+                            )
+                        })
+                        .collect();
+
+                    // Simulate post-commit byte hashes per changed path from `prepared.candidate_ops`
+                    // on top of the current target view without mutating `GraphHistoryStore`.
+                    let mut candidate_shas: std::collections::BTreeMap<String, Option<String>> =
+                        std::collections::BTreeMap::new();
+                    {
+                        let h = s.workspace.history();
+                        let base_view = h.project_ref(tgt).unwrap_or_else(|| h.live_view());
+                        for ws_path in &prepared.changed_paths {
+                            let base_sha = base_view
+                                .read_bytes(ws_path)
+                                .map(|b| super::sha256_hex(b.as_ref()));
+                            candidate_shas.insert(ws_path.clone(), base_sha);
+                        }
+                        for op in &prepared.candidate_ops {
+                            match op {
+                                crate::workspace_store::DocOp::PutText { path, content, .. } => {
+                                    if let Ok(norm) =
+                                        crate::workspace_store::normalize_doc_path(path)
+                                    {
+                                        candidate_shas.insert(
+                                            norm,
+                                            Some(super::sha256_hex(content.as_bytes())),
+                                        );
+                                    }
+                                }
+                                crate::workspace_store::DocOp::PutBlob { path, bytes, .. } => {
+                                    if let Ok(norm) =
+                                        crate::workspace_store::normalize_doc_path(path)
+                                    {
+                                        candidate_shas
+                                            .insert(norm, Some(super::sha256_hex(bytes)));
+                                    }
+                                }
+                                crate::workspace_store::DocOp::Delete { path } => {
+                                    if let Ok(norm) =
+                                        crate::workspace_store::normalize_doc_path(path)
+                                    {
+                                        candidate_shas.insert(norm, None);
+                                    }
+                                }
+                                crate::workspace_store::DocOp::Move { from, to } => {
+                                    if let (Ok(nf), Ok(nt)) = (
+                                        crate::workspace_store::normalize_doc_path(from),
+                                        crate::workspace_store::normalize_doc_path(to),
+                                    ) {
+                                        let moved = candidate_shas
+                                            .get(&nf)
+                                            .cloned()
+                                            .unwrap_or_else(|| {
+                                                base_view
+                                                    .read_bytes(&nf)
+                                                    .map(|b| super::sha256_hex(b.as_ref()))
+                                            });
+                                        candidate_shas.insert(nf, None);
+                                        candidate_shas.insert(nt, moved);
+                                    }
+                                }
+                                crate::workspace_store::DocOp::PatchText { path, .. } => {
+                                    if let Ok(norm) =
+                                        crate::workspace_store::normalize_doc_path(path)
+                                    {
+                                        // Treat unsimulated PatchText as mixed/distinct so provenance
+                                        // checks remain strictly conservative.
+                                        candidate_shas.insert(
+                                            norm,
+                                            Some("__PATCH_TEXT_MIXED__".to_string()),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    let mut inherited = target_prev_baselines.clone();
+                    for ws_path in &prepared.changed_paths {
+                        let candidate_sha = candidate_shas.get(ws_path).cloned().flatten();
+                        let mut exact_pick_fp: Option<String> = None;
+                        let mut mixed_pick_fps: Vec<String> = Vec::new();
+                        for (bid, bmap) in pick_resolved_baselines.iter().rev() {
+                            let Some(fp) = bmap.get(ws_path) else {
+                                continue;
+                            };
+                            let pick_sha = s
+                                .workspace
+                                .history()
+                                .project_beat(bid)
+                                .and_then(|v| {
+                                    v.read_bytes(ws_path)
+                                        .map(|b| super::sha256_hex(b.as_ref()))
+                                });
+                            if pick_sha == candidate_sha {
+                                exact_pick_fp = Some(fp.clone());
+                                break;
+                            }
+                            mixed_pick_fps.push(fp.clone());
+                        }
+                        if let Some(fp) = exact_pick_fp {
+                            inherited.insert(ws_path.clone(), fp);
+                        } else {
+                            let mut distinct_fps: std::collections::BTreeSet<String> =
+                                std::collections::BTreeSet::new();
+                            if let Some(target_fp) = target_prev_baselines.get(ws_path) {
+                                distinct_fps.insert(target_fp.clone());
+                            }
+                            for pfp in &mixed_pick_fps {
+                                distinct_fps.insert(pfp.clone());
+                            }
+                            if distinct_fps.len() > 1 && !allow_disk_overwrite {
+                                let summary: Vec<String> = distinct_fps
+                                    .iter()
+                                    .map(|fp| fp.chars().take(12).collect())
+                                    .collect();
+                                return Err(format!(
+                                    "Optimistic concurrency conflict: mixed-origin composition of `{ws_path}` combines incompatible disk baselines ({}). Pass allowDiskOverwrite: true to force.",
+                                    summary.join(" vs ")
+                                ));
+                            }
+                            if !target_prev_baselines.contains_key(ws_path) {
+                                if let Some(fp) = distinct_fps.into_iter().next() {
+                                    inherited.insert(ws_path.clone(), fp);
+                                }
+                            }
+                        }
+                    }
+                    Some(inherited)
+                } else {
+                    None
+                };
+
             let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
             let mut events = Vec::new();
             let mut restored_payload = None;
             let mut disk_written_paths: Vec<String> = Vec::new();
 
             if tgt != MAIN_REF && res.mutated {
-                let mut inherited = target_prev_baselines.clone();
-                let new_tgt_view = s.workspace.history().project_ref(tgt);
-                for ws_path in &res.changed_paths {
-                    let target_doc = new_tgt_view
-                        .as_ref()
-                        .and_then(|v| v.effective_doc_ref(ws_path).cloned());
-                    // ONLY replace a path's baseline with a pick's baseline when the complete
-                    // resulting document is demonstrably sourced 100% from that pick!
-                    // For mixed-origin same-file merges/grafts (`pick_doc != target_doc`),
-                    // reject incompatible baselines (`target_fp != pick_fp`) unless
-                    // `allow_disk_overwrite` is set, and NEVER replace the target's stale baseline!
-                    let mut exact_pick_fp: Option<String> = None;
-                    let mut mixed_pick_fps: Vec<String> = Vec::new();
-                    for (bid, bmap) in pick_resolved_baselines.iter().rev() {
-                        let Some(fp) = bmap.get(ws_path) else {
-                            continue;
-                        };
-                        let pick_doc = s
-                            .workspace
-                            .history()
-                            .project_beat(bid)
-                            .and_then(|v| v.effective_doc_ref(ws_path).cloned());
-                        if pick_doc == target_doc {
-                            exact_pick_fp = Some(fp.clone());
-                            break;
-                        }
-                        mixed_pick_fps.push(fp.clone());
-                    }
-                    if let Some(fp) = exact_pick_fp {
-                        inherited.insert(ws_path.clone(), fp);
-                    } else {
-                        // Collect ALL distinct contributing baselines across target (if present)
-                        // AND every contributing pick so mixed-origin same-file composition onto
-                        // EITHER an already-baselined target OR a fresh empty Take fails closed
-                        // whenever contributors disagree!
-                        let mut distinct_fps: std::collections::BTreeSet<String> =
-                            std::collections::BTreeSet::new();
-                        if let Some(target_fp) = target_prev_baselines.get(ws_path) {
-                            distinct_fps.insert(target_fp.clone());
-                        }
-                        for pfp in &mixed_pick_fps {
-                            distinct_fps.insert(pfp.clone());
-                        }
-                        if distinct_fps.len() > 1 && !allow_disk_overwrite {
-                            let summary: Vec<String> = distinct_fps
-                                .iter()
-                                .map(|fp| fp.chars().take(12).collect())
-                                .collect();
-                            s.draft_disk_baselines = prev_draft_baselines;
-                            s.beat_disk_baselines = prev_beat_baselines;
-                            match prev_tgt_head {
-                                Some(old_beat) => {
-                                    let _ = s
-                                        .workspace
-                                        .history_mut()
-                                        .create_take(tgt, Some(&old_beat));
-                                }
-                                None => {
-                                    let _ = s.workspace.history_mut().delete_take(tgt);
-                                }
-                            }
-                            return Err(format!(
-                                "Optimistic concurrency conflict: mixed-origin composition of `{ws_path}` combines incompatible disk baselines ({}). Pass allowDiskOverwrite: true to force.",
-                                summary.join(" vs ")
-                            ));
-                        }
-                        if !target_prev_baselines.contains_key(ws_path) {
-                            if let Some(fp) = distinct_fps.into_iter().next() {
-                                inherited.insert(ws_path.clone(), fp);
-                            }
-                        }
-                    }
-                }
+                let inherited = precomputed_inherited.unwrap_or_default();
                 if !inherited.is_empty() {
                     if let Some(ref bid) = res.beat_id {
                         s.beat_disk_baselines.insert(bid.clone(), inherited.clone());

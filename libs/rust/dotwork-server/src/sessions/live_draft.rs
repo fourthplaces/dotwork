@@ -827,8 +827,8 @@ pub(super) fn verify_history_apply_main_freshness(
                 if !lca_matches {
                     return Err(format!(
                         "Optimistic concurrency conflict: `{rel_label}` changed on disk since beat `{bid}` started (expected {}, found {}). Pass allowDiskOverwrite: true to overwrite.",
-                        &expected_fp[..12.min(expected_fp.len())],
-                        &actual_fp[..12.min(actual_fp.len())]
+                        short_hash_prefix(expected_fp),
+                        short_hash_prefix(&actual_fp)
                     ));
                 }
             }
@@ -841,8 +841,8 @@ pub(super) fn verify_history_apply_main_freshness(
         if actual_fp != main_fp && !unloaded_host_with_matching_baseline {
             return Err(format!(
                 "Optimistic concurrency conflict: `{rel_label}` has uncommitted or newer edits on disk (expected {}, found {}). Pass allowDiskOverwrite: true to overwrite.",
-                &main_fp[..12.min(main_fp.len())],
-                &actual_fp[..12.min(actual_fp.len())]
+                short_hash_prefix(&main_fp),
+                short_hash_prefix(&actual_fp)
             ));
         }
 
@@ -864,8 +864,8 @@ pub(super) fn verify_history_apply_main_freshness(
                     if actual_fp != lca_fp {
                         return Err(format!(
                             "Optimistic concurrency conflict: `{rel_label}` changed on `main`/disk since fork point `{lca}` (expected {}, found {}). Pass allowDiskOverwrite: true to overwrite.",
-                            &lca_fp[..12.min(lca_fp.len())],
-                            &actual_fp[..12.min(actual_fp.len())]
+                            short_hash_prefix(&lca_fp),
+                            short_hash_prefix(&actual_fp)
                         ));
                     }
                 }
@@ -873,6 +873,46 @@ pub(super) fn verify_history_apply_main_freshness(
         }
     }
     Ok(())
+}
+
+/// Safe UTF-8 char-boundary hash prefix (never panics on non-ASCII persisted baseline strings).
+fn short_hash_prefix(raw: &str) -> String {
+    raw.chars().take(12).collect()
+}
+
+/// Canonical list of rehydrated host-file pending deletions applicable to `picks` (FullGraph only).
+fn pending_deletes_for_picks(
+    s: &super::Session,
+    ref_key: &str,
+    picks: &[DraftPick],
+) -> Vec<String> {
+    if picks
+        .iter()
+        .all(|p| matches!(p.scope, CommitScope::FullGraph))
+    {
+        s.draft_pending_deletes
+            .get(ref_key)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Canonical review identity hash for a Draft Take: equals the raw tree SHA-256 when there are
+/// no out-of-graph rehydrated pending deletions, and folds sorted pending deletion paths in
+/// identically across Prepare and Keep whenever pending deletions exist!
+fn compute_review_draft_hash(tree_sha: &str, pending_deletes: &[String]) -> String {
+    if pending_deletes.is_empty() {
+        return tree_sha.to_string();
+    }
+    let mut material = format!("draft:{tree_sha}");
+    for p in pending_deletes {
+        material.push('\0');
+        material.push_str("delete:");
+        material.push_str(p);
+    }
+    super::sha256_hex(material.as_bytes())
 }
 
 /// Verify that every disk-mapped path in `changed_paths` still matches what Dotwork last
@@ -913,8 +953,8 @@ pub(super) fn verify_disk_matches_snapshot_fps(
                 .unwrap_or(ws_path.as_str());
             return Err(format!(
                 "Optimistic concurrency conflict: `{rel_label}` has newer uningested edits on disk (expected {}, found {}). Save or revert disk changes first.",
-                &expected_fp[..12.min(expected_fp.len())],
-                &actual_fp[..12.min(actual_fp.len())]
+                short_hash_prefix(expected_fp),
+                short_hash_prefix(&actual_fp)
             ));
         }
     }
@@ -2428,46 +2468,131 @@ impl SessionStore {
         let h = s.workspace.history();
         // Always validate strategy shape FIRST (even on ancestor no-op Takes!).
         let picks = build_draft_picks(h, ref_key, strategy)?;
-        let draft_tree_sha = h
+        let pending_deletes = pending_deletes_for_picks(s, ref_key, &picks);
+        let raw_draft_tree_sha = h
             .project_ref(ref_key)
             .map(|v| v.tree_snapshot().compute_hash());
+        let draft_tree_sha = raw_draft_tree_sha
+            .as_deref()
+            .map(|sha| compute_review_draft_hash(sha, &pending_deletes));
         let main_tree_sha = h.live_tree_sha256().to_string();
-        // Match Keep's ancestor no-op semantics: if the Take tip is already an ancestor of `main`,
-        // it carries zero independent edits beyond `main` and previews cleanly as a no-op!
-        if let Some(draft_beat) = h.resolve_ref(ref_key) {
-            if h.lca_beat(h.live_beat_id(), draft_beat).as_deref() == Some(draft_beat) {
-                return Ok(json!({
-                    "refName": ref_key,
-                    "beatId": draft_beat,
-                    "draftTreeSha256": draft_tree_sha,
-                    "mainTreeSha256": main_tree_sha,
-                    "compatibility": "clean",
-                    "changedPaths": Vec::<String>::new(),
-                    "affectedFiles": Vec::<String>::new(),
-                    "affectedComponents": Vec::<String>::new(),
-                    "affectedComponentCount": 0,
-                    "blastRadius": Vec::<Value>::new(),
-                    "compositionConflicts": Vec::<Value>::new(),
-                    "missingDependencyPaths": Vec::<String>::new(),
-                    "lockedConflicts": Vec::<String>::new(),
-                    "diagnostics": Vec::<Value>::new(),
-                    "gateVerdict": { "status": "autoPass" },
-                    "impactGallery": Vec::<Value>::new(),
-                }));
-            }
-        }
         let locked_paths: Vec<_> = s
             .reconciler
             .active_locks()
             .into_iter()
             .map(|l| l.path)
             .collect();
-        let prepared = prepare_composition(h, MAIN_REF, &picks, &locked_paths, None)?;
+        // Match Keep's exact publication plan: an ancestor Take contributes ZERO graph edits
+        // (NEVER calling `prepare_composition` on an ancestor beat, which would roll `main`
+        // backwards!), while any rehydrated `pending_deletes` still surface as explicit,
+        // lock-checked, review-requiring changes bound into `draftTreeSha256`!
+        if let Some(draft_beat) = h.resolve_ref(ref_key) {
+            if h.lca_beat(h.live_beat_id(), draft_beat).as_deref() == Some(draft_beat) {
+                if pending_deletes.is_empty() {
+                    return Ok(json!({
+                        "refName": ref_key,
+                        "beatId": draft_beat,
+                        "draftTreeSha256": draft_tree_sha,
+                        "mainTreeSha256": main_tree_sha,
+                        "compatibility": "clean",
+                        "changedPaths": Vec::<String>::new(),
+                        "affectedFiles": Vec::<String>::new(),
+                        "affectedComponents": Vec::<String>::new(),
+                        "affectedComponentCount": 0,
+                        "blastRadius": Vec::<Value>::new(),
+                        "compositionConflicts": Vec::<Value>::new(),
+                        "missingDependencyPaths": Vec::<String>::new(),
+                        "lockedConflicts": Vec::<String>::new(),
+                        "diagnostics": Vec::<Value>::new(),
+                        "gateVerdict": { "status": "autoPass" },
+                        "impactGallery": Vec::<Value>::new(),
+                    }));
+                }
+                let locked_conflicts =
+                    crate::history_engine::compose::find_locked_path_conflicts(
+                        &pending_deletes,
+                        &locked_paths,
+                    );
+                let compat = if !locked_conflicts.is_empty() {
+                    CommitCompatibility::BlockedByLock
+                } else {
+                    CommitCompatibility::Clean
+                };
+                let reason = if !locked_conflicts.is_empty() {
+                    format!("Blocked by FieldLock(s): {}", locked_conflicts.join(", "))
+                } else {
+                    format!(
+                        "Deletes {} staged host file(s) from disk.",
+                        pending_deletes.len()
+                    )
+                };
+                return Ok(json!({
+                    "refName": ref_key,
+                    "beatId": draft_beat,
+                    "draftTreeSha256": draft_tree_sha,
+                    "mainTreeSha256": main_tree_sha,
+                    "compatibility": compat,
+                    "changedPaths": pending_deletes,
+                    "affectedFiles": pending_deletes,
+                    "affectedComponents": Vec::<String>::new(),
+                    "affectedComponentCount": 0,
+                    "blastRadius": Vec::<Value>::new(),
+                    "compositionConflicts": Vec::<Value>::new(),
+                    "missingDependencyPaths": Vec::<String>::new(),
+                    "lockedConflicts": locked_conflicts,
+                    "diagnostics": Vec::<Value>::new(),
+                    "gateVerdict": {
+                        "status": "requireReview",
+                        "reason": reason,
+                        "unexpectedComponentCount": 0,
+                        "affectedFileCount": pending_deletes.len(),
+                    },
+                    "impactGallery": Vec::<Value>::new(),
+                }));
+            }
+        }
+        let mut prepared = prepare_composition(h, MAIN_REF, &picks, &locked_paths, None)?;
+        if !pending_deletes.is_empty() {
+            for del_p in &pending_deletes {
+                if !prepared.changed_paths.contains(del_p) {
+                    prepared.changed_paths.push(del_p.clone());
+                }
+                if !prepared.affected_files.contains(del_p) {
+                    prepared.affected_files.push(del_p.clone());
+                }
+            }
+            let del_locks = crate::history_engine::compose::find_locked_path_conflicts(
+                &pending_deletes,
+                &locked_paths,
+            );
+            for lp in del_locks {
+                if !prepared.locked_conflicts.contains(&lp) {
+                    prepared.locked_conflicts.push(lp);
+                }
+            }
+            if !prepared.locked_conflicts.is_empty() {
+                prepared.compatibility = CommitCompatibility::BlockedByLock;
+            }
+        }
         let req = requested_scope
             .cloned()
             .or_else(|| s.draft_requested_scopes.get(ref_key).cloned())
             .unwrap_or(RequestedScope::SystemWide);
-        let gate_verdict = evaluate_blast_radius_gate(h, &prepared, &req);
+        let mut gate_verdict = serde_json::to_value(evaluate_blast_radius_gate(h, &prepared, &req))
+            .unwrap_or_else(|_| json!({ "status": "autoPass" }));
+        if !pending_deletes.is_empty()
+            && gate_verdict.get("status").and_then(Value::as_str) == Some("autoPass")
+        {
+            gate_verdict = json!({
+                "status": "requireReview",
+                "reason": format!(
+                    "Deletes {} staged host file(s) from disk.",
+                    pending_deletes.len()
+                ),
+                "unexpectedComponentCount": 0,
+                "affectedFileCount": prepared.affected_files.len(),
+            });
+        }
         // For focused edits (<= 16 affected components), build full isolated before/after renders;
         // for sweeping token/theme changes across 50+ files, emit instant static blast-radius cards
         // so the ImpactGalleryDrawer opens in < 30 ms without blocking on 150 full compilations.
@@ -2661,6 +2786,15 @@ impl SessionStore {
                 );
             }
 
+            // Always validate strategy shape BEFORE any ancestor no-op shortcut, and compute
+            // `pending_deletes` identically to `live_draft_prepare` so review identity, lock
+            // checks, freshness, and publication all share ONE canonical plan!
+            let picks = build_draft_picks(s.workspace.history(), &ref_key, strategy)?;
+            let is_full_graph_save = picks
+                .iter()
+                .all(|p| matches!(p.scope, CommitScope::FullGraph));
+            let pending_deletes = pending_deletes_for_picks(s, &ref_key, &picks);
+
             if let Some(raw_expected_beat) = expected_beat_id {
                 let expected = raw_expected_beat.trim();
                 if expected.is_empty() {
@@ -2683,12 +2817,17 @@ impl SessionStore {
                     .workspace
                     .history()
                     .project_ref(&ref_key)
-                    .map(|v| v.tree_snapshot().compute_hash());
+                    .map(|v| {
+                        compute_review_draft_hash(
+                            &v.tree_snapshot().compute_hash(),
+                            &pending_deletes,
+                        )
+                    });
                 if current_sha.as_deref() != Some(expected_sha) {
-                    let exp_short: String = expected_sha.chars().take(12).collect();
-                    let cur_short: String = current_sha
+                    let exp_short = short_hash_prefix(expected_sha);
+                    let cur_short = current_sha
                         .as_deref()
-                        .map(|h| h.chars().take(12).collect())
+                        .map(short_hash_prefix)
                         .unwrap_or_else(|| "none".to_string());
                     return Err(format!(
                         "Draft contents changed since prepare (expected tree `{exp_short}`, found `{cur_short}`). Please review again before saving."
@@ -2702,32 +2841,22 @@ impl SessionStore {
                 }
                 let current_main = s.workspace.history().live_tree_sha256();
                 if current_main != expected_main {
-                    let exp_short: String = expected_main.chars().take(12).collect();
-                    let cur_short: String = current_main.chars().take(12).collect();
+                    let exp_short = short_hash_prefix(expected_main);
+                    let cur_short = short_hash_prefix(current_main);
                     return Err(format!(
                         "Target `main` changed since prepare (expected tree `{exp_short}`, found `{cur_short}`). Please review again before saving."
                     ));
                 }
             }
 
-            // Always validate strategy shape BEFORE any ancestor no-op shortcut!
-            let picks = build_draft_picks(s.workspace.history(), &ref_key, strategy)?;
-            let is_full_graph_save = picks
-                .iter()
-                .all(|p| matches!(p.scope, CommitScope::FullGraph));
-            let pending_deletes: Vec<String> = if is_full_graph_save {
-                s.draft_pending_deletes
-                    .get(&ref_key)
-                    .map(|set| set.iter().cloned().collect())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-
-            // If the Take tip is ALREADY an ancestor of `main` AND carries no rehydrated pending
-            // deletions, it has ZERO new edits of its own — treat Keep as a safe no-op instead of
-            // rolling `main` backwards to an older ancestor!
-            let take_is_ancestor_of_main = pending_deletes.is_empty() && {
+            // Keep `take_is_ancestor_of_main` strictly about graph ancestry! NEVER pass an
+            // ancestor beat into `prepare_composition` (which treats `lca == beat_id` as an exact
+            // full-tree rollback of `main`!). When `take_is_ancestor_of_main` is true:
+            // - if `pending_deletes` is empty -> safe no-op (delete empty Take).
+            // - if `pending_deletes` is non-empty -> publish ONLY `pending_deletes` as a new
+            //   undoable `record_disk_delete_checkpoint` on `main`, preserving every newer `main`
+            //   file untouched!
+            let take_is_ancestor_of_main = {
                 let h = s.workspace.history();
                 if let Some(draft_beat) = h.resolve_ref(&ref_key) {
                     h.lca_beat(h.live_beat_id(), draft_beat).as_deref() == Some(draft_beat)
@@ -2735,11 +2864,12 @@ impl SessionStore {
                     false
                 }
             };
-            if take_is_ancestor_of_main {
+            if take_is_ancestor_of_main && pending_deletes.is_empty() {
                 let beat_id = s.workspace.history().live_beat_id().to_string();
                 let tree_sha = s.workspace.history().live_tree_sha256().to_string();
                 let rev = s.rev;
                 s.draft_disk_baselines.remove(&ref_key);
+                s.draft_pending_deletes.remove(&ref_key);
                 s.draft_requested_scopes.remove(&ref_key);
                 let _ = s.workspace.history_mut().delete_take(&ref_key);
                 let persistence_warning = if let Some((ref dir, ref lock)) = held_persist_lock {
@@ -2769,47 +2899,87 @@ impl SessionStore {
                 .into_iter()
                 .map(|l| l.path)
                 .collect();
-            let mut prepared =
-                prepare_composition(s.workspace.history(), MAIN_REF, &picks, &locked_paths, None)?;
-            for del_p in &pending_deletes {
-                if !prepared.changed_paths.contains(del_p) {
-                    prepared.changed_paths.push(del_p.clone());
-                }
-            }
-
-            match prepared.compatibility {
-                CommitCompatibility::BlockedByLock => {
-                    return Err(format!(
-                        "Blocked by FieldLock(s): {}",
-                        prepared.locked_conflicts.join(", ")
-                    ));
-                }
-                CommitCompatibility::HasConflicts => {
-                    return Err(format!(
-                        "Save has {} conflict(s): {}",
-                        prepared.composition_conflicts.len(),
-                        prepared
-                            .composition_conflicts
-                            .iter()
-                            .map(|c| c.reason.as_str())
-                            .collect::<Vec<_>>()
-                            .join("; ")
-                    ));
-                }
-                CommitCompatibility::NeedsDependencies if !allow_warnings => {
-                    return Err(format!(
-                        "Missing dependencies: {}",
-                        prepared.missing_dependency_paths.join(", ")
-                    ));
-                }
-                CommitCompatibility::HasDiagnostics if !allow_warnings => {
-                    return Err(format!(
-                        "Candidate has {} diagnostic(s).",
-                        prepared.diagnostics.len()
-                    ));
-                }
-                _ => {}
-            }
+            let (maybe_prepared, planned_changed_paths): (
+                Option<crate::history_engine::PreparedCommit>,
+                Vec<String>,
+            ) =
+                if take_is_ancestor_of_main {
+                    // Ancestor Take with rehydrated host deletions ONLY: zero graph rollback!
+                    let del_locks = crate::history_engine::compose::find_locked_path_conflicts(
+                        &pending_deletes,
+                        &locked_paths,
+                    );
+                    if !del_locks.is_empty() {
+                        return Err(format!(
+                            "Blocked by FieldLock(s): {}",
+                            del_locks.join(", ")
+                        ));
+                    }
+                    (None, pending_deletes.clone())
+                } else {
+                    let mut prepared = prepare_composition(
+                        s.workspace.history(),
+                        MAIN_REF,
+                        &picks,
+                        &locked_paths,
+                        None,
+                    )?;
+                    if !pending_deletes.is_empty() {
+                        for del_p in &pending_deletes {
+                            if !prepared.changed_paths.contains(del_p) {
+                                prepared.changed_paths.push(del_p.clone());
+                            }
+                        }
+                        let del_locks =
+                            crate::history_engine::compose::find_locked_path_conflicts(
+                                &pending_deletes,
+                                &locked_paths,
+                            );
+                        for lp in del_locks {
+                            if !prepared.locked_conflicts.contains(&lp) {
+                                prepared.locked_conflicts.push(lp);
+                            }
+                        }
+                        if !prepared.locked_conflicts.is_empty() {
+                            prepared.compatibility = CommitCompatibility::BlockedByLock;
+                        }
+                    }
+                    match prepared.compatibility {
+                        CommitCompatibility::BlockedByLock => {
+                            return Err(format!(
+                                "Blocked by FieldLock(s): {}",
+                                prepared.locked_conflicts.join(", ")
+                            ));
+                        }
+                        CommitCompatibility::HasConflicts => {
+                            return Err(format!(
+                                "Save has {} conflict(s): {}",
+                                prepared.composition_conflicts.len(),
+                                prepared
+                                    .composition_conflicts
+                                    .iter()
+                                    .map(|c| c.reason.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            ));
+                        }
+                        CommitCompatibility::NeedsDependencies if !allow_warnings => {
+                            return Err(format!(
+                                "Missing dependencies: {}",
+                                prepared.missing_dependency_paths.join(", ")
+                            ));
+                        }
+                        CommitCompatibility::HasDiagnostics if !allow_warnings => {
+                            return Err(format!(
+                                "Candidate has {} diagnostic(s).",
+                                prepared.diagnostics.len()
+                            ));
+                        }
+                        _ => {}
+                    }
+                    let paths = prepared.changed_paths.clone();
+                    (Some(prepared), paths)
+                };
 
             // Optimistic concurrency guard (governed strictly by `allow_disk_overwrite`, NEVER
             // disabled by accepting diagnostics via `allow_warnings`!):
@@ -2825,7 +2995,7 @@ impl SessionStore {
                 let mut lca_map = BTreeMap::new();
                 let mut head_map = BTreeMap::new();
                 let live_view = h.live_view();
-                for ws_path in &prepared.changed_paths {
+                for ws_path in &planned_changed_paths {
                     let hfp = match live_view.read_bytes(ws_path) {
                         Some(b) => super::sha256_hex(b.as_ref()),
                         None => MISSING_BASELINE_SENTINEL.to_string(),
@@ -2838,7 +3008,7 @@ impl SessionStore {
                         .filter(|lca| lca != h.live_beat_id() && lca != draft_beat)
                     {
                         if let Some(lca_view) = h.project_beat(&lca) {
-                            for ws_path in &prepared.changed_paths {
+                            for ws_path in &planned_changed_paths {
                                 let fp = match lca_view.read_bytes(ws_path) {
                                     Some(b) => super::sha256_hex(b.as_ref()),
                                     None => MISSING_BASELINE_SENTINEL.to_string(),
@@ -2865,7 +3035,7 @@ impl SessionStore {
                         resolved_baselines.insert(k.clone(), v.clone());
                     }
                 }
-                for ws_path in &prepared.changed_paths {
+                for ws_path in &planned_changed_paths {
                     let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? else {
                         continue;
                     };
@@ -2903,8 +3073,8 @@ impl SessionStore {
                                 .unwrap_or(ws_path.as_str());
                             return Err(format!(
                                 "Optimistic concurrency conflict: `{rel_label}` changed on disk since draft started (expected {}, found {}). Re-stage or pass allowDiskOverwrite: true to overwrite.",
-                                &expected_fp[..12.min(expected_fp.len())],
-                                &actual_fp[..12.min(actual_fp.len())]
+                                short_hash_prefix(expected_fp),
+                                short_hash_prefix(&actual_fp)
                             ));
                         }
                     }
@@ -2913,11 +3083,11 @@ impl SessionStore {
 
             // Pre-validate every destination path (publishable predicate, root containment,
             // duplicate canonical disk targets, and prospective `.pc.tsx`/`.pc.css` companion
-            // collisions) via ONE shared planner BEFORE `apply_prepared_commit` mutates `main`!
+            // collisions) via ONE shared planner BEFORE mutating `main`!
             let (validated_non_pc_dsts, pre_existing_companions) =
                 prevalidate_main_disk_destinations(
                     s,
-                    &prepared.changed_paths,
+                    &planned_changed_paths,
                     &allowed_roots,
                     regenerate_compiled,
                 )?;
@@ -2925,21 +3095,39 @@ impl SessionStore {
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
             let prev_main_beat_id = s.workspace.history().live_beat_id().to_string();
-            let prev_disk_images = capture_pre_publish_disk_images(s, &prepared.changed_paths)?;
-            let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
+            let prev_disk_images = capture_pre_publish_disk_images(s, &planned_changed_paths)?;
+            let res = match maybe_prepared {
+                Some(prepared) => {
+                    let mut outcome =
+                        apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
+                    if !outcome.mutated && !pending_deletes.is_empty() {
+                        outcome = s.workspace.history_mut().record_disk_delete_checkpoint(
+                            author,
+                            label,
+                            &pending_deletes,
+                        );
+                    } else if !pending_deletes.is_empty() {
+                        for del_p in &pending_deletes {
+                            if !outcome.changed_paths.contains(del_p) {
+                                outcome.changed_paths.push(del_p.clone());
+                            }
+                        }
+                    }
+                    outcome
+                }
+                None => s.workspace.history_mut().record_disk_delete_checkpoint(
+                    author,
+                    label,
+                    &pending_deletes,
+                ),
+            };
             let mut disk_written_paths: Vec<String> = Vec::new();
 
-            let mut all_commit_changed_paths = res.changed_paths.clone();
-            for del_p in &pending_deletes {
-                if !all_commit_changed_paths.contains(del_p) {
-                    all_commit_changed_paths.push(del_p.clone());
-                }
-            }
-            if res.mutated || !pending_deletes.is_empty() {
+            if res.mutated {
                 let (written_pc, written_non_pc, regeneration_warnings) =
                     match flush_main_commit_to_disk(
                         s,
-                        &all_commit_changed_paths,
+                        &res.changed_paths,
                         &validated_non_pc_dsts,
                         &allowed_roots,
                         regenerate_compiled,

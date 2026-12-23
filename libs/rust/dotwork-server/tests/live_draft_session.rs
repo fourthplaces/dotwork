@@ -6150,3 +6150,482 @@ public component CompB {
 
     let _ = fs::remove_dir_all(&vite_dir);
 }
+
+#[tokio::test]
+async fn m18_restarted_delete_after_main_advance_prepare_keep_undo_redo_precommit_mixed_rejection_aliases_and_all_priors() {
+    let _env_guard = HISTORY_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let vite_dir = std::env::temp_dir().join(format!("dotwork-m18-{nonce}"));
+    let hist_dir = vite_dir.join(".dotwork-history");
+    std::env::set_var("DOTWORK_HISTORY_DIR", &hist_dir);
+    fs::create_dir_all(vite_dir.join("pc")).unwrap();
+    fs::create_dir_all(vite_dir.join("src")).unwrap();
+
+    let header_v0 = "public component Header {\n  render div {\n    text \"Header V0\"\n  }\n}\n";
+    let header_v1 = "public component Header {\n  render div {\n    text \"Header V1_COLLAB\"\n  }\n}\n";
+    let dual_v1 = "public component CompA {\n  render div {\n    text \"A1\"\n  }\n}\npublic component CompB {\n  render div {\n    text \"B1\"\n  }\n}\n";
+    let dual_v2 = "public component CompA {\n  render div {\n    text \"A_COLLAB_V2\"\n  }\n}\npublic component CompB {\n  render div {\n    text \"B1\"\n  }\n}\n";
+    let old_ts_content = "export const oldHelper = 'KEEP_THEN_DELETE';\n";
+
+    let header_path = vite_dir.join("pc/header.pc");
+    let dual_path = vite_dir.join("pc/dual.pc");
+    let old_ts_path = vite_dir.join("src/old.ts");
+    fs::write(&header_path, header_v0).unwrap();
+    fs::write(&dual_path, dual_v1).unwrap();
+
+    // 1. Publish src/old.ts, then stage its deletion on `take/del_only` AND stage `take/mix_a` on V1.
+    let store1 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid1, _, _) = store1
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 1");
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/seed_old"),
+            vec![("code/src/old.ts".to_string(), old_ts_content.to_string())],
+            Vec::new(),
+            "live-bar",
+            "Create old.ts",
+            None,
+        )
+        .expect("stage seed_old");
+    store1
+        .live_draft_save_checked(
+            &sid1,
+            Some("take/seed_old"),
+            None,
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Keep old.ts",
+        )
+        .expect("keep seed_old");
+    assert_eq!(fs::read_to_string(&old_ts_path).unwrap(), old_ts_content);
+
+    // Stage deletion of src/old.ts on `take/del_only` (without keeping).
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/del_only"),
+            Vec::new(),
+            vec!["code/src/old.ts".to_string()],
+            "live-bar",
+            "Delete old.ts",
+            None,
+        )
+        .expect("stage del_only");
+    // Stage `take/mix_a` editing CompA against dual_v1 before restart.
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/mix_a"),
+            vec![("pc/dual.pc".to_string(), dual_v1.replace("\"A1\"", "\"A_FROM_V1\""))],
+            Vec::new(),
+            "live-bar",
+            "Edit CompA on V1",
+            None,
+        )
+        .expect("stage mix_a");
+    let sm_dual = store1
+        .live_draft_source_map(&sid1, Some("take/mix_a"))
+        .expect("sm dual");
+    let find_elem = |comp: &str| -> String {
+        sm_dual["sourceMap"]["nodes"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(k, v)| {
+                k.starts_with("dual.pc#")
+                    && v.get("component").and_then(|s| s.as_str()) == Some(comp)
+                    && v.get("kind").and_then(|s| s.as_str()) == Some("element")
+            })
+            .map(|(k, _)| k.split('#').nth(1).unwrap().to_string())
+            .expect(comp)
+    };
+    let comp_a_id = find_elem("CompA");
+    let comp_b_id = find_elem("CompB");
+    drop(store1);
+
+    // Collaborator advances dual.pc to V2 on disk before restart so mix_a has stale V1 baseline.
+    fs::write(&dual_path, dual_v2).unwrap();
+
+    // 2. Restart -> hydrate `take/del_only` -> advance `main` (pc/header.pc B0 -> B1) -> Prepare -> Keep -> Undo -> Redo!
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 2");
+
+    // Verify Take fork/delete lifecycle propagates & cleans up `draft_pending_deletes` (P1-1).
+    store2
+        .history_create_take_with_source_ref(&sid2, "take/del_fork", None, Some("take/del_only"))
+        .expect("fork del_only");
+    let prep_fork = store2
+        .live_draft_prepare(&sid2, Some("take/del_fork"), None, None)
+        .expect("prepare forked deletion take");
+    assert_eq!(
+        prep_fork["changedPaths"],
+        serde_json::json!(["code/src/old.ts"]),
+        "forked deletion take must inherit pending deletes: {prep_fork}"
+    );
+    assert_eq!(prep_fork["gateVerdict"]["status"], "requireReview");
+    store2
+        .history_delete_take(&sid2, "take/del_fork")
+        .expect("delete forked deletion take");
+
+    // Advance `main` with a collaborator edit to `pc/header.pc` (B0 -> B1)!
+    let mut tx_header = dotwork_server::workspace_store::WorkspaceTransaction::new(
+        "collab",
+        "user",
+        "Advance header.pc to V1",
+    );
+    tx_header.ops.push(dotwork_server::workspace_store::DocOp::PutText {
+        path: "pc/header.pc".to_string(),
+        content: header_v1.to_string(),
+        media_type: Some("text/x-paperclip".to_string()),
+        retention: None,
+    });
+    let (commit_b1, _, _) = store2
+        .apply_workspace_transaction(&sid2, tx_header)
+        .expect("advance main header.pc");
+    assert!(commit_b1.mutated);
+    assert_eq!(fs::read_to_string(&header_path).unwrap(), header_v1);
+
+    // Prepare on `take/del_only` (whose tip is now ancestor B0 while `main` is B1!) MUST surface
+    // `code/src/old.ts` with `requireReview` and valid 3 review tokens!
+    let prep = store2
+        .live_draft_prepare(&sid2, Some("take/del_only"), None, None)
+        .expect("prepare restarted deletion after main advance");
+    assert_eq!(
+        prep["changedPaths"],
+        serde_json::json!(["code/src/old.ts"]),
+        "Prepare must expose pending deletion instead of empty ancestor no-op: {prep}"
+    );
+    assert_eq!(
+        prep["gateVerdict"]["status"], "requireReview",
+        "Prepare must require review for restarted host deletion: {prep}"
+    );
+    let prep_beat = prep["beatId"].as_str().expect("prep beatId").to_string();
+    let prep_draft_sha = prep["draftTreeSha256"]
+        .as_str()
+        .expect("prep draftTreeSha256")
+        .to_string();
+    let prep_main_sha = prep["mainTreeSha256"]
+        .as_str()
+        .expect("prep mainTreeSha256")
+        .to_string();
+    assert_ne!(
+        prep_draft_sha, prep_main_sha,
+        "draftTreeSha256 must fold pending deletion intent"
+    );
+
+    // Keep with all 3 tokens MUST delete `src/old.ts`, advance `rev` with `mutated: true`, and
+    // NEVER revert `pc/header.pc` back to B0! (P0-1 + P1-1)
+    let keep_out = store2
+        .live_draft_save_with_full_guards(
+            &sid2,
+            Some("take/del_only"),
+            None,
+            false,
+            false,
+            false,
+            Some(&prep_beat),
+            Some(&prep_draft_sha),
+            Some(&prep_main_sha),
+            "user",
+            "Keep restarted deletion after main advance",
+        )
+        .expect("keep restarted deletion with 3 tokens");
+    assert_eq!(keep_out["mutated"], true, "Keep must create real undoable beat: {keep_out}");
+    assert_eq!(
+        keep_out["changedPaths"],
+        serde_json::json!(["code/src/old.ts"]),
+        "Keep must report deleted host path: {keep_out}"
+    );
+    let rev_after_keep = keep_out["rev"].as_u64().expect("rev after keep");
+    assert!(rev_after_keep > commit_b1.rev, "rev must advance on deletion checkpoint");
+    assert!(!old_ts_path.exists(), "src/old.ts must be deleted on disk");
+    assert_eq!(
+        fs::read_to_string(&header_path).unwrap(),
+        header_v1,
+        "P0-1: Keep of restarted deletion-only Take MUST NEVER revert newer main pc/header.pc!"
+    );
+
+    // Undo MUST restore `src/old.ts` on disk while keeping `pc/header.pc` at V1! (P1-1)
+    let (rev_after_undo, undone, _) = store2
+        .undo_checked_with_rev(&sid2, Some(rev_after_keep))
+        .expect("undo restarted deletion keep");
+    assert!(undone.is_some(), "Undo must succeed on deletion checkpoint");
+    assert_eq!(
+        fs::read_to_string(&old_ts_path).unwrap(),
+        old_ts_content,
+        "P1-1: Undo must restore deleted src/old.ts!"
+    );
+    assert_eq!(
+        fs::read_to_string(&header_path).unwrap(),
+        header_v1,
+        "Undo of deletion checkpoint must keep header.pc at V1!"
+    );
+
+    // Redo MUST delete `src/old.ts` again while keeping `pc/header.pc` at V1!
+    let (_, redone, _) = store2
+        .redo_checked_with_rev(&sid2, Some(rev_after_undo))
+        .expect("redo restarted deletion keep");
+    assert!(redone.is_some(), "Redo must succeed on deletion checkpoint");
+    assert!(!old_ts_path.exists(), "Redo must re-delete src/old.ts!");
+    assert_eq!(
+        fs::read_to_string(&header_path).unwrap(),
+        header_v1,
+        "Redo must keep header.pc at V1!"
+    );
+
+    // 3. Rejected mixed-origin composition onto fresh Take C MUST leave graph 100% immutable! (P1-2)
+    store2
+        .live_draft_stage_files(
+            &sid2,
+            Some("take/mix_b"),
+            vec![("pc/dual.pc".to_string(), dual_v2.replace("\"B1\"", "\"B_FROM_V2\""))],
+            Vec::new(),
+            "live-bar",
+            "Edit CompB on V2",
+            None,
+        )
+        .expect("stage mix_b");
+    let beat_a = store2.resolve_ref_to_beat(&sid2, "take/mix_a").unwrap().unwrap();
+    let beat_b = store2.resolve_ref_to_beat(&sid2, "take/mix_b").unwrap().unwrap();
+    store2
+        .history_create_take(&sid2, "take/mix_c", None)
+        .expect("create fresh mix_c");
+    let beats_before = store2
+        .history_beats(&sid2)
+        .unwrap()["beats"]
+        .as_array()
+        .unwrap()
+        .len();
+    let mix_c_before = store2.resolve_ref_to_beat(&sid2, "take/mix_c").unwrap();
+    let mix_err = store2
+        .history_apply(
+            &sid2,
+            Some("take/mix_c"),
+            &[
+                dotwork_server::history_engine::DraftPick {
+                    beat_id: beat_a,
+                    scope: dotwork_server::history_engine::CommitScope::Element {
+                        file: "dual.pc".to_string(),
+                        element_id: comp_a_id,
+                        strategy: paperclip::graft::GraftStrategy::Upstream {
+                            include_shared_tokens: false,
+                        },
+                    },
+                },
+                dotwork_server::history_engine::DraftPick {
+                    beat_id: beat_b,
+                    scope: dotwork_server::history_engine::CommitScope::Element {
+                        file: "dual.pc".to_string(),
+                        element_id: comp_b_id,
+                        strategy: paperclip::graft::GraftStrategy::Upstream {
+                            include_shared_tokens: false,
+                        },
+                    },
+                },
+            ],
+            "agent",
+            "Rejected mixed-origin composition",
+            false,
+        )
+        .expect_err("mixed-origin composition must fail closed");
+    assert!(mix_err.contains("mixed-origin composition"), "got: {mix_err}");
+    let beats_after = store2
+        .history_beats(&sid2)
+        .unwrap()["beats"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(
+        beats_after, beats_before,
+        "P1-2: Rejected mixed-origin composition must NEVER leave an orphaned beat in history!"
+    );
+    assert_eq!(
+        store2.resolve_ref_to_beat(&sid2, "take/mix_c").unwrap(),
+        mix_c_before
+    );
+
+    // 4. `/workspace/tx` canonicalizes `pc/./alias_card.pc` -> `pc/alias_card.pc` (P1-4) AND
+    // rejects ImmutableSource / non-UTF-8 blob under `pc/` BEFORE mutating memory! (P1-5)
+    let mut tx_alias = dotwork_server::workspace_store::WorkspaceTransaction::new(
+        "user",
+        "user",
+        "Canonical alias normalization",
+    );
+    tx_alias.ops.push(dotwork_server::workspace_store::DocOp::PutText {
+        path: "pc/./alias_card.pc".to_string(),
+        content: "public component AliasCard {\n  render div { text \"Alias\" }\n}\n".to_string(),
+        media_type: Some("text/x-paperclip".to_string()),
+        retention: None,
+    });
+    let (alias_commit, _, _) = store2
+        .apply_workspace_transaction(&sid2, tx_alias)
+        .expect("canonical alias tx");
+    assert_eq!(alias_commit.changed_paths, vec!["pc/alias_card.pc".to_string()]);
+    assert!(vite_dir.join("pc/alias_card.pc").is_file());
+
+    let beats_before_imm = store2
+        .history_beats(&sid2)
+        .unwrap()["beats"]
+        .as_array()
+        .unwrap()
+        .len();
+    let (rev_before_imm, _) = store2.snapshot(&sid2).unwrap();
+    let mut tx_bad_imm = dotwork_server::workspace_store::WorkspaceTransaction::new(
+        "user",
+        "user",
+        "Illegal immutable non-UTF-8 pc blob",
+    );
+    tx_bad_imm.ops.push(dotwork_server::workspace_store::DocOp::PutBlob {
+        path: "pc/bad_imm.pc".to_string(),
+        bytes: vec![0xff, 0xfe, 0x00],
+        media_type: Some("application/octet-stream".to_string()),
+        retention: Some(dotwork_server::workspace_store::RetentionPolicy::ImmutableSource),
+    });
+    let imm_err = store2
+        .apply_workspace_transaction(&sid2, tx_bad_imm)
+        .expect_err("ImmutableSource / non-UTF-8 blob under pc/ must fail closed before mutation");
+    assert!(imm_err.contains("ImmutableSource"), "got: {imm_err}");
+    assert_eq!(
+        store2.history_beats(&sid2).unwrap()["beats"].as_array().unwrap().len(),
+        beats_before_imm,
+        "P1-5: Rejected tx must leave beats unchanged"
+    );
+    assert_eq!(
+        store2.snapshot(&sid2).unwrap().0,
+        rev_before_imm,
+        "P1-5: Rejected tx must leave rev unchanged"
+    );
+    assert!(
+        store2.read_workspace_doc(&sid2, "pc/bad_imm.pc").unwrap().is_none(),
+        "P1-5: Rejected ImmutableSource doc must NEVER enter workspace memory!"
+    );
+
+    // 5. MCP `dotwork_take` `inspect_impact` rejects non-string `fromRef`! (P2-3)
+    let mcp_ctx = dotwork_server::room::CallContext::mcp_agent(
+        "agent-m18",
+        "Agent M18",
+        "conn-m18",
+        dotwork_server::room::ToolPolicy::Owner,
+    );
+    let mcp_resp = dotwork_server::mcp::handle_rpc_with_context(
+        store2.clone(),
+        mcp_ctx,
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "dotwork_take",
+                "arguments": {
+                    "sessionId": sid2,
+                    "action": "inspect_impact",
+                    "refName": "take/mix_a",
+                    "fromRef": 123
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(
+        mcp_resp.to_string().contains("`fromRef` must be a string"),
+        "non-string fromRef in inspect_impact must fail closed: {mcp_resp}"
+    );
+    drop(store2);
+
+    // 6. Recovery validates EVERY prior payload + SHA-256 even for `Skip` entries BEFORE mutating
+    // ANY destination! (P2-1)
+    let canon = fs::canonicalize(&vite_dir).unwrap();
+    let h = dotwork_server::dotproj::sha256_hex(canon.to_string_lossy().as_bytes());
+    let tx_dir = hist_dir.join(&h[..16]).join("live-draft").join("disk-tx");
+    let priors_dir = tx_dir.join("pending-priors");
+    fs::create_dir_all(&priors_dir).unwrap();
+    let skip_a = vite_dir.join("src/skip_a.ts");
+    let roll_b = vite_dir.join("src/roll_b.ts");
+    let orig_a = "export const a = 'ALREADY_PRIOR';\n";
+    let after_a = "export const a = 'AFTER_A';\n";
+    let orig_b = "export const b = 'ORIG_B';\n";
+    let after_b = "export const b = 'HALF_AFTER_B';\n";
+    fs::write(&skip_a, orig_a).unwrap(); // Entry 0 already matches prior -> would be Skip!
+    fs::write(&roll_b, after_b).unwrap(); // Entry 1 matches expected_after -> would Rollback!
+    fs::write(priors_dir.join("op-0.bin"), "CORRUPTED_PRIOR_ON_SKIP_ENTRY").unwrap();
+    fs::write(priors_dir.join("op-1.bin"), orig_b).unwrap();
+    let skip_corrupt_manifest = serde_json::json!({
+        "version": 2,
+        "entries": [
+            {
+                "idx": 0,
+                "dst": skip_a.to_string_lossy(),
+                "priorKind": "file",
+                "priorFile": "op-0.bin",
+                "priorSha256": dotwork_server::dotproj::sha256_hex(orig_a.as_bytes()),
+                "opKind": "write",
+                "expectedAfterSha256": dotwork_server::dotproj::sha256_hex(after_a.as_bytes())
+            },
+            {
+                "idx": 1,
+                "dst": roll_b.to_string_lossy(),
+                "priorKind": "file",
+                "priorFile": "op-1.bin",
+                "priorSha256": dotwork_server::dotproj::sha256_hex(orig_b.as_bytes()),
+                "opKind": "write",
+                "expectedAfterSha256": dotwork_server::dotproj::sha256_hex(after_b.as_bytes())
+            }
+        ]
+    });
+    fs::write(
+        tx_dir.join("pending.json"),
+        serde_json::to_vec_pretty(&skip_corrupt_manifest).unwrap(),
+    )
+    .unwrap();
+
+    let store3 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let skip_corrupt_err = store3
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect_err("corrupt prior on Skip entry must fail closed before mutating Entry B");
+    assert!(
+        skip_corrupt_err.contains("Corrupt recovery prior"),
+        "got: {skip_corrupt_err}"
+    );
+    assert_eq!(
+        fs::read_to_string(&roll_b).unwrap(),
+        after_b,
+        "P2-1: Entry B must NOT be mutated when Entry A's stored prior is corrupt!"
+    );
+    assert!(
+        tx_dir.join("pending.json").is_file(),
+        "P2-1: pending.json must remain intact on failed recovery!"
+    );
+
+    let _ = fs::remove_dir_all(&vite_dir);
+}

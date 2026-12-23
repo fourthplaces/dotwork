@@ -42,6 +42,22 @@ fn now_epoch_ms() -> u64 {
 // 1. Canonical Lossless Operation Log & O(1) Merkle Tree Keyframes
 // ═════════════════════════════════════════════════════════════════════════════
 
+/// Exact pre-transaction snapshot of `main` history state used to cleanly abort a failed
+/// commit or navigation without using artistic Undo semantics.
+#[derive(Debug, Clone)]
+pub struct MainCommitAbortSnapshot {
+    undo_stack: Vec<String>,
+    undo_cursor: usize,
+    live_beat_id: String,
+    live_docs: BTreeMap<String, DocRef>,
+    live_meta: ProjectMetaState,
+    live_tree_sha256: String,
+    prev_beat_count: usize,
+    prev_next_seq: u64,
+    prev_last_coalesce_key: Option<(String, u64)>,
+    live_beat_prev: Option<(usize, HistoryBeat)>,
+}
+
 /// Explicit, lossless operation entry preserving exact file add/edit/move/delete intent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -1612,13 +1628,83 @@ impl GraphHistoryStore {
 
     /// Capture a lightweight snapshot of the linear undo/redo stack AND exact `live_beat_id`
     /// before a fallible disk commit (so rollback works even when non-undoable commits advanced
-    /// `main` independently of `undo_cursor`).
-    pub fn undo_snapshot(&self) -> (Vec<String>, usize, String) {
-        (
-            self.undo_stack.clone(),
-            self.undo_cursor,
-            self.live_beat_id.clone(),
-        )
+    /// Snapshot exact pre-transaction `main` history state so an aborted commit/navigation restores
+    /// exact graph & document state (including reverting in-place non-undoable leaf updates and
+    /// discarding newly appended beats or `ImmutableSource` docs from the aborted transaction).
+    pub fn undo_snapshot(&self) -> MainCommitAbortSnapshot {
+        let live_beat_prev = self
+            .beat_index
+            .get(&self.live_beat_id)
+            .and_then(|&idx| self.beats.get(idx).map(|b| (idx, b.clone())));
+        MainCommitAbortSnapshot {
+            undo_stack: self.undo_stack.clone(),
+            undo_cursor: self.undo_cursor,
+            live_beat_id: self.live_beat_id.clone(),
+            live_docs: self.live_docs.clone(),
+            live_meta: self.live_meta.clone(),
+            live_tree_sha256: self.live_tree_sha256.clone(),
+            prev_beat_count: self.beats.len(),
+            prev_next_seq: self.next_seq,
+            prev_last_coalesce_key: self.last_coalesce_key.clone(),
+            live_beat_prev,
+        }
+    }
+
+    /// Record an undoable `main` checkpoint beat for an external host-file deletion publication
+    /// (e.g., a restarted deletion-only Take where `live_docs` no longer carries the host file)
+    /// without rolling back or altering any newer `main` documents!
+    pub fn record_disk_delete_checkpoint(
+        &mut self,
+        author: &str,
+        label: &str,
+        deleted_paths: &[String],
+    ) -> HistoryCommitOutcome {
+        let now = now_epoch_ms();
+        let parent_id = self.live_beat_id.clone();
+        self.rev += 1;
+        self.next_seq += 1;
+        let beat_id = format!("b-{}", self.next_seq);
+        let beat = HistoryBeat {
+            id: beat_id.clone(),
+            parent_id: Some(parent_id),
+            merge_parents: Vec::new(),
+            external_ref: None,
+            rev: self.rev,
+            at_ms: now,
+            author: author.to_string(),
+            by: "user".to_string(),
+            kind: BeatKind::Edit,
+            label: label.to_string(),
+            style_id: None,
+            bookmarked: false,
+            bookmark_note: None,
+            notes: Vec::new(),
+            render_ok: true,
+            ops: Vec::new(),
+            meta_before: self.live_meta.clone(),
+            meta_after: self.live_meta.clone(),
+            tree_sha256: self.live_tree_sha256.clone(),
+            surface_snaps: Vec::new(),
+        };
+        let idx = self.beats.len();
+        self.beats.push(beat);
+        self.beat_index.insert(beat_id.clone(), idx);
+        self.refs.insert(MAIN_REF.to_string(), beat_id.clone());
+        self.live_beat_id = beat_id.clone();
+        if self.undo_cursor + 1 < self.undo_stack.len() {
+            self.undo_stack.truncate(self.undo_cursor + 1);
+        }
+        self.undo_stack.push(beat_id.clone());
+        self.undo_cursor = self.undo_stack.len().saturating_sub(1);
+        self.last_coalesce_key = None;
+        HistoryCommitOutcome {
+            rev: self.rev,
+            beat_id: Some(beat_id),
+            tree_sha256: self.live_tree_sha256.clone(),
+            changed_paths: deleted_paths.to_vec(),
+            mutated: true,
+            coalesced: false,
+        }
     }
 
     /// Roll back the most recent `main` commit after a downstream disk-persistence failure:
@@ -1636,19 +1722,37 @@ impl GraphHistoryStore {
         Some(target_id)
     }
 
-    /// Roll back a failed `main` commit, restoring BOTH the exact pre-commit `live_beat_id` (even
-    /// after non-undoable `main` commits) AND any pre-existing Redo suffix that was truncated.
+    /// Abort a failed `main` commit or navigation cleanly, restoring the exact pre-transaction
+    /// workspace snapshot (docs, meta, tree hash, `beats`, `beat_index`, `next_seq`, `refs["main"]`,
+    /// `undo_stack`, `undo_cursor`, and `rev`) — never using artistic Undo semantics that would
+    /// preserve `ImmutableSource` docs or leave newly appended beats orphaned!
     pub fn rollback_failed_commit_with_undo(
         &mut self,
         prev_rev: u64,
-        prev_undo: (Vec<String>, usize, String),
+        prev_snap: MainCommitAbortSnapshot,
     ) -> Option<String> {
-        let (prev_stack, prev_cursor, prev_live_beat_id) = prev_undo;
-        self.undo_stack = prev_stack;
-        self.undo_cursor = prev_cursor;
-        let _ = self.switch_live_to_existing_beat(&prev_live_beat_id)?;
+        if self.beats.len() > prev_snap.prev_beat_count {
+            for removed in self.beats.drain(prev_snap.prev_beat_count..) {
+                self.beat_index.remove(&removed.id);
+            }
+        }
+        if let Some((idx, prev_beat)) = prev_snap.live_beat_prev {
+            if let Some(slot) = self.beats.get_mut(idx) {
+                *slot = prev_beat;
+            }
+        }
+        self.next_seq = prev_snap.prev_next_seq;
+        self.last_coalesce_key = prev_snap.prev_last_coalesce_key;
+        self.undo_stack = prev_snap.undo_stack;
+        self.undo_cursor = prev_snap.undo_cursor;
+        self.live_docs = prev_snap.live_docs;
+        self.live_meta = prev_snap.live_meta;
+        self.live_tree_sha256 = prev_snap.live_tree_sha256;
+        self.live_beat_id = prev_snap.live_beat_id.clone();
+        self.refs
+            .insert(MAIN_REF.to_string(), prev_snap.live_beat_id.clone());
         self.rev = prev_rev;
-        Some(prev_live_beat_id)
+        Some(prev_snap.live_beat_id)
     }
 
     /// True if `beat_id` is a legitimate checkpoint on `main`'s undo history stack (not an

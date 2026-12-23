@@ -1080,15 +1080,22 @@ export function mountLiveDesignBarApp(
     pins = pins.map((p) => (p.id === pinId ? { ...p, status: 'working' } : p));
     render();
 
+    // Capture interaction generation, sessionId, and refName BEFORE dispatching `/draft/pin-turn`
+    // so an in-flight pin response can NEVER overwrite disk comparison mode, another Take/session,
+    // or a newer review/dismissal!
+    const pinReqSeq = ++strategyPrepareSeq;
+    const pinSessionId = config.sessionId;
+    const pinRefName = config.refName;
+
     try {
       const res = await fetch(
-        `/__dotwork/api/sessions/${encodeURIComponent(config.sessionId)}/draft/pin-turn`,
+        `/__dotwork/api/sessions/${encodeURIComponent(pinSessionId)}/draft/pin-turn`,
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             prompt,
-            refName: config.refName,
+            refName: pinRefName,
             target: {
               pcId: hit.pcId,
               instId: hit.instId,
@@ -1133,9 +1140,6 @@ export function mountLiveDesignBarApp(
       }
 
       if (destroyed) return;
-      if (res.ok && data.liveCssPatch && data.treeSha256) {
-        applyFlightCssPatch(data.treeSha256, data.liveCssPatch);
-      }
 
       const appendPinReply = (
         p: LivePinRecord,
@@ -1167,6 +1171,20 @@ export function mountLiveDesignBarApp(
 
       const isValidPinSuccess =
         res.ok && data.ok === true && (data.mode === 'applied' || data.mode === 'mcp_queued');
+      const pinStillCurrent =
+        pinReqSeq === strategyPrepareSeq &&
+        config?.sessionId === pinSessionId &&
+        config?.refName === pinRefName;
+      if (
+        isValidPinSuccess &&
+        pinStillCurrent &&
+        compareMode !== 'disk' &&
+        data.liveCssPatch &&
+        data.treeSha256
+      ) {
+        applyFlightCssPatch(data.treeSha256, data.liveCssPatch);
+      }
+
       if (!isValidPinSuccess) {
         const errMsg = data.error ?? `Edit failed (HTTP ${res.status}).`;
         pins = pins.map((p) => (p.id === pinId ? appendPinReply(p, 'error', errMsg) : p));
@@ -1179,17 +1197,28 @@ export function mountLiveDesignBarApp(
         showToast(data.reply ?? 'Updated live.', 'ok');
         await refreshConfig();
 
-        // `/pin` intentionally defers blast-radius compilation; capture a generation BEFORE
-        // calling `/draft/prepare` so a delayed pin prepare can NEVER overwrite a newer review
-        // or reopen a dismissed modal!
-        if (config?.sessionId) {
-          const pinPrepSeq = ++strategyPrepareSeq;
-          const prep = await prepareLiveDraftSave(fetch, config.sessionId, config.refName, {
+        // Only open the impact review if no newer interaction (disk-compare toggle, review modal,
+        // dismissal, or session/ref switch) occurred while `/draft/pin-turn` or `/draft/prepare`
+        // was in flight!
+        if (
+          !destroyed &&
+          pinReqSeq === strategyPrepareSeq &&
+          config?.sessionId === pinSessionId &&
+          config?.refName === pinRefName
+        ) {
+          const prep = await prepareLiveDraftSave(fetch, pinSessionId, pinRefName, {
             file: hit.file,
             nodeId: hit.nodeId,
             componentName: hit.componentName,
           });
-          if (destroyed || pinPrepSeq !== strategyPrepareSeq) return;
+          if (
+            destroyed ||
+            pinReqSeq !== strategyPrepareSeq ||
+            config?.sessionId !== pinSessionId ||
+            config?.refName !== pinRefName
+          ) {
+            return;
+          }
           if (prep.ok && prep.payload && prep.needsReview) {
             saveState = {
               open: true,
@@ -1260,6 +1289,7 @@ export function mountLiveDesignBarApp(
   async function handleToggleCompare() {
     const prevMode = compareMode;
     const nextMode: 'draft' | 'disk' = compareMode === 'draft' ? 'disk' : 'draft';
+    strategyPrepareSeq += 1;
     clearFlightCssPatch();
     compareMode = nextMode;
     render();
@@ -1281,6 +1311,7 @@ export function mountLiveDesignBarApp(
 
   async function handleKeepDraft() {
     if (!config?.sessionId || saving) return;
+    const keepSeq = ++strategyPrepareSeq;
     saving = true;
     render();
     const latestPin = pins[pins.length - 1];
@@ -1298,12 +1329,12 @@ export function mountLiveDesignBarApp(
         config.refName,
         scopeHint,
       );
+      if (destroyed || keepSeq !== strategyPrepareSeq) return;
       if (!prep.ok || !prep.payload) {
         showToast(prep.error ?? 'Failed to prepare save', 'error');
         return;
       }
       if (prep.needsReview) {
-        strategyPrepareSeq += 1;
         saveState = {
           open: true,
           preparing: false,
@@ -1707,9 +1738,9 @@ export function mountLiveDesignBarApp(
         if (parsed.eventType === 'live_draft_updated') {
           const evRef =
             typeof (parsed.payload as { refName?: unknown } | undefined)?.refName === 'string'
-              ? ((parsed.payload as { refName?: string }).refName ?? '')
+              ? ((parsed.payload as { refName?: string }).refName ?? '').trim()
               : '';
-          const matchesActiveRef = !evRef || !config?.refName || evRef === config.refName;
+          const matchesActiveRef = !config?.refName || (evRef.length > 0 && evRef === config.refName);
           if (
             matchesActiveRef &&
             compareMode !== 'disk' &&
@@ -1725,9 +1756,9 @@ export function mountLiveDesignBarApp(
         ) {
           const evRef =
             typeof (parsed.payload as { refName?: unknown } | undefined)?.refName === 'string'
-              ? ((parsed.payload as { refName?: string }).refName ?? '')
+              ? ((parsed.payload as { refName?: string }).refName ?? '').trim()
               : '';
-          const matchesActiveRef = !evRef || !config?.refName || evRef === config.refName;
+          const matchesActiveRef = !config?.refName || (evRef.length > 0 && evRef === config.refName);
           if (matchesActiveRef) {
             clearFlightCssPatch();
           }

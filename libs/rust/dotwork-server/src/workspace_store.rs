@@ -22,12 +22,28 @@ use serde_json::{Map, Value};
 use crate::dotproj::{sha256_hex, PcEntrypoint};
 
 /// Normalize a virtual workspace document path (e.g. `"code/behavior.ts"`, `"pc/theme.pc"`).
+/// Canonicalizes repeated slashes and internal `.` segments (so `pc/./card.pc` == `pc/card.pc`),
+/// and rejects `..`, backslashes, and NUL bytes.
 pub fn normalize_doc_path(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim().trim_start_matches('/').trim_start_matches("./");
-    if trimmed.is_empty() || trimmed.contains("..") || trimmed.contains('\\') {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+    {
         return Err(format!("Invalid workspace document path \"{raw}\"."));
     }
-    Ok(trimmed.to_string())
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        return Err(format!("Invalid workspace document path \"{raw}\"."));
+    }
+    Ok(parts.join("/"))
 }
 
 /// Infer a sensible MIME type from a document path extension.

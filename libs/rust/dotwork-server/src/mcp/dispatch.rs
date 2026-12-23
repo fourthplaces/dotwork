@@ -3117,7 +3117,19 @@ pub async fn dispatch_session_tool(
                     Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "take": take })))
                 }
                 "inspect_impact" => {
-                    let ref_b = args.get("fromRef").and_then(Value::as_str).unwrap_or("main");
+                    let ref_b = match args.get("fromRef") {
+                        None | Some(Value::Null) => "main",
+                        Some(Value::String(raw)) => {
+                            let trimmed = raw.trim();
+                            if trimmed.is_empty() {
+                                return Err(
+                                    "`fromRef` must not be empty or whitespace.".to_string()
+                                );
+                            }
+                            trimmed
+                        }
+                        Some(_) => return Err("`fromRef` must be a string.".to_string()),
+                    };
                     let overlap = store.history_check_take_overlap(&sid, ref_name, ref_b)?;
                     Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "overlap": overlap })))
                 }

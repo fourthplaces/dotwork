@@ -252,23 +252,54 @@ impl SessionStore {
             let mut set = std::collections::BTreeSet::new();
             for op in &tx.ops {
                 match op {
-                    DocOp::PutText { path, .. }
-                    | DocOp::PatchText { path, .. }
-                    | DocOp::PutBlob { path, .. }
-                    | DocOp::Delete { path } => {
-                        if let Ok(norm) = crate::workspace_store::normalize_doc_path(path) {
-                            if norm.starts_with("pc/") {
-                                set.insert(norm);
+                    DocOp::PutText {
+                        path, retention, ..
+                    } => {
+                        let norm = crate::workspace_store::normalize_doc_path(path)?;
+                        if norm.starts_with("pc/") {
+                            if *retention == Some(crate::workspace_store::RetentionPolicy::ImmutableSource) {
+                                return Err(format!(
+                                    "ImmutableSource retention is not permitted under `pc/` (`{norm}`); store immutable sources under `sources/`."
+                                ));
                             }
+                            set.insert(norm);
+                        }
+                    }
+                    DocOp::PutBlob {
+                        path,
+                        bytes,
+                        retention,
+                        ..
+                    } => {
+                        let norm = crate::workspace_store::normalize_doc_path(path)?;
+                        if norm.starts_with("pc/") {
+                            if *retention == Some(crate::workspace_store::RetentionPolicy::ImmutableSource) {
+                                return Err(format!(
+                                    "ImmutableSource retention is not permitted under `pc/` (`{norm}`); store immutable sources under `sources/`."
+                                ));
+                            }
+                            if std::str::from_utf8(bytes).is_err() {
+                                return Err(format!(
+                                    "Refusing non-UTF-8 Paperclip blob under `pc/` (`{norm}`)."
+                                ));
+                            }
+                            set.insert(norm);
+                        }
+                    }
+                    DocOp::PatchText { path, .. } | DocOp::Delete { path } => {
+                        let norm = crate::workspace_store::normalize_doc_path(path)?;
+                        if norm.starts_with("pc/") {
+                            set.insert(norm);
                         }
                     }
                     DocOp::Move { from, to } => {
-                        for p in [from, to] {
-                            if let Ok(norm) = crate::workspace_store::normalize_doc_path(p) {
-                                if norm.starts_with("pc/") {
-                                    set.insert(norm);
-                                }
-                            }
+                        let norm_from = crate::workspace_store::normalize_doc_path(from)?;
+                        let norm_to = crate::workspace_store::normalize_doc_path(to)?;
+                        if norm_from.starts_with("pc/") {
+                            set.insert(norm_from);
+                        }
+                        if norm_to.starts_with("pc/") {
+                            set.insert(norm_to);
                         }
                     }
                 }
@@ -278,8 +309,35 @@ impl SessionStore {
         let (commit, report, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            // Acquire the OS persist lock and verify `.pc` disk freshness BEFORE mutating `main`
-            // so a failed lock or external uningested IDE edit NEVER mutates memory or overwrites disk!
+            // Reject Move of an existing ImmutableSource or non-UTF-8 blob into `pc/` BEFORE
+            // mutating history!
+            for op in &tx.ops {
+                if let DocOp::Move { from, to } = op {
+                    let norm_from = crate::workspace_store::normalize_doc_path(from)?;
+                    let norm_to = crate::workspace_store::normalize_doc_path(to)?;
+                    if norm_to.starts_with("pc/") {
+                        if let Some(doc_ref) = s.workspace.doc_ref(&norm_from) {
+                            if doc_ref.retention
+                                == crate::workspace_store::RetentionPolicy::ImmutableSource
+                            {
+                                return Err(format!(
+                                    "ImmutableSource document `{norm_from}` cannot be moved under `pc/` (`{norm_to}`)."
+                                ));
+                            }
+                            if let Some(bytes) = s.workspace.read_bytes(&norm_from) {
+                                if std::str::from_utf8(bytes.as_ref()).is_err() {
+                                    return Err(format!(
+                                        "Refusing to move non-UTF-8 blob `{norm_from}` under `pc/` (`{norm_to}`)."
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Acquire the OS persist lock and verify `.pc` disk freshness + destination uniqueness
+            // BEFORE mutating `main` so a failed lock, destination collision, or uningested IDE
+            // edit NEVER mutates memory or overwrites disk!
             let _held_persist_lock = if !tx_pc_paths.is_empty() && !s.is_archive_session() {
                 if let Some(root) = s.draft_persist_anchor().map(std::path::Path::to_path_buf) {
                     let dir = super::live_draft::live_draft_persist_dir(&root);
@@ -302,6 +360,12 @@ impl SessionStore {
                         .collect()
                 };
                 super::live_draft::verify_disk_matches_snapshot_fps(s, &tx_pc_paths, &pre_fps)?;
+                let _ = super::live_draft::prevalidate_main_disk_destinations(
+                    s,
+                    &tx_pc_paths,
+                    &allowed_roots,
+                    true,
+                )?;
             }
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();

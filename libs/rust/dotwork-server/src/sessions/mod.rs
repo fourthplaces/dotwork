@@ -3766,19 +3766,21 @@ struct DiskTxManifest {
     entries: Vec<DiskTxManifestEntry>,
 }
 
-/// Atomically clear the durable commit-authority marker (`pending.json`) and fsync `tx_dir`
-/// FIRST, then clean up `pending-priors/` as recoverable garbage collection.
+/// Atomically clear the durable commit-authority marker (`pending.json`) FIRST.
+/// Once `pending.json` is unlinked, the disk batch IS durably committed: subsequent `tx_dir`
+/// fsync and `pending-priors/` removal are best-effort post-commit cleanup and MUST NEVER return
+/// an error that would cause callers to roll back in-memory history while disk stays committed!
 fn finalize_disk_tx_commit(tx_dir: &Path) -> Result<(), String> {
     let pending = tx_dir.join("pending.json");
     if pending.exists() {
         std::fs::remove_file(&pending)
             .map_err(|e| format!("remove disk-tx pending.json {}: {e}", pending.display()))?;
     }
+    // `pending.json` is now unlinked (durable commit boundary crossed). Fsync `tx_dir` and GC
+    // `pending-priors/` best-effort so a post-commit error NEVER triggers a split-brain rollback!
     if tx_dir.is_dir() {
-        fsync_dir_checked(tx_dir)?;
+        let _ = fsync_dir_checked(tx_dir);
     }
-    // `pending.json` is now durably unlinked; removing `pending-priors/` is pure GC and must
-    // NEVER trigger rollback of an already-committed batch!
     let priors_dir = tx_dir.join("pending-priors");
     if priors_dir.exists() {
         let _ = std::fs::remove_dir_all(&priors_dir);
@@ -3828,10 +3830,85 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
     let mut conflicts: Vec<String> = Vec::new();
     for entry in &manifest.entries {
         let dst = PathBuf::from(&entry.dst);
-        if !matches!(entry.op_kind.as_str(), "write" | "remove") {
-            conflicts.push(format!("{}: invalid opKind `{}`", dst.display(), entry.op_kind));
-            continue;
+        // Phase 1: Validate operation shape AND every stored prior payload + SHA-256 BEFORE
+        // branching on destination state (including entries that will end up as Skip), so
+        // corrupt or malformed manifests ALWAYS fail closed before mutating any file on disk!
+        match entry.op_kind.as_str() {
+            "write" => {
+                if entry.expected_after_sha256.is_none() {
+                    conflicts.push(format!(
+                        "{}: write entry missing expectedAfterSha256 in manifest",
+                        dst.display()
+                    ));
+                    continue;
+                }
+            }
+            "remove" => {
+                if entry.expected_after_sha256.is_some() {
+                    conflicts.push(format!(
+                        "{}: remove entry unexpectedly specifies expectedAfterSha256",
+                        dst.display()
+                    ));
+                    continue;
+                }
+            }
+            other => {
+                conflicts.push(format!("{}: invalid opKind `{other}`", dst.display()));
+                continue;
+            }
         }
+        let verified_prior: Option<Vec<u8>> = match entry.prior_kind.as_str() {
+            "missing" => {
+                if entry.prior_file.is_some() || entry.prior_sha256.is_some() {
+                    conflicts.push(format!(
+                        "{}: missing priorKind unexpectedly specifies priorFile/priorSha256",
+                        dst.display()
+                    ));
+                    continue;
+                }
+                None
+            }
+            "file" => {
+                let Some(ref rel_prior) = entry.prior_file else {
+                    conflicts.push(format!("{}: missing priorFile in manifest", dst.display()));
+                    continue;
+                };
+                let Some(ref expected_prior_sha) = entry.prior_sha256 else {
+                    conflicts.push(format!("{}: missing priorSha256 in manifest", dst.display()));
+                    continue;
+                };
+                let prior_path = tx_dir.join("pending-priors").join(rel_prior);
+                match std::fs::read(&prior_path) {
+                    Ok(orig_bytes) => {
+                        let actual_prior_sha = sha256_hex(&orig_bytes);
+                        if actual_prior_sha != *expected_prior_sha {
+                            conflicts.push(format!(
+                                "Corrupt recovery prior {} for {} (expected {}, found {})",
+                                prior_path.display(),
+                                dst.display(),
+                                expected_prior_sha.chars().take(12).collect::<String>(),
+                                actual_prior_sha.chars().take(12).collect::<String>()
+                            ));
+                            continue;
+                        }
+                        Some(orig_bytes)
+                    }
+                    Err(e) => {
+                        conflicts.push(format!(
+                            "Missing or unreadable recovery prior {} for {}: {e}",
+                            prior_path.display(),
+                            dst.display()
+                        ));
+                        continue;
+                    }
+                }
+            }
+            other => {
+                conflicts.push(format!("{}: unknown priorKind `{other}`", dst.display()));
+                continue;
+            }
+        };
+
         let actual_sha = match std::fs::metadata(&dst) {
             Ok(meta) if meta.is_file() => {
                 let bytes = std::fs::read(&dst)
@@ -3847,17 +3924,8 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
         };
         let matches_prior = match entry.prior_kind.as_str() {
             "missing" => actual_sha.is_none(),
-            "file" => {
-                let Some(ref expected_prior) = entry.prior_sha256 else {
-                    conflicts.push(format!("{}: missing priorSha256 in manifest", dst.display()));
-                    continue;
-                };
-                actual_sha.as_deref() == Some(expected_prior.as_str())
-            }
-            other => {
-                conflicts.push(format!("{}: unknown priorKind `{other}`", dst.display()));
-                continue;
-            }
+            "file" => actual_sha.as_deref() == entry.prior_sha256.as_deref(),
+            _ => false,
         };
         if matches_prior {
             plan.push((entry, RecoveryAction::Skip));
@@ -3865,49 +3933,13 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
         }
         let matches_after = match entry.op_kind.as_str() {
             "remove" => actual_sha.is_none(),
-            "write" => {
-                entry.expected_after_sha256.is_some() && actual_sha == entry.expected_after_sha256
-            }
+            "write" => actual_sha == entry.expected_after_sha256,
             _ => false,
         };
         if matches_after {
-            match entry.prior_kind.as_str() {
-                "missing" => plan.push((entry, RecoveryAction::RollbackToMissing)),
-                "file" => {
-                    let Some(ref rel_prior) = entry.prior_file else {
-                        conflicts.push(format!("{}: missing priorFile in manifest", dst.display()));
-                        continue;
-                    };
-                    let Some(ref expected_prior_sha) = entry.prior_sha256 else {
-                        conflicts.push(format!("{}: missing priorSha256 in manifest", dst.display()));
-                        continue;
-                    };
-                    let prior_path = tx_dir.join("pending-priors").join(rel_prior);
-                    match std::fs::read(&prior_path) {
-                        Ok(orig_bytes) => {
-                            let actual_prior_sha = sha256_hex(&orig_bytes);
-                            if actual_prior_sha != *expected_prior_sha {
-                                conflicts.push(format!(
-                                    "Corrupt recovery prior {} for {} (expected {}, found {})",
-                                    prior_path.display(),
-                                    dst.display(),
-                                    expected_prior_sha.chars().take(12).collect::<String>(),
-                                    actual_prior_sha.chars().take(12).collect::<String>()
-                                ));
-                            } else {
-                                plan.push((entry, RecoveryAction::RollbackToFile(orig_bytes)));
-                            }
-                        }
-                        Err(e) => {
-                            conflicts.push(format!(
-                                "Missing or unreadable recovery prior {} for {}: {e}",
-                                prior_path.display(),
-                                dst.display()
-                            ));
-                        }
-                    }
-                }
-                _ => {}
+            match verified_prior {
+                None => plan.push((entry, RecoveryAction::RollbackToMissing)),
+                Some(orig_bytes) => plan.push((entry, RecoveryAction::RollbackToFile(orig_bytes))),
             }
         } else {
             conflicts.push(format!(
@@ -4011,6 +4043,23 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
     if ops.is_empty() {
         return Ok(());
     }
+    // Enforce unique canonical physical destinations across the entire batch (including generated
+    // companions and non-`.pc` targets) BEFORE touching temp files, journals, or disk!
+    {
+        let mut seen_dsts: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+        for op in ops {
+            let dst = match op {
+                DiskBatchOp::Write { dst, .. } | DiskBatchOp::Remove { dst } => dst,
+            };
+            let canon = SessionStore::canonical_or_absolute(dst);
+            if !seen_dsts.insert(canon.clone()) {
+                return Err(format!(
+                    "Refusing disk batch with duplicate physical destination `{}`.",
+                    canon.display()
+                ));
+            }
+        }
+    }
     // NEVER overwrite an unresolved recovery journal left behind by a prior crash or failed rollback!
     if let Some(dir) = tx_dir {
         if dir.join("pending.json").is_file() {
@@ -4107,10 +4156,35 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
     // Write durable before+after recovery journal BEFORE the first rename/removal so a crash
     // mid-batch can be safely, conflict-aware rolled back on next startup!
     if let Some(dir) = tx_dir {
+        let tx_dir_existed = dir.exists();
+        let parent_existed = dir.parent().is_some_and(Path::exists);
         let priors_dir = dir.join("pending-priors");
         if let Err(e) = std::fs::create_dir_all(&priors_dir) {
             cleanup_tmps(&staged_tmps);
             return Err(format!("create disk-tx priors dir {}: {e}", priors_dir.display()));
+        }
+        // Sync newly created parent directory entries up the hierarchy before the first rename!
+        if !parent_existed {
+            if let Some(grandparent) = dir.parent().and_then(Path::parent) {
+                if grandparent.is_dir() {
+                    if let Err(e) = fsync_dir_checked(grandparent) {
+                        cleanup_tmps(&staged_tmps);
+                        let _ = cleanup_disk_tx_dir(dir);
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        if !tx_dir_existed {
+            if let Some(parent) = dir.parent() {
+                if parent.is_dir() {
+                    if let Err(e) = fsync_dir_checked(parent) {
+                        cleanup_tmps(&staged_tmps);
+                        let _ = cleanup_disk_tx_dir(dir);
+                        return Err(e);
+                    }
+                }
+            }
         }
         let mut entries = Vec::with_capacity(priors.len());
         for (idx, ((dst, prior), op)) in priors.iter().zip(ops.iter()).enumerate() {
@@ -4259,10 +4333,14 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
         }
     }
     // Durable commit point: all renames/removals and parent-dir fsyncs have succeeded.
-    // Remove `pending.json` + fsync `tx_dir` first, then GC `pending-priors/` best-effort
-    // (NEVER initiate rollback after deleting `pending.json`!).
+    // Unlinking `pending.json` is the atomic commit boundary: if unlinking fails while
+    // `pending.json` is still on disk, roll back cleanly so disk and memory stay consistent;
+    // once `pending.json` is unlinked, `tx_dir` fsync + `pending-priors/` GC are best-effort
+    // and NEVER trigger rollback of the committed batch!
     if let Some(dir) = tx_dir {
-        finalize_disk_tx_commit(dir)?;
+        if let Err(err) = finalize_disk_tx_commit(dir) {
+            return rollback_applied(applied_count, err);
+        }
     }
     Ok(())
 }
