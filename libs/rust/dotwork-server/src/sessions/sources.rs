@@ -115,6 +115,7 @@ impl SessionStore {
             }
             tx.next_meta = Some(s.capture_meta());
             let commit = s.workspace.commit(tx)?;
+            s.workspace.history_mut().maybe_auto_compact();
             s.rev = commit.rev;
             s.persist_changed_workspace_pc_to_disk(&commit.changed_paths, &allowed_roots)?;
 
@@ -248,89 +249,161 @@ impl SessionStore {
         let label = tx.label.clone();
         let author = tx.author.clone();
         let allowed_roots = self.allowed_roots();
-        let tx_pc_paths: Vec<String> = {
-            let mut set = std::collections::BTreeSet::new();
+        let (all_tx_paths, tx_pc_paths): (Vec<String>, Vec<String>) = {
+            let mut all_set = std::collections::BTreeSet::new();
+            let mut pc_set = std::collections::BTreeSet::new();
             for op in &tx.ops {
                 match op {
-                    DocOp::PutText {
-                        path, retention, ..
-                    } => {
+                    DocOp::PutText { path, .. }
+                    | DocOp::PutBlob { path, .. }
+                    | DocOp::PatchText { path, .. }
+                    | DocOp::Delete { path } => {
                         let norm = crate::workspace_store::normalize_doc_path(path)?;
                         if norm.starts_with("pc/") {
-                            if *retention == Some(crate::workspace_store::RetentionPolicy::ImmutableSource) {
-                                return Err(format!(
-                                    "ImmutableSource retention is not permitted under `pc/` (`{norm}`); store immutable sources under `sources/`."
-                                ));
-                            }
-                            set.insert(norm);
+                            pc_set.insert(norm.clone());
                         }
-                    }
-                    DocOp::PutBlob {
-                        path,
-                        bytes,
-                        retention,
-                        ..
-                    } => {
-                        let norm = crate::workspace_store::normalize_doc_path(path)?;
-                        if norm.starts_with("pc/") {
-                            if *retention == Some(crate::workspace_store::RetentionPolicy::ImmutableSource) {
-                                return Err(format!(
-                                    "ImmutableSource retention is not permitted under `pc/` (`{norm}`); store immutable sources under `sources/`."
-                                ));
-                            }
-                            if std::str::from_utf8(bytes).is_err() {
-                                return Err(format!(
-                                    "Refusing non-UTF-8 Paperclip blob under `pc/` (`{norm}`)."
-                                ));
-                            }
-                            set.insert(norm);
-                        }
-                    }
-                    DocOp::PatchText { path, .. } | DocOp::Delete { path } => {
-                        let norm = crate::workspace_store::normalize_doc_path(path)?;
-                        if norm.starts_with("pc/") {
-                            set.insert(norm);
-                        }
+                        all_set.insert(norm);
                     }
                     DocOp::Move { from, to } => {
                         let norm_from = crate::workspace_store::normalize_doc_path(from)?;
                         let norm_to = crate::workspace_store::normalize_doc_path(to)?;
                         if norm_from.starts_with("pc/") {
-                            set.insert(norm_from);
+                            pc_set.insert(norm_from.clone());
                         }
                         if norm_to.starts_with("pc/") {
-                            set.insert(norm_to);
+                            pc_set.insert(norm_to.clone());
                         }
+                        all_set.insert(norm_from);
+                        all_set.insert(norm_to);
                     }
                 }
             }
-            set.into_iter().collect()
+            (all_set.into_iter().collect(), pc_set.into_iter().collect())
         };
         let (commit, report, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            // Reject Move of an existing ImmutableSource or non-UTF-8 blob into `pc/` BEFORE
+            // Enforce active reconciler FieldLock(s) BEFORE mutating history (exempting locks
+            // explicitly owned by `tx.author`)!
+            let active_foreign_locks: Vec<_> = s
+                .reconciler
+                .active_locks()
+                .into_iter()
+                .filter(|l| l.owner.as_deref() != Some(tx.author.as_str()))
+                .map(|l| l.path)
+                .collect();
+            let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
+                &all_tx_paths,
+                &active_foreign_locks,
+            );
+            if !lock_hits.is_empty() {
+                return Err(format!(
+                    "Blocked by active FieldLock(s): {}",
+                    lock_hits.join(", ")
+                ));
+            }
+
+            // Simulate sequential candidate document retention + UTF-8 validity across EVERY op
+            // in `tx.ops` BEFORE `s.workspace.commit(tx)?`, so even a same-transaction
+            // `PutBlob(assets/raw.bin)` -> `Move(assets/raw.bin -> pc/x.pc)` fails closed BEFORE
             // mutating history!
-            for op in &tx.ops {
-                if let DocOp::Move { from, to } = op {
-                    let norm_from = crate::workspace_store::normalize_doc_path(from)?;
-                    let norm_to = crate::workspace_store::normalize_doc_path(to)?;
-                    if norm_to.starts_with("pc/") {
-                        if let Some(doc_ref) = s.workspace.doc_ref(&norm_from) {
-                            if doc_ref.retention
-                                == crate::workspace_store::RetentionPolicy::ImmutableSource
+            {
+                let mut sim_docs: BTreeMap<
+                    String,
+                    Option<(crate::workspace_store::RetentionPolicy, bool)>,
+                > = BTreeMap::new();
+                let lookup_sim = |p: &str,
+                                  sim: &BTreeMap<
+                    String,
+                    Option<(crate::workspace_store::RetentionPolicy, bool)>,
+                >|
+                 -> Option<(crate::workspace_store::RetentionPolicy, bool)> {
+                    if let Some(entry) = sim.get(p) {
+                        return *entry;
+                    }
+                    let doc_ref = s.workspace.doc_ref(p)?;
+                    let is_utf8 = s
+                        .workspace
+                        .read_bytes(p)
+                        .map(|b| std::str::from_utf8(b.as_ref()).is_ok())
+                        .unwrap_or(true);
+                    Some((doc_ref.retention, is_utf8))
+                };
+                for op in &tx.ops {
+                    match op {
+                        DocOp::PutText {
+                            path, retention, ..
+                        } => {
+                            let norm = crate::workspace_store::normalize_doc_path(path)?;
+                            let ret = retention.unwrap_or_else(|| {
+                                crate::workspace_store::default_retention_for_path(&norm)
+                            });
+                            if norm.starts_with("pc/")
+                                && ret == crate::workspace_store::RetentionPolicy::ImmutableSource
                             {
                                 return Err(format!(
-                                    "ImmutableSource document `{norm_from}` cannot be moved under `pc/` (`{norm_to}`)."
+                                    "ImmutableSource retention is not permitted under `pc/` (`{norm}`); store immutable sources under `sources/`."
                                 ));
                             }
-                            if let Some(bytes) = s.workspace.read_bytes(&norm_from) {
-                                if std::str::from_utf8(bytes.as_ref()).is_err() {
+                            sim_docs.insert(norm, Some((ret, true)));
+                        }
+                        DocOp::PutBlob {
+                            path,
+                            bytes,
+                            retention,
+                            ..
+                        } => {
+                            let norm = crate::workspace_store::normalize_doc_path(path)?;
+                            let ret = retention.unwrap_or_else(|| {
+                                crate::workspace_store::default_retention_for_path(&norm)
+                            });
+                            let is_utf8 = std::str::from_utf8(bytes).is_ok();
+                            if norm.starts_with("pc/") {
+                                if ret == crate::workspace_store::RetentionPolicy::ImmutableSource {
                                     return Err(format!(
-                                        "Refusing to move non-UTF-8 blob `{norm_from}` under `pc/` (`{norm_to}`)."
+                                        "ImmutableSource retention is not permitted under `pc/` (`{norm}`); store immutable sources under `sources/`."
+                                    ));
+                                }
+                                if !is_utf8 {
+                                    return Err(format!(
+                                        "Refusing non-UTF-8 Paperclip blob under `pc/` (`{norm}`)."
                                     ));
                                 }
                             }
+                            sim_docs.insert(norm, Some((ret, is_utf8)));
+                        }
+                        DocOp::PatchText { path, .. } => {
+                            let norm = crate::workspace_store::normalize_doc_path(path)?;
+                            if let Some((ret, _)) = lookup_sim(&norm, &sim_docs) {
+                                sim_docs.insert(norm, Some((ret, true)));
+                            }
+                        }
+                        DocOp::Delete { path } => {
+                            let norm = crate::workspace_store::normalize_doc_path(path)?;
+                            sim_docs.insert(norm, None);
+                        }
+                        DocOp::Move { from, to } => {
+                            let norm_from = crate::workspace_store::normalize_doc_path(from)?;
+                            let norm_to = crate::workspace_store::normalize_doc_path(to)?;
+                            let moved = lookup_sim(&norm_from, &sim_docs);
+                            if norm_to.starts_with("pc/") {
+                                if let Some((ret, is_utf8)) = moved {
+                                    if ret
+                                        == crate::workspace_store::RetentionPolicy::ImmutableSource
+                                    {
+                                        return Err(format!(
+                                            "ImmutableSource document `{norm_from}` cannot be moved under `pc/` (`{norm_to}`)."
+                                        ));
+                                    }
+                                    if !is_utf8 {
+                                        return Err(format!(
+                                            "Refusing to move non-UTF-8 blob `{norm_from}` under `pc/` (`{norm_to}`)."
+                                        ));
+                                    }
+                                }
+                            }
+                            sim_docs.insert(norm_from, None);
+                            sim_docs.insert(norm_to, moved);
                         }
                     }
                 }
@@ -369,7 +442,14 @@ impl SessionStore {
             }
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
-            let commit = s.workspace.commit(tx)?;
+            s.workspace.history_mut().begin_deferred_compaction();
+            let commit = match s.workspace.commit(tx) {
+                Ok(c) => c,
+                Err(err) => {
+                    s.workspace.history_mut().maybe_auto_compact();
+                    return Err(err);
+                }
+            };
             if commit.mutated && !s.is_archive_session() {
                 let pc_only_paths: Vec<String> = commit
                     .changed_paths
@@ -392,6 +472,7 @@ impl SessionStore {
                     }
                 }
             }
+            s.workspace.history_mut().maybe_auto_compact();
             s.rev = commit.rev;
             let report = s.run_reactors(
                 &self.reactors,
@@ -677,6 +758,7 @@ impl SessionStore {
 
             tx.next_meta = Some(s.capture_meta());
             let commit = s.workspace.commit(tx)?;
+            s.workspace.history_mut().maybe_auto_compact();
             s.rev = commit.rev;
             s.persist_changed_workspace_pc_to_disk(&commit.changed_paths, &self.allowed_roots())?;
             let report = s.run_reactors(

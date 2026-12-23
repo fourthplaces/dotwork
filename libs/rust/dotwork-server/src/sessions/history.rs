@@ -592,11 +592,6 @@ impl SessionStore {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
             self.hydrate_persisted_live_draft_if_present(s, ref_key)?;
-            let prev_ref_head = s
-                .workspace
-                .history()
-                .resolve_ref(ref_key)
-                .map(str::to_string);
             let prev_baselines = s.draft_disk_baselines.clone();
             let mut touched_paths: Vec<String> = Vec::new();
             for op in &tx.ops {
@@ -613,6 +608,9 @@ impl SessionStore {
                     }
                 }
             }
+            let take_abort_snap = s.workspace.history().take_abort_snapshot(ref_key);
+            s.workspace.history_mut().begin_deferred_compaction();
+            let prev_beat_baselines = s.beat_disk_baselines.clone();
             super::live_draft::record_take_first_touch_baselines(s, ref_key, &touched_paths, None)?;
             let kind = if tx.by == "ai" {
                 BeatKind::AiTurn
@@ -631,6 +629,10 @@ impl SessionStore {
                 Ok(out) => out,
                 Err(err) => {
                     s.draft_disk_baselines = prev_baselines;
+                    s.beat_disk_baselines = prev_beat_baselines;
+                    s.workspace
+                        .history_mut()
+                        .rollback_failed_take_commit(take_abort_snap);
                     return Err(err);
                 }
             };
@@ -641,16 +643,13 @@ impl SessionStore {
             }
             if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
                 s.draft_disk_baselines = prev_baselines;
-                match prev_ref_head {
-                    Some(old_beat) => {
-                        let _ = s.workspace.history_mut().create_take(ref_key, Some(&old_beat));
-                    }
-                    None => {
-                        let _ = s.workspace.history_mut().delete_take(ref_key);
-                    }
-                }
+                s.beat_disk_baselines = prev_beat_baselines;
+                s.workspace
+                    .history_mut()
+                    .rollback_failed_take_commit(take_abort_snap);
                 return Err(format!("Failed to persist take commit to disk: {err}"));
             }
+            s.workspace.history_mut().maybe_auto_compact();
             let refs = s.workspace.history().refs().clone();
             let active_takes = summarize_active_takes(s.workspace.history());
             let out = json!({
@@ -1138,7 +1137,19 @@ impl SessionStore {
                     None
                 };
 
-            let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
+            let take_abort_snap = if tgt != MAIN_REF {
+                Some(s.workspace.history().take_abort_snapshot(tgt))
+            } else {
+                None
+            };
+            s.workspace.history_mut().begin_deferred_compaction();
+            let res = match apply_prepared_commit(s.workspace.history_mut(), prepared, author, label) {
+                Ok(out) => out,
+                Err(err) => {
+                    s.workspace.history_mut().maybe_auto_compact();
+                    return Err(err);
+                }
+            };
             let mut events = Vec::new();
             let mut restored_payload = None;
             let mut disk_written_paths: Vec<String> = Vec::new();
@@ -1154,17 +1165,44 @@ impl SessionStore {
                 if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
                     s.draft_disk_baselines = prev_draft_baselines;
                     s.beat_disk_baselines = prev_beat_baselines;
-                    match prev_tgt_head {
-                        Some(old_beat) => {
-                            let _ = s.workspace.history_mut().create_take(tgt, Some(&old_beat));
-                        }
-                        None => {
-                            let _ = s.workspace.history_mut().delete_take(tgt);
-                        }
+                    if let Some(snap) = take_abort_snap {
+                        s.workspace.history_mut().rollback_failed_take_commit(snap);
                     }
                     return Err(format!("Failed to persist take composition to disk: {err}"));
                 }
+                s.workspace.history_mut().maybe_auto_compact();
             } else if tgt == MAIN_REF && res.mutated {
+                let expected_prior_fps: Option<std::collections::BTreeMap<std::path::PathBuf, String>> =
+                    if allow_disk_overwrite {
+                        None
+                    } else {
+                        let mut map = std::collections::BTreeMap::new();
+                        for (ws_path, (dst, maybe_bytes)) in &prev_disk_images {
+                            let _ = ws_path;
+                            let fp = match maybe_bytes {
+                                Some(b) => super::sha256_hex(b),
+                                None => "__MISSING__".to_string(),
+                            };
+                            map.insert(SessionStore::canonical_or_absolute(dst), fp);
+                        }
+                        if let Some(pc_base) = s.pc_disk_base_dir() {
+                            for ws_path in &res.changed_paths {
+                                if let Some(rel) = ws_path.strip_prefix("pc/") {
+                                    let dst = pc_base.join(rel);
+                                    let fp = match std::fs::read(&dst) {
+                                        Ok(b) => super::sha256_hex(&b),
+                                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                            "__MISSING__".to_string()
+                                        }
+                                        Err(_) => continue,
+                                    };
+                                    map.insert(SessionStore::canonical_or_absolute(&dst), fp);
+                                }
+                            }
+                        }
+                        Some(map)
+                    };
+                let empty_explicit_deletes = std::collections::BTreeSet::new();
                 match super::live_draft::flush_main_commit_to_disk(
                     s,
                     &res.changed_paths,
@@ -1172,6 +1210,8 @@ impl SessionStore {
                     &allowed_roots,
                     true,
                     Some(&pre_existing_companions),
+                    &empty_explicit_deletes,
+                    expected_prior_fps.as_ref(),
                 ) {
                     Ok((written_pc, _removed_pc, written_paths, written_non_pc, _regen_warnings)) => {
                         let new_main_beat_id = s.workspace.history().live_beat_id().to_string();
@@ -1182,6 +1222,7 @@ impl SessionStore {
                             prev_disk_images,
                             &written_non_pc,
                         );
+                        s.workspace.history_mut().maybe_auto_compact();
                         disk_written_paths = written_paths;
                         for (rel, _) in &written_pc {
                             if let Some(snap) = s.last_flushed_disk_pc.get_mut(rel) {

@@ -48,6 +48,8 @@ export interface OverlayUpdateEvent {
   mode: OverlayViewMode;
   changedPaths: string[];
   liveCssPatch?: Record<string, string>;
+  refName?: string;
+  sessionId?: string;
 }
 
 function realpathSafe(p: string): string {
@@ -494,6 +496,8 @@ export class DraftOverlayController {
                       : (this.manifest?.pcFiles ?? []).map((p) =>
                           p.startsWith('pc/') ? p : `pc/${p}`,
                         ),
+                  refName: this.refName,
+                  sessionId: this.daemon.sessionId,
                 });
               } else if (
                 evType === 'live_draft_updated' ||
@@ -501,14 +505,18 @@ export class DraftOverlayController {
                 evType === 'live_draft_discarded'
               ) {
                 const payload = (parsed.payload as Record<string, unknown> | undefined) ?? parsed;
+                // Strictly filter SSE draft events by active `this.refName` BEFORE clearing caches,
+                // refreshing manifests, or notifying HMR listeners so foreign Takes NEVER leak
+                // into this overlay or alter explicit disk-compare mode!
+                const evRef =
+                  typeof payload.refName === 'string' ? payload.refName.trim() : '';
+                if (!evRef || evRef !== this.refName) {
+                  continue;
+                }
                 const prevPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
                 this.compileCache.clear();
                 await this.refreshManifest().catch(() => {});
-                if (evType === 'live_draft_updated') {
-                  this.mode = 'draft';
-                } else if (evType === 'live_draft_discarded' || evType === 'live_draft_saved') {
-                  this.mode = 'draft';
-                }
+                // Preserve explicit user compare mode (`this.mode`) until the user changes it!
                 const payloadPaths = Array.isArray(payload.changedPaths)
                   ? payload.changedPaths.map((x) =>
                       typeof x === 'string'
@@ -526,7 +534,9 @@ export class DraftOverlayController {
                   ].filter(Boolean)),
                 );
                 const liveCssPatch =
-                  typeof payload.liveCssPatch === 'object' && payload.liveCssPatch !== null
+                  this.mode !== 'disk' &&
+                  typeof payload.liveCssPatch === 'object' &&
+                  payload.liveCssPatch !== null
                     ? (payload.liveCssPatch as Record<string, string>)
                     : undefined;
                 this.notify({
@@ -540,6 +550,8 @@ export class DraftOverlayController {
                   mode: this.mode,
                   changedPaths: mergedPaths,
                   liveCssPatch,
+                  refName: this.refName,
+                  sessionId: this.daemon.sessionId,
                 });
               }
             }

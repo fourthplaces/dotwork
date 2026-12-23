@@ -218,3 +218,88 @@ test('DraftOverlayController reads custom [paperclip] dirs from dotwork.toml', (
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('M19 P1-10: DraftOverlayController filters foreign-Take SSE events and preserves explicit disk compare mode', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-sse-iso-'));
+  const origFetch = globalThis.fetch;
+  try {
+    const encoder = new TextEncoder();
+    const sseBody = [
+      `data: ${JSON.stringify({ eventType: 'live_draft_updated', payload: { refName: 'take/other', changedPaths: ['pc/hero.pc'], liveCssPatch: { 'hero.pc': '.a{color:red}' } } })}\n\n`,
+      `data: ${JSON.stringify({ eventType: 'live_draft_saved', payload: { refName: 'take/other', changedPaths: ['pc/hero.pc'] } })}\n\n`,
+      `data: ${JSON.stringify({ eventType: 'live_draft_discarded', payload: { refName: 'take/other', changedPaths: ['pc/hero.pc'] } })}\n\n`,
+      `data: ${JSON.stringify({ eventType: 'live_draft_updated', payload: { refName: 'take/active', changedPaths: ['pc/hero.pc'], liveCssPatch: { 'hero.pc': '.b{color:blue}' } } })}\n\n`,
+    ].join('');
+
+    let sseCalls = 0;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/events')) {
+        sseCalls += 1;
+        if (sseCalls > 1) {
+          return new Promise(() => {}) as unknown as Response;
+        }
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(sseBody));
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      if (url.includes('/draft/manifest')) {
+        return new Response(
+          JSON.stringify({
+            sessionId: 's-iso',
+            refName: 'take/active',
+            hasDraft: true,
+            unsavedBeats: 1,
+            mainBeatId: 'b-1',
+            mainTreeSha256: 'main-sha',
+            draftBeatId: 'b-2',
+            draftTreeSha256: 'draft-sha',
+            changedPaths: [{ path: 'pc/hero.pc', changeKind: 'modified', sha256: 's1' }],
+            pcFiles: ['hero.pc'],
+            designerReady: true,
+            designerProvider: 'mock',
+            designerModel: 'mock',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      refName: 'take/active',
+      daemon: {
+        endpoint: 'http://127.0.0.1:1',
+        sessionId: 's-iso',
+        projectRoot: tmp,
+        repoRoot: tmp,
+        spawned: false,
+        async close() {},
+      },
+    });
+    const events: Array<{ kind: string; mode: string; refName?: string; liveCssPatch?: Record<string, string> }> = [];
+    ctrl.onUpdate((ev) => events.push(ev));
+    await ctrl.setCompareMode('disk');
+    events.length = 0;
+
+    ctrl.startEventStream();
+    await new Promise((r) => setTimeout(r, 120));
+    ctrl.stopEventStream();
+
+    assert.equal(ctrl.getMode(), 'disk', 'Foreign and matching SSE updates must never flip explicit disk compare mode');
+    assert.equal(events.length, 1, `Only the matching-ref event should notify, got ${JSON.stringify(events)}`);
+    assert.equal(events[0]?.refName, 'take/active');
+    assert.equal(events[0]?.mode, 'disk');
+    assert.equal(events[0]?.liveCssPatch, undefined, 'Disk mode must suppress flight CSS patches');
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -2582,7 +2582,10 @@ impl Session {
         }
         let (ops, persisted_written, persisted_removed, persisted_paths) =
             self.prepare_pc_disk_ops(written, removed, allowed_roots)?;
-        apply_disk_batch_atomic(&ops)?;
+        let tx_dir = self
+            .draft_persist_anchor()
+            .map(|root| live_draft::live_draft_persist_dir(root).join("disk-tx"));
+        apply_disk_batch_atomic_with_journal(&ops, tx_dir.as_deref())?;
         self.record_persisted_pc_flush(&persisted_written, &persisted_removed);
         Ok(persisted_paths)
     }
@@ -3767,29 +3770,42 @@ struct DiskTxManifest {
 }
 
 /// Atomically clear the durable commit-authority marker (`pending.json`) FIRST.
-/// Once `pending.json` is unlinked, the disk batch IS durably committed: subsequent `tx_dir`
-/// fsync and `pending-priors/` removal are best-effort post-commit cleanup and MUST NEVER return
-/// an error that would cause callers to roll back in-memory history while disk stays committed!
-fn finalize_disk_tx_commit(tx_dir: &Path) -> Result<(), String> {
+/// Once `pending.json` is unlinked, the disk batch IS committed in-process:
+/// - If `fsync_dir_checked(tx_dir)` succeeds, clean up `pending-priors/` best-effort and return `Ok(None)`.
+/// - If `fsync_dir_checked(tx_dir)` fails, RETAIN `pending-priors/` (do not delete recovery material
+///   while directory durability is unconfirmed) and return `Ok(Some(durability_warning))` so callers
+///   keep in-memory history committed and surface the durability warning!
+fn finalize_disk_tx_commit(tx_dir: &Path) -> Result<Option<String>, String> {
     let pending = tx_dir.join("pending.json");
     if pending.exists() {
         std::fs::remove_file(&pending)
             .map_err(|e| format!("remove disk-tx pending.json {}: {e}", pending.display()))?;
     }
-    // `pending.json` is now unlinked (durable commit boundary crossed). Fsync `tx_dir` and GC
-    // `pending-priors/` best-effort so a post-commit error NEVER triggers a split-brain rollback!
+    // `pending.json` is now unlinked (commit boundary crossed). Confirm `tx_dir` fsync BEFORE
+    // removing `pending-priors/`; if fsync fails, keep `pending-priors/` intact and surface a
+    // warning without triggering an in-memory rollback!
     if tx_dir.is_dir() {
-        let _ = fsync_dir_checked(tx_dir);
+        if let Err(err) = fsync_dir_checked(tx_dir) {
+            return Ok(Some(format!(
+                "Disk batch committed, but fsync of {} failed (recovery priors retained): {err}",
+                tx_dir.display()
+            )));
+        }
     }
     let priors_dir = tx_dir.join("pending-priors");
     if priors_dir.exists() {
         let _ = std::fs::remove_dir_all(&priors_dir);
     }
-    Ok(())
+    Ok(None)
 }
 
 fn cleanup_disk_tx_dir(tx_dir: &Path) -> Result<(), String> {
-    finalize_disk_tx_commit(tx_dir)
+    let _ = finalize_disk_tx_commit(tx_dir)?;
+    Ok(())
+}
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Conflict-aware crash recovery for an unfinished `disk-tx/pending.json` batch left behind by a
@@ -3828,21 +3844,36 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
     let mut plan: Vec<(&DiskTxManifestEntry, RecoveryAction)> =
         Vec::with_capacity(manifest.entries.len());
     let mut conflicts: Vec<String> = Vec::new();
+    let mut seen_indices: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let mut seen_dsts: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
     for entry in &manifest.entries {
         let dst = PathBuf::from(&entry.dst);
-        // Phase 1: Validate operation shape AND every stored prior payload + SHA-256 BEFORE
-        // branching on destination state (including entries that will end up as Skip), so
+        if !seen_indices.insert(entry.idx) {
+            conflicts.push(format!("duplicate manifest entry idx `{}`", entry.idx));
+            continue;
+        }
+        let canon_dst = SessionStore::canonical_or_absolute(&dst);
+        if !seen_dsts.insert(canon_dst.clone()) {
+            conflicts.push(format!(
+                "duplicate canonical recovery destination `{}`",
+                canon_dst.display()
+            ));
+            continue;
+        }
+        // Phase 1: Validate operation shape, strict 64-hex SHA-256 format, AND every stored prior
+        // payload + SHA-256 BEFORE branching on destination state (including Skip entries), so
         // corrupt or malformed manifests ALWAYS fail closed before mutating any file on disk!
         match entry.op_kind.as_str() {
-            "write" => {
-                if entry.expected_after_sha256.is_none() {
+            "write" => match entry.expected_after_sha256.as_deref() {
+                Some(sha) if is_valid_sha256_hex(sha) => {}
+                _ => {
                     conflicts.push(format!(
-                        "{}: write entry missing expectedAfterSha256 in manifest",
+                        "{}: write entry has missing or malformed expectedAfterSha256 in manifest",
                         dst.display()
                     ));
                     continue;
                 }
-            }
+            },
             "remove" => {
                 if entry.expected_after_sha256.is_some() {
                     conflicts.push(format!(
@@ -3877,6 +3908,13 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
                     conflicts.push(format!("{}: missing priorSha256 in manifest", dst.display()));
                     continue;
                 };
+                if !is_valid_sha256_hex(expected_prior_sha) {
+                    conflicts.push(format!(
+                        "{}: malformed priorSha256 in manifest",
+                        dst.display()
+                    ));
+                    continue;
+                }
                 let prior_path = tx_dir.join("pending-priors").join(rel_prior);
                 match std::fs::read(&prior_path) {
                     Ok(orig_bytes) => {
@@ -3984,8 +4022,8 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
             RecoveryAction::RollbackToFile(orig_bytes) => {
                 if let Some(parent) = dst.parent() {
                     touched_parents.insert(parent.to_path_buf());
-                    if let Err(e) = std::fs::create_dir_all(parent) {
-                        errors.push(format!("create_dir_all {}: {e}", parent.display()));
+                    if let Err(e) = crate::history_engine::persist::create_dir_all_durable(parent) {
+                        errors.push(format!("create_dir_all_durable {}: {e}", parent.display()));
                         continue;
                     }
                 }
@@ -4028,11 +4066,6 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
     Ok(true)
 }
 
-/// Apply a multi-file disk batch atomically without a durable crash-recovery journal.
-pub(crate) fn apply_disk_batch_atomic(ops: &[DiskBatchOp]) -> Result<(), String> {
-    apply_disk_batch_atomic_with_journal(ops, None)
-}
-
 /// Apply a multi-file disk batch with fsynced temp files, exclusive conflict-aware durable
 /// before-image recovery journal (`tx_dir/pending.json`), parent-directory fsyncs, and explicit
 /// rollback error reporting.
@@ -4040,8 +4073,21 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
     ops: &[DiskBatchOp],
     tx_dir: Option<&Path>,
 ) -> Result<(), String> {
+    let _ = apply_disk_batch_atomic_with_journal_checked(ops, tx_dir, None)?;
+    Ok(())
+}
+
+/// Apply a multi-file disk batch with optional expected prior disk fingerprint verification
+/// (`canon_dst -> expected_sha_or___MISSING__`) right at prior-capture time AND durable ancestor
+/// directory syncs. Returns `Ok(Some(durability_warning))` if `pending.json` unlink succeeded
+/// (batch committed) while post-unlink `tx_dir` fsync failed (priors retained).
+pub(crate) fn apply_disk_batch_atomic_with_journal_checked(
+    ops: &[DiskBatchOp],
+    tx_dir: Option<&Path>,
+    expected_prior_fps: Option<&std::collections::BTreeMap<PathBuf, String>>,
+) -> Result<Option<String>, String> {
     if ops.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     // Enforce unique canonical physical destinations across the entire batch (including generated
     // companions and non-`.pc` targets) BEFORE touching temp files, journals, or disk!
@@ -4123,14 +4169,32 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
                 return Err(format!("stat prior {}: {e}", dst.display()));
             }
         };
+        if let Some(exp_map) = expected_prior_fps {
+            let canon_dst = SessionStore::canonical_or_absolute(dst);
+            if let Some(expected_fp) = exp_map.get(&canon_dst) {
+                let actual_fp = match &prior {
+                    PriorState::File(bytes) => sha256_hex(bytes),
+                    PriorState::Missing => "__MISSING__".to_string(),
+                };
+                if actual_fp != *expected_fp {
+                    cleanup_tmps(&staged_tmps);
+                    return Err(format!(
+                        "Optimistic concurrency conflict: `{}` changed on disk before publication (expected {}, found {}).",
+                        dst.display(),
+                        expected_fp.chars().take(12).collect::<String>(),
+                        actual_fp.chars().take(12).collect::<String>()
+                    ));
+                }
+            }
+        }
         priors.push((dst.clone(), prior));
 
         match op {
             DiskBatchOp::Write { dst, bytes } => {
                 if let Some(parent) = dst.parent() {
-                    if let Err(e) = std::fs::create_dir_all(parent) {
+                    if let Err(e) = crate::history_engine::persist::create_dir_all_durable(parent) {
                         cleanup_tmps(&staged_tmps);
-                        return Err(format!("create_dir_all {}: {e}", parent.display()));
+                        return Err(format!("create_dir_all_durable {}: {e}", parent.display()));
                     }
                 }
                 let tmp = match make_tmp(dst, idx) {
@@ -4156,35 +4220,10 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
     // Write durable before+after recovery journal BEFORE the first rename/removal so a crash
     // mid-batch can be safely, conflict-aware rolled back on next startup!
     if let Some(dir) = tx_dir {
-        let tx_dir_existed = dir.exists();
-        let parent_existed = dir.parent().is_some_and(Path::exists);
         let priors_dir = dir.join("pending-priors");
-        if let Err(e) = std::fs::create_dir_all(&priors_dir) {
+        if let Err(e) = crate::history_engine::persist::create_dir_all_durable(&priors_dir) {
             cleanup_tmps(&staged_tmps);
             return Err(format!("create disk-tx priors dir {}: {e}", priors_dir.display()));
-        }
-        // Sync newly created parent directory entries up the hierarchy before the first rename!
-        if !parent_existed {
-            if let Some(grandparent) = dir.parent().and_then(Path::parent) {
-                if grandparent.is_dir() {
-                    if let Err(e) = fsync_dir_checked(grandparent) {
-                        cleanup_tmps(&staged_tmps);
-                        let _ = cleanup_disk_tx_dir(dir);
-                        return Err(e);
-                    }
-                }
-            }
-        }
-        if !tx_dir_existed {
-            if let Some(parent) = dir.parent() {
-                if parent.is_dir() {
-                    if let Err(e) = fsync_dir_checked(parent) {
-                        cleanup_tmps(&staged_tmps);
-                        let _ = cleanup_disk_tx_dir(dir);
-                        return Err(e);
-                    }
-                }
-            }
         }
         let mut entries = Vec::with_capacity(priors.len());
         for (idx, ((dst, prior), op)) in priors.iter().zip(ops.iter()).enumerate() {
@@ -4251,7 +4290,7 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
         }
     }
 
-    let rollback_applied = |applied_count: usize, err: String| -> Result<(), String> {
+    let rollback_applied = |applied_count: usize, err: String| -> Result<Option<String>, String> {
         let mut rollback_errors: Vec<String> = Vec::new();
         for ridx in (0..applied_count).rev() {
             let (ref dst, ref prior) = priors[ridx];
@@ -4335,13 +4374,15 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
     // Durable commit point: all renames/removals and parent-dir fsyncs have succeeded.
     // Unlinking `pending.json` is the atomic commit boundary: if unlinking fails while
     // `pending.json` is still on disk, roll back cleanly so disk and memory stay consistent;
-    // once `pending.json` is unlinked, `tx_dir` fsync + `pending-priors/` GC are best-effort
-    // and NEVER trigger rollback of the committed batch!
+    // once `pending.json` is unlinked, if `tx_dir` fsync fails we retain `pending-priors/` and
+    // surface a durability warning instead of rolling back memory!
+    let mut durability_warning: Option<String> = None;
     if let Some(dir) = tx_dir {
-        if let Err(err) = finalize_disk_tx_commit(dir) {
-            return rollback_applied(applied_count, err);
+        match finalize_disk_tx_commit(dir) {
+            Ok(warn) => durability_warning = warn,
+            Err(err) => return rollback_applied(applied_count, err),
         }
     }
-    Ok(())
+    Ok(durability_warning)
 }
 

@@ -58,6 +58,17 @@ pub struct MainCommitAbortSnapshot {
     live_beat_prev: Option<(usize, HistoryBeat)>,
 }
 
+/// Exact pre-transaction snapshot of a non-`main` Take mutation used to cleanly abort a failed
+/// Take commit or CAS persistence failure without leaving an orphaned beat in `self.beats`.
+#[derive(Debug, Clone)]
+pub struct TakeCommitAbortSnapshot {
+    ref_name: String,
+    prev_ref_head: Option<String>,
+    prev_beat_count: usize,
+    prev_next_seq: u64,
+    prev_last_coalesce_key: Option<(String, u64)>,
+}
+
 /// Explicit, lossless operation entry preserving exact file add/edit/move/delete intent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -609,6 +620,7 @@ pub struct GraphHistoryStore {
     pub(super) rev: u64,
     pub(super) next_seq: u64,
     pub(super) last_coalesce_key: Option<(String, u64)>,
+    pub(super) defer_auto_compact: bool,
 }
 
 /// Batch builder for seeding initial workspace files without computing intermediate Merkle
@@ -692,6 +704,7 @@ impl GraphHistoryStore {
             rev: 1,
             next_seq: 1,
             last_coalesce_key: None,
+            defer_auto_compact: false,
         }
     }
 
@@ -1595,14 +1608,12 @@ impl GraphHistoryStore {
             self.undo_cursor = self.undo_stack.len().saturating_sub(1);
         }
 
-        // Automatically compact unbounded unprotected history in long-running sessions while
-        // preserving all named refs, bookmarks, notes, active undo window, and LCA anchors.
-        const AUTO_COMPACT_TRIGGER_BEATS: usize = 640;
-        const AUTO_COMPACT_KEEP_UNPROTECTED: usize = 384;
-        if self.beats.len() > AUTO_COMPACT_TRIGGER_BEATS {
-            let _ = self.compact(AUTO_COMPACT_KEEP_UNPROTECTED);
+        // Run auto-compaction immediately for standalone commits, OR defer until
+        // `maybe_auto_compact()` when a reversible disk/CAS transaction has activated
+        // `begin_deferred_compaction()` so abort snapshots ALWAYS operate on an append-only beat vector!
+        if !self.defer_auto_compact {
+            self.maybe_auto_compact();
         }
-
         Ok(HistoryCommitOutcome {
             rev: self.rev,
             beat_id: Some(beat_id),
@@ -1611,6 +1622,56 @@ impl GraphHistoryStore {
             mutated: true,
             coalesced: false,
         })
+    }
+
+    /// Defer automatic compaction across a reversible commit-then-persist phase so
+    /// `MainCommitAbortSnapshot` / `TakeCommitAbortSnapshot` can abort exact append-only state.
+    pub fn begin_deferred_compaction(&mut self) {
+        self.defer_auto_compact = true;
+    }
+
+    /// End any deferred-compaction phase and run bounded auto-compaction ONLY after
+    /// publication/persistence succeeds (never inside the reversible commit phase before disk flush!).
+    pub fn maybe_auto_compact(&mut self) {
+        self.defer_auto_compact = false;
+        const AUTO_COMPACT_TRIGGER_BEATS: usize = 640;
+        const AUTO_COMPACT_KEEP_UNPROTECTED: usize = 384;
+        if self.beats.len() > AUTO_COMPACT_TRIGGER_BEATS {
+            let _ = self.compact(AUTO_COMPACT_KEEP_UNPROTECTED);
+        }
+    }
+
+    /// Snapshot exact pre-mutation Take state so a failed Take commit or CAS persistence failure
+    /// restores `beats`, `beat_index`, `next_seq`, and `refs[ref_name]` cleanly with zero orphaned beats!
+    pub fn take_abort_snapshot(&self, ref_name: &str) -> TakeCommitAbortSnapshot {
+        TakeCommitAbortSnapshot {
+            ref_name: ref_name.to_string(),
+            prev_ref_head: self.refs.get(ref_name).cloned(),
+            prev_beat_count: self.beats.len(),
+            prev_next_seq: self.next_seq,
+            prev_last_coalesce_key: self.last_coalesce_key.clone(),
+        }
+    }
+
+    /// Abort a failed non-`main` Take mutation cleanly, removing any newly appended beats and
+    /// restoring the Take ref and sequence counter to their exact pre-mutation state.
+    pub fn rollback_failed_take_commit(&mut self, snap: TakeCommitAbortSnapshot) {
+        self.defer_auto_compact = false;
+        if self.beats.len() > snap.prev_beat_count {
+            for removed in self.beats.drain(snap.prev_beat_count..) {
+                self.beat_index.remove(&removed.id);
+            }
+        }
+        self.next_seq = snap.prev_next_seq;
+        self.last_coalesce_key = snap.prev_last_coalesce_key;
+        match snap.prev_ref_head {
+            Some(old_beat) => {
+                self.refs.insert(snap.ref_name, old_beat);
+            }
+            None => {
+                self.refs.remove(&snap.ref_name);
+            }
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -1651,8 +1712,9 @@ impl GraphHistoryStore {
     }
 
     /// Record an undoable `main` checkpoint beat for an external host-file deletion publication
-    /// (e.g., a restarted deletion-only Take where `live_docs` no longer carries the host file)
-    /// without rolling back or altering any newer `main` documents!
+    /// (e.g., a restarted deletion-only Take where `live_docs` no longer carries the host file, or
+    /// a force-override deletion of a path present in `live_docs`) without rolling back or altering
+    /// any unrelated newer `main` documents!
     pub fn record_disk_delete_checkpoint(
         &mut self,
         author: &str,
@@ -1661,6 +1723,26 @@ impl GraphHistoryStore {
     ) -> HistoryCommitOutcome {
         let now = now_epoch_ms();
         let parent_id = self.live_beat_id.clone();
+        let mut recorded_ops: Vec<HistoryOp> = Vec::new();
+        let mut docs_changed = false;
+        for p in deleted_paths {
+            if let Some(before) = self.live_docs.remove(p) {
+                recorded_ops.push(HistoryOp::Delete {
+                    path: p.clone(),
+                    before,
+                });
+                docs_changed = true;
+            }
+        }
+        if docs_changed {
+            let next_tree = Arc::new(TreeSnapshot {
+                docs: self.live_docs.clone(),
+                meta: self.live_meta.clone(),
+            });
+            let next_sha = next_tree.compute_hash();
+            self.trees.insert(next_sha.clone(), next_tree);
+            self.live_tree_sha256 = next_sha;
+        }
         self.rev += 1;
         self.next_seq += 1;
         let beat_id = format!("b-{}", self.next_seq);
@@ -1680,7 +1762,7 @@ impl GraphHistoryStore {
             bookmark_note: None,
             notes: Vec::new(),
             render_ok: true,
-            ops: Vec::new(),
+            ops: recorded_ops,
             meta_before: self.live_meta.clone(),
             meta_after: self.live_meta.clone(),
             tree_sha256: self.live_tree_sha256.clone(),
@@ -1731,6 +1813,7 @@ impl GraphHistoryStore {
         prev_rev: u64,
         prev_snap: MainCommitAbortSnapshot,
     ) -> Option<String> {
+        self.defer_auto_compact = false;
         if self.beats.len() > prev_snap.prev_beat_count {
             for removed in self.beats.drain(prev_snap.prev_beat_count..) {
                 self.beat_index.remove(&removed.id);

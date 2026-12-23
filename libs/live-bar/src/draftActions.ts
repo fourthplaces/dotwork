@@ -156,7 +156,7 @@ export async function prepareLiveDraftSave(
     ok?: boolean;
     error?: string;
   };
-  if (!res.ok || data.ok === false) {
+  if (!res.ok || (data.ok !== undefined && data.ok !== true)) {
     return {
       ok: false,
       needsReview: false,
@@ -164,6 +164,13 @@ export async function prepareLiveDraftSave(
         typeof data.error === 'string' && data.error.trim()
           ? data.error
           : `Prepare save failed (HTTP ${res.status})`,
+    };
+  }
+  if (typeof data.refName !== 'string' || data.refName.trim() !== refName) {
+    return {
+      ok: false,
+      needsReview: false,
+      error: `Prepare save returned missing or mismatched refName (${String(data.refName ?? 'missing')} !== ${refName}).`,
     };
   }
   const verdictStatus = data.gateVerdict?.status;

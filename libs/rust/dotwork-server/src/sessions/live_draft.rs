@@ -809,21 +809,21 @@ pub(super) fn verify_history_apply_main_freshness(
             if actual_fp == *expected_fp {
                 matched_recorded_baseline = true;
             } else {
-                // Only allow a diverged-`main` FullGraph 3-way `.pc` merge against exact disk!
+                // Only allow a diverged-`main` FullGraph 3-way `.pc` merge when THIS SPECIFIC
+                // originating pick `bid`'s own fork-point LCA matches `expected_fp` AND disk
+                // matches `main` (NEVER let an unrelated sibling pick's LCA excuse a stale pick!).
                 let lca_matches = all_full_graph
                     && ws_path.starts_with("pc/")
                     && actual_fp == main_fp
-                    && picks.iter().any(|p| {
-                        h.lca_beat(h.live_beat_id(), &p.beat_id)
-                            .filter(|lca| lca != h.live_beat_id() && lca != &p.beat_id)
-                            .and_then(|lca| h.project_beat(&lca))
-                            .map(|lv| match lv.read_bytes(ws_path) {
-                                Some(b) => super::sha256_hex(b.as_ref()),
-                                None => MISSING_BASELINE_SENTINEL.to_string(),
-                            })
-                            .as_deref()
-                            == Some(expected_fp.as_str())
-                    });
+                    && h.lca_beat(h.live_beat_id(), bid)
+                        .filter(|lca| lca != h.live_beat_id() && lca != bid)
+                        .and_then(|lca| h.project_beat(&lca))
+                        .map(|lv| match lv.read_bytes(ws_path) {
+                            Some(b) => super::sha256_hex(b.as_ref()),
+                            None => MISSING_BASELINE_SENTINEL.to_string(),
+                        })
+                        .as_deref()
+                        == Some(expected_fp.as_str());
                 if !lca_matches {
                     return Err(format!(
                         "Optimistic concurrency conflict: `{rel_label}` changed on disk since beat `{bid}` started (expected {}, found {}). Pass allowDiskOverwrite: true to overwrite.",
@@ -1139,11 +1139,11 @@ pub(super) fn prepare_companion_disk_ops(
             .is_some_and(|exts| exts.contains("css"));
         let regen_tsx = allowed_ok(&canon_tsx)
             && pre_existing_companions
-                .map(|set| set.contains(&canon_tsx))
+                .map(|set| set.contains(&canon_tsx) || was_removed_tsx)
                 .unwrap_or_else(|| tsx_abs.is_file() || was_removed_tsx);
         let regen_css = allowed_ok(&canon_css)
             && pre_existing_companions
-                .map(|set| set.contains(&canon_css))
+                .map(|set| set.contains(&canon_css) || was_removed_css)
                 .unwrap_or_else(|| css_abs.is_file() || was_removed_css);
         if !(regen_tsx || regen_css) {
             continue;
@@ -1297,7 +1297,11 @@ pub(super) fn prevalidate_main_disk_destinations(
                     for ext in ["tsx", "css"] {
                         let comp = PathBuf::from(format!("{}.{ext}", pc_abs.display()));
                         let canon_comp = SessionStore::canonical_or_absolute(&comp);
-                        if comp.is_file() {
+                        let was_removed = s
+                            .removed_pc_companions
+                            .get(rel)
+                            .is_some_and(|exts| exts.contains(ext));
+                        if comp.is_file() || was_removed {
                             pre_existing_companions.insert(canon_comp.clone());
                         }
                         prospective_companions.insert(canon_comp, ws_path.clone());
@@ -1358,7 +1362,12 @@ pub(super) fn prevalidate_main_disk_destinations(
 
 /// Stage & commit ALL `.pc`, paired `.pc.tsx`/`.pc.css` companions (when requested), and
 /// non-`.pc` file writes/removals from a freshly committed `main` tree in ONE journaled
-/// `apply_disk_batch_atomic_with_journal` transaction.
+/// `apply_disk_batch_atomic_with_journal_checked` transaction.
+///
+/// - `explicit_deletes`: paths explicitly slated for removal (e.g. rehydrated `pending_deletes`),
+///   which ALWAYS emit `DiskBatchOp::Remove` and NEVER read fallback bytes from `live_view`.
+/// - `expected_prior_fps`: optional `canon_dst -> expected_fp` map verified right at prior-capture
+///   time inside the disk batch to close the check-to-stage race window!
 pub(super) fn flush_main_commit_to_disk(
     s: &mut super::Session,
     changed_paths: &[String],
@@ -1366,6 +1375,8 @@ pub(super) fn flush_main_commit_to_disk(
     allowed_roots: &[PathBuf],
     regenerate_compiled: bool,
     pre_existing_companions: Option<&BTreeSet<PathBuf>>,
+    explicit_deletes: &BTreeSet<String>,
+    expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
 ) -> Result<
     (
         Vec<(String, String)>,
@@ -1383,7 +1394,9 @@ pub(super) fn flush_main_commit_to_disk(
         let live_view = s.workspace.history().live_view();
         for ws_path in changed_paths {
             if let Some(rel) = ws_path.strip_prefix("pc/") {
-                if live_view.effective_doc_ref(ws_path).is_none() {
+                if explicit_deletes.contains(ws_path)
+                    || live_view.effective_doc_ref(ws_path).is_none()
+                {
                     removed_pc.push(rel.to_string());
                 } else if let Some(text) = live_view.read_text(ws_path) {
                     written_pc.push((rel.to_string(), text));
@@ -1393,13 +1406,13 @@ pub(super) fn flush_main_commit_to_disk(
                     ));
                 }
             } else if let Some(dst) = validated_non_pc_dsts.get(ws_path).cloned() {
-                if let Some(bytes) = live_view.read_bytes(ws_path) {
-                    non_pc_writes.push((ws_path.clone(), dst, Some(bytes.as_ref().to_vec())));
-                } else if dst.is_file() {
+                if explicit_deletes.contains(ws_path) {
+                    // Explicit deletion ALWAYS removes on disk and NEVER infers Write from a
+                    // memory-only document!
                     non_pc_writes.push((ws_path.clone(), dst, None));
+                } else if let Some(bytes) = live_view.read_bytes(ws_path) {
+                    non_pc_writes.push((ws_path.clone(), dst, Some(bytes.as_ref().to_vec())));
                 } else {
-                    // Explicit deletion of a file already missing on disk: still record `None`
-                    // in `written_non_pc` / `last_disk_flushed_non_pc` so Undo/Redo sees exact state.
                     non_pc_writes.push((ws_path.clone(), dst, None));
                 }
             }
@@ -1434,8 +1447,12 @@ pub(super) fn flush_main_commit_to_disk(
     let tx_dir = s
         .draft_persist_anchor()
         .map(|root| live_draft_persist_dir(root).join("disk-tx"));
-    super::apply_disk_batch_atomic_with_journal(&batch_ops, tx_dir.as_deref())
-        .map_err(|err| format!("Failed to persist saved draft files to disk: {err}"))?;
+    let durability_warning = super::apply_disk_batch_atomic_with_journal_checked(
+        &batch_ops,
+        tx_dir.as_deref(),
+        expected_prior_fps,
+    )
+    .map_err(|err| format!("Failed to persist saved draft files to disk: {err}"))?;
     for (rel, ext) in removed_companions {
         s.removed_pc_companions.entry(rel).or_default().insert(ext);
     }
@@ -1462,12 +1479,13 @@ pub(super) fn flush_main_commit_to_disk(
         disk_written_paths.push(ws_path.clone());
         written_non_pc_images.push((ws_path, dst, maybe_bytes));
     }
+    let warnings = durability_warning.into_iter().collect();
     Ok((
         written_pc,
         removed_pc,
         disk_written_paths,
         written_non_pc_images,
-        Vec::new(),
+        warnings,
     ))
 }
 
@@ -1892,11 +1910,16 @@ impl SessionStore {
         let main_beat_id = h.live_beat_id().to_string();
         let main_tree_sha = h.live_tree_sha256().to_string();
 
-        let pending_del_set = s.draft_pending_deletes.get(ref_key);
+        let pending_del_vec: Vec<String> = s
+            .draft_pending_deletes
+            .get(ref_key)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default();
         let (has_draft, draft_beat_id, draft_tree_sha, changed_paths, unsaved_beats) =
             if let Some(draft_beat) = h.resolve_ref(ref_key).map(str::to_string) {
                 if let Some(draft_view) = h.project_ref(ref_key) {
-                    let sha = draft_view.tree_snapshot().compute_hash();
+                    let raw_sha = draft_view.tree_snapshot().compute_hash();
+                    let sha = compute_review_draft_hash(&raw_sha, &pending_del_vec);
                     let is_ancestor = h.lca_beat(h.live_beat_id(), &draft_beat).as_deref()
                         == Some(draft_beat.as_str());
                     let mut changes = if is_ancestor {
@@ -1904,19 +1927,17 @@ impl SessionStore {
                     } else {
                         diff_tree_paths(&main_view, &draft_view)
                     };
-                    if let Some(del_paths) = pending_del_set {
-                        for dp in del_paths {
-                            let already = changes
-                                .iter()
-                                .any(|v| v.get("path").and_then(Value::as_str) == Some(dp.as_str()));
-                            if !already {
-                                changes.push(json!({
-                                    "path": dp,
-                                    "changeKind": "removed",
-                                    "sha256": Value::Null,
-                                    "mediaType": Value::Null,
-                                }));
-                            }
+                    for dp in &pending_del_vec {
+                        let already = changes
+                            .iter()
+                            .any(|v| v.get("path").and_then(Value::as_str) == Some(dp.as_str()));
+                        if !already {
+                            changes.push(json!({
+                                "path": dp,
+                                "changeKind": "removed",
+                                "sha256": Value::Null,
+                                "mediaType": Value::Null,
+                            }));
                         }
                     }
                     let ahead = if is_ancestor {
@@ -2308,9 +2329,13 @@ impl SessionStore {
                 }
             }
 
-            // Snapshot prior ref + baselines + scopes so any persistence failure rolls back cleanly.
-            let prev_ref_head = s.workspace.history().resolve_ref(&ref_key).map(str::to_string);
+            // Snapshot exact pre-mutation Take state + baselines + pending deletes + scopes so
+            // any commit or CAS persistence failure rolls back cleanly with ZERO orphaned beats!
+            let take_abort_snap = s.workspace.history().take_abort_snapshot(&ref_key);
+            s.workspace.history_mut().begin_deferred_compaction();
             let prev_baselines = s.draft_disk_baselines.clone();
+            let prev_beat_baselines = s.beat_disk_baselines.clone();
+            let prev_pending_deletes = s.draft_pending_deletes.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
 
             // Record per-Take first-touch baseline fingerprints (`Missing` or `sha256`), anchoring
@@ -2321,6 +2346,16 @@ impl SessionStore {
                 .chain(normalized_deletes.iter().cloned())
                 .collect();
             record_take_first_touch_baselines(s, &ref_key, &touched_paths, expected_disk_fps)?;
+            // If a later edit recreates a path that had a pending deletion, clear the stale
+            // pending-delete entry so it is treated as a normal staged write!
+            if let Some(del_set) = s.draft_pending_deletes.get_mut(&ref_key) {
+                for (ws_path, _) in &normalized_writes {
+                    del_set.remove(ws_path);
+                }
+                if del_set.is_empty() {
+                    s.draft_pending_deletes.remove(&ref_key);
+                }
+            }
             if let Some(scope) = requested_scope {
                 s.draft_requested_scopes
                     .insert(ref_key.clone(), scope.clone());
@@ -2330,6 +2365,8 @@ impl SessionStore {
             if s.workspace.history().resolve_ref(&ref_key).is_none() {
                 if let Err(err) = s.workspace.history_mut().create_take(&ref_key, None) {
                     s.draft_disk_baselines = prev_baselines;
+                    s.beat_disk_baselines = prev_beat_baselines;
+                    s.draft_pending_deletes = prev_pending_deletes;
                     s.draft_requested_scopes = prev_scopes;
                     return Err(err);
                 }
@@ -2355,15 +2392,12 @@ impl SessionStore {
                 Ok(out) => out,
                 Err(err) => {
                     s.draft_disk_baselines = prev_baselines;
+                    s.beat_disk_baselines = prev_beat_baselines;
+                    s.draft_pending_deletes = prev_pending_deletes;
                     s.draft_requested_scopes = prev_scopes;
-                    match prev_ref_head {
-                        Some(old_beat) => {
-                            let _ = s.workspace.history_mut().create_take(&ref_key, Some(&old_beat));
-                        }
-                        None => {
-                            let _ = s.workspace.history_mut().delete_take(&ref_key);
-                        }
-                    }
+                    s.workspace
+                        .history_mut()
+                        .rollback_failed_take_commit(take_abort_snap);
                     return Err(err);
                 }
             };
@@ -2373,20 +2407,19 @@ impl SessionStore {
                 }
             }
 
-            // 4. Persist git-clean CAS journal + baselines + scopes; fail closed & roll back Take ref on I/O error.
+            // 4. Persist git-clean CAS journal + baselines + scopes; fail closed & roll back Take
+            //    beat + ref + baselines cleanly on I/O error (zero orphaned beats!).
             if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
                 s.draft_disk_baselines = prev_baselines;
+                s.beat_disk_baselines = prev_beat_baselines;
+                s.draft_pending_deletes = prev_pending_deletes;
                 s.draft_requested_scopes = prev_scopes;
-                match prev_ref_head {
-                    Some(old_beat) => {
-                        let _ = s.workspace.history_mut().create_take(&ref_key, Some(&old_beat));
-                    }
-                    None => {
-                        let _ = s.workspace.history_mut().delete_take(&ref_key);
-                    }
-                }
+                s.workspace
+                    .history_mut()
+                    .rollback_failed_take_commit(take_abort_snap);
                 return Err(format!("Failed to persist live draft to disk: {err}"));
             }
+            s.workspace.history_mut().maybe_auto_compact();
 
             // 5. Build Layer-1 instant CSS patch map + Blast-Radius gate & gallery preview.
             let h = s.workspace.history();
@@ -2786,13 +2819,19 @@ impl SessionStore {
                 );
             }
 
-            // Always validate strategy shape BEFORE any ancestor no-op shortcut, and compute
-            // `pending_deletes` identically to `live_draft_prepare` so review identity, lock
-            // checks, freshness, and publication all share ONE canonical plan!
+            // Always validate strategy shape BEFORE any ancestor no-op shortcut, and separate
+            // the Take's COMPLETE outstanding pending deletions (`all_ref_pending_deletes`) from
+            // the subset selected for this publication (`pending_deletes`) so a scoped Keep NEVER
+            // silently discards pending host deletions!
             let picks = build_draft_picks(s.workspace.history(), &ref_key, strategy)?;
             let is_full_graph_save = picks
                 .iter()
                 .all(|p| matches!(p.scope, CommitScope::FullGraph));
+            let all_ref_pending_deletes: Vec<String> = s
+                .draft_pending_deletes
+                .get(&ref_key)
+                .map(|set| set.iter().cloned().collect())
+                .unwrap_or_default();
             let pending_deletes = pending_deletes_for_picks(s, &ref_key, &picks);
 
             if let Some(raw_expected_beat) = expected_beat_id {
@@ -2868,13 +2907,22 @@ impl SessionStore {
                 let beat_id = s.workspace.history().live_beat_id().to_string();
                 let tree_sha = s.workspace.history().live_tree_sha256().to_string();
                 let rev = s.rev;
-                s.draft_disk_baselines.remove(&ref_key);
-                s.draft_pending_deletes.remove(&ref_key);
-                s.draft_requested_scopes.remove(&ref_key);
-                let _ = s.workspace.history_mut().delete_take(&ref_key);
-                let persistence_warning = if let Some((ref dir, ref lock)) = held_persist_lock {
-                    self.persist_live_draft_store_full_with_held_lock(s, dir, lock)
-                        .err()
+                // ONLY retire the Take when the COMPLETE outstanding Take intent (including any
+                // un-selected pending deletions on a scoped Keep!) is empty!
+                let remaining_unsaved_paths = all_ref_pending_deletes.clone();
+                if remaining_unsaved_paths.is_empty() {
+                    s.draft_disk_baselines.remove(&ref_key);
+                    s.draft_pending_deletes.remove(&ref_key);
+                    s.draft_requested_scopes.remove(&ref_key);
+                    let _ = s.workspace.history_mut().delete_take(&ref_key);
+                }
+                let persistence_warning = if remaining_unsaved_paths.is_empty() {
+                    if let Some((ref dir, ref lock)) = held_persist_lock {
+                        self.persist_live_draft_store_full_with_held_lock(s, dir, lock)
+                            .err()
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 };
@@ -2886,7 +2934,7 @@ impl SessionStore {
                     "treeSha256": tree_sha,
                     "changedPaths": Vec::<String>::new(),
                     "diskWrittenPaths": Vec::<String>::new(),
-                    "remainingUnsavedPaths": Vec::<String>::new(),
+                    "remainingUnsavedPaths": remaining_unsaved_paths,
                     "mutated": false,
                     "regenerationWarnings": Vec::<String>::new(),
                     "persistenceWarning": persistence_warning,
@@ -3020,6 +3068,21 @@ impl SessionStore {
                 }
                 (lca_map, head_map)
             };
+            // Reject pending deletion if a collaborator added/modified that exact path in `main`
+            // (e.g. via memory-only `write_code_file`), unless `allow_disk_overwrite` is explicit!
+            if !pending_deletes.is_empty() && !allow_disk_overwrite {
+                let lv = s.workspace.history().live_view();
+                for del_p in &pending_deletes {
+                    if lv.effective_doc_ref(del_p).is_some() {
+                        let rel_label = del_p.strip_prefix("code/").unwrap_or(del_p.as_str());
+                        return Err(format!(
+                            "Optimistic concurrency conflict: `{rel_label}` was modified on `main` while deletion was pending. Pass allowDiskOverwrite: true to force delete."
+                        ));
+                    }
+                }
+            }
+            let explicit_deletes: BTreeSet<String> = pending_deletes.iter().cloned().collect();
+            let mut expected_prior_fps: BTreeMap<PathBuf, String> = BTreeMap::new();
             if !allow_disk_overwrite {
                 // Use the SAME ancestor-walking baseline resolver as Fork & `history_apply(main)`,
                 // letting the active ref's refreshed `draft_disk_baselines` take priority so a
@@ -3078,6 +3141,10 @@ impl SessionStore {
                             ));
                         }
                     }
+                    expected_prior_fps.insert(
+                        SessionStore::canonical_or_absolute(&dst),
+                        actual_fp,
+                    );
                 }
             }
 
@@ -3096,6 +3163,7 @@ impl SessionStore {
             let prev_undo = s.workspace.history().undo_snapshot();
             let prev_main_beat_id = s.workspace.history().live_beat_id().to_string();
             let prev_disk_images = capture_pre_publish_disk_images(s, &planned_changed_paths)?;
+            s.workspace.history_mut().begin_deferred_compaction();
             let res = match maybe_prepared {
                 Some(prepared) => {
                     let mut outcome =
@@ -3132,6 +3200,12 @@ impl SessionStore {
                         &allowed_roots,
                         regenerate_compiled,
                         Some(&pre_existing_companions),
+                        &explicit_deletes,
+                        if allow_disk_overwrite {
+                            None
+                        } else {
+                            Some(&expected_prior_fps)
+                        },
                     ) {
                         Ok((w_pc, _r_pc, written_paths, w_non_pc, regen_warnings)) => {
                             disk_written_paths = written_paths;
@@ -3170,9 +3244,9 @@ impl SessionStore {
                 }
 
                 // Clear baselines & draft Take ref ONLY FOR `ref_key` and ONLY AFTER disk
-                // persistence succeeded! On scoped (`Detach`/`Fork`) commits, compare the new
-                // `live_view` directly against `draft_view` WITHOUT skipping saved files so even
-                // partial same-file edits stay recoverable in the Take!
+                // persistence succeeded! On scoped (`Detach`/`Fork`) commits, union tree residuals
+                // WITH any remaining out-of-graph `draft_pending_deletes` so a scoped Keep NEVER
+                // retires a Take while host deletions remain pending!
                 let mut remaining_unsaved_paths: Vec<String> = Vec::new();
                 if is_full_graph_save {
                     s.draft_disk_baselines.remove(&ref_key);
@@ -3187,8 +3261,14 @@ impl SessionStore {
                             }
                         }
                     }
+                    for dp in &all_ref_pending_deletes {
+                        if !remaining_unsaved_paths.contains(dp) {
+                            remaining_unsaved_paths.push(dp.clone());
+                        }
+                    }
                     if remaining_unsaved_paths.is_empty() {
                         s.draft_disk_baselines.remove(&ref_key);
+                        s.draft_pending_deletes.remove(&ref_key);
                         s.draft_requested_scopes.remove(&ref_key);
                         let _ = s.workspace.history_mut().delete_take(&ref_key);
                     } else {
@@ -3221,6 +3301,7 @@ impl SessionStore {
                         }
                     }
                 }
+                s.workspace.history_mut().maybe_auto_compact();
                 let persistence_warning = if let Some((ref dir, ref lock)) = held_persist_lock {
                     self.persist_live_draft_store_full_with_held_lock(s, dir, lock)
                         .err()
@@ -3261,20 +3342,31 @@ impl SessionStore {
                 let mut remaining_unsaved_paths: Vec<String> = Vec::new();
                 if is_full_graph_save {
                     s.draft_disk_baselines.remove(&ref_key);
+                    s.draft_pending_deletes.remove(&ref_key);
                     s.draft_requested_scopes.remove(&ref_key);
                     let _ = s.workspace.history_mut().delete_take(&ref_key);
-                } else if let Some(draft_view) = s.workspace.history().project_ref(&ref_key) {
-                    for item in diff_tree_paths(&s.workspace.history().live_view(), &draft_view) {
-                        if let Some(p) = item.get("path").and_then(Value::as_str) {
-                            remaining_unsaved_paths.push(p.to_string());
+                } else {
+                    if let Some(draft_view) = s.workspace.history().project_ref(&ref_key) {
+                        for item in diff_tree_paths(&s.workspace.history().live_view(), &draft_view)
+                        {
+                            if let Some(p) = item.get("path").and_then(Value::as_str) {
+                                remaining_unsaved_paths.push(p.to_string());
+                            }
+                        }
+                    }
+                    for dp in &all_ref_pending_deletes {
+                        if !remaining_unsaved_paths.contains(dp) {
+                            remaining_unsaved_paths.push(dp.clone());
                         }
                     }
                     if remaining_unsaved_paths.is_empty() {
                         s.draft_disk_baselines.remove(&ref_key);
+                        s.draft_pending_deletes.remove(&ref_key);
                         s.draft_requested_scopes.remove(&ref_key);
                         let _ = s.workspace.history_mut().delete_take(&ref_key);
                     }
                 }
+                s.workspace.history_mut().maybe_auto_compact();
                 let persistence_warning = if let Some((ref dir, ref lock)) = held_persist_lock {
                     self.persist_live_draft_store_full_with_held_lock(s, dir, lock)
                         .err()

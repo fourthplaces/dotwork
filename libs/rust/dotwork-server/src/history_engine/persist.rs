@@ -56,7 +56,8 @@ fn inproc_dir_mutex(dir: &Path) -> &'static Mutex<()> {
 }
 
 pub fn acquire_persist_lock(dir: &Path) -> Result<PersistDirLock, String> {
-    fs::create_dir_all(dir).map_err(|e| format!("create persist dir {}: {e}", dir.display()))?;
+    create_dir_all_durable(dir)
+        .map_err(|e| format!("create persist dir {}: {e}", dir.display()))?;
     let inproc = inproc_dir_mutex(dir)
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -89,6 +90,35 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Durably create `dir` and every missing ancestor, then `fsync` every containing directory from
+/// the deepest pre-existing ancestor down through `dir` so newly created directory entries survive
+/// power loss!
+pub(crate) fn create_dir_all_durable(dir: &Path) -> std::io::Result<()> {
+    let mut missing: Vec<PathBuf> = Vec::new();
+    let mut cur = dir;
+    while !cur.exists() {
+        missing.push(cur.to_path_buf());
+        match cur.parent() {
+            Some(p) if !p.as_os_str().is_empty() && p != cur => cur = p,
+            _ => break,
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let existing_anchor = cur.to_path_buf();
+    fs::create_dir_all(dir)?;
+    if existing_anchor.is_dir() {
+        sync_dir(&existing_anchor)?;
+    }
+    for created in missing.into_iter().rev() {
+        if created.is_dir() {
+            sync_dir(&created)?;
+        }
+    }
+    Ok(())
+}
+
 fn write_file_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -114,6 +144,44 @@ fn write_file_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut f = fs::File::create(dst)?;
     f.write_all(bytes)?;
     f.sync_all()
+}
+
+/// Atomically install `head.json`: returns `Err` ONLY if temp write or `rename` fails (before
+/// `head.json` changes on disk). Once `fs::rename` succeeds, `head.json` IS installed at the new
+/// generation; if the subsequent parent-directory `sync_dir` fails, returns `Ok(Some(warning))`
+/// instead of `Err` so callers reconcile `persisted_draft_gen` and NEVER roll back in-memory refs
+/// against an already-advanced on-disk head!
+fn write_head_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<Option<String>> {
+    use std::io::Write;
+    static HEAD_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if let Some(parent) = dst.parent() {
+        let seq = HEAD_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = parent.join(format!(".dotwork-head-tmp-{}-{seq}", std::process::id()));
+        {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+        }
+        if let Err(err) = fs::rename(&tmp, dst) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+        if let Err(err) = sync_dir(parent) {
+            return Ok(Some(format!(
+                "head.json installed at {}, but directory fsync failed: {err}",
+                dst.display()
+            )));
+        }
+        return Ok(None);
+    }
+    let mut f = fs::File::create(dst)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    Ok(None)
 }
 
 const LEGACY_JOURNAL_FILE: &str = "journal.jsonl";
@@ -217,8 +285,8 @@ impl GraphHistoryStore {
     ) -> Result<u64, String> {
         let blobs_dir = dir.join("blobs");
         let trees_dir = dir.join("trees");
-        fs::create_dir_all(&blobs_dir).map_err(|e| format!("create blobs dir: {e}"))?;
-        fs::create_dir_all(&trees_dir).map_err(|e| format!("create trees dir: {e}"))?;
+        create_dir_all_durable(&blobs_dir).map_err(|e| format!("create blobs dir: {e}"))?;
+        create_dir_all_durable(&trees_dir).map_err(|e| format!("create trees dir: {e}"))?;
 
         for sha in self.blobs.all_hashes() {
             let p = blobs_dir.join(&sha);
@@ -279,9 +347,11 @@ impl GraphHistoryStore {
             draft_meta,
         })
         .map_err(|e| format!("serialize head.json: {e}"))?;
-        write_file_atomic(&dir.join("head.json"), &head_json)
+        let head_sync_warn = write_head_atomic(&dir.join("head.json"), &head_json)
             .map_err(|e| format!("write head.json: {e}"))?;
-        prune_old_journals(dir, &journal_file);
+        if head_sync_warn.is_none() {
+            prune_old_journals(dir, &journal_file);
+        }
         Ok(generation)
     }
 
@@ -452,7 +522,7 @@ impl GraphHistoryStore {
             draft_meta,
         })
         .map_err(|e| format!("serialize head.json: {e}"))?;
-        write_file_atomic(&dir.join("head.json"), &head_json)
+        let _head_sync_warn = write_head_atomic(&dir.join("head.json"), &head_json)
             .map_err(|e| format!("write head.json: {e}"))?;
         Ok(next_gen)
     }
@@ -637,6 +707,7 @@ impl GraphHistoryStore {
                 rev: head.rev,
                 next_seq: head.next_seq,
                 last_coalesce_key: None,
+                defer_auto_compact: false,
             },
             generation: head.generation,
             draft_meta,

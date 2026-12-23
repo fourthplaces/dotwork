@@ -99,6 +99,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       status: 200,
       async json() {
         return {
+          refName: 'take/live-bar/default',
           beatId: 'b-10',
           draftTreeSha256: 'sha256_clean_b10',
           mainTreeSha256: 'sha256_main_1',
@@ -130,6 +131,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
     status: 200,
     async json() {
       return {
+        refName: 'take/live-bar/default',
         beatId: 'b-11',
         draftTreeSha256: 'sha256_review_b11',
         mainTreeSha256: 'sha256_main_1',
@@ -166,6 +168,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       status: 200,
       async json() {
         return {
+          refName: 'take/live-bar/default',
           beatId: 'b-12',
           draftTreeSha256: 'sha256_empty_b12',
           mainTreeSha256: 'sha256_main_1',
@@ -261,6 +264,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
         status: 200,
         async json() {
           return {
+            refName: 'take/live-bar/default',
             beatId: 'b-15',
             draftTreeSha256: 'sha256_d15',
             mainTreeSha256: 'sha256_m15',
@@ -401,6 +405,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       status: 200,
       async json() {
         return {
+          refName: 'take/live-bar/default',
           beatId: 'b-2',
           draftTreeSha256: 'abc123def456',
           mainTreeSha256: 'sha256_main_2',
@@ -440,4 +445,46 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
   assert.equal(capturedBody.expectedBeatId, 'b-2');
   assert.equal(capturedBody.expectedTreeSha256, 'abc123def456');
   assert.equal(capturedBody.expectedMainTreeSha256, 'sha256_main_2');
+
+  // M19 (P2-5): Wrong refName, missing refName, and malformed `ok: "false"` MUST fail closed!
+  const wrongRefPrep = await prepareLiveDraftSave(
+    async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          refName: 'take/other-take',
+          beatId: 'b-20',
+          draftTreeSha256: 'sha_d20',
+          mainTreeSha256: 'sha_m20',
+          compatibility: 'clean',
+          gateVerdict: { status: 'autoPass' },
+        };
+      },
+    }),
+    's1',
+    'take/live-bar/default',
+  );
+  assert.equal(wrongRefPrep.ok, false);
+
+  const malformedOkPrep = await prepareLiveDraftSave(
+    async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          ok: 'false',
+          refName: 'take/live-bar/default',
+          beatId: 'b-21',
+          draftTreeSha256: 'sha_d21',
+          mainTreeSha256: 'sha_m21',
+          compatibility: 'clean',
+          gateVerdict: { status: 'autoPass' },
+        };
+      },
+    }),
+    's1',
+    'take/live-bar/default',
+  );
+  assert.equal(malformedOkPrep.ok, false);
 });

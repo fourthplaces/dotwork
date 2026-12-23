@@ -695,13 +695,29 @@ pub(super) struct LiveDraftRefQuery {
     pub(super) path: Option<String>,
 }
 
+fn parse_optional_draft_ref(raw: Option<&str>) -> Result<Option<&str>, String> {
+    match raw {
+        None => Ok(None),
+        Some(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Err("`refName` must not be blank or whitespace.".to_string())
+            } else {
+                Ok(Some(trimmed))
+            }
+        }
+    }
+}
+
 pub(super) async fn get_live_draft_manifest(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
     Query(query): Query<LiveDraftRefQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ref_name = parse_optional_draft_ref(query.ref_name.as_deref())
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
     store
-        .live_draft_manifest(&id, query.ref_name.as_deref())
+        .live_draft_manifest(&id, ref_name)
         .map(Json)
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
 }
@@ -711,8 +727,10 @@ pub(super) async fn get_live_draft_source_map(
     Path(id): Path<String>,
     Query(query): Query<LiveDraftRefQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ref_name = parse_optional_draft_ref(query.ref_name.as_deref())
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
     store
-        .live_draft_source_map(&id, query.ref_name.as_deref())
+        .live_draft_source_map(&id, ref_name)
         .map(Json)
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
 }
@@ -740,11 +758,13 @@ pub(super) async fn post_live_draft_compile_pc(
     Path(id): Path<String>,
     Json(body): Json<LiveDraftCompilePcRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ref_name = parse_optional_draft_ref(body.ref_name.as_deref())
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
     store
         .live_draft_compile_pc(
             &id,
             &body.pc_path,
-            body.ref_name.as_deref(),
+            ref_name,
             body.css_import_path.as_deref(),
             body.emit_dev_provenance,
             body.token_prefix.as_deref(),
@@ -758,6 +778,12 @@ pub(super) async fn get_live_draft_file(
     Path(id): Path<String>,
     Query(query): Query<LiveDraftRefQuery>,
 ) -> Response {
+    let ref_name = match parse_optional_draft_ref(query.ref_name.as_deref()) {
+        Ok(r) => r,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
+        }
+    };
     let Some(path) = query.path.as_deref().filter(|p| !p.trim().is_empty()) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -765,7 +791,7 @@ pub(super) async fn get_live_draft_file(
         )
             .into_response();
     };
-    match store.live_draft_read_file(&id, path, query.ref_name.as_deref()) {
+    match store.live_draft_read_file(&id, path, ref_name) {
         Ok(Some((bytes, media_type, sha256))) => {
             let mut resp = Response::new(axum::body::Body::from(bytes));
             *resp.status_mut() = StatusCode::OK;

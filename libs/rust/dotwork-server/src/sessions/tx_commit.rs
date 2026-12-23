@@ -534,7 +534,14 @@ pub(super) fn commit_validated_state_ops(
         staged_pc_entries.as_deref(),
     ));
     let prev_undo = s.workspace.history().undo_snapshot();
-    let commit = s.workspace.commit(tx)?;
+    s.workspace.history_mut().begin_deferred_compaction();
+    let commit = match s.workspace.commit(tx) {
+        Ok(c) => c,
+        Err(err) => {
+            s.workspace.history_mut().maybe_auto_compact();
+            return Err(err);
+        }
+    };
     let prev_designs = staged_designs.map(|next| std::mem::replace(&mut s.designs, next));
     let prev_pc_entries = staged_pc_entries.map(|next| std::mem::replace(&mut s.pc_entries, next));
     let prev_rev = s.rev;
@@ -573,6 +580,7 @@ pub(super) fn commit_validated_state_ops(
         }
         record_studio_pc_hashes(s, committed_pc_hashes, &staged_pc_removed);
     }
+    s.workspace.history_mut().maybe_auto_compact();
 
     for (clean, remap) in &staged_remaps {
         s.roster.get_mut().apply_id_remap(clean, remap);

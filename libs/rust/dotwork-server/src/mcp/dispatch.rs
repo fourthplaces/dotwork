@@ -2071,7 +2071,17 @@ pub async fn dispatch_session_tool(
         }
         "dotwork_live_draft_status" => {
             let sid = str_arg("sessionId")?;
-            let ref_name = args.get("refName").and_then(Value::as_str);
+            let ref_name: Option<&str> = match args.get("refName") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(raw)) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Err("`refName` must not be empty or whitespace.".to_string());
+                    }
+                    Some(trimmed)
+                }
+                Some(_) => return Err("`refName` must be a string.".to_string()),
+            };
             let include_source_map = args
                 .get("includeSourceMap")
                 .and_then(Value::as_bool)
@@ -2102,26 +2112,45 @@ pub async fn dispatch_session_tool(
                 .get("label")
                 .and_then(Value::as_str)
                 .unwrap_or("MCP live draft edit");
-            let files: Vec<(String, String)> = args
+            let raw_files = args
                 .get("files")
                 .and_then(Value::as_array)
-                .ok_or_else(|| "Missing `files` array.".to_string())?
-                .iter()
-                .filter_map(|item| {
-                    let p = item.get("path").and_then(Value::as_str)?;
-                    let c = item.get("content").and_then(Value::as_str)?;
-                    Some((p.to_string(), c.to_string()))
-                })
-                .collect();
-            let deletes: Vec<String> = args
-                .get("deletes")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
+                .ok_or_else(|| "Missing `files` array.".to_string())?;
+            let mut files: Vec<(String, String)> = Vec::with_capacity(raw_files.len());
+            for (idx, item) in raw_files.iter().enumerate() {
+                let obj = item
+                    .as_object()
+                    .ok_or_else(|| format!("`files[{idx}]` must be an object with `path` and `content`."))?;
+                let p = obj
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("`files[{idx}].path` must be a non-empty string."))?;
+                let c = obj
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("`files[{idx}].content` must be a string."))?;
+                files.push((p.to_string(), c.to_string()));
+            }
+            let deletes: Vec<String> = match args.get("deletes") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(arr)) => {
+                    let mut out = Vec::with_capacity(arr.len());
+                    for (idx, v) in arr.iter().enumerate() {
+                        let s = v
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                format!("`deletes[{idx}]` must be a non-empty string.")
+                            })?;
+                        out.push(s.to_string());
+                    }
+                    out
+                }
+                Some(_) => return Err("`deletes` must be an array of strings.".to_string()),
+            };
             let staged = store.live_draft_stage_files(
                 &sid,
                 ref_name,

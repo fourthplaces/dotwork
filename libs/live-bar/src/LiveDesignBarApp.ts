@@ -798,6 +798,8 @@ export function mountLiveDesignBarApp(
               destroyed ||
               !saveState ||
               reqSeq !== strategyPrepareSeq ||
+              config?.sessionId !== sid ||
+              config?.refName !== refName ||
               saveState.strategy !== nextStrategy
             ) {
               return;
@@ -828,7 +830,15 @@ export function mountLiveDesignBarApp(
             render();
           })
           .catch((err) => {
-            if (destroyed || !saveState || reqSeq !== strategyPrepareSeq) return;
+            if (
+              destroyed ||
+              !saveState ||
+              reqSeq !== strategyPrepareSeq ||
+              config?.sessionId !== sid ||
+              config?.refName !== refName
+            ) {
+              return;
+            }
             saveState = { ...saveState, preparing: false };
             showToast(err instanceof Error ? err.message : 'Failed to prepare strategy', 'error');
             render();
@@ -1199,24 +1209,20 @@ export function mountLiveDesignBarApp(
 
         // Only open the impact review if no newer interaction (disk-compare toggle, review modal,
         // dismissal, or session/ref switch) occurred while `/draft/pin-turn` or `/draft/prepare`
-        // was in flight!
-        if (
+        // was in flight AND the user is not currently inspecting disk compare mode!
+        const isPinModalContextCurrent = () =>
           !destroyed &&
           pinReqSeq === strategyPrepareSeq &&
+          compareMode !== 'disk' &&
           config?.sessionId === pinSessionId &&
-          config?.refName === pinRefName
-        ) {
+          config?.refName === pinRefName;
+        if (isPinModalContextCurrent()) {
           const prep = await prepareLiveDraftSave(fetch, pinSessionId, pinRefName, {
             file: hit.file,
             nodeId: hit.nodeId,
             componentName: hit.componentName,
           });
-          if (
-            destroyed ||
-            pinReqSeq !== strategyPrepareSeq ||
-            config?.sessionId !== pinSessionId ||
-            config?.refName !== pinRefName
-          ) {
+          if (!isPinModalContextCurrent()) {
             return;
           }
           if (prep.ok && prep.payload && prep.needsReview) {
@@ -1312,6 +1318,8 @@ export function mountLiveDesignBarApp(
   async function handleKeepDraft() {
     if (!config?.sessionId || saving) return;
     const keepSeq = ++strategyPrepareSeq;
+    const keepSessionId = config.sessionId;
+    const keepRefName = config.refName;
     saving = true;
     render();
     const latestPin = pins[pins.length - 1];
@@ -1325,11 +1333,18 @@ export function mountLiveDesignBarApp(
     try {
       const prep = await prepareLiveDraftSave(
         fetch,
-        config.sessionId,
-        config.refName,
+        keepSessionId,
+        keepRefName,
         scopeHint,
       );
-      if (destroyed || keepSeq !== strategyPrepareSeq) return;
+      if (
+        destroyed ||
+        keepSeq !== strategyPrepareSeq ||
+        config?.sessionId !== keepSessionId ||
+        config?.refName !== keepRefName
+      ) {
+        return;
+      }
       if (!prep.ok || !prep.payload) {
         showToast(prep.error ?? 'Failed to prepare save', 'error');
         return;

@@ -883,10 +883,10 @@ fn detect_binary_3way_conflicts(
         let head_sha = head_tree.docs.get(p).map(|d| d.sha256.as_str());
         let pick_sha = pick_tree.docs.get(p).map(|d| d.sha256.as_str());
         if base_sha != head_sha && base_sha != pick_sha && head_sha != pick_sha {
-            fn short(opt: Option<&str>) -> &str {
+            fn short(opt: Option<&str>) -> String {
                 match opt {
-                    Some(s) => &s[..8.min(s.len())],
-                    None => "absent",
+                    Some(s) => s.chars().take(8).collect(),
+                    None => "absent".to_string(),
                 }
             }
             conflicts.push(CompositionConflict {
