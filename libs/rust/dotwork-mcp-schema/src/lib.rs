@@ -278,7 +278,8 @@ pub fn coding_tools_list() -> Vec<Value> {
                     "allowWarnings": { "type": "boolean" },
                     "allowDiskOverwrite": { "type": "boolean" },
                     "expectedBeatId": { "type": "string" },
-                    "expectedTreeSha256": { "type": "string" }
+                    "expectedTreeSha256": { "type": "string" },
+                    "expectedMainTreeSha256": { "type": "string" }
                 },
                 "required": ["sessionId", "action"]
             }

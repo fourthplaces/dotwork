@@ -288,10 +288,14 @@ pub(super) async fn dispatch_command(
     };
     let params = val.get("params").cloned().unwrap_or_else(|| json!({}));
     let origin = val.get("origin").and_then(Value::as_str).unwrap_or("designer");
-    let expected = val.get("expectedRev").and_then(Value::as_u64);
+    let expected = match history_routes::parse_optional_expected_rev(&val) {
+        Ok(r) => r,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
+    };
 
     match store.dispatch_command(&id, command, &params, origin, expected) {
         Ok((rev, snapshot)) => ok_json(json!({ "ok": true, "sessionId": id, "rev": rev, "snapshot": snapshot })),
+        Err(e) if e.starts_with("Revision conflict:") => err_json(StatusCode::CONFLICT, e),
         Err(e) => err_json(StatusCode::OK, e),
     }
 }

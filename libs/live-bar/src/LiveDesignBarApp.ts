@@ -794,7 +794,14 @@ export function mountLiveDesignBarApp(
           currentScope.nodeId,
         )
           .then((prep) => {
-            if (destroyed || !saveState || reqSeq !== strategyPrepareSeq) return;
+            if (
+              destroyed ||
+              !saveState ||
+              reqSeq !== strategyPrepareSeq ||
+              saveState.strategy !== nextStrategy
+            ) {
+              return;
+            }
             if (!prep.ok || !prep.payload) {
               saveState = { ...saveState, preparing: false };
               showToast(prep.error ?? 'Failed to re-prepare chosen strategy', 'error');
@@ -1102,7 +1109,7 @@ export function mountLiveDesignBarApp(
           }),
         },
       );
-      const data = (await res.json()) as {
+      let data: {
         ok?: boolean;
         mode?: 'applied' | 'mcp_queued' | 'error';
         threadId?: string;
@@ -1115,10 +1122,18 @@ export function mountLiveDesignBarApp(
         changedPaths?: Array<{ path: string }>;
         affectedComponentCount?: number;
         compatibility?: PreparedSaveState['compatibility'];
-      };
+      } = {};
+      try {
+        const parsed = await res.json();
+        if (parsed && typeof parsed === 'object') {
+          data = parsed as typeof data;
+        }
+      } catch {
+        data = {};
+      }
 
       if (destroyed) return;
-      if (data.liveCssPatch && data.treeSha256) {
+      if (res.ok && data.liveCssPatch && data.treeSha256) {
         applyFlightCssPatch(data.treeSha256, data.liveCssPatch);
       }
 
@@ -1150,27 +1165,29 @@ export function mountLiveDesignBarApp(
         };
       };
 
-      if (data.mode === 'mcp_queued') {
+      if (!res.ok || data.ok === false) {
+        const errMsg = data.error ?? `Edit failed (HTTP ${res.status}).`;
+        pins = pins.map((p) => (p.id === pinId ? appendPinReply(p, 'error', errMsg) : p));
+        showToast(errMsg, 'error');
+      } else if (data.mode === 'mcp_queued') {
         pins = pins.map((p) => (p.id === pinId ? appendPinReply(p, 'mcp_queued', data.reply) : p));
         showToast(data.reply ?? 'Sent to connected agent (MCP).', 'info');
-      } else if (data.ok === false) {
-        pins = pins.map((p) => (p.id === pinId ? appendPinReply(p, 'error', data.error) : p));
-        showToast(data.error ?? 'Edit failed pre-flight validation.', 'error');
       } else {
         pins = pins.map((p) => (p.id === pinId ? appendPinReply(p, 'applied', data.reply) : p));
         showToast(data.reply ?? 'Updated live.', 'ok');
         await refreshConfig();
 
         // `/pin` intentionally defers blast-radius compilation; run `/draft/prepare` directly
-        // whenever a pin turn produced an active draft so shared-component edits automatically
-        // open the Impact Review modal bound to exact beat/draft/main hashes!
+        // whenever a pin turn produced an active draft using the EXACT same `prep.needsReview`
+        // gate as Keep, advancing `strategyPrepareSeq` so any stale strategy response is discarded!
         if (config?.sessionId && config.manifest?.hasDraft) {
           const prep = await prepareLiveDraftSave(fetch, config.sessionId, config.refName, {
             file: hit.file,
             nodeId: hit.nodeId,
             componentName: hit.componentName,
           });
-          if (prep.ok && prep.payload && prep.payload.gateVerdict?.status === 'requireReview') {
+          if (prep.ok && prep.payload && prep.needsReview) {
+            strategyPrepareSeq += 1;
             saveState = {
               open: true,
               preparing: false,
@@ -1283,6 +1300,7 @@ export function mountLiveDesignBarApp(
         return;
       }
       if (prep.needsReview) {
+        strategyPrepareSeq += 1;
         saveState = {
           open: true,
           preparing: false,
@@ -1360,6 +1378,7 @@ export function mountLiveDesignBarApp(
         return;
       }
       clearFlightCssPatch();
+      strategyPrepareSeq += 1;
       saveState = null;
       compareMode = 'draft';
       await refreshConfig();
@@ -1393,6 +1412,7 @@ export function mountLiveDesignBarApp(
         return;
       }
       clearFlightCssPatch();
+      strategyPrepareSeq += 1;
       saveState = null;
       pins = [];
       activePinId = null;
@@ -1801,6 +1821,7 @@ export function mountLiveDesignBarApp(
       (armed || targeting || activeHit || activePinId || saveState?.open)
     ) {
       if (saveState?.open) {
+        strategyPrepareSeq += 1;
         saveState = null;
         render();
         return;

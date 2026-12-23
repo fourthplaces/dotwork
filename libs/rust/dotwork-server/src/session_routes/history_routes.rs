@@ -7,13 +7,14 @@ pub(super) async fn get_history(State(store): State<Arc<SessionStore>>, Path(id)
     }
 }
 
-fn parse_optional_expected_rev(val: &Value) -> Result<Option<u64>, String> {
+pub(super) fn parse_optional_expected_rev(val: &Value) -> Result<Option<u64>, String> {
     match val.get("expectedRev") {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v
             .as_u64()
+            .filter(|&n| n > 0)
             .map(Some)
-            .ok_or_else(|| "`expectedRev` must be a non-negative integer.".to_string()),
+            .ok_or_else(|| "`expectedRev` must be a positive integer (>= 1).".to_string()),
     }
 }
 
@@ -417,6 +418,17 @@ pub(super) async fn post_history_apply(
                 None | Some(Value::Null) => {}
                 Some(Value::String(s)) => {
                     has_expected_pick_trees = true;
+                    if let Some(prev) = expected_pick_trees.get(&pick.beat_id) {
+                        if prev != s {
+                            return err_json(
+                                StatusCode::BAD_REQUEST,
+                                format!(
+                                    "Conflicting `expectedTreeSha256` for beat `{}` between `expectedPickTrees` (`{prev}`) and pick entry (`{s}`).",
+                                    pick.beat_id
+                                ),
+                            );
+                        }
+                    }
                     expected_pick_trees.insert(pick.beat_id.clone(), s.clone());
                 }
                 Some(_) => {

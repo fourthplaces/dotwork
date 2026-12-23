@@ -935,7 +935,7 @@ impl SessionStore {
                 );
             }
             let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
-            let validated_non_pc_dsts = if tgt == MAIN_REF {
+            let (validated_non_pc_dsts, pre_existing_companions) = if tgt == MAIN_REF {
                 if !allow_disk_overwrite {
                     super::live_draft::verify_history_apply_main_freshness(
                         s,
@@ -947,9 +947,10 @@ impl SessionStore {
                     s,
                     &prepared.changed_paths,
                     &allowed_roots,
+                    true,
                 )?
             } else {
-                std::collections::BTreeMap::new()
+                (std::collections::BTreeMap::new(), std::collections::BTreeSet::new())
             };
 
             let prev_tgt_head = s.workspace.history().resolve_ref(tgt).map(str::to_string);
@@ -997,15 +998,19 @@ impl SessionStore {
             let mut disk_written_paths: Vec<String> = Vec::new();
 
             if tgt != MAIN_REF && res.mutated {
-                let mut inherited = target_prev_baselines;
+                let mut inherited = target_prev_baselines.clone();
                 let new_tgt_view = s.workspace.history().project_ref(tgt);
                 for ws_path in &res.changed_paths {
                     let target_doc = new_tgt_view
                         .as_ref()
                         .and_then(|v| v.effective_doc_ref(ws_path).cloned());
-                    // Prefer the pick whose projected tree matches the resulting doc for `ws_path`,
-                    // falling back to any pick that recorded a baseline for `ws_path`.
-                    let mut chosen_fp: Option<String> = None;
+                    // ONLY replace a path's baseline with a pick's baseline when the complete
+                    // resulting document is demonstrably sourced 100% from that pick!
+                    // For mixed-origin same-file merges/grafts (`pick_doc != target_doc`),
+                    // reject incompatible baselines (`target_fp != pick_fp`) unless
+                    // `allow_disk_overwrite` is set, and NEVER replace the target's stale baseline!
+                    let mut exact_pick_fp: Option<String> = None;
+                    let mut mixed_pick_fps: Vec<String> = Vec::new();
                     for (bid, bmap) in pick_resolved_baselines.iter().rev() {
                         let Some(fp) = bmap.get(ws_path) else {
                             continue;
@@ -1016,14 +1021,38 @@ impl SessionStore {
                             .project_beat(bid)
                             .and_then(|v| v.effective_doc_ref(ws_path).cloned());
                         if pick_doc == target_doc {
-                            chosen_fp = Some(fp.clone());
+                            exact_pick_fp = Some(fp.clone());
                             break;
                         }
-                        if chosen_fp.is_none() {
-                            chosen_fp = Some(fp.clone());
-                        }
+                        mixed_pick_fps.push(fp.clone());
                     }
-                    if let Some(fp) = chosen_fp {
+                    if let Some(fp) = exact_pick_fp {
+                        inherited.insert(ws_path.clone(), fp);
+                    } else if let Some(target_fp) = target_prev_baselines.get(ws_path) {
+                        if !allow_disk_overwrite {
+                            if let Some(conflict_fp) =
+                                mixed_pick_fps.iter().find(|pfp| pfp.as_str() != target_fp.as_str())
+                            {
+                                s.draft_disk_baselines = prev_draft_baselines;
+                                s.beat_disk_baselines = prev_beat_baselines;
+                                match prev_tgt_head {
+                                    Some(old_beat) => {
+                                        let _ =
+                                            s.workspace.history_mut().create_take(tgt, Some(&old_beat));
+                                    }
+                                    None => {
+                                        let _ = s.workspace.history_mut().delete_take(tgt);
+                                    }
+                                }
+                                return Err(format!(
+                                    "Optimistic concurrency conflict: mixed-origin composition of `{ws_path}` combines incompatible disk baselines (target {}, pick {}). Pass allowDiskOverwrite: true to force.",
+                                    &target_fp[..12.min(target_fp.len())],
+                                    &conflict_fp[..12.min(conflict_fp.len())]
+                                ));
+                            }
+                        }
+                        // Preserve target's existing baseline for mixed-origin documents.
+                    } else if let Some(fp) = mixed_pick_fps.into_iter().next() {
                         inherited.insert(ws_path.clone(), fp);
                     }
                 }
@@ -1053,7 +1082,7 @@ impl SessionStore {
                     &validated_non_pc_dsts,
                     &allowed_roots,
                     true,
-                    None,
+                    Some(&pre_existing_companions),
                 ) {
                     Ok((written_pc, _removed_pc, written_paths, written_non_pc, _regen_warnings)) => {
                         let new_main_beat_id = s.workspace.history().live_beat_id().to_string();

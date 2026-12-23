@@ -594,7 +594,10 @@ impl SessionStore {
                     | "tx.revert"
             );
             if !reconciled_cmd {
-                if let Some(exp) = expected_rev.filter(|&r| r > 0) {
+                if let Some(exp) = expected_rev {
+                    if exp == 0 {
+                        return Err("Revision conflict: expectedRev must be >= 1.".to_string());
+                    }
                     if s.rev != exp {
                         return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
                     }
@@ -1456,7 +1459,10 @@ impl SessionStore {
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            if let Some(exp) = expected_rev.filter(|&r| r > 0) {
+            if let Some(exp) = expected_rev {
+                if exp == 0 {
+                    return Err("Revision conflict: expectedRev must be >= 1.".to_string());
+                }
                 if s.rev != exp {
                     return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
                 }
@@ -1471,6 +1477,7 @@ impl SessionStore {
             };
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
+            let prev_live_beat_id = s.workspace.history().live_beat_id().to_string();
             let pre_fps: BTreeMap<String, String> = {
                 let lv = s.workspace.history().live_view();
                 lv.tree_snapshot()
@@ -1484,10 +1491,12 @@ impl SessionStore {
             };
             let mut events = Vec::new();
             let cp = if let Some(res) = s.workspace.undo() {
+                let nav_changed_paths =
+                    s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
                 if !s.is_archive_session() {
                     if let Err(err) = super::live_draft::verify_disk_matches_snapshot_fps(
                         s,
-                        &res.changed_paths,
+                        &nav_changed_paths,
                         &pre_fps,
                     ) {
                         let _ = s
@@ -1503,7 +1512,7 @@ impl SessionStore {
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
                 if let Err(err) =
-                    s.persist_changed_workspace_pc_to_disk(&res.changed_paths, &allowed_roots)
+                    s.persist_changed_workspace_pc_to_disk(&nav_changed_paths, &allowed_roots)
                 {
                     let _ = s
                         .workspace
@@ -1516,7 +1525,7 @@ impl SessionStore {
                 }
                 s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
                 let report =
-                    s.run_reactors(&self.reactors, &res.changed_paths, WorkspaceChangeReason::Undo);
+                    s.run_reactors(&self.reactors, &nav_changed_paths, WorkspaceChangeReason::Undo);
                 events = report.events;
                 Some(res.checkpoint)
             } else {
@@ -1567,7 +1576,10 @@ impl SessionStore {
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            if let Some(exp) = expected_rev.filter(|&r| r > 0) {
+            if let Some(exp) = expected_rev {
+                if exp == 0 {
+                    return Err("Revision conflict: expectedRev must be >= 1.".to_string());
+                }
                 if s.rev != exp {
                     return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
                 }
@@ -1582,6 +1594,7 @@ impl SessionStore {
             };
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
+            let prev_live_beat_id = s.workspace.history().live_beat_id().to_string();
             let pre_fps: BTreeMap<String, String> = {
                 let lv = s.workspace.history().live_view();
                 lv.tree_snapshot()
@@ -1595,10 +1608,12 @@ impl SessionStore {
             };
             let mut events = Vec::new();
             let cp = if let Some(res) = s.workspace.redo() {
+                let nav_changed_paths =
+                    s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
                 if !s.is_archive_session() {
                     if let Err(err) = super::live_draft::verify_disk_matches_snapshot_fps(
                         s,
-                        &res.changed_paths,
+                        &nav_changed_paths,
                         &pre_fps,
                     ) {
                         let _ = s
@@ -1614,7 +1629,7 @@ impl SessionStore {
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
                 if let Err(err) =
-                    s.persist_changed_workspace_pc_to_disk(&res.changed_paths, &allowed_roots)
+                    s.persist_changed_workspace_pc_to_disk(&nav_changed_paths, &allowed_roots)
                 {
                     let _ = s
                         .workspace
@@ -1627,7 +1642,7 @@ impl SessionStore {
                 }
                 s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
                 let report =
-                    s.run_reactors(&self.reactors, &res.changed_paths, WorkspaceChangeReason::Redo);
+                    s.run_reactors(&self.reactors, &nav_changed_paths, WorkspaceChangeReason::Redo);
                 events = report.events;
                 Some(res.checkpoint)
             } else {
@@ -1688,7 +1703,10 @@ impl SessionStore {
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            if let Some(exp) = expected_rev.filter(|&r| r > 0) {
+            if let Some(exp) = expected_rev {
+                if exp == 0 {
+                    return Err("Revision conflict: expectedRev must be >= 1.".to_string());
+                }
                 if s.rev != exp {
                     return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
                 }
@@ -1710,6 +1728,7 @@ impl SessionStore {
             };
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
+            let prev_live_beat_id = s.workspace.history().live_beat_id().to_string();
             let pre_fps: BTreeMap<String, String> = {
                 let lv = s.workspace.history().live_view();
                 lv.tree_snapshot()
@@ -1725,10 +1744,12 @@ impl SessionStore {
                 .workspace
                 .restore(checkpoint_id, cursor)
                 .ok_or_else(|| "Requested history checkpoint not found.".to_string())?;
+            let nav_changed_paths =
+                s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
             if !s.is_archive_session() {
                 if let Err(err) = super::live_draft::verify_disk_matches_snapshot_fps(
                     s,
-                    &res.changed_paths,
+                    &nav_changed_paths,
                     &pre_fps,
                 ) {
                     let _ = s
@@ -1744,7 +1765,7 @@ impl SessionStore {
             s.apply_meta(&res.meta);
             s.rev = res.rev;
             if let Err(err) =
-                s.persist_changed_workspace_pc_to_disk(&res.changed_paths, &allowed_roots)
+                s.persist_changed_workspace_pc_to_disk(&nav_changed_paths, &allowed_roots)
             {
                 let _ = s
                     .workspace
@@ -1757,7 +1778,7 @@ impl SessionStore {
             }
             s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
             let report =
-                s.run_reactors(&self.reactors, &res.changed_paths, WorkspaceChangeReason::Restore);
+                s.run_reactors(&self.reactors, &nav_changed_paths, WorkspaceChangeReason::Restore);
             let cp = res.checkpoint;
             let payload = json!({
                 "rev": s.rev,

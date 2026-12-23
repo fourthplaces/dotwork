@@ -247,10 +247,43 @@ impl SessionStore {
     ) -> Result<(TransactionCommit, ReactorReport, Value), String> {
         let label = tx.label.clone();
         let author = tx.author.clone();
+        let allowed_roots = self.allowed_roots();
         let (commit, report, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            let prev_rev = s.workspace.history().rev();
+            let prev_undo = s.workspace.history().undo_snapshot();
             let commit = s.workspace.commit(tx)?;
+            if commit.mutated && !s.is_archive_session() {
+                let pc_only_paths: Vec<String> = commit
+                    .changed_paths
+                    .iter()
+                    .filter(|p| p.starts_with("pc/"))
+                    .cloned()
+                    .collect();
+                if !pc_only_paths.is_empty() {
+                    let _held_persist_lock = if let Some(root) =
+                        s.draft_persist_anchor().map(std::path::Path::to_path_buf)
+                    {
+                        let dir = super::live_draft::live_draft_persist_dir(&root);
+                        Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+                    } else {
+                        None
+                    };
+                    if let Err(err) =
+                        s.persist_changed_workspace_pc_to_disk(&pc_only_paths, &allowed_roots)
+                    {
+                        let _ = s
+                            .workspace
+                            .history_mut()
+                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                        let next_meta = s.workspace.meta().clone();
+                        s.apply_meta(&next_meta);
+                        s.rev = prev_rev;
+                        return Err(format!("Workspace transaction failed to persist `.pc` files: {err}"));
+                    }
+                }
+            }
             s.rev = commit.rev;
             let report = s.run_reactors(
                 &self.reactors,

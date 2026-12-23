@@ -4939,12 +4939,17 @@ async fn m15_memory_only_existing_host_ide_v5_override_delete_redo_companions_fo
         .live_draft_save_checked(&sid1, None, None, false, false, true, None, "user", "Keep button + toml")
         .expect("keep button + toml");
     assert!(fs::read_to_string(&tsx_path).unwrap().contains("Launch M15"));
+    assert!(!fs::read_to_string(&css_path).unwrap().contains("/* initial css */"));
     assert_eq!(fs::read_to_string(&toml_path).unwrap(), "token_prefix = \"m15\"\n");
     store1.undo(&sid1).expect("undo button + toml");
     assert!(fs::read_to_string(project_dir.join("pc/button.pc")).unwrap().contains("Buy"));
     assert!(
         fs::read_to_string(&tsx_path).unwrap().contains("Buy"),
         "Undo must atomically regenerate paired .pc.tsx companion back to V1!"
+    );
+    assert!(
+        !fs::read_to_string(&css_path).unwrap().is_empty(),
+        "Undo must atomically regenerate paired .pc.css companion too!"
     );
     assert_eq!(
         fs::read_to_string(&toml_path).unwrap(),
@@ -5164,14 +5169,43 @@ async fn m15_memory_only_existing_host_ide_v5_override_delete_redo_companions_fo
     let tx_dir = persist_dir.join("disk-tx");
     let priors_dir = tx_dir.join("pending-priors");
     fs::create_dir_all(&priors_dir).unwrap();
-    fs::write(priors_dir.join("op-0.bin"), "export const a = 'ORIG_A_V1';\n").unwrap();
-    fs::write(priors_dir.join("op-1.bin"), "export const b = 'ORIG_B_V1';\n").unwrap();
+    let orig_a = "export const a = 'ORIG_A_V1';\n";
+    let half_a = "export const a = 'HALF_WRITTEN_V2';\n";
+    let orig_b = "export const b = 'ORIG_B_V1';\n";
+    let planned_b = "export const b = 'PLANNED_B_V2';\n";
+    let orphan_new = "export const orphan = true;\n";
+    fs::write(priors_dir.join("op-0.bin"), orig_a).unwrap();
+    fs::write(priors_dir.join("op-1.bin"), orig_b).unwrap();
     let pending_manifest = serde_json::json!({
-        "version": 1,
+        "version": 2,
         "entries": [
-            { "idx": 0, "dst": crash_a.to_string_lossy(), "priorKind": "file", "priorFile": "op-0.bin" },
-            { "idx": 1, "dst": crash_b.to_string_lossy(), "priorKind": "file", "priorFile": "op-1.bin" },
-            { "idx": 2, "dst": crash_created.to_string_lossy(), "priorKind": "missing", "priorFile": null }
+            {
+                "idx": 0,
+                "dst": crash_a.to_string_lossy(),
+                "priorKind": "file",
+                "priorFile": "op-0.bin",
+                "priorSha256": dotwork_server::dotproj::sha256_hex(orig_a.as_bytes()),
+                "opKind": "write",
+                "expectedAfterSha256": dotwork_server::dotproj::sha256_hex(half_a.as_bytes())
+            },
+            {
+                "idx": 1,
+                "dst": crash_b.to_string_lossy(),
+                "priorKind": "file",
+                "priorFile": "op-1.bin",
+                "priorSha256": dotwork_server::dotproj::sha256_hex(orig_b.as_bytes()),
+                "opKind": "write",
+                "expectedAfterSha256": dotwork_server::dotproj::sha256_hex(planned_b.as_bytes())
+            },
+            {
+                "idx": 2,
+                "dst": crash_created.to_string_lossy(),
+                "priorKind": "missing",
+                "priorFile": null,
+                "priorSha256": null,
+                "opKind": "write",
+                "expectedAfterSha256": dotwork_server::dotproj::sha256_hex(orphan_new.as_bytes())
+            }
         ]
     });
     fs::write(tx_dir.join("pending.json"), serde_json::to_vec_pretty(&pending_manifest).unwrap()).unwrap();
@@ -5189,10 +5223,10 @@ async fn m15_memory_only_existing_host_ide_v5_override_delete_redo_companions_fo
         .expect("open 3 triggers disk-tx crash recovery");
     assert_eq!(
         fs::read_to_string(&crash_a).unwrap(),
-        "export const a = 'ORIG_A_V1';\n",
+        orig_a,
         "Startup recovery must roll back half-applied crash_a.ts to ORIG_A_V1!"
     );
-    assert_eq!(fs::read_to_string(&crash_b).unwrap(), "export const b = 'ORIG_B_V1';\n");
+    assert_eq!(fs::read_to_string(&crash_b).unwrap(), orig_b);
     assert!(
         !crash_created.exists(),
         "Startup recovery must remove newly created orphan file from interrupted batch!"
@@ -5203,4 +5237,574 @@ async fn m15_memory_only_existing_host_ide_v5_override_delete_redo_companions_fo
     );
 
     let _ = fs::remove_dir_all(&project_dir);
+}
+
+#[tokio::test]
+async fn m16_conflict_aware_recovery_direct_restore_backfill_2nd_scoped_keep_mixed_origin_companions_and_strict_guards() {
+    let project_dir = make_temp_project("m16_full_closure");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    // Part A: `project.json` project with loaded `code/x.ts = V1` (b0) -> Keep .pc (b1) -> Keep x.ts=V2 (b2)
+    //         -> direct `restore_history` to `b0` MUST restore `code/x.ts` to V1 on disk! (Claude P1-1)
+    fs::create_dir_all(project_dir.join("code")).unwrap();
+    let code_x = project_dir.join("code/x.ts");
+    fs::write(&code_x, "export const x = 'V1';\n").unwrap();
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+
+    let store_proj = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid_p, _, _) = store_proj
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open project.json");
+    let b0_id = store_proj.resolve_ref_to_beat(&sid_p, "main").unwrap().unwrap();
+    store_proj
+        .live_draft_stage_files(
+            &sid_p,
+            None,
+            vec![("pc/button.pc".to_string(), button_v1.replace("Buy", "Step1"))],
+            Vec::new(),
+            "live-bar",
+            "b1 pc",
+            None,
+        )
+        .expect("stage b1");
+    store_proj
+        .live_draft_save_checked(&sid_p, None, None, false, false, false, None, "user", "Keep b1")
+        .expect("keep b1");
+    store_proj
+        .live_draft_stage_files(
+            &sid_p,
+            None,
+            vec![("code/x.ts".to_string(), "export const x = 'V2';\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "b2 code",
+            None,
+        )
+        .expect("stage b2");
+    store_proj
+        .live_draft_save_checked(&sid_p, None, None, false, false, false, None, "user", "Keep b2")
+        .expect("keep b2");
+    assert_eq!(fs::read_to_string(&code_x).unwrap(), "export const x = 'V2';\n");
+    store_proj
+        .restore_history(&sid_p, Some(&b0_id), None)
+        .expect("direct restore to b0");
+    assert_eq!(
+        fs::read_to_string(&code_x).unwrap(),
+        "export const x = 'V1';\n",
+        "Direct Restore to b0 in project.json project must restore code/x.ts to V1!"
+    );
+
+    // `/workspace/tx` `.pc` commit + Undo MUST succeed without false disk conflict! (Claude P1-5)
+    let mut tx = dotwork_server::workspace_store::WorkspaceTransaction::new(
+        "designer",
+        "user",
+        "Direct pc tx",
+    );
+    tx.ops.push(dotwork_server::workspace_store::DocOp::PutText {
+        path: "pc/button.pc".to_string(),
+        content: button_v1.replace("Buy", "TxDirect"),
+        media_type: None,
+        retention: None,
+    });
+    store_proj
+        .apply_workspace_transaction(&sid_p, tx)
+        .expect("apply_workspace_transaction on .pc");
+    assert!(fs::read_to_string(project_dir.join("pc/button.pc")).unwrap().contains("TxDirect"));
+    store_proj
+        .undo(&sid_p)
+        .expect("Undo after /workspace/tx .pc commit must succeed cleanly");
+    assert!(fs::read_to_string(project_dir.join("pc/button.pc")).unwrap().contains("Buy"));
+    drop(store_proj);
+
+    // Part B: Plain Vite folder tests!
+    let vite_dir = make_temp_project("m16_vite_full");
+    let _ = fs::remove_file(vite_dir.join("project.json"));
+    fs::create_dir_all(vite_dir.join("src")).unwrap();
+    let app_path = vite_dir.join("src/App.tsx");
+    let unloaded_path = vite_dir.join("src/unloaded.ts");
+    fs::write(&app_path, "export const app = 'V1';\n").unwrap();
+    fs::write(&unloaded_path, "export const u = 1;\n").unwrap();
+    let dual_pc = r#"target html
+public component CompA {
+  render div a_root {
+    text "A1"
+  }
+}
+public component CompB {
+  render div b_root {
+    text "B1"
+  }
+}
+"#;
+    fs::write(vite_dir.join("pc/dual.pc"), dual_pc).unwrap();
+    fs::write(vite_dir.join("pc/del_me.pc"), "target html\npublic component Del { render div d { text \"D\" } }\n").unwrap();
+    fs::write(vite_dir.join("pc/del_me.pc.tsx"), "// companion tsx\n").unwrap();
+    fs::write(vite_dir.join("pc/del_me.pc.css"), "/* companion css */\n").unwrap();
+
+    let store1 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid1, _, _) = store1
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open vite");
+    let vite_b0 = store1.resolve_ref_to_beat(&sid1, "main").unwrap().unwrap();
+
+    // 1. Direct Restore from Deletion checkpoint back to Initial unloaded b0 MUST restore V1! (Codex P1-1)
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            None,
+            vec![("code/src/App.tsx".to_string(), "export const app = 'V2';\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Edit App",
+            None,
+        )
+        .expect("stage V2");
+    store1
+        .live_draft_save_checked(&sid1, None, None, false, false, false, None, "user", "Keep V2")
+        .expect("keep V2");
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            None,
+            Vec::new(),
+            vec!["code/src/App.tsx".to_string()],
+            "live-bar",
+            "Delete App",
+            None,
+        )
+        .expect("stage delete");
+    store1
+        .live_draft_save_checked(&sid1, None, None, false, false, false, None, "user", "Keep Delete")
+        .expect("keep delete");
+    assert!(!app_path.exists());
+    store1
+        .restore_history(&sid1, Some(&vite_b0), None)
+        .expect("direct restore from deletion straight to initial unloaded b0");
+    assert_eq!(
+        fs::read_to_string(&app_path).expect("direct Restore to b0 must restore unloaded V1!"),
+        "export const app = 'V1';\n"
+    );
+
+    // 2. Staging deletion of an existing unloaded host file MUST fail closed! (Codex P1-2 & Claude P2-3)
+    let del_unloaded_err = store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/del_unloaded"),
+            Vec::new(),
+            vec!["code/src/unloaded.ts".to_string()],
+            "live-bar",
+            "Delete unloaded",
+            None,
+        )
+        .expect_err("deleting unloaded host file must fail closed instead of silent no-op");
+    assert!(del_unloaded_err.contains("unloaded host file"), "got: {del_unloaded_err}");
+
+    // 3. 2nd scoped Keep on the same `.pc` file MUST succeed without `allowDiskOverwrite`! (Claude P1-2)
+    let dual_v2 = dual_pc.replace("\"A1\"", "\"A2\"").replace("\"B1\"", "\"B2\"");
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/two_scoped"),
+            vec![("pc/dual.pc".to_string(), dual_v2)],
+            Vec::new(),
+            "live-bar",
+            "Edit CompA and CompB",
+            None,
+        )
+        .expect("stage dual");
+    let sm_dual = store1
+        .live_draft_source_map(&sid1, Some("take/two_scoped"))
+        .expect("dual source map");
+    let find_comp_elem = |comp: &str| -> String {
+        sm_dual["sourceMap"]["nodes"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(k, v)| {
+                k.starts_with("dual.pc#")
+                    && v.get("component").and_then(|s| s.as_str()) == Some(comp)
+                    && v.get("kind").and_then(|s| s.as_str()) == Some("element")
+            })
+            .and_then(|(k, _)| k.split_once('#').map(|(_, id)| id.to_string()))
+            .unwrap_or_else(|| panic!("element id for {comp} in dual.pc"))
+    };
+    let comp_a_id = find_comp_elem("CompA");
+    let comp_b_id = find_comp_elem("CompB");
+    let strat_a = dotwork_server::sessions::LiveDraftStrategyInput {
+        kind: "upstream".to_string(),
+        file: Some("dual.pc".to_string()),
+        element_id: Some(comp_a_id.clone()),
+        preserve_head_props: None,
+        component_name: None,
+        include_shared_tokens: Some(false),
+    };
+    let strat_b = dotwork_server::sessions::LiveDraftStrategyInput {
+        kind: "upstream".to_string(),
+        file: Some("dual.pc".to_string()),
+        element_id: Some(comp_b_id.clone()),
+        preserve_head_props: None,
+        component_name: None,
+        include_shared_tokens: Some(false),
+    };
+    store1
+        .live_draft_save_checked(
+            &sid1,
+            Some("take/two_scoped"),
+            Some(&strat_a),
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Scoped Keep CompA",
+        )
+        .expect("1st scoped keep CompA");
+    store1
+        .live_draft_save_checked(
+            &sid1,
+            Some("take/two_scoped"),
+            Some(&strat_b),
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Scoped Keep CompB",
+        )
+        .expect("2nd scoped keep CompB on same file must succeed without allowDiskOverwrite!");
+    let final_dual = fs::read_to_string(vite_dir.join("pc/dual.pc")).unwrap();
+    assert!(final_dual.contains("\"A2\"") && final_dual.contains("\"B2\""), "got: {final_dual}");
+
+    // 4. Keep deleting `pc/del_me.pc` MUST atomically remove paired `.pc.tsx` & `.pc.css`! (Claude P1-6 & Codex P1-4B)
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/del_pc"),
+            Vec::new(),
+            vec!["pc/del_me.pc".to_string()],
+            "live-bar",
+            "Delete del_me.pc",
+            None,
+        )
+        .expect("stage delete pc");
+    store1
+        .live_draft_save_checked(&sid1, Some("take/del_pc"), None, false, false, true, None, "user", "Keep del pc")
+        .expect("keep delete pc");
+    assert!(!vite_dir.join("pc/del_me.pc").exists());
+    assert!(!vite_dir.join("pc/del_me.pc.tsx").exists(), "deleting .pc must remove paired .pc.tsx!");
+    assert!(!vite_dir.join("pc/del_me.pc.css").exists(), "deleting .pc must remove paired .pc.css!");
+
+    // 5. Non-publishable path (`README.md`) & Apply companion collision MUST fail closed! (Claude P1-3; Codex P1-3, P1-4A)
+    let mut bad_tx = dotwork_server::workspace_store::WorkspaceTransaction::new("agent", "agent", "Raw README");
+    bad_tx.ops.push(dotwork_server::workspace_store::DocOp::PutText {
+        path: "README.md".to_string(),
+        content: "# Hijacked\n".to_string(),
+        media_type: None,
+        retention: None,
+    });
+    store1.history_create_take(&sid1, "take/raw_readme", None).expect("create raw_readme");
+    let _ = store1
+        .history_commit_on_take(&sid1, "take/raw_readme", bad_tx, None)
+        .expect("commit raw readme");
+    let raw_beat = store1.resolve_ref_to_beat(&sid1, "take/raw_readme").unwrap().unwrap();
+    let raw_err = store1
+        .history_apply(
+            &sid1,
+            Some("main"),
+            &[dotwork_server::history_engine::DraftPick {
+                beat_id: raw_beat,
+                scope: dotwork_server::history_engine::CommitScope::FullGraph,
+            }],
+            "agent",
+            "Apply raw README",
+            false,
+        )
+        .expect_err("history_apply(main) with non-publishable README.md must fail closed");
+    assert!(raw_err.contains("non-publishable"), "got: {raw_err}");
+    assert!(!vite_dir.join("README.md").exists());
+    store1.live_draft_discard(&sid1, Some("take/raw_readme")).expect("discard raw_readme");
+
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/apply_comp_coll"),
+            vec![
+                ("pc/dual.pc".to_string(), final_dual.replace("\"A2\"", "\"A3\"")),
+                ("code/pc/dual.pc.tsx".to_string(), "// colliding tsx\n".to_string()),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Companion collision for Apply",
+            None,
+        )
+        .expect("stage apply_comp_coll");
+    let coll_beat = store1.resolve_ref_to_beat(&sid1, "take/apply_comp_coll").unwrap().unwrap();
+    let coll_err = store1
+        .history_apply(
+            &sid1,
+            Some("main"),
+            &[dotwork_server::history_engine::DraftPick {
+                beat_id: coll_beat,
+                scope: dotwork_server::history_engine::CommitScope::FullGraph,
+            }],
+            "agent",
+            "Apply colliding companion",
+            false,
+        )
+        .expect_err("history_apply(main) must reject companion collision just like Keep");
+    assert!(coll_err.contains("collides with regenerated compiled companion"), "got: {coll_err}");
+    store1.live_draft_discard(&sid1, Some("take/apply_comp_coll")).expect("discard apply_comp_coll");
+
+    // 6. Strict `expectedRev: 0` rejected, contradictory pick hashes rejected, and MCP `dotwork_take commit`
+    //    rejects stale `expectedMainTreeSha256`! (Codex P1-7, P1-8, P2-3; Claude P2-1, P2-2)
+    let zero_rev_err = store1
+        .undo_checked(&sid1, Some(0))
+        .expect_err("expectedRev == 0 must fail closed instead of disabling guard");
+    assert!(zero_rev_err.contains("Revision conflict"), "got: {zero_rev_err}");
+
+    let mcp_ctx = || {
+        dotwork_server::room::CallContext::mcp_agent(
+            "agent-m16",
+            "Agent M16",
+            "conn-m16",
+            dotwork_server::room::ToolPolicy::Owner,
+        )
+    };
+    let mcp_zero_rev = dotwork_server::mcp::handle_rpc_with_context(
+        store1.clone(),
+        mcp_ctx(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "session_undo", "arguments": { "sessionId": sid1, "expectedRev": 0 } }
+        }),
+    )
+    .await;
+    assert!(mcp_zero_rev.to_string().contains("positive integer"), "{mcp_zero_rev}");
+
+    let mcp_contra_picks = dotwork_server::mcp::handle_rpc_with_context(
+        store1.clone(),
+        mcp_ctx(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {
+                "name": "dotwork_history_apply",
+                "arguments": {
+                    "sessionId": sid1,
+                    "targetRef": "main",
+                    "expectedPickTrees": { "b-1": "sha_top" },
+                    "picks": [{ "beatId": "b-1", "expectedTreeSha256": "sha_inline", "scope": { "kind": "fullGraph" } }]
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(mcp_contra_picks.to_string().contains("Conflicting `expectedTreeSha256`"), "{mcp_contra_picks}");
+
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/mcp_main_guard"),
+            vec![("pc/dual.pc".to_string(), final_dual.replace("\"A2\"", "\"A_MCP\""))],
+            Vec::new(),
+            "live-bar",
+            "MCP main guard draft",
+            None,
+        )
+        .expect("stage mcp_main_guard");
+    let mcp_stale_main = dotwork_server::mcp::handle_rpc_with_context(
+        store1.clone(),
+        mcp_ctx(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {
+                "name": "dotwork_take",
+                "arguments": {
+                    "sessionId": sid1,
+                    "action": "commit",
+                    "refName": "take/mcp_main_guard",
+                    "expectedMainTreeSha256": "deadbeef00000000"
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(
+        mcp_stale_main.to_string().contains("Target `main` changed since prepare"),
+        "MCP dotwork_take commit must enforce expectedMainTreeSha256: {mcp_stale_main}"
+    );
+    store1.live_draft_discard(&sid1, Some("take/mcp_main_guard")).expect("discard mcp_main_guard");
+
+    // 7. Mixed-origin same-file cross-Take composition MUST fail closed when baselines disagree! (Codex P0-2)
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/mixed_a"),
+            vec![("pc/dual.pc".to_string(), final_dual.replace("\"A2\"", "\"A_FROM_V1\""))],
+            Vec::new(),
+            "live-bar",
+            "Take A edits CompA against V1",
+            None,
+        )
+        .expect("stage mixed_a");
+    drop(store1);
+
+    // IDE updates CompA on disk to V2 while server is down!
+    let disk_ide_dual = final_dual.replace("\"A2\"", "\"A_IDE_V2\"");
+    fs::write(vite_dir.join("pc/dual.pc"), &disk_ide_dual).unwrap();
+
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 2");
+    store2
+        .live_draft_stage_files(
+            &sid2,
+            Some("take/mixed_b"),
+            vec![("pc/dual.pc".to_string(), disk_ide_dual.replace("\"B2\"", "\"B_FROM_V2\""))],
+            Vec::new(),
+            "live-bar",
+            "Take B edits CompB against V2",
+            None,
+        )
+        .expect("stage mixed_b");
+    let beat_mixed_b = store2.resolve_ref_to_beat(&sid2, "take/mixed_b").unwrap().unwrap();
+    let mixed_err = store2
+        .history_apply(
+            &sid2,
+            Some("take/mixed_a"),
+            &[dotwork_server::history_engine::DraftPick {
+                beat_id: beat_mixed_b,
+                scope: dotwork_server::history_engine::CommitScope::Element {
+                    file: "dual.pc".to_string(),
+                    element_id: comp_b_id.clone(),
+                    strategy: paperclip::graft::GraftStrategy::Upstream {
+                        include_shared_tokens: false,
+                    },
+                },
+            }],
+            "agent",
+            "Graft CompB from V2 onto stale Take A",
+            false,
+        )
+        .expect_err("mixed-origin same-file composition with conflicting disk baselines must fail closed!");
+    assert!(
+        mixed_err.contains("mixed-origin composition") && mixed_err.contains("incompatible disk baselines"),
+        "got: {mixed_err}"
+    );
+
+    // 8. Conflict-aware crash recovery + exclusive pending journal! (Codex P0-1, P1-5; Claude P1-4, P2-4)
+    let vite_persist_dir = {
+        let mut found = None;
+        for entry in fs::read_dir(&hist_dir).unwrap() {
+            let p = entry.unwrap().path().join("live-draft");
+            if p.join("head.json").is_file() {
+                // Find the one whose head/journal belongs to vite_dir by checking canonical hash!
+                let canon = fs::canonicalize(&vite_dir).unwrap();
+                let h = dotwork_server::dotproj::sha256_hex(canon.to_string_lossy().as_bytes());
+                let want = hist_dir.join(&h[..16]).join("live-draft");
+                if p == want {
+                    found = Some(p);
+                    break;
+                }
+            }
+        }
+        found.expect("vite persist dir")
+    };
+    let crash_a = vite_dir.join("src/c_a.ts");
+    let crash_b = vite_dir.join("src/c_b.ts");
+    let orig_a = "export const a = 'ORIG_A';\n";
+    let half_a = "export const a = 'HALF_A';\n";
+    let orig_b = "export const b = 'ORIG_B';\n";
+    let planned_b = "export const b = 'PLANNED_B';\n";
+    let post_crash_ide_b = "export const b = 'POST_CRASH_IDE_EDIT';\n";
+    fs::write(&crash_a, half_a).unwrap();
+    fs::write(&crash_b, post_crash_ide_b).unwrap();
+
+    let tx_dir = vite_persist_dir.join("disk-tx");
+    let priors_dir = tx_dir.join("pending-priors");
+    fs::create_dir_all(&priors_dir).unwrap();
+    fs::write(priors_dir.join("op-0.bin"), orig_a).unwrap();
+    fs::write(priors_dir.join("op-1.bin"), orig_b).unwrap();
+    let manifest = serde_json::json!({
+        "version": 2,
+        "entries": [
+            {
+                "idx": 0,
+                "dst": crash_a.to_string_lossy(),
+                "priorKind": "file",
+                "priorFile": "op-0.bin",
+                "priorSha256": dotwork_server::dotproj::sha256_hex(orig_a.as_bytes()),
+                "opKind": "write",
+                "expectedAfterSha256": dotwork_server::dotproj::sha256_hex(half_a.as_bytes())
+            },
+            {
+                "idx": 1,
+                "dst": crash_b.to_string_lossy(),
+                "priorKind": "file",
+                "priorFile": "op-1.bin",
+                "priorSha256": dotwork_server::dotproj::sha256_hex(orig_b.as_bytes()),
+                "opKind": "write",
+                "expectedAfterSha256": dotwork_server::dotproj::sha256_hex(planned_b.as_bytes())
+            }
+        ]
+    });
+    fs::write(tx_dir.join("pending.json"), serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+
+    // A new Keep while `pending.json` exists MUST FAIL CLOSED without overwriting the recovery journal!
+    let busy_err = store2
+        .live_draft_save_checked(&sid2, Some("take/mixed_b"), None, false, true, false, None, "user", "Overwrite pending")
+        .expect_err("publishing a new batch while disk-tx/pending.json exists must fail closed");
+    assert!(busy_err.contains("Pending disk-transaction recovery journal exists"), "got: {busy_err}");
+    assert!(tx_dir.join("pending.json").is_file(), "pending.json must NOT be overwritten!");
+    drop(store2);
+
+    // Reopening the project MUST detect the post-crash IDE edit on `crash_b` and refuse to overwrite it!
+    let store3 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let rec_err = store3
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect_err("crash recovery must fail closed when a target file has post-crash IDE edits");
+    assert!(rec_err.contains("Crash recovery conflict"), "got: {rec_err}");
+    assert_eq!(
+        fs::read_to_string(&crash_b).unwrap(),
+        post_crash_ide_b,
+        "Post-crash IDE edit on crash_b must NEVER be overwritten by recovery!"
+    );
+    assert_eq!(
+        fs::read_to_string(&crash_a).unwrap(),
+        half_a,
+        "Conflict-aware validation must run before mutating any destination!"
+    );
+    assert!(tx_dir.join("pending.json").is_file(), "pending.json must remain intact on conflict!");
+
+    let _ = fs::remove_dir_all(&project_dir);
+    let _ = fs::remove_dir_all(&vite_dir);
 }

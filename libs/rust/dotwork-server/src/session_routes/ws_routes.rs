@@ -262,7 +262,16 @@ pub(super) async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionSt
                             let cmd = req.get("command").and_then(Value::as_str).unwrap_or("");
                             let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
                             let origin = req.get("origin").and_then(Value::as_str).unwrap_or("designer");
-                            let expected = req.get("expectedRev").and_then(Value::as_u64);
+                            let expected = match history_routes::parse_optional_expected_rev(&req) {
+                                Ok(r) => r,
+                                Err(error) => {
+                                    let reply = json!({ "type": "reply", "id": req_id, "ok": false, "error": error });
+                                    if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                            };
                             let reply = match store.dispatch_command(&session_id, cmd, &params, origin, expected) {
                                 Ok((rev, snapshot)) => json!({ "type": "reply", "id": req_id, "ok": true, "rev": rev, "snapshot": snapshot }),
                                 Err(error) => json!({ "type": "reply", "id": req_id, "ok": false, "error": error }),
@@ -530,7 +539,16 @@ pub(super) async fn drive_bridge_ws(mut socket: WebSocket, store: Arc<SessionSto
                 let cmd = req.get("command").and_then(Value::as_str).unwrap_or("");
                 let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
                 let origin = req.get("origin").and_then(Value::as_str).unwrap_or("designer");
-                let expected = req.get("expectedRev").and_then(Value::as_u64);
+                let expected = match history_routes::parse_optional_expected_rev(&req) {
+                    Ok(r) => r,
+                    Err(error) => {
+                        let reply = json!({ "type": "reply", "id": req_id, "ok": false, "error": error });
+                        if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                };
                 match store.dispatch_command(&session_id, cmd, &params, origin, expected) {
                     Ok((rev, snapshot)) => json!({ "type": "reply", "id": req_id, "ok": true, "rev": rev, "snapshot": snapshot }),
                     Err(error) => json!({ "type": "reply", "id": req_id, "ok": false, "error": error }),

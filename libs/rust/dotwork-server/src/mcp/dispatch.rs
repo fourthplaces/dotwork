@@ -915,7 +915,8 @@ pub async fn dispatch_session_tool(
                 None | Some(Value::Null) => None,
                 Some(v) => Some(
                     v.as_u64()
-                        .ok_or_else(|| "`expectedRev` must be a non-negative integer.".to_string())?,
+                        .filter(|&n| n > 0)
+                        .ok_or_else(|| "`expectedRev` must be a positive integer (>= 1).".to_string())?,
                 ),
             };
             let (rev, snap) =
@@ -936,7 +937,8 @@ pub async fn dispatch_session_tool(
                 None | Some(Value::Null) => None,
                 Some(v) => Some(
                     v.as_u64()
-                        .ok_or_else(|| "`expectedRev` must be a non-negative integer.".to_string())?,
+                        .filter(|&n| n > 0)
+                        .ok_or_else(|| "`expectedRev` must be a positive integer (>= 1).".to_string())?,
                 ),
             };
             let (rev, snap) =
@@ -2014,6 +2016,14 @@ pub async fn dispatch_session_tool(
                         None | Some(Value::Null) => {}
                         Some(Value::String(s)) => {
                             has_expected_pick_trees = true;
+                            if let Some(prev) = expected_pick_trees.get(&pick.beat_id) {
+                                if prev != s {
+                                    return Err(format!(
+                                        "Conflicting `expectedTreeSha256` for beat `{}` between `expectedPickTrees` (`{prev}`) and pick entry (`{s}`).",
+                                        pick.beat_id
+                                    ));
+                                }
+                            }
                             expected_pick_trees.insert(pick.beat_id.clone(), s.clone());
                         }
                         Some(_) => {
@@ -3208,7 +3218,14 @@ pub async fn dispatch_session_tool(
                             )
                         }
                     };
-                    let saved = store.live_draft_save_with_guards(
+                    let expected_main_tree_sha256 = match args.get("expectedMainTreeSha256") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(s)) => Some(s.as_str()),
+                        Some(_) => {
+                            return Err("`expectedMainTreeSha256` must be a string.".to_string())
+                        }
+                    };
+                    let saved = store.live_draft_save_with_full_guards(
                         &sid,
                         Some(ref_name),
                         strategy.as_ref(),
@@ -3217,6 +3234,7 @@ pub async fn dispatch_session_tool(
                         true,
                         expected_beat_id,
                         expected_tree_sha256,
+                        expected_main_tree_sha256,
                         &ctx.actor.name,
                         message,
                     )?;

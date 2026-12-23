@@ -385,14 +385,16 @@ pub struct Session {
     /// is hydrated or committed so advancing a Take tip never drops freshness obligations for
     /// earlier still-addressable Take beats.
     pub beat_disk_baselines: BTreeMap<String, BTreeMap<String, String>>,
-    /// Per-beat published non-`.pc` disk images (`beat_id -> ws_path -> Option<Vec<u8>>`, where
-    /// `Some(bytes)` = exact file contents on disk at that beat and `None` = absent/deleted on disk).
-    /// Recorded ONLY AFTER a real disk flush succeeds so:
+    /// Session-resident per-beat published non-`.pc` disk images
+    /// (`beat_id -> ws_path -> (canonical_dst, Option<Vec<u8>>)`), where `Some(bytes)` = exact
+    /// file contents on disk at that beat and `None` = absent/deleted on disk. Recorded ONLY AFTER
+    /// a real disk flush succeeds so:
     /// - Never-published memory-only edits (`write_code_file`) never touch disk on Undo/Redo/Restore.
-    /// - `1× Undo`, `2× Undo`, and `Restore` restore exact pre-publish bytes (including intervening
-    ///   IDE edits and `allowDiskOverwrite` pre-images) instead of deleting pre-existing host files.
+    /// - `1× Undo`, `2× Undo`, and direct `Restore` restore exact pre-publish bytes at the exact
+    ///   published destination path (including intervening IDE edits, `allowDiskOverwrite`, and
+    ///   tree-loaded earlier beats).
     /// - Intentional deletions (`None`) stay deleted on Redo/Restore and never resurrect V1.
-    pub beat_host_disk_images: BTreeMap<String, BTreeMap<String, Option<Vec<u8>>>>,
+    pub beat_host_disk_images: BTreeMap<String, BTreeMap<String, (PathBuf, Option<Vec<u8>>)>>,
     /// Last disk fingerprint (`__MISSING__` or SHA-256) actually flushed by Dotwork for non-`.pc`
     /// paths so Undo/Redo/Restore detects post-Keep IDE edits without falsely blocking memory-only
     /// workspace edits (`write_code_file`/`write_engine_file`).
@@ -2766,20 +2768,21 @@ impl Session {
         }
     }
 
-    /// Resolve the published disk state (`Some(Some(bytes))` = file bytes, `Some(None)` = missing/deleted)
-    /// for a non-`.pc` path at `target_beat_id`. Returns `None` if `target_beat_id` only mutated
-    /// `ws_path` in memory (never published to disk) or has no published disk lineage for `ws_path`.
+    /// Resolve the published disk state (`Some((dst, Some(bytes)))` = file bytes, `Some((dst, None))`
+    /// = missing/deleted) for a non-`.pc` path at `target_beat_id`. Returns `None` if
+    /// `target_beat_id` only mutated `ws_path` in memory (never published to disk) or has no
+    /// published disk lineage for `ws_path`.
     pub(crate) fn resolve_published_non_pc_disk_image(
         &self,
         target_beat_id: &str,
         ws_path: &str,
-    ) -> Option<Option<Vec<u8>>> {
-        if let Some(opt) = self
+    ) -> Option<(PathBuf, Option<Vec<u8>>)> {
+        if let Some(entry) = self
             .beat_host_disk_images
             .get(target_beat_id)
             .and_then(|m| m.get(ws_path))
         {
-            return Some(opt.clone());
+            return Some(entry.clone());
         }
         let h = self.workspace.history();
         // If `target_beat_id` itself directly modified `ws_path` without recording a published
@@ -2799,21 +2802,44 @@ impl Session {
         let stack = h.undo_stack();
         if let Some(pos) = stack.iter().rposition(|id| id == target_beat_id) {
             for earlier_id in stack[..pos].iter().rev() {
-                if let Some(opt) = self
+                if let Some(entry) = self
                     .beat_host_disk_images
                     .get(earlier_id)
                     .and_then(|m| m.get(ws_path))
                 {
-                    return Some(opt.clone());
+                    return Some(entry.clone());
                 }
             }
         }
         None
     }
 
+    /// Compute the complete set of workspace paths affected by navigating `prev_beat_id -> current
+    /// live beat`: the UNION of workspace tree differences (`tree_changed_paths`) AND any published
+    /// non-`.pc` path whose disk image differs between `prev_beat_id` and `target_beat_id` (e.g.,
+    /// direct Restore from a deletion beat back to an initial unloaded beat where both trees omit
+    /// the path!).
+    pub(crate) fn collect_nav_changed_paths(
+        &self,
+        prev_beat_id: &str,
+        tree_changed_paths: &[String],
+    ) -> Vec<String> {
+        let mut union: std::collections::BTreeSet<String> =
+            tree_changed_paths.iter().cloned().collect();
+        let target_beat_id = self.workspace.history().live_beat_id();
+        for ws_path in self.last_disk_flushed_non_pc.keys() {
+            let prev_img = self.resolve_published_non_pc_disk_image(prev_beat_id, ws_path);
+            let next_img = self.resolve_published_non_pc_disk_image(target_beat_id, ws_path);
+            if prev_img != next_img {
+                union.insert(ws_path.clone());
+            }
+        }
+        union.into_iter().collect()
+    }
+
     /// Persist any `pc/*` and previously published non-`.pc` paths touched by a history
     /// undo/redo/restore back to disk in ONE atomic, crash-recoverable batch (including paired
-    /// `.pc.tsx`/`.pc.css` companion regeneration), keeping `pc_rev_history`,
+    /// `.pc.tsx`/`.pc.css` companion regeneration and removal), keeping `pc_rev_history`,
     /// `recent_studio_pc_hashes` (echo suppression), `last_flushed_disk_pc`, and
     /// `last_disk_flushed_non_pc` in sync with disk.
     pub(crate) fn persist_changed_workspace_pc_to_disk(
@@ -2855,12 +2881,9 @@ impl Session {
                     if !self.last_disk_flushed_non_pc.contains_key(full) {
                         continue;
                     }
-                    let Some(target_disk_opt) =
+                    let Some((dst, target_disk_opt)) =
                         self.resolve_published_non_pc_disk_image(&target_beat_id, full)
                     else {
-                        continue;
-                    };
-                    let Some(dst) = live_draft::resolve_ws_path_on_disk_checked_pub(self, full)? else {
                         continue;
                     };
                     let canon_dst = SessionStore::canonical_or_absolute(&dst);
@@ -2881,20 +2904,7 @@ impl Session {
                             "Refusing to persist `{full}` outside project/allowed roots."
                         ));
                     }
-                    match target_disk_opt {
-                        Some(bytes) => {
-                            non_pc_writes.push((full.clone(), dst, Some(bytes)));
-                        }
-                        None => {
-                            if dst.is_file() {
-                                non_pc_writes.push((full.clone(), dst, None));
-                            } else {
-                                // Still keep `last_disk_flushed_non_pc` synced to `__MISSING__`
-                                // if already absent on disk.
-                                non_pc_writes.push((full.clone(), dst, None));
-                            }
-                        }
-                    }
+                    non_pc_writes.push((full.clone(), dst, target_disk_opt));
                 }
             }
         }
@@ -2903,10 +2913,10 @@ impl Session {
         }
         let (mut batch_ops, persisted_written, persisted_removed, persisted_pc) =
             self.prepare_pc_disk_ops(&written, &removed, allowed_roots)?;
-        // Regenerate any existing paired `.pc.tsx`/`.pc.css` companions INSIDE the same atomic batch
-        // so Undo/Redo/Restore NEVER leaves `.pc` and `.pc.tsx`/`.pc.css` out of sync!
-        let (companion_ops, _companion_warnings) =
-            live_draft::prepare_companion_disk_ops(self, &written, None, allowed_roots);
+        // Regenerate or remove paired `.pc.tsx`/`.pc.css` companions INSIDE the same atomic batch,
+        // failing closed on compile errors so Undo/Redo/Restore never leaves companions out of sync!
+        let companion_ops =
+            live_draft::prepare_companion_disk_ops(self, &written, &removed, None, allowed_roots)?;
         batch_ops.extend(companion_ops);
         for (_, dst, maybe_bytes) in &non_pc_writes {
             match maybe_bytes {
@@ -3719,6 +3729,12 @@ struct DiskTxManifestEntry {
     dst: String,
     prior_kind: String, // "file" | "missing"
     prior_file: Option<String>,
+    #[serde(default)]
+    prior_sha256: Option<String>,
+    #[serde(default)]
+    op_kind: String, // "write" | "remove"
+    #[serde(default)]
+    expected_after_sha256: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -3745,9 +3761,15 @@ fn cleanup_disk_tx_dir(tx_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Recover an unfinished `disk-tx/pending.json` batch left behind by a prior crash by rolling
-/// every destination back to its durable before-image (or deleting newly created files), fsyncing
-/// every touched parent directory, and removing the recovery journal only once rollback succeeds.
+/// Conflict-aware crash recovery for an unfinished `disk-tx/pending.json` batch left behind by a
+/// prior crash:
+/// 1. Validates ALL destinations BEFORE modifying any file on disk:
+///    - Already matches `prior` -> skip (never applied or already rolled back).
+///    - Matches `expected_after` -> schedule rollback to `prior`.
+///    - Matches neither (third state: developer edited/created the file after the crash!) ->
+///      FAIL CLOSED with conflict details and leave ALL files and `pending.json` untouched!
+/// 2. Rolls back only exact transaction-produced files in reverse order, fsyncs touched parent
+///    directories, and removes the recovery journal only once rollback succeeds.
 pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, String> {
     let pending_path = tx_dir.join("pending.json");
     if !pending_path.is_file() {
@@ -3757,6 +3779,78 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
         .map_err(|e| format!("read pending disk-tx {}: {e}", pending_path.display()))?;
     let manifest: DiskTxManifest = serde_json::from_slice(&raw)
         .map_err(|e| format!("parse pending disk-tx {}: {e}", pending_path.display()))?;
+
+    enum RecoveryAction {
+        Skip,
+        RollbackToPrior,
+    }
+    let mut plan: Vec<(&DiskTxManifestEntry, RecoveryAction)> = Vec::with_capacity(manifest.entries.len());
+    let mut conflicts: Vec<String> = Vec::new();
+    for entry in &manifest.entries {
+        let dst = PathBuf::from(&entry.dst);
+        let actual_sha = match std::fs::metadata(&dst) {
+            Ok(meta) if meta.is_file() => {
+                let bytes = std::fs::read(&dst)
+                    .map_err(|e| format!("read recovery target {}: {e}", dst.display()))?;
+                Some(sha256_hex(&bytes))
+            }
+            Ok(_) => {
+                conflicts.push(format!("{}: non-regular file now exists at target", dst.display()));
+                continue;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("stat recovery target {}: {e}", dst.display())),
+        };
+        let matches_prior = match entry.prior_kind.as_str() {
+            "missing" => actual_sha.is_none(),
+            "file" => {
+                let expected_prior = match &entry.prior_sha256 {
+                    Some(s) => Some(s.clone()),
+                    None => entry
+                        .prior_file
+                        .as_ref()
+                        .and_then(|rel| std::fs::read(tx_dir.join("pending-priors").join(rel)).ok())
+                        .map(|b| sha256_hex(&b)),
+                };
+                actual_sha.is_some() && actual_sha == expected_prior
+            }
+            other => {
+                conflicts.push(format!("{}: unknown priorKind `{other}`", dst.display()));
+                continue;
+            }
+        };
+        if matches_prior {
+            plan.push((entry, RecoveryAction::Skip));
+            continue;
+        }
+        let matches_after = match entry.op_kind.as_str() {
+            "remove" => actual_sha.is_none(),
+            "write" => {
+                entry.expected_after_sha256.is_some() && actual_sha == entry.expected_after_sha256
+            }
+            _ => false,
+        };
+        if matches_after {
+            plan.push((entry, RecoveryAction::RollbackToPrior));
+        } else {
+            conflicts.push(format!(
+                "{} changed on disk after interrupted batch (found {}, neither prior nor expected batch output)",
+                dst.display(),
+                actual_sha
+                    .as_deref()
+                    .map(|s| &s[..12.min(s.len())])
+                    .unwrap_or("missing")
+            ));
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(format!(
+            "Crash recovery conflict in {} (refusing to overwrite post-crash disk changes): {}",
+            tx_dir.display(),
+            conflicts.join("; ")
+        ));
+    }
+
     let pid = std::process::id();
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3764,7 +3858,10 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
         .unwrap_or(0);
     let mut touched_parents: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
     let mut errors: Vec<String> = Vec::new();
-    for entry in manifest.entries.iter().rev() {
+    for (entry, action) in plan.into_iter().rev() {
+        if matches!(action, RecoveryAction::Skip) {
+            continue;
+        }
         let dst = PathBuf::from(&entry.dst);
         if let Some(parent) = dst.parent() {
             touched_parents.insert(parent.to_path_buf());
@@ -3839,14 +3936,24 @@ pub(crate) fn apply_disk_batch_atomic(ops: &[DiskBatchOp]) -> Result<(), String>
     apply_disk_batch_atomic_with_journal(ops, None)
 }
 
-/// Apply a multi-file disk batch with fsynced temp files, optional durable before-image recovery
-/// journal (`tx_dir/pending.json`), parent-directory fsyncs, and explicit rollback error reporting.
+/// Apply a multi-file disk batch with fsynced temp files, exclusive conflict-aware durable
+/// before-image recovery journal (`tx_dir/pending.json`), parent-directory fsyncs, and explicit
+/// rollback error reporting.
 pub(crate) fn apply_disk_batch_atomic_with_journal(
     ops: &[DiskBatchOp],
     tx_dir: Option<&Path>,
 ) -> Result<(), String> {
     if ops.is_empty() {
         return Ok(());
+    }
+    // NEVER overwrite an unresolved recovery journal left behind by a prior crash or failed rollback!
+    if let Some(dir) = tx_dir {
+        if dir.join("pending.json").is_file() {
+            return Err(format!(
+                "Pending disk-transaction recovery journal exists at {}; reopen or recover the workspace before publishing a new batch.",
+                dir.display()
+            ));
+        }
     }
     enum PriorState {
         Missing,
@@ -3932,8 +4039,8 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
         }
     }
 
-    // Write durable before-image recovery journal BEFORE the first rename/removal so a crash
-    // mid-batch can be deterministically rolled back on next startup!
+    // Write durable before+after recovery journal BEFORE the first rename/removal so a crash
+    // mid-batch can be safely, conflict-aware rolled back on next startup!
     if let Some(dir) = tx_dir {
         let priors_dir = dir.join("pending-priors");
         if let Err(e) = std::fs::create_dir_all(&priors_dir) {
@@ -3941,13 +4048,20 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
             return Err(format!("create disk-tx priors dir {}: {e}", priors_dir.display()));
         }
         let mut entries = Vec::with_capacity(priors.len());
-        for (idx, (dst, prior)) in priors.iter().enumerate() {
+        for (idx, ((dst, prior), op)) in priors.iter().zip(ops.iter()).enumerate() {
+            let (op_kind, expected_after_sha256) = match op {
+                DiskBatchOp::Write { bytes, .. } => ("write".to_string(), Some(sha256_hex(bytes))),
+                DiskBatchOp::Remove { .. } => ("remove".to_string(), None),
+            };
             match prior {
                 PriorState::Missing => entries.push(DiskTxManifestEntry {
                     idx,
                     dst: dst.to_string_lossy().to_string(),
                     prior_kind: "missing".to_string(),
                     prior_file: None,
+                    prior_sha256: None,
+                    op_kind,
+                    expected_after_sha256,
                 }),
                 PriorState::File(orig_bytes) => {
                     let rel_file = format!("op-{idx}.bin");
@@ -3962,6 +4076,9 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
                         dst: dst.to_string_lossy().to_string(),
                         prior_kind: "file".to_string(),
                         prior_file: Some(rel_file),
+                        prior_sha256: Some(sha256_hex(orig_bytes)),
+                        op_kind,
+                        expected_after_sha256,
                     });
                 }
             }
@@ -3971,7 +4088,7 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
             let _ = cleanup_disk_tx_dir(dir);
             return Err(e);
         }
-        let manifest = DiskTxManifest { version: 1, entries };
+        let manifest = DiskTxManifest { version: 2, entries };
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)
             .map_err(|e| format!("serialize disk-tx manifest: {e}"))?;
         let pending_tmp = dir.join(format!(".pending-{pid}-{nonce}.tmp"));
@@ -3995,6 +4112,56 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
         }
     }
 
+    let rollback_applied = |applied_count: usize, err: String| -> Result<(), String> {
+        let mut rollback_errors: Vec<String> = Vec::new();
+        for ridx in (0..applied_count).rev() {
+            let (ref dst, ref prior) = priors[ridx];
+            match prior {
+                PriorState::Missing => {
+                    if dst.exists() {
+                        if let Err(e) = std::fs::remove_file(dst) {
+                            rollback_errors.push(format!("remove {}: {e}", dst.display()));
+                        }
+                    }
+                }
+                PriorState::File(orig_bytes) => match make_tmp(dst, 100_000 + ridx) {
+                    Ok(rb_tmp) => {
+                        if let Err(e) = write_file_synced(&rb_tmp, orig_bytes) {
+                            let _ = std::fs::remove_file(&rb_tmp);
+                            rollback_errors
+                                .push(format!("write rollback temp {}: {e}", rb_tmp.display()));
+                        } else if let Err(e) = std::fs::rename(&rb_tmp, dst) {
+                            let _ = std::fs::remove_file(&rb_tmp);
+                            rollback_errors.push(format!(
+                                "rename rollback {} -> {}: {e}",
+                                rb_tmp.display(),
+                                dst.display()
+                            ));
+                        }
+                    }
+                    Err(e) => rollback_errors.push(e),
+                },
+            }
+        }
+        for parent in &touched_parents {
+            if parent.is_dir() {
+                if let Err(e) = fsync_dir_checked(parent) {
+                    rollback_errors.push(e);
+                }
+            }
+        }
+        if rollback_errors.is_empty() {
+            if let Some(dir) = tx_dir {
+                let _ = cleanup_disk_tx_dir(dir);
+            }
+            return Err(err);
+        }
+        Err(format!(
+            "{err} (rollback also encountered errors: {}; recovery journal retained)",
+            rollback_errors.join("; ")
+        ))
+    };
+
     let mut applied_count: usize = 0;
     for (idx, op) in ops.iter().enumerate() {
         let step_res = match op {
@@ -4014,64 +4181,22 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
         };
         if let Err(err) = step_res {
             cleanup_tmps(&staged_tmps[idx..]);
-            let mut rollback_errors: Vec<String> = Vec::new();
-            for ridx in (0..applied_count).rev() {
-                let (ref dst, ref prior) = priors[ridx];
-                match prior {
-                    PriorState::Missing => {
-                        if dst.exists() {
-                            if let Err(e) = std::fs::remove_file(dst) {
-                                rollback_errors.push(format!("remove {}: {e}", dst.display()));
-                            }
-                        }
-                    }
-                    PriorState::File(orig_bytes) => match make_tmp(dst, 100_000 + ridx) {
-                        Ok(rb_tmp) => {
-                            if let Err(e) = write_file_synced(&rb_tmp, orig_bytes) {
-                                let _ = std::fs::remove_file(&rb_tmp);
-                                rollback_errors
-                                    .push(format!("write rollback temp {}: {e}", rb_tmp.display()));
-                            } else if let Err(e) = std::fs::rename(&rb_tmp, dst) {
-                                let _ = std::fs::remove_file(&rb_tmp);
-                                rollback_errors.push(format!(
-                                    "rename rollback {} -> {}: {e}",
-                                    rb_tmp.display(),
-                                    dst.display()
-                                ));
-                            }
-                        }
-                        Err(e) => rollback_errors.push(e),
-                    },
-                }
-            }
-            for parent in &touched_parents {
-                if parent.is_dir() {
-                    if let Err(e) = fsync_dir_checked(parent) {
-                        rollback_errors.push(e);
-                    }
-                }
-            }
-            if rollback_errors.is_empty() {
-                if let Some(dir) = tx_dir {
-                    let _ = cleanup_disk_tx_dir(dir);
-                }
-                return Err(err);
-            }
-            return Err(format!(
-                "{err} (rollback also encountered errors: {}; recovery journal retained)",
-                rollback_errors.join("; ")
-            ));
+            return rollback_applied(applied_count, err);
         }
         applied_count += 1;
     }
 
     for parent in &touched_parents {
         if parent.is_dir() {
-            fsync_dir_checked(parent)?;
+            if let Err(err) = fsync_dir_checked(parent) {
+                return rollback_applied(applied_count, err);
+            }
         }
     }
     if let Some(dir) = tx_dir {
-        cleanup_disk_tx_dir(dir)?;
+        if let Err(err) = cleanup_disk_tx_dir(dir) {
+            return rollback_applied(applied_count, err);
+        }
     }
     Ok(())
 }
