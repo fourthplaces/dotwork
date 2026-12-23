@@ -549,9 +549,13 @@ async fn drive_workspace_channel(
     let session_id = welcome.session_id.clone();
     let channel_id = welcome.channel_id.clone();
     // Single-socket consolidation: clients declaring `canRenderCapture` register directly on the
-    // workspace's live capture bridge so Studio never needs a second legacy `/ws` connection.
+    // workspace's live capture bridge bound to this exact `channel_id` incarnation (`P1-06`).
     let mut cap_rx = if hello.profile.features.can_render_capture {
-        Some(store.live_bridge().attach_client(&workspace_id, &session_id))
+        Some(
+            store
+                .live_bridge()
+                .attach_client_for_channel(&workspace_id, &session_id, &channel_id),
+        )
     } else {
         None
     };
@@ -566,7 +570,9 @@ async fn drive_workspace_channel(
         .is_err()
     {
         if cap_rx.is_some() {
-            store.live_bridge().detach_client(&workspace_id, &session_id);
+            store
+                .live_bridge()
+                .detach_client_for_channel(&workspace_id, &session_id, &channel_id);
         }
         let _ = store.suspend_channel(&workspace_id, &channel_id, Some(grace_ms));
         return;
@@ -840,10 +846,12 @@ async fn drive_workspace_channel(
     }
 
     if cap_rx.is_some() {
-        store.live_bridge().detach_client(&workspace_id, &session_id);
+        store
+            .live_bridge()
+            .detach_client_for_channel(&workspace_id, &session_id, &channel_id);
     }
     if clean_bye {
-        let _ = store.evict_channel_session(&workspace_id, &session_id);
+        let _ = store.evict_channel_session_if_active(&workspace_id, &session_id, &channel_id);
     } else {
         let _ = store.suspend_channel(&workspace_id, &channel_id, Some(grace_ms));
         let store_bg = store.clone();

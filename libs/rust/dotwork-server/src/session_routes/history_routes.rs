@@ -342,6 +342,9 @@ pub(super) async fn post_history_commit_take(
         Ok(t) => t,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
     };
+    // M30 (`P1-05`): Bind BOTH durable `tx.author` AND `tx.actor_id` to the verified HTTP
+    // principal (matching `post_workspace_tx`) so client JSON cannot spoof beat authorship!
+    tx.author = author.clone();
     tx.actor_id = Some(author);
     match store.history_commit_on_take(&id, ref_name, tx, external_ref) {
         Ok(res) => ok_json(json!({ "ok": true, "commit": res })),
@@ -474,24 +477,65 @@ pub(super) async fn post_history_apply(
             )
         }
     }
+    if let Some(arr) = val.get("pickGuards").and_then(Value::as_array) {
+        has_expected_pick_trees = true;
+        for item in arr {
+            let Some(beat_id) = item.get("beatId").and_then(Value::as_str) else {
+                return err_json(
+                    StatusCode::BAD_REQUEST,
+                    "`pickGuards` entries require a string `beatId`.",
+                );
+            };
+            let Some(sha) = item
+                .get("effectiveTreeSha256")
+                .or_else(|| item.get("expectedTreeSha256"))
+                .and_then(Value::as_str)
+            else {
+                return err_json(
+                    StatusCode::BAD_REQUEST,
+                    "`pickGuards` entries require a string `effectiveTreeSha256`.",
+                );
+            };
+            let key = match item
+                .get("sourceRef")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(src_ref) => format!("{beat_id}@{src_ref}"),
+                None => beat_id.to_string(),
+            };
+            if let Some(prev) = expected_pick_trees.get(&key) {
+                if prev != sha {
+                    return err_json(
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "Conflicting expected tree hash for pick `{key}` between `expectedPickTrees` (`{prev}`) and `pickGuards` (`{sha}`)."
+                        ),
+                    );
+                }
+            }
+            expected_pick_trees.insert(key, sha.to_string());
+        }
+    }
     if let Some(arr) = raw_picks_val.as_array() {
         for (item, pick) in arr.iter().zip(picks.iter()) {
             match item.get("expectedTreeSha256") {
                 None | Some(Value::Null) => {}
                 Some(Value::String(s)) => {
                     has_expected_pick_trees = true;
-                    if let Some(prev) = expected_pick_trees.get(&pick.beat_id) {
+                    let key = crate::sessions::history::pick_guard_key(pick);
+                    if let Some(prev) = expected_pick_trees.get(&key) {
                         if prev != s {
                             return err_json(
                                 StatusCode::BAD_REQUEST,
                                 format!(
-                                    "Conflicting `expectedTreeSha256` for beat `{}` between `expectedPickTrees` (`{prev}`) and pick entry (`{s}`).",
-                                    pick.beat_id
+                                    "Conflicting `expectedTreeSha256` for pick `{key}` between `expectedPickTrees` (`{prev}`) and pick entry (`{s}`)."
                                 ),
                             );
                         }
                     }
-                    expected_pick_trees.insert(pick.beat_id.clone(), s.clone());
+                    expected_pick_trees.insert(key, s.clone());
                 }
                 Some(_) => {
                     return err_json(

@@ -18,6 +18,10 @@ const MAX_ENTRIES: usize = 5_000;
 struct DiskSig {
     size: u64,
     modified_nanos: Option<u128>,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime_nanos: Option<i128>,
 }
 
 fn disk_sig(path: &Path) -> Option<DiskSig> {
@@ -30,9 +34,21 @@ fn disk_sig(path: &Path) -> Option<DiskSig> {
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_nanos());
+    #[cfg(unix)]
+    let (ino, ctime_nanos) = {
+        use std::os::unix::fs::MetadataExt as _;
+        (
+            meta.ino(),
+            Some((meta.ctime() as i128) * 1_000_000_000 + (meta.ctime_nsec() as i128)),
+        )
+    };
     Some(DiskSig {
         size: meta.len(),
         modified_nanos,
+        #[cfg(unix)]
+        ino,
+        #[cfg(unix)]
+        ctime_nanos,
     })
 }
 
@@ -222,6 +238,8 @@ pub(crate) struct SessionPcWatcher {
     /// Tracks files that just dropped from non-empty to 0 bytes so a mid-write `O_TRUNC`
     /// from a non-atomic writer does not get ingested as a destructive rewrite before `write()`.
     pending_zero: HashSet<(String, String)>,
+    /// Monotonic poll counter driving periodic bounded content-hash verification sweeps (`P2-02`).
+    poll_tick: u64,
 }
 
 impl SessionPcWatcher {
@@ -230,9 +248,14 @@ impl SessionPcWatcher {
     }
 
     pub(crate) fn poll(&mut self, sessions: &SessionStore) -> usize {
-        let open_sessions = sessions.open_session_ids();
-        if open_sessions.is_empty() {
-            if !self.sigs.is_empty() {
+        self.poll_tick = self.poll_tick.wrapping_add(1);
+        let open_incarnations = sessions.open_session_incarnations();
+        let open_inc_keys: HashSet<String> = open_incarnations
+            .iter()
+            .map(|(sid, inc)| format!("{sid}#{inc}"))
+            .collect();
+        if open_inc_keys.is_empty() {
+            if !self.sigs.is_empty() || !self.seeded_sessions.is_empty() {
                 self.sigs.clear();
                 self.dir_scans.clear();
                 self.seeded_sessions.clear();
@@ -250,30 +273,39 @@ impl SessionPcWatcher {
                 Err(e) => e.kind() == std::io::ErrorKind::NotFound,
             }
         };
+        // Cache each open session's disk-loaded inventory once per poll so BOTH explicit deep-file
+        // probing (`P1-11`) and initial-seed deletion reconciliation reuse the exact same list!
+        let mut inventories: HashMap<String, (Vec<String>, Vec<String>, Vec<String>)> =
+            HashMap::new();
+        for (sid, _) in &open_incarnations {
+            if let Some(inv) = sessions.loaded_disk_watch_inventory(sid) {
+                inventories.insert(sid.clone(), inv);
+            }
+        }
         let targets = sessions.watched_pc_targets();
         let mut keep: HashMap<(String, String), DiskSig> = HashMap::new();
-        let mut healthy_pc_sessions: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        let mut healthy_code_namespaces: std::collections::HashSet<(String, &'static str)> =
-            std::collections::HashSet::new();
-        let mut initial_seed_pc_sessions: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        let mut initial_seed_code_namespaces: std::collections::HashSet<(String, &'static str)> =
-            std::collections::HashSet::new();
+        let mut healthy_pc_sessions: HashSet<String> = HashSet::new();
+        let mut healthy_code_namespaces: HashSet<(String, &'static str)> = HashSet::new();
+        let mut initial_seed_pc_sessions: HashSet<String> = HashSet::new();
+        let mut initial_seed_code_namespaces: HashSet<(String, &'static str)> = HashSet::new();
+        let mut inc_key_to_sid: HashMap<String, String> = HashMap::new();
         let mut ingested = 0usize;
+        const CONTENT_SWEEP_STRIDE: usize = 16;
 
         for target in targets {
-            let target_seed_key = format!("{}:{}", target.session_id, target.root_dir.display());
+            let inc_sid = format!("{}#{}", target.session_id, target.incarnation);
+            inc_key_to_sid.insert(inc_sid.clone(), target.session_id.clone());
+            let target_seed_key = format!("{inc_sid}:{}", target.root_dir.display());
             let is_initial_seed = !self.seeded_sessions.contains(&target_seed_key);
             self.seeded_sessions.insert(target_seed_key);
             if is_initial_seed {
-                initial_seed_pc_sessions.insert(target.session_id.clone());
+                initial_seed_pc_sessions.insert(inc_sid.clone());
             }
             if root_dir_reconcile_healthy(&target.root_dir) {
-                healthy_pc_sessions.insert(target.session_id.clone());
+                healthy_pc_sessions.insert(inc_sid.clone());
             }
 
-            let scan_key = (target.session_id.clone(), target.root_dir.clone());
+            let scan_key = (inc_sid.clone(), target.root_dir.clone());
             let (raw_files, companions): (Vec<(String, PathBuf)>, Vec<(String, PathBuf)>) =
                 match target.only_rel_paths {
                     Some(rels) => {
@@ -315,30 +347,50 @@ impl SessionPcWatcher {
                         }
                     }
                 };
-            let files: Vec<(String, PathBuf)> = match target.rel_prefix.as_deref() {
+            let mut files: Vec<(String, PathBuf)> = match target.rel_prefix.as_deref() {
                 Some(prefix) if !prefix.is_empty() => raw_files
                     .into_iter()
                     .map(|(r, p)| (format!("{prefix}/{r}"), p))
                     .collect(),
                 _ => raw_files,
             };
+            // M30 (`P1-11`): Always explicitly probe every startup-loaded/admitted `.pc` file
+            // belonging to this target even if it lives deeper than `MAX_DEPTH`!
+            if let Some((loaded_pc_rels, _, _)) = inventories.get(&target.session_id) {
+                let mut seen_rels: HashSet<String> =
+                    files.iter().map(|(r, _)| r.clone()).collect();
+                for loaded_rel in loaded_pc_rels {
+                    if seen_rels.contains(loaded_rel) {
+                        continue;
+                    }
+                    let maybe_sub = match target.rel_prefix.as_deref() {
+                        Some(prefix) if !prefix.is_empty() => loaded_rel
+                            .strip_prefix(&format!("{prefix}/"))
+                            .map(str::to_string),
+                        _ => Some(loaded_rel.clone()),
+                    };
+                    if let Some(sub_rel) = maybe_sub {
+                        let full = target.root_dir.join(&sub_rel);
+                        seen_rels.insert(loaded_rel.clone());
+                        files.push((loaded_rel.clone(), full));
+                    }
+                }
+            }
 
-            for (rel, full) in files {
+            for (file_idx, (rel, full)) in files.into_iter().enumerate() {
                 let Some(sig) = disk_sig(&full) else {
                     continue;
                 };
-                let key = (target.session_id.clone(), rel.clone());
-                if !is_initial_seed && self.sigs.get(&key) == Some(&sig) {
+                let key = (inc_sid.clone(), rel.clone());
+                let periodic_sweep =
+                    (file_idx % CONTENT_SWEEP_STRIDE) == (self.poll_tick as usize % CONTENT_SWEEP_STRIDE);
+                if !is_initial_seed && !periodic_sweep && self.sigs.get(&key) == Some(&sig) {
                     self.pending_zero.remove(&key);
                     keep.insert(key, sig);
                     continue;
                 }
                 match std::fs::read_to_string(&full) {
                     Ok(content) => {
-                        // Guard against torn reads from concurrent non-atomic `O_TRUNC` + `write`:
-                        // 1. If metadata changed while reading, retry on the next poll tick.
-                        // 2. If a non-empty file transiently reads as 0 bytes, defer one tick before
-                        //    ingesting so an external writer's truncate-then-write settles first.
                         let post_sig = disk_sig(&full);
                         let torn = post_sig.as_ref() != Some(&sig);
                         let prev_non_empty = self.sigs.get(&key).is_some_and(|prev| prev.size > 0);
@@ -349,9 +401,6 @@ impl SessionPcWatcher {
                             continue;
                         }
                         self.pending_zero.remove(&key);
-                        // M29 (`P1-09`): Reconcile even on `is_initial_seed` so edits made between
-                        // `open_session` and the first poll are ingested instead of silently
-                        // absorbed (unchanged files return `Ok(None)` with zero events/rev bump).
                         match sessions.ingest_external_pc_change(&target.session_id, &rel, &content)
                         {
                             Ok(Some(_outcome)) => {
@@ -362,9 +411,6 @@ impl SessionPcWatcher {
                                 keep.insert(key, sig);
                             }
                             Err(_) => {
-                                // M27 (`P1-5`): Do NOT advance `sig` on transient ingest error
-                                // (e.g. unresolved dest-owner / lock timeout) so the next poll
-                                // tick retries ingestion automatically!
                                 if let Some(prev) = self.sigs.get(&key).cloned() {
                                     keep.insert(key, prev);
                                 }
@@ -385,7 +431,7 @@ impl SessionPcWatcher {
                 let Some(sig) = disk_sig(&full) else {
                     continue;
                 };
-                let key = (target.session_id.clone(), format!("companion:{rel}"));
+                let key = (inc_sid.clone(), format!("companion:{rel}"));
                 if is_initial_seed {
                     keep.insert(key, sig);
                     continue;
@@ -402,21 +448,23 @@ impl SessionPcWatcher {
         }
 
         for target in sessions.watched_code_targets() {
-            let seed_key = format!("{}:{}", target.session_id, target.namespace);
+            let inc_sid = format!("{}#{}", target.session_id, target.incarnation);
+            inc_key_to_sid.insert(inc_sid.clone(), target.session_id.clone());
+            let seed_key = format!("{inc_sid}:{}", target.namespace);
             let is_initial_seed = !self.seeded_code_sessions.contains(&seed_key);
             self.seeded_code_sessions.insert(seed_key);
             if is_initial_seed {
-                initial_seed_code_namespaces.insert((target.session_id.clone(), target.namespace));
+                initial_seed_code_namespaces.insert((inc_sid.clone(), target.namespace));
             }
             if root_dir_reconcile_healthy(&target.root_dir) {
-                healthy_code_namespaces.insert((target.session_id.clone(), target.namespace));
+                healthy_code_namespaces.insert((inc_sid.clone(), target.namespace));
             }
 
             let scan_key = (
-                format!("{}:code:{}", target.session_id, target.namespace),
+                format!("{inc_sid}:code:{}", target.namespace),
                 target.root_dir.clone(),
             );
-            let files = if self
+            let mut files = if self
                 .dir_scans
                 .get(&scan_key)
                 .is_some_and(dir_cache_is_fresh)
@@ -428,15 +476,34 @@ impl SessionPcWatcher {
                 self.dir_scans.insert(scan_key, scanned);
                 out
             };
-            for (rel, full) in files {
+            // M30 (`P1-11`): Always explicitly probe every startup-loaded code/engine file even
+            // when its depth exceeds `MAX_DEPTH` or its extension is outside `is_watched_code_ext`!
+            if let Some((_, loaded_code_rels, loaded_eng_rels)) = inventories.get(&target.session_id)
+            {
+                let loaded_list = match target.namespace {
+                    "code" => loaded_code_rels,
+                    "engines" => loaded_eng_rels,
+                    _ => loaded_code_rels,
+                };
+                let mut seen_rels: HashSet<String> =
+                    files.iter().map(|(r, _)| r.clone()).collect();
+                for loaded_rel in loaded_list {
+                    if seen_rels.insert(loaded_rel.clone()) {
+                        files.push((loaded_rel.clone(), target.root_dir.join(loaded_rel)));
+                    }
+                }
+            }
+            for (file_idx, (rel, full)) in files.into_iter().enumerate() {
                 let Some(sig) = disk_sig(&full) else {
                     continue;
                 };
                 let key = (
-                    target.session_id.clone(),
+                    inc_sid.clone(),
                     format!("{}:{}", target.namespace, rel),
                 );
-                if !is_initial_seed && self.sigs.get(&key) == Some(&sig) {
+                let periodic_sweep =
+                    (file_idx % CONTENT_SWEEP_STRIDE) == (self.poll_tick as usize % CONTENT_SWEEP_STRIDE);
+                if !is_initial_seed && !periodic_sweep && self.sigs.get(&key) == Some(&sig) {
                     keep.insert(key, sig);
                     continue;
                 }
@@ -456,7 +523,6 @@ impl SessionPcWatcher {
                                 keep.insert(key, sig);
                             }
                             Err(_) => {
-                                // M27 (`P1-5`): Preserve previous sig on transient error for retry.
                                 if let Some(prev) = self.sigs.get(&key).cloned() {
                                     keep.insert(key, prev);
                                 }
@@ -472,100 +538,129 @@ impl SessionPcWatcher {
             }
         }
 
-        // M28/M29 (`P1-04`, `P1-09`): Reconcile disappeared files from BOTH previously observed
-        // `self.sigs` AND initial-seed session-loaded inventory (catching deletions that occurred
-        // between `open_session` and the first poll, single-file deletions, and deleted roots!).
+        // M28/M29/M30 (`P1-04`, `P1-09`, `P1-10`, `P2-03`): Reconcile disappeared files from BOTH
+        // previously observed `self.sigs` AND initial-seed disk-loaded inventory (keyed by
+        // `(session_id, incarnation)`!).
         let mut missing_candidates: Vec<(String, String, DiskSig)> = self
             .sigs
             .iter()
-            .filter(|((sid, raw_key), _)| {
-                open_sessions.contains(sid)
+            .filter(|((inc_sid, raw_key), _)| {
+                open_inc_keys.contains(inc_sid)
                     && !raw_key.starts_with("companion:")
-                    && !keep.contains_key(&(sid.clone(), raw_key.clone()))
+                    && !keep.contains_key(&(inc_sid.clone(), raw_key.clone()))
             })
-            .map(|((sid, raw_key), sig)| (sid.clone(), raw_key.clone(), sig.clone()))
+            .map(|((inc_sid, raw_key), sig)| (inc_sid.clone(), raw_key.clone(), sig.clone()))
             .collect();
-        let mut seen_missing: std::collections::HashSet<(String, String)> = missing_candidates
+        let mut seen_missing: HashSet<(String, String)> = missing_candidates
             .iter()
             .map(|(s, k, _)| (s.clone(), k.clone()))
             .collect();
         let synthetic_sig = DiskSig {
             modified_nanos: None,
             size: 0,
+            #[cfg(unix)]
+            ino: 0,
+            #[cfg(unix)]
+            ctime_nanos: None,
         };
-        let mut seed_sids: std::collections::HashSet<String> = initial_seed_pc_sessions.clone();
-        for (sid, _) in &initial_seed_code_namespaces {
-            seed_sids.insert(sid.clone());
+        let mut seed_inc_sids: HashSet<String> = initial_seed_pc_sessions.clone();
+        for (inc_sid, _) in &initial_seed_code_namespaces {
+            seed_inc_sids.insert(inc_sid.clone());
         }
-        for sid in seed_sids {
-            if !open_sessions.contains(&sid) {
+        for inc_sid in seed_inc_sids {
+            if !open_inc_keys.contains(&inc_sid) {
                 continue;
             }
-            if let Some((pc_rels, code_rels, eng_rels)) = sessions.loaded_disk_watch_inventory(&sid)
-            {
-                if initial_seed_pc_sessions.contains(&sid) {
+            let Some(sid) = inc_key_to_sid
+                .get(&inc_sid)
+                .cloned()
+                .or_else(|| inc_sid.rsplit_once('#').map(|(s, _)| s.to_string()))
+            else {
+                continue;
+            };
+            if let Some((pc_rels, code_rels, eng_rels)) = inventories.get(&sid) {
+                if initial_seed_pc_sessions.contains(&inc_sid) {
                     for rel in pc_rels {
-                        let pair = (sid.clone(), rel.clone());
+                        let pair = (inc_sid.clone(), rel.clone());
                         if !keep.contains_key(&pair) && seen_missing.insert(pair) {
-                            missing_candidates.push((sid.clone(), rel, synthetic_sig.clone()));
+                            missing_candidates.push((
+                                inc_sid.clone(),
+                                rel.clone(),
+                                synthetic_sig.clone(),
+                            ));
                         }
                     }
                 }
-                if initial_seed_code_namespaces.contains(&(sid.clone(), "code")) {
+                if initial_seed_code_namespaces.contains(&(inc_sid.clone(), "code")) {
                     for rel in code_rels {
                         let raw_key = format!("code:{rel}");
-                        let pair = (sid.clone(), raw_key.clone());
+                        let pair = (inc_sid.clone(), raw_key.clone());
                         if !keep.contains_key(&pair) && seen_missing.insert(pair) {
-                            missing_candidates.push((sid.clone(), raw_key, synthetic_sig.clone()));
+                            missing_candidates.push((
+                                inc_sid.clone(),
+                                raw_key,
+                                synthetic_sig.clone(),
+                            ));
                         }
                     }
                 }
-                if initial_seed_code_namespaces.contains(&(sid.clone(), "engines")) {
+                if initial_seed_code_namespaces.contains(&(inc_sid.clone(), "engines")) {
                     for rel in eng_rels {
                         let raw_key = format!("engines:{rel}");
-                        let pair = (sid.clone(), raw_key.clone());
+                        let pair = (inc_sid.clone(), raw_key.clone());
                         if !keep.contains_key(&pair) && seen_missing.insert(pair) {
-                            missing_candidates.push((sid.clone(), raw_key, synthetic_sig.clone()));
+                            missing_candidates.push((
+                                inc_sid.clone(),
+                                raw_key,
+                                synthetic_sig.clone(),
+                            ));
                         }
                     }
                 }
             }
         }
-        for (sid, raw_key, prev_sig) in missing_candidates {
+        for (inc_sid, raw_key, prev_sig) in missing_candidates {
+            let Some(sid) = inc_key_to_sid
+                .get(&inc_sid)
+                .cloned()
+                .or_else(|| inc_sid.rsplit_once('#').map(|(s, _)| s.to_string()))
+            else {
+                continue;
+            };
             if let Some(rel) = raw_key.strip_prefix("code:") {
-                if !healthy_code_namespaces.contains(&(sid.clone(), "code")) {
-                    keep.insert((sid, raw_key), prev_sig);
+                if !healthy_code_namespaces.contains(&(inc_sid.clone(), "code")) {
+                    keep.insert((inc_sid, raw_key), prev_sig);
                     continue;
                 }
                 match sessions.ingest_external_code_deletion(&sid, "code", rel) {
                     Ok(true) => ingested += 1,
                     Ok(false) => {}
                     Err(_) => {
-                        keep.insert((sid, raw_key), prev_sig);
+                        keep.insert((inc_sid, raw_key), prev_sig);
                     }
                 }
             } else if let Some(rel) = raw_key.strip_prefix("engines:") {
-                if !healthy_code_namespaces.contains(&(sid.clone(), "engines")) {
-                    keep.insert((sid, raw_key), prev_sig);
+                if !healthy_code_namespaces.contains(&(inc_sid.clone(), "engines")) {
+                    keep.insert((inc_sid, raw_key), prev_sig);
                     continue;
                 }
                 match sessions.ingest_external_code_deletion(&sid, "engines", rel) {
                     Ok(true) => ingested += 1,
                     Ok(false) => {}
                     Err(_) => {
-                        keep.insert((sid, raw_key), prev_sig);
+                        keep.insert((inc_sid, raw_key), prev_sig);
                     }
                 }
             } else {
-                if !healthy_pc_sessions.contains(&sid) {
-                    keep.insert((sid, raw_key), prev_sig);
+                if !healthy_pc_sessions.contains(&inc_sid) {
+                    keep.insert((inc_sid, raw_key), prev_sig);
                     continue;
                 }
                 match sessions.ingest_external_pc_deletion(&sid, &raw_key) {
                     Ok(true) => ingested += 1,
                     Ok(false) => {}
                     Err(_) => {
-                        keep.insert((sid, raw_key), prev_sig);
+                        keep.insert((inc_sid, raw_key), prev_sig);
                     }
                 }
             }
@@ -573,17 +668,19 @@ impl SessionPcWatcher {
 
         self.sigs = keep;
         self.dir_scans.retain(|(k, _), _| {
-            let sid = k.split(':').next().unwrap_or(k.as_str());
-            open_sessions.contains(sid)
+            let inc_sid = k.split(':').next().unwrap_or(k.as_str());
+            open_inc_keys.contains(inc_sid)
         });
         self.seeded_sessions.retain(|k| {
             k.split_once(':')
-                .is_some_and(|(sid, _)| open_sessions.contains(sid))
+                .is_some_and(|(inc_sid, _)| open_inc_keys.contains(inc_sid))
         });
         self.seeded_code_sessions.retain(|k| {
             k.split_once(':')
-                .is_some_and(|(sid, _)| open_sessions.contains(sid))
+                .is_some_and(|(inc_sid, _)| open_inc_keys.contains(inc_sid))
         });
+        self.pending_zero
+            .retain(|(inc_sid, _)| open_inc_keys.contains(inc_sid));
         ingested
     }
 }
@@ -964,6 +1061,24 @@ mod tests {
             store.read_pc_file(&solo_sid, "solo.pc").unwrap().is_none(),
             "P1-09: single-file solo.pc must be removed from session after disk delete!"
         );
+        // M30 (`P1-09`): Recreating deleted `solo.pc` MUST still be watched and re-ingested!
+        std::fs::write(
+            &solo_pc,
+            "target html\npublic component Solo { render div { text \"solo-recreated\" } }\n",
+        )
+        .unwrap();
+        assert!(
+            watcher.poll(&store) >= 1,
+            "M30 P1-09: recreating deleted single-file solo.pc MUST be re-ingested!"
+        );
+        assert!(
+            store
+                .read_pc_file(&solo_sid, "solo.pc")
+                .unwrap()
+                .unwrap()
+                .contains("solo-recreated"),
+            "M30 P1-09: recreated solo.pc contents must appear in workspace!"
+        );
 
         // M29 (`P1-10`): Tightening `allowed_roots` excludes out-of-root sessions from
         // `watched_pc_targets()` AND blocks `notify_companion_source_changed`!
@@ -977,6 +1092,165 @@ mod tests {
         assert!(
             !store.notify_companion_source_changed(&solo_sid, "App.swift"),
             "P1-10: notify_companion_source_changed MUST reject out-of-root session!"
+        );
+    }
+
+    #[test]
+    fn m30_watcher_unpublished_code_deep_files_incarnation_reuse_and_equal_mtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("proj-m30");
+        let pc_dir = proj.join("pc");
+        let deep_dir = pc_dir.join("d1/d2/d3/d4/d5/d6/d7");
+        let code_dir = proj.join("code");
+        std::fs::create_dir_all(&deep_dir).unwrap();
+        std::fs::create_dir_all(&code_dir).unwrap();
+        std::fs::write(
+            proj.join("project.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m30-watcher",
+                "title": "M30 Watcher",
+                "engine": "html",
+                "designs": [],
+                "pcEntries": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let deep_pc = deep_dir.join("deep.pc");
+        let eq_pc = pc_dir.join("eq.pc");
+        let app_ts = code_dir.join("app.ts");
+        std::fs::write(
+            &deep_pc,
+            "target html\npublic component Deep { render div { text \"deep-v1\" } }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &eq_pc,
+            "target html\npublic component Eq { render div { text \"alpha1\" } }\n",
+        )
+        .unwrap();
+        std::fs::write(&app_ts, "export const v = 'disk-A';\n").unwrap();
+
+        let store = test_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                session_id: Some("ws-m30-reuse".to_string()),
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            store
+                .read_pc_file(&sid, "d1/d2/d3/d4/d5/d6/d7/deep.pc")
+                .unwrap()
+                .is_some(),
+            "M30 P1-11: depth-7 .pc file must load at startup"
+        );
+
+        // 1. M30 (`P1-10`): Before first poll, write unpublished in-memory edits to `app.ts` AND
+        //    create a brand-new memory-only `mem_only.ts` via `write_code_file`. First poll MUST
+        //    NOT overwrite `app.ts` with unchanged disk-A and MUST NOT delete `mem_only.ts`!
+        store
+            .write_code_file(&sid, "app.ts", "export const v = 'studio-B';\n")
+            .unwrap();
+        store
+            .write_code_file(&sid, "mem_only.ts", "export const mem = 1;\n")
+            .unwrap();
+        let mut watcher = SessionPcWatcher::new();
+        let _ = watcher.poll(&store);
+        assert_eq!(
+            store.read_code_file(&sid, "app.ts").unwrap().as_deref(),
+            Some("export const v = 'studio-B';\n"),
+            "M30 P1-10: first poll MUST NOT overwrite unpublished Studio code edit when disk is unchanged!"
+        );
+        assert_eq!(
+            store.read_code_file(&sid, "mem_only.ts").unwrap().as_deref(),
+            Some("export const mem = 1;\n"),
+            "M30 P1-10: first poll MUST NOT delete memory-only code file that never existed on disk!"
+        );
+        // Once disk ACTUALLY changes to disk-C, watcher ingests it!
+        std::fs::write(&app_ts, "export const v = 'disk-C';\n").unwrap();
+        assert!(watcher.poll(&store) >= 1);
+        assert_eq!(
+            store.read_code_file(&sid, "app.ts").unwrap().as_deref(),
+            Some("export const v = 'disk-C';\n"),
+            "M30 P1-10: genuine external edit on disk MUST still be ingested!"
+        );
+
+        // 2. M30 (`P1-11`): Depth-7 loaded `.pc` file edits are observed even beyond MAX_DEPTH=6!
+        std::fs::write(
+            &deep_pc,
+            "target html\npublic component Deep { render div { text \"deep-v2\" } }\n",
+        )
+        .unwrap();
+        assert!(
+            watcher.poll(&store) >= 1,
+            "M30 P1-11: depth-7 loaded .pc file edit MUST be ingested!"
+        );
+        assert!(
+            store
+                .read_pc_file(&sid, "d1/d2/d3/d4/d5/d6/d7/deep.pc")
+                .unwrap()
+                .unwrap()
+                .contains("deep-v2")
+        );
+
+        // 3. M30 (`P2-02`): Equal-size replacement preserving exact mtime MUST be detected!
+        let orig_mtime = std::fs::metadata(&eq_pc).unwrap().modified().unwrap();
+        let replacement = "target html\npublic component Eq { render div { text \"omega9\" } }\n";
+        assert_eq!(
+            replacement.len(),
+            "target html\npublic component Eq { render div { text \"alpha1\" } }\n".len()
+        );
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&eq_pc)
+            .unwrap();
+        use std::io::Write as _;
+        f.write_all(replacement.as_bytes()).unwrap();
+        let _ = f.set_modified(orig_mtime);
+        drop(f);
+        let mut saw_eq = false;
+        for _ in 0..17 {
+            let _ = watcher.poll(&store);
+            if store
+                .read_pc_file(&sid, "eq.pc")
+                .unwrap()
+                .unwrap()
+                .contains("omega9")
+            {
+                saw_eq = true;
+                break;
+            }
+        }
+        assert!(
+            saw_eq,
+            "M30 P2-02: equal-size equal-mtime edit MUST be detected via ctime/ino or periodic content sweep!"
+        );
+
+        // 4. M30 (`P2-03`): Close and reopen under the EXACT SAME workspace ID, delete `eq.pc`
+        //    before the replacement session's first poll -> fresh seed MUST reconcile deletion!
+        let _ = store.close_session(&sid);
+        let (sid2, _, _) = store
+            .open_session(OpenSessionInput {
+                session_id: Some("ws-m30-reuse".to_string()),
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(sid2, sid);
+        assert!(store.read_pc_file(&sid2, "eq.pc").unwrap().is_some());
+        std::fs::remove_file(&eq_pc).unwrap();
+        assert!(
+            watcher.poll(&store) >= 1,
+            "M30 P2-03: reopened workspace reusing same ID MUST perform fresh initial seed reconciliation!"
+        );
+        assert!(
+            store.read_pc_file(&sid2, "eq.pc").unwrap().is_none(),
+            "M30 P2-03: eq.pc deleted before replacement session's first poll MUST be removed!"
         );
     }
 }

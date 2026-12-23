@@ -1676,8 +1676,9 @@ fn playground_dag_takes_multi_agent_overlap_composition_and_user_defined_engine(
             ov_hit.overlapping_blast_radius
         );
 
-        // Pure Multi-Take `prepare_composition` (Hero from `ai/hero` + Pricing from `ai/pricing` -> `main`)
-        let composed = prepare_composition(
+        // M28 (`P0-09`): Scoped `View` grafts MUST NOT record full-DAG `merge_parents`
+        // (doing so would falsely mark unmerged files on that Take as integrated for future LCAs).
+        let scoped_view = prepare_composition(
             &store,
             MAIN_REF,
             &[
@@ -1687,16 +1688,43 @@ fn playground_dag_takes_multi_agent_overlap_composition_and_user_defined_engine(
                         path: "hero.pc".to_string(),
                         include_dependencies: false,
                     },
-            source_ref: None,
-        },
+                    source_ref: None,
+                },
                 DraftPick {
                     beat_id: b_pricing.clone(),
                     scope: CommitScope::View {
                         path: "pricing.pc".to_string(),
                         include_dependencies: false,
                     },
-            source_ref: None,
-        },
+                    source_ref: None,
+                },
+            ],
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(scoped_view.compatibility, CommitCompatibility::Clean);
+        assert!(scoped_view.composition_conflicts.is_empty());
+        assert!(
+            scoped_view.merge_parents.is_empty(),
+            "M28 P0-09: scoped View grafts must not pollute DAG merge_parents"
+        );
+
+        // Pure Multi-Take FullGraph `prepare_composition` (Hero from `ai/hero` + Pricing from `ai/pricing` -> `main`)
+        let composed = prepare_composition(
+            &store,
+            MAIN_REF,
+            &[
+                DraftPick {
+                    beat_id: b_hero.clone(),
+                    scope: CommitScope::FullGraph,
+                    source_ref: None,
+                },
+                DraftPick {
+                    beat_id: b_pricing.clone(),
+                    scope: CommitScope::FullGraph,
+                    source_ref: None,
+                },
             ],
             &[],
             None,

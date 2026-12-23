@@ -582,7 +582,16 @@ type CaptureWaiter = oneshot::Sender<Result<Vec<CapturedFrame>, String>>;
 /// captures directly on an attached `<DotworkStudio />` WebGL2 canvas.
 pub struct LiveStudioBridge {
     next_req: AtomicU64,
-    clients: Mutex<HashMap<String, Vec<(String, mpsc::UnboundedSender<OutboundCaptureRequest>)>>>,
+    clients: Mutex<
+        HashMap<
+            String,
+            Vec<(
+                String,
+                Option<String>,
+                mpsc::UnboundedSender<OutboundCaptureRequest>,
+            )>,
+        >,
+    >,
     pending: Mutex<HashMap<String, CaptureWaiter>>,
     timeout: Duration,
 }
@@ -609,11 +618,31 @@ impl LiveStudioBridge {
         session_id: &str,
         client_id: &str,
     ) -> mpsc::UnboundedReceiver<OutboundCaptureRequest> {
+        self.attach_client_inner(session_id, client_id, None)
+    }
+
+    /// M30 (`P1-06`): Register a channel-incarnation-bound capture client so a superseded socket
+    /// tearing down after a lossless resume can NEVER detach the resumed channel's capture bridge!
+    pub fn attach_client_for_channel(
+        &self,
+        session_id: &str,
+        client_id: &str,
+        channel_id: &str,
+    ) -> mpsc::UnboundedReceiver<OutboundCaptureRequest> {
+        self.attach_client_inner(session_id, client_id, Some(channel_id.to_string()))
+    }
+
+    fn attach_client_inner(
+        &self,
+        session_id: &str,
+        client_id: &str,
+        channel_id: Option<String>,
+    ) -> mpsc::UnboundedReceiver<OutboundCaptureRequest> {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut guard = self.clients.lock();
         let list = guard.entry(session_id.to_string()).or_default();
-        list.retain(|(id, sender)| id != client_id && !sender.is_closed());
-        list.push((client_id.to_string(), tx));
+        list.retain(|(id, _, sender)| id != client_id && !sender.is_closed());
+        list.push((client_id.to_string(), channel_id, tx));
         rx
     }
 
@@ -621,7 +650,22 @@ impl LiveStudioBridge {
     pub fn detach_client(&self, session_id: &str, client_id: &str) {
         let mut guard = self.clients.lock();
         if let Some(list) = guard.get_mut(session_id) {
-            list.retain(|(id, sender)| id != client_id && !sender.is_closed());
+            list.retain(|(id, _, sender)| id != client_id && !sender.is_closed());
+            if list.is_empty() {
+                guard.remove(session_id);
+            }
+        }
+    }
+
+    /// M30 (`P1-06`): Detaches `client_id` ONLY when its currently attached channel incarnation
+    /// matches `channel_id`, leaving any resumed replacement socket attached.
+    pub fn detach_client_for_channel(&self, session_id: &str, client_id: &str, channel_id: &str) {
+        let mut guard = self.clients.lock();
+        if let Some(list) = guard.get_mut(session_id) {
+            list.retain(|(id, ch, sender)| {
+                !sender.is_closed()
+                    && !(id == client_id && ch.as_deref() == Some(channel_id))
+            });
             if list.is_empty() {
                 guard.remove(session_id);
             }
@@ -640,7 +684,7 @@ impl LiveStudioBridge {
     pub fn has_live_client(&self, session_id: &str) -> bool {
         let mut guard = self.clients.lock();
         if let Some(list) = guard.get_mut(session_id) {
-            list.retain(|(_, sender)| !sender.is_closed());
+            list.retain(|(_, _, sender)| !sender.is_closed());
             if list.is_empty() {
                 guard.remove(session_id);
                 return false;
@@ -653,8 +697,8 @@ impl LiveStudioBridge {
     pub fn has_client(&self, session_id: &str, client_id: &str) -> bool {
         let mut guard = self.clients.lock();
         if let Some(list) = guard.get_mut(session_id) {
-            list.retain(|(_, sender)| !sender.is_closed());
-            let found = list.iter().any(|(id, _)| id == client_id);
+            list.retain(|(_, _, sender)| !sender.is_closed());
+            let found = list.iter().any(|(id, _, _)| id == client_id);
             if list.is_empty() {
                 guard.remove(session_id);
                 return false;
@@ -688,17 +732,17 @@ impl LiveStudioBridge {
         let senders: Vec<mpsc::UnboundedSender<OutboundCaptureRequest>> = {
             let mut guard = self.clients.lock();
             if let Some(list) = guard.get_mut(session_id) {
-                list.retain(|(_, sender)| !sender.is_closed());
+                list.retain(|(_, _, sender)| !sender.is_closed());
                 let mut active: Vec<mpsc::UnboundedSender<OutboundCaptureRequest>> = Vec::with_capacity(list.len());
                 if let Some(pref) = preferred_client_id {
-                    for (id, s) in list.iter().rev() {
+                    for (id, _, s) in list.iter().rev() {
                         if id == pref {
                             active.push(s.clone());
                         }
                     }
                 }
                 if !strict_client {
-                    for (id, s) in list.iter().rev() {
+                    for (id, _, s) in list.iter().rev() {
                         if preferred_client_id != Some(id.as_str()) {
                             active.push(s.clone());
                         }

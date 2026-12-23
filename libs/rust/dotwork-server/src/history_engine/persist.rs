@@ -52,15 +52,40 @@ fn inproc_persist_lock_table() -> &'static (Mutex<std::collections::HashSet<Path
     LOCKS.get_or_init(|| (Mutex::new(std::collections::HashSet::new()), std::sync::Condvar::new()))
 }
 
-fn acquire_inproc_persist_lock(canon: &Path) -> InprocPathLockGuard {
+/// M30 (`P1-07`): Default bounded wait for persistence and destination lock acquisition
+/// (overridable via `DOTWORK_LOCK_TIMEOUT_MS` for deterministic timeout testing).
+pub(crate) fn lock_acquire_timeout() -> std::time::Duration {
+    if let Ok(raw) = std::env::var("DOTWORK_LOCK_TIMEOUT_MS") {
+        if let Ok(ms) = raw.trim().parse::<u64>() {
+            return std::time::Duration::from_millis(ms.max(10));
+        }
+    }
+    std::time::Duration::from_secs(15)
+}
+
+fn acquire_inproc_persist_lock(
+    canon: &Path,
+    deadline: std::time::Instant,
+) -> Result<InprocPathLockGuard, String> {
     let (mu, cv) = inproc_persist_lock_table();
     let mut held = mu.lock().unwrap_or_else(|p| p.into_inner());
     while held.contains(canon) {
-        held = cv.wait(held).unwrap_or_else(|p| p.into_inner());
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Err(format!(
+                "Timed out waiting for in-process persistence lock on `{}`.",
+                canon.display()
+            ));
+        }
+        let wait_for = deadline.saturating_duration_since(now);
+        let (next, _) = cv
+            .wait_timeout(held, wait_for)
+            .unwrap_or_else(|p| p.into_inner());
+        held = next;
     }
     let key = canon.to_path_buf();
     held.insert(key.clone());
-    InprocPathLockGuard { key }
+    Ok(InprocPathLockGuard { key })
 }
 
 impl Drop for InprocPathLockGuard {
@@ -124,10 +149,20 @@ impl PersistDirLock {
 }
 
 pub fn acquire_persist_lock(dir: &Path) -> Result<PersistDirLock, String> {
+    acquire_persist_lock_with_timeout(dir, lock_acquire_timeout())
+}
+
+/// M30 (`P1-07`): Acquire the persistence directory lock with an explicit bounded deadline across
+/// BOTH in-process condvar wait and OS exclusive file lock (`try_lock` + short backoff).
+pub fn acquire_persist_lock_with_timeout(
+    dir: &Path,
+    timeout: std::time::Duration,
+) -> Result<PersistDirLock, String> {
+    let deadline = std::time::Instant::now() + timeout;
     create_dir_all_durable(dir)
         .map_err(|e| format!("create persist dir {}: {e}", dir.display()))?;
     let canon_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let inproc = acquire_inproc_persist_lock(&canon_dir);
+    let inproc = acquire_inproc_persist_lock(&canon_dir, deadline)?;
     let lock_path = canon_dir.join(".dotwork-persist.lock");
     let file = fs::OpenOptions::new()
         .read(true)
@@ -136,8 +171,28 @@ pub fn acquire_persist_lock(dir: &Path) -> Result<PersistDirLock, String> {
         .truncate(false)
         .open(&lock_path)
         .map_err(|e| format!("open persist lock {}: {e}", lock_path.display()))?;
-    file.lock()
-        .map_err(|e| format!("acquire OS exclusive lock {}: {e}", lock_path.display()))?;
+    let mut backoff_ms: u64 = 1;
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) => {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    return Err(format!(
+                        "Timed out waiting for OS persistence lock `{}`.",
+                        lock_path.display()
+                    ));
+                }
+                let sleep_dur = std::time::Duration::from_millis(backoff_ms)
+                    .min(deadline.saturating_duration_since(now));
+                std::thread::sleep(sleep_dur);
+                backoff_ms = (backoff_ms * 2).min(10);
+            }
+            Err(fs::TryLockError::Error(e)) => {
+                return Err(format!("acquire OS exclusive lock {}: {e}", lock_path.display()));
+            }
+        }
+    }
     Ok(PersistDirLock {
         canon_dir,
         _inproc: inproc,

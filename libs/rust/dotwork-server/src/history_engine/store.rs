@@ -2345,33 +2345,102 @@ impl GraphHistoryStore {
     /// active Take refs, active Take fork-point LCAs, or Live HEAD beats) and run mark-and-sweep GC
     /// over `trees` and `blobs`. Re-links surviving beats to their nearest surviving ancestor.
     pub fn compact(&mut self, max_unprotected_beats: usize) -> CompactionReport {
-        // M29 (`P2-05`): Deduplicate ref tips before computing ancestor sets and store ancestor
-        // sets in `HashSet` for O(1) pairwise LCA intersection.
-        let unique_ref_tips: Vec<String> = self
-            .refs
-            .values()
-            .cloned()
-            .collect::<BTreeSet<String>>()
-            .into_iter()
-            .collect();
-        let ref_tip_set: BTreeSet<&str> = unique_ref_tips.iter().map(String::as_str).collect();
-        let live_ancestors: std::collections::HashSet<String> =
-            self.reachable_ancestors(&self.live_beat_id).into_iter().collect();
-        let tip_ancestors: Vec<std::collections::HashSet<String>> = unique_ref_tips
-            .iter()
-            .map(|tip| self.reachable_ancestors(tip).into_iter().collect())
-            .collect();
+        // M30 (`P2-12`): Single-pass O((V + E) * ceil(T/64)) reverse-topological bitset DAG
+        // fork-point protection (eliminates quadratic O(T^2 * H) pairwise LCA intersections!).
+        let mut unique_tips_set: BTreeSet<String> = self.refs.values().cloned().collect();
+        let ref_tip_set: BTreeSet<String> = unique_tips_set.clone();
+        unique_tips_set.insert(self.live_beat_id.clone());
+        let unique_tips: Vec<String> = unique_tips_set.into_iter().collect();
+
         let mut lca_protected: BTreeSet<String> = BTreeSet::new();
-        for tip_anc in &tip_ancestors {
-            if let Some(lca) = self.lca_from_ancestor_sets(&live_ancestors, tip_anc) {
-                lca_protected.insert(lca);
+        let num_beats = self.beats.len();
+        let num_tips = unique_tips.len();
+        if num_tips >= 2 && num_beats > 0 {
+            let id_to_idx: HashMap<&str, usize> = self
+                .beats
+                .iter()
+                .enumerate()
+                .map(|(idx, b)| (b.id.as_str(), idx))
+                .collect();
+            let mut parents_of: Vec<Vec<usize>> = vec![Vec::new(); num_beats];
+            let mut children_of: Vec<Vec<usize>> = vec![Vec::new(); num_beats];
+            let mut out_degree: Vec<usize> = vec![0; num_beats];
+            for (u, b) in self.beats.iter().enumerate() {
+                if let Some(ref pid) = b.parent_id {
+                    if let Some(&p) = id_to_idx.get(pid.as_str()) {
+                        if p != u {
+                            parents_of[u].push(p);
+                            children_of[p].push(u);
+                            out_degree[p] += 1;
+                        }
+                    }
+                }
+                for mp in &b.merge_parents {
+                    if let Some(&p) = id_to_idx.get(mp.as_str()) {
+                        if p != u && !parents_of[u].contains(&p) {
+                            parents_of[u].push(p);
+                            children_of[p].push(u);
+                            out_degree[p] += 1;
+                        }
+                    }
+                }
             }
-        }
-        for i in 0..tip_ancestors.len() {
-            for j in (i + 1)..tip_ancestors.len() {
-                if let Some(lca) = self.lca_from_ancestor_sets(&tip_ancestors[i], &tip_ancestors[j])
-                {
-                    lca_protected.insert(lca);
+            // Kahn reverse-topological order (children before parents).
+            let mut rev_topo: Vec<usize> = Vec::with_capacity(num_beats);
+            let mut queue: std::collections::VecDeque<usize> = (0..num_beats)
+                .filter(|&i| out_degree[i] == 0)
+                .collect();
+            while let Some(u) = queue.pop_front() {
+                rev_topo.push(u);
+                for &p in &parents_of[u] {
+                    out_degree[p] = out_degree[p].saturating_sub(1);
+                    if out_degree[p] == 0 {
+                        queue.push_back(p);
+                    }
+                }
+            }
+            if rev_topo.len() < num_beats {
+                // Defensive fallback if any loaded journal contained a cycle: append remaining indices.
+                let seen: std::collections::HashSet<usize> = rev_topo.iter().copied().collect();
+                for i in (0..num_beats).rev() {
+                    if !seen.contains(&i) {
+                        rev_topo.push(i);
+                    }
+                }
+            }
+
+            let words = (num_tips + 63) / 64;
+            let mut reach: Vec<u64> = vec![0u64; num_beats * words];
+            for (t_idx, tip_id) in unique_tips.iter().enumerate() {
+                if let Some(&u) = id_to_idx.get(tip_id.as_str()) {
+                    reach[u * words + (t_idx / 64)] |= 1u64 << (t_idx % 64);
+                }
+            }
+            for &u in &rev_topo {
+                let u_off = u * words;
+                let mut tip_count = 0u32;
+                for w in 0..words {
+                    tip_count += reach[u_off + w].count_ones();
+                }
+                if tip_count == 0 {
+                    continue;
+                }
+                for &p in &parents_of[u] {
+                    let p_off = p * words;
+                    for w in 0..words {
+                        reach[p_off + w] |= reach[u_off + w];
+                    }
+                }
+                if tip_count >= 2 {
+                    // Soundness theorem: every true pairwise LCA `u` of any two tips `(a, b)`
+                    // reaches >= 2 tips AND NO single child `c` of `u` has `reach[c] == reach[u]`.
+                    let covered_by_single_child = children_of[u].iter().any(|&c| {
+                        let c_off = c * words;
+                        (0..words).all(|w| reach[c_off + w] == reach[u_off + w])
+                    });
+                    if !covered_by_single_child {
+                        lca_protected.insert(self.beats[u].id.clone());
+                    }
                 }
             }
         }
@@ -2381,7 +2450,7 @@ impl GraphHistoryStore {
             .filter(|b| {
                 b.is_protected()
                     || b.id == self.live_beat_id
-                    || ref_tip_set.contains(b.id.as_str())
+                    || ref_tip_set.contains(&b.id)
                     || lca_protected.contains(&b.id)
             })
             .map(|b| b.id.clone())
@@ -2392,6 +2461,7 @@ impl GraphHistoryStore {
             merge_parents: Vec<String>,
             compacted_parent_hops: usize,
             compacted_ancestors: BTreeSet<String>,
+            ops: Vec<HistoryOp>,
         }
         let pre_nodes: HashMap<String, PreCompactNode> = self
             .beats
@@ -2404,6 +2474,7 @@ impl GraphHistoryStore {
                         merge_parents: b.merge_parents.clone(),
                         compacted_parent_hops: b.compacted_parent_hops,
                         compacted_ancestors: b.compacted_ancestors.clone(),
+                        ops: b.ops.clone(),
                     },
                 )
             })
@@ -2523,8 +2594,9 @@ impl GraphHistoryStore {
                     let new_parent = resolve_primary_ancestor(&pid, &b.id)
                         .or_else(|| fallback_root_id.clone().filter(|r| r != &b.id));
                     b.parent_id = new_parent.clone();
-                    // Recompute exact minimal `HistoryOp` delta `new_parent -> b` so operation
-                    // replay from root produces the exact `b.tree_sha256` snapshot!
+                    // Recompute exact minimal `HistoryOp` delta `new_parent -> b`, preserving
+                    // composed `HistoryOp::Move` chains across collapsed intermediate beats so
+                    // `trace_path_lineage` AND `replay_ops_to_beat` both remain 100% intact (`P1-15`)!
                     if let (Some(parent_tree), Some(child_tree)) = (
                         new_parent
                             .as_deref()
@@ -2532,8 +2604,83 @@ impl GraphHistoryStore {
                             .and_then(|sha| self.trees.get(sha)),
                         self.trees.get(&b.tree_sha256),
                     ) {
+                        // Collect collapsed primary chain from `pid` back to `new_parent` (chronological order).
+                        let mut collapsed_chain: Vec<String> = Vec::new();
+                        let mut cur_id = Some(pid.clone());
+                        let mut hops = 0usize;
+                        while let Some(cid) = cur_id {
+                            hops += 1;
+                            if hops > max_hops || new_parent.as_deref() == Some(cid.as_str()) {
+                                break;
+                            }
+                            collapsed_chain.push(cid.clone());
+                            cur_id = pre_nodes.get(&cid).and_then(|n| n.parent_id.clone());
+                        }
+                        collapsed_chain.reverse();
+
+                        // Compose Move provenance: `current_path -> original_path_at_new_parent`.
+                        let mut origin_of: HashMap<String, String> = HashMap::new();
+                        let apply_ops_lineage =
+                            |ops: &[HistoryOp], origin_of: &mut HashMap<String, String>| {
+                                for op in ops {
+                                    match op {
+                                        HistoryOp::Move { from, to, .. } => {
+                                            let orig = origin_of
+                                                .remove(from)
+                                                .unwrap_or_else(|| from.clone());
+                                            origin_of.insert(to.clone(), orig);
+                                        }
+                                        HistoryOp::Delete { path, .. } => {
+                                            origin_of.remove(path);
+                                        }
+                                        HistoryOp::Add { path, .. } => {
+                                            origin_of.remove(path);
+                                        }
+                                        HistoryOp::Edit { .. } => {}
+                                    }
+                                }
+                            };
+                        for cid in &collapsed_chain {
+                            if let Some(node) = pre_nodes.get(cid) {
+                                apply_ops_lineage(&node.ops, &mut origin_of);
+                            }
+                        }
+                        apply_ops_lineage(&b.ops, &mut origin_of);
+
                         let mut recomputed: Vec<HistoryOp> = Vec::new();
+                        let mut moved_from: BTreeSet<String> = BTreeSet::new();
+                        let mut moved_to: BTreeSet<String> = BTreeSet::new();
+                        let mut sorted_moves: Vec<(String, String)> =
+                            origin_of.into_iter().collect();
+                        sorted_moves.sort();
+                        for (dest, orig) in sorted_moves {
+                            if dest == orig
+                                || moved_from.contains(&orig)
+                                || moved_to.contains(&dest)
+                            {
+                                continue;
+                            }
+                            if let (Some(before), Some(after)) =
+                                (parent_tree.docs.get(&orig), child_tree.docs.get(&dest))
+                            {
+                                if !parent_tree.docs.contains_key(&dest)
+                                    && !child_tree.docs.contains_key(&orig)
+                                {
+                                    recomputed.push(HistoryOp::Move {
+                                        from: orig.clone(),
+                                        to: dest.clone(),
+                                        before: before.clone(),
+                                        after: after.clone(),
+                                    });
+                                    moved_from.insert(orig);
+                                    moved_to.insert(dest);
+                                }
+                            }
+                        }
                         for (path, after) in &child_tree.docs {
+                            if moved_to.contains(path) {
+                                continue;
+                            }
                             match parent_tree.docs.get(path) {
                                 None => recomputed.push(HistoryOp::Add {
                                     path: path.clone(),
@@ -2550,6 +2697,9 @@ impl GraphHistoryStore {
                             }
                         }
                         for (path, before) in &parent_tree.docs {
+                            if moved_from.contains(path) {
+                                continue;
+                            }
                             if !child_tree.docs.contains_key(path) {
                                 recomputed.push(HistoryOp::Delete {
                                     path: path.clone(),

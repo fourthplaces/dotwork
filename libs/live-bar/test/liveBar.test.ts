@@ -1477,6 +1477,46 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
       'M29 P2-04: confirmed authoritative epoch-B settlement with browserApplied: true MUST clear flight CSS!',
     );
 
+    // 10. M30 P2-11 + P2-09: Within established authoritative `epoch-B`, a generation-less
+    //     settlement MUST be rejected (never clearing flight CSS or mutating settled tree!),
+    //     while a finite monotonic generation settles cleanly AND `dotwork:hmr-overflow` drops
+    //     stale flight CSS cleanly!
+    lastSse.emitMessage(
+      JSON.stringify({
+        eventType: 'live_draft_updated',
+        payload: {
+          refName: 'take/empty',
+          treeSha256: 'tree-b3',
+          liveCssPatch: { 'card.pc': '.card { color: purple; }' },
+        },
+      }),
+    );
+    assert.ok(headEl.querySelector('style'), 'M30 P2-11: flight CSS active for tree-b3');
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-settled', {
+        detail: {
+          kind: 'draft_updated',
+          treeSha256: 'tree-b3',
+          epoch: 'epoch-B',
+        },
+      }),
+    );
+    flushRafs();
+    assert.ok(
+      headEl.querySelector('style'),
+      'M30 P2-11: generation-less settlement inside established epoch-B MUST be rejected!',
+    );
+    // Overflow event drops stale flight CSS and triggers reconciliation.
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-overflow', { detail: { droppedCount: 32 } }),
+    );
+    flushRafs();
+    assert.equal(
+      headEl.querySelector('style'),
+      null,
+      'M30 P2-09: dotwork:hmr-overflow MUST drop stale flight CSS cleanly!',
+    );
+
     mounted.destroy();
   } finally {
     (globalThis as Record<string, unknown>).window = origWindow;

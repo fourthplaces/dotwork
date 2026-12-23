@@ -574,7 +574,24 @@ impl SessionStore {
             let now = now_epoch_ms();
             let first_live_frame = s.live_html_cache.is_none();
             s.evict_expired_streams(now);
-            let buf_key = (actor.id.clone(), stream_id.to_string());
+            // M30 (`P1-03`): Reject reusing an active whole-file stream ID for component-slice
+            // streaming, and key slices by `(actor_id, stream_id, path, component_name)` so
+            // parallel slices never clobber each other or whole-file previews.
+            let whole_key = super::StreamBufferKey::WholeFile {
+                actor_id: actor.id.clone(),
+                stream_id: stream_id.to_string(),
+            };
+            if s.streaming_pc_buffers.contains_key(&whole_key) {
+                return Err(format!(
+                    "Stream `{stream_id}` is already active as a whole-file preview and cannot be reused for component-slice streaming."
+                ));
+            }
+            let buf_key = super::StreamBufferKey::Slice {
+                actor_id: actor.id.clone(),
+                stream_id: stream_id.to_string(),
+                path: clean.to_string(),
+                component_name: comp_name.clone(),
+            };
             let is_new_stream = !s.streaming_pc_buffers.contains_key(&buf_key);
             s.streaming_pc_buffers.insert(
                 buf_key,

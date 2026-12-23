@@ -25,8 +25,8 @@ use serde_json::{json, Value};
 use crate::designer::VisionImageInput;
 use crate::dotproj::{sha256_hex, ConversationMessage};
 use crate::history_engine::{
-    apply_prepared_commit, evaluate_blast_radius_gate, prepare_composition, CommitCompatibility,
-    CommitScope, DraftPick, GraphHistoryStore, RequestedScope, TreeView, MAIN_REF,
+    evaluate_blast_radius_gate, prepare_composition, CommitCompatibility, CommitScope, DraftPick,
+    GraphHistoryStore, RequestedScope, TreeView, MAIN_REF,
 };
 use crate::history_targets::build_universal_impact_gallery_json;
 use crate::observe::{now_epoch_ms, ParticipantKind};
@@ -250,10 +250,11 @@ fn count_beats_ahead(h: &GraphHistoryStore, ref_name: &str) -> usize {
 }
 
 fn build_draft_picks(
-    h: &GraphHistoryStore,
+    s: &super::Session,
     ref_name: &str,
     strategy: Option<&LiveDraftStrategyInput>,
 ) -> Result<Vec<DraftPick>, String> {
+    let h = s.workspace.history();
     let draft_beat = h
         .resolve_ref(ref_name)
         .ok_or_else(|| format!("No active live draft ref `{ref_name}`."))?
@@ -296,7 +297,7 @@ fn build_draft_picks(
                 return Ok(vec![DraftPick {
                     beat_id: draft_beat,
                     scope: CommitScope::Element {
-                        file: normalize_pc_rel(file),
+                        file: s.normalize_pc_rel(file),
                         element_id: element_id.to_string(),
                         strategy: graft_strategy,
                     },
@@ -332,7 +333,7 @@ fn build_draft_picks(
                 return Ok(vec![DraftPick {
                     beat_id: draft_beat,
                     scope: CommitScope::Element {
-                        file: normalize_pc_rel(file),
+                        file: s.normalize_pc_rel(file),
                         element_id: element_id.to_string(),
                         strategy: GraftStrategy::Upstream {
                             include_shared_tokens: false,
@@ -475,7 +476,7 @@ fn resolve_target_ast_context(
 ) -> Value {
     let pc_id_key = target.pc_id.clone().or_else(|| {
         match (target.file.as_deref(), target.node_id.as_deref()) {
-            (Some(f), Some(n)) => Some(format!("{}#{n}", normalize_pc_rel(f))),
+            (Some(f), Some(n)) => Some(format!("{}#{n}", s.normalize_pc_rel(f))),
             _ => None,
         }
     });
@@ -1730,9 +1731,48 @@ pub(super) fn prepare_project_json_meta_disk_op(
     if !sp.is_dir() {
         return Ok(None);
     }
-    let manifest_path = sp.join("project.json");
-    if !manifest_path.is_file() {
+    // Strip `last_style_id` (not stored in `project.json`) before checking disk manifest state so
+    // non-manifest metadata changes stay no-ops while any real manifest change fails closed if
+    // a previously observed `project.json` disappeared or became non-regular (`P0-02`)!
+    let mut pre_proj = pre_meta.clone();
+    pre_proj.last_style_id = None;
+    let mut post_proj = post_meta.clone();
+    post_proj.last_style_id = None;
+    if pre_proj == post_proj {
         return Ok(None);
+    }
+
+    let manifest_path = sp.join("project.json");
+    match std::fs::symlink_metadata(&manifest_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "Refusing to write project manifest through symlink {}.",
+                    manifest_path.display()
+                ));
+            }
+            if !meta.file_type().is_file() {
+                return Err(format!(
+                    "Project manifest {} is not a regular file; refusing to publish metadata changes.",
+                    manifest_path.display()
+                ));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if s.observed_project_manifest.is_some() {
+                return Err(format!(
+                    "Project manifest {} is missing on disk after being observed at session open; refusing to retire Take without persisting project metadata.",
+                    manifest_path.display()
+                ));
+            }
+            return Ok(None);
+        }
+        Err(err) => {
+            return Err(format!(
+                "Failed to inspect project manifest {}: {err}",
+                manifest_path.display()
+            ));
+        }
     }
     let canon_manifest = SessionStore::canonical_or_absolute(&manifest_path);
     if !allowed_roots.is_empty()
@@ -1751,15 +1791,6 @@ pub(super) fn prepare_project_json_meta_disk_op(
     let existing_manifest: crate::dotproj::DotprojManifest = serde_json::from_slice(&existing_bytes)
         .map_err(|e| format!("Invalid project.json {}: {e}", manifest_path.display()))?;
     let disk_meta = manifest_to_meta_projection(&existing_manifest);
-
-    // Strip `last_style_id` (not stored in `project.json`) before comparing & 3-way merging.
-    let mut pre_proj = pre_meta.clone();
-    pre_proj.last_style_id = None;
-    let mut post_proj = post_meta.clone();
-    post_proj.last_style_id = None;
-    if pre_proj == post_proj {
-        return Ok(None);
-    }
 
     // M27 (`P0-3`): If `project.json` changed on disk since this session last observed it, 3-way
     // merge `(observed_meta, disk_meta, post_proj)` and FAIL CLOSED on overlapping conflicts so
@@ -2261,6 +2292,7 @@ impl SessionStore {
         let mut tmp_pending_deletes = s.draft_pending_deletes.clone();
         let mut tmp_scopes = s.draft_requested_scopes.clone();
         let mut tmp_hydrated_meta_conflicts = s.draft_hydrated_meta_conflicts.clone();
+        let mut tmp_beat_hydrated_meta_conflicts = s.beat_hydrated_meta_conflicts.clone();
 
         for (ref_k, map) in loaded_baselines {
             let dst = tmp_baselines.entry(ref_k).or_default();
@@ -2439,8 +2471,24 @@ impl SessionStore {
                 if let Some(map) = tmp_baselines.get(&take_ref).cloned() {
                     tmp_beat_baselines.insert(bid.clone(), map);
                 }
+                if let Some(conflicts) = tmp_hydrated_meta_conflicts.get(&take_ref).cloned() {
+                    if !conflicts.is_empty() {
+                        tmp_beat_hydrated_meta_conflicts.insert(bid.clone(), conflicts);
+                    }
+                }
             }
             reconstructed_any = true;
+        }
+        // Also bind any hydrated conflicts on directly restored (non-reconstructed) Take tips
+        // to their beat IDs so branching from a raw historical beat ID preserves provenance (`P0-01`).
+        for (ref_k, conflicts) in &tmp_hydrated_meta_conflicts {
+            if !conflicts.is_empty() {
+                if let Some(bid) = tmp_history.resolve_ref(ref_k) {
+                    tmp_beat_hydrated_meta_conflicts
+                        .entry(bid.to_string())
+                        .or_insert_with(|| conflicts.clone());
+                }
+            }
         }
         *s.workspace.history_mut() = tmp_history;
         s.draft_disk_baselines = tmp_baselines;
@@ -2448,6 +2496,7 @@ impl SessionStore {
         s.draft_pending_deletes = tmp_pending_deletes;
         s.draft_requested_scopes = tmp_scopes;
         s.draft_hydrated_meta_conflicts = tmp_hydrated_meta_conflicts;
+        s.beat_hydrated_meta_conflicts = tmp_beat_hydrated_meta_conflicts;
         s.persisted_drafts_hydrated = true;
         s.persisted_draft_generation = loaded_gen;
         s.persisted_draft_head_exists = true;
@@ -3169,7 +3218,7 @@ impl SessionStore {
         let s = &*guard;
         let h = s.workspace.history();
         // Always validate strategy shape FIRST (even on ancestor no-op Takes!).
-        let picks = build_draft_picks(h, ref_key, strategy)?;
+        let picks = build_draft_picks(s, ref_key, strategy)?;
         let all_ref_pending_deletes: Vec<String> = s
             .draft_pending_deletes
             .get(ref_key)
@@ -3185,12 +3234,9 @@ impl SessionStore {
             .as_deref()
             .map(|sha| compute_review_draft_hash(sha, &all_ref_pending_deletes));
         let main_tree_sha = h.live_tree_sha256().to_string();
-        let locked_paths: Vec<_> = s
+        let locked_paths = s
             .reconciler
-            .active_locks()
-            .into_iter()
-            .map(|l| l.path)
-            .collect();
+            .blocking_paths_readonly(None, now_epoch_ms());
         // Match Keep's exact publication plan: an ancestor Take contributes ZERO graph edits
         // (NEVER calling `prepare_composition` on an ancestor beat, which would roll `main`
         // backwards!), while any rehydrated `pending_deletes` still surface as explicit,
@@ -3511,7 +3557,7 @@ impl SessionStore {
             // the Take's COMPLETE outstanding pending deletions (`all_ref_pending_deletes`) from
             // the subset selected for this publication (`pending_deletes`) so a scoped Keep NEVER
             // silently discards pending host deletions!
-            let picks = build_draft_picks(s.workspace.history(), &ref_key, strategy)?;
+            let picks = build_draft_picks(s, &ref_key, strategy)?;
             let is_full_graph_save = picks
                 .iter()
                 .all(|p| matches!(p.scope, CommitScope::FullGraph));
@@ -3599,13 +3645,9 @@ impl SessionStore {
                 // un-selected pending deletions on a scoped Keep!) is empty!
                 let remaining_unsaved_paths = all_ref_pending_deletes.clone();
                 let prev_take_abort = s.workspace.history().take_abort_snapshot(&ref_key);
-                let prev_baselines = s.draft_disk_baselines.clone();
-                let prev_pending_deletes = s.draft_pending_deletes.clone();
-                let prev_scopes = s.draft_requested_scopes.clone();
+                let prev_side_state = s.snapshot_take_side_state();
                 if remaining_unsaved_paths.is_empty() {
-                    s.draft_disk_baselines.remove(&ref_key);
-                    s.draft_pending_deletes.remove(&ref_key);
-                    s.draft_requested_scopes.remove(&ref_key);
+                    s.remove_take_side_state(&ref_key);
                     let _ = s.workspace.history_mut().delete_take(&ref_key);
                 }
                 // P1.2: Pre-commit CAS failure on non-mutating Keep MUST roll back in-memory
@@ -3618,9 +3660,7 @@ impl SessionStore {
                                 s.workspace
                                     .history_mut()
                                     .rollback_failed_take_commit(prev_take_abort);
-                                s.draft_disk_baselines = prev_baselines;
-                                s.draft_pending_deletes = prev_pending_deletes;
-                                s.draft_requested_scopes = prev_scopes;
+                                s.restore_take_side_state(prev_side_state);
                                 return Err(format!(
                                     "Failed to persist Take retirement to CAS: {err}"
                                 ));
@@ -3649,12 +3689,9 @@ impl SessionStore {
                 });
                 (rev, out, Vec::new(), None)
             } else {
-            let locked_paths: Vec<_> = s
+            let locked_paths = s
                 .reconciler
-                .active_locks()
-                .into_iter()
-                .map(|l| l.path)
-                .collect();
+                .blocking_paths_for_actor(Some(author), now_epoch_ms());
             let (maybe_prepared, planned_changed_paths): (
                 Option<crate::history_engine::PreparedCommit>,
                 Vec<String>,
@@ -3916,10 +3953,7 @@ impl SessionStore {
                 (BTreeSet::new(), None, None)
             };
             let prev_take_abort = s.workspace.history().take_abort_snapshot(&ref_key);
-            let prev_draft_baselines = s.draft_disk_baselines.clone();
-            let prev_beat_baselines = s.beat_disk_baselines.clone();
-            let prev_pending_deletes = s.draft_pending_deletes.clone();
-            let prev_scopes = s.draft_requested_scopes.clone();
+            let prev_side_state = s.snapshot_take_side_state();
             let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let res = match maybe_prepared {
@@ -3937,11 +3971,12 @@ impl SessionStore {
                             }
                         }
                     }
-                    let mut outcome = match apply_prepared_commit(
+                    let mut outcome = match crate::history_engine::apply_prepared_commit_with_policy(
                         s.workspace.history_mut(),
                         prepared,
                         author,
                         label,
+                        allow_warnings,
                     ) {
                         Ok(o) => o,
                         Err(err) => {
@@ -3986,23 +4021,17 @@ impl SessionStore {
                                       prev_rev,
                                       prev_undo,
                                       prev_take_abort,
-                                      prev_draft_baselines,
-                                      prev_beat_baselines,
-                                      prev_pending_deletes,
-                                      prev_scopes| {
-                    let _ = s
-                        .workspace
-                        .history_mut()
-                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                    s.workspace
-                        .history_mut()
-                        .rollback_failed_take_commit(prev_take_abort);
-                    s.draft_disk_baselines = prev_draft_baselines;
-                    s.beat_disk_baselines = prev_beat_baselines;
-                    s.draft_pending_deletes = prev_pending_deletes;
-                    s.draft_requested_scopes = prev_scopes;
-                    s.maybe_auto_compact_and_prune();
-                };
+                                      prev_side_state: super::TakeSideStateSnapshot| {
+                let _ = s
+                    .workspace
+                    .history_mut()
+                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                s.workspace
+                    .history_mut()
+                    .rollback_failed_take_commit(prev_take_abort);
+                s.restore_take_side_state(prev_side_state);
+                s.maybe_auto_compact_and_prune();
+            };
 
             if res.mutated {
                 // P0-6 & P1-1: Prepare & validate the complete post-Keep Take state (including
@@ -4012,9 +4041,7 @@ impl SessionStore {
                 let mut remaining_unsaved_paths: Vec<String> = Vec::new();
                 let take_transition_res: Result<(), String> = (|| {
                     if is_full_graph_save {
-                        s.draft_pending_deletes.remove(&ref_key);
-                        s.draft_disk_baselines.remove(&ref_key);
-                        s.draft_requested_scopes.remove(&ref_key);
+                        s.remove_take_side_state(&ref_key);
                         let _ = s.workspace.history_mut().delete_take(&ref_key)?;
                     } else {
                         let mut residual_ops: Vec<DocOp> = Vec::new();
@@ -4143,10 +4170,7 @@ impl SessionStore {
                         prev_rev,
                         prev_undo,
                         prev_take_abort,
-                        prev_draft_baselines,
-                        prev_beat_baselines,
-                        prev_pending_deletes,
-                        prev_scopes,
+                        prev_side_state,
                     );
                     return Err(format!("Failed to prepare residual draft state: {err}"));
                 }
@@ -4175,10 +4199,7 @@ impl SessionStore {
                                     prev_rev,
                                     prev_undo,
                                     prev_take_abort,
-                                    prev_draft_baselines,
-                                    prev_beat_baselines,
-                                    prev_pending_deletes,
-                                    prev_scopes,
+                                    prev_side_state,
                                 );
                                 return Err(err);
                             }
@@ -4212,10 +4233,7 @@ impl SessionStore {
                             prev_rev,
                             prev_undo,
                             prev_take_abort,
-                            prev_draft_baselines,
-                            prev_beat_baselines,
-                            prev_pending_deletes,
-                            prev_scopes,
+                            prev_side_state,
                         );
                         return Err(err);
                     }
@@ -4244,10 +4262,7 @@ impl SessionStore {
                                 prev_rev,
                                 prev_undo,
                                 prev_take_abort,
-                                prev_draft_baselines,
-                                prev_beat_baselines,
-                                prev_pending_deletes,
-                                prev_scopes,
+                                prev_side_state,
                             );
                             return Err(rb_err);
                         }
@@ -4397,10 +4412,7 @@ impl SessionStore {
                                 prev_rev,
                                 prev_undo,
                                 prev_take_abort,
-                                prev_draft_baselines,
-                                prev_beat_baselines,
-                                prev_pending_deletes,
-                                prev_scopes,
+                                prev_side_state,
                             );
                             return Err(format!("Failed to persist Take retirement to CAS: {err}"));
                         }
@@ -4501,10 +4513,7 @@ impl SessionStore {
                     ));
                 }
             }
-            let prev_baselines = s.draft_disk_baselines.clone();
-            let prev_pending_deletes = s.draft_pending_deletes.clone();
-            let prev_scopes = s.draft_requested_scopes.clone();
-            let prev_hydrated_conflicts = s.draft_hydrated_meta_conflicts.clone();
+            let prev_side_state = s.snapshot_take_side_state();
             let discarded_paths: Vec<String> = {
                 let h = s.workspace.history();
                 if let Some(draft_view) = h.project_ref(&ref_key) {
@@ -4517,17 +4526,11 @@ impl SessionStore {
                 }
             };
             let deleted = s.workspace.history_mut().delete_take(&ref_key)?;
-            s.draft_disk_baselines.remove(&ref_key);
-            s.draft_pending_deletes.remove(&ref_key);
-            s.draft_requested_scopes.remove(&ref_key);
-            s.draft_hydrated_meta_conflicts.remove(&ref_key);
+            s.remove_take_side_state(&ref_key);
             let durability_warning = match self.persist_live_draft_store_full(s) {
                 Ok(warn) => warn,
                 Err(err) => {
-                    s.draft_disk_baselines = prev_baselines;
-                    s.draft_pending_deletes = prev_pending_deletes;
-                    s.draft_requested_scopes = prev_scopes;
-                    s.draft_hydrated_meta_conflicts = prev_hydrated_conflicts;
+                    s.restore_take_side_state(prev_side_state);
                     if let Some(old_beat) = prev_ref_head {
                         let _ = s.workspace.history_mut().create_take(&ref_key, Some(&old_beat));
                     }
@@ -4684,20 +4687,39 @@ impl SessionStore {
             let resolved_file_from_sm = resolved_target
                 .get("file")
                 .and_then(Value::as_str)
-                .and_then(|f| normalize_ws_path_for_draft(f).ok());
+                .and_then(|f| {
+                    if f.trim().ends_with(".pc") {
+                        normalize_doc_path(s.parse_pc_rel_path(f).to_workspace_path().as_str()).ok()
+                    } else {
+                        normalize_ws_path_for_draft(f).ok()
+                    }
+                });
             let candidate_path = resolved_file_from_sm
                 .or_else(|| {
-                    target
-                        .file
-                        .as_deref()
-                        .and_then(|f| normalize_ws_path_for_draft(f).ok())
+                    target.file.as_deref().and_then(|f| {
+                        if f.trim().ends_with(".pc") {
+                            normalize_doc_path(s.parse_pc_rel_path(f).to_workspace_path().as_str())
+                                .ok()
+                        } else {
+                            normalize_ws_path_for_draft(f).ok()
+                        }
+                    })
                 })
                 .or_else(|| {
                     target
                         .src_hint
                         .as_deref()
                         .and_then(|hint| hint.split(':').next())
-                        .and_then(|f| normalize_ws_path_for_draft(f).ok())
+                        .and_then(|f| {
+                            if f.trim().ends_with(".pc") {
+                                normalize_doc_path(
+                                    s.parse_pc_rel_path(f).to_workspace_path().as_str(),
+                                )
+                                .ok()
+                            } else {
+                                normalize_ws_path_for_draft(f).ok()
+                            }
+                        })
                 })
                 .or_else(|| {
                     draft_view
@@ -4955,11 +4977,11 @@ impl SessionStore {
             ai_val.get("scope").and_then(Value::as_str),
         ) {
             (Some(f), Some(c), Some("instance") | None) => Some(RequestedScope::InstanceOnly {
-                file: normalize_pc_rel(f),
+                file: self.normalize_session_pc_rel(session_id, f),
                 component_name: c.to_string(),
             }),
             (Some(f), Some(c), Some("component")) => Some(RequestedScope::Component {
-                file: normalize_pc_rel(f),
+                file: self.normalize_session_pc_rel(session_id, f),
                 component_name: c.to_string(),
             }),
             _ => Some(RequestedScope::SystemWide),

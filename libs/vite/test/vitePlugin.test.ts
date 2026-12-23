@@ -1487,6 +1487,85 @@ test('M26 P1-14 + P1-15 + P1-17: host overlay 500 fails closed, ?take=B invalida
       settledBeforeM29 + 3,
       'M29 P1-13: matching ?take=take/a&t=... update MUST settle ?take=take/a batch!',
     );
+
+    // M30 (`P2-08`): Correlated `(type, path, acceptedPath)` tuple matching — unrelated updates
+    // `(A -> C)` and `(D -> B)` MUST NOT satisfy an expected `(A -> B)` tuple!
+    const settledBeforeM30 = dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled').length;
+    emitHot('dotwork:hmr-settled', {
+      kind: 'draft_updated',
+      treeSha256: 'pair-ab-tree',
+      generation: 20,
+      awaitsBrowserApply: true,
+      expectedUpdates: [{ type: 'js-update', path: '/pc/a.pc', acceptedPath: '/pc/b.pc' }],
+    });
+    emitHot('vite:afterUpdate', {
+      type: 'update',
+      updates: [
+        { type: 'js-update', path: '/pc/a.pc?t=1001', acceptedPath: '/pc/c.pc?t=1001' },
+        { type: 'js-update', path: '/pc/d.pc?t=1002', acceptedPath: '/pc/b.pc?t=1002' },
+      ],
+    });
+    assert.equal(
+      dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled').length,
+      settledBeforeM30,
+      'M30 P2-08: separate (A->C) + (D->B) updates MUST NOT falsely settle expected (A->B) pair!',
+    );
+    emitHot('vite:afterUpdate', {
+      type: 'update',
+      updates: [{ type: 'js-update', path: '/pc/a.pc?t=1003', acceptedPath: '/pc/b.pc?t=1003' }],
+    });
+    assert.equal(
+      dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled').length,
+      settledBeforeM30 + 1,
+      'M30 P2-08: exact correlated (A->B) update MUST settle pending batch!',
+    );
+
+    // M30 (`P2-09`): Queue overflow (>32 pending settlements) MUST emit explicit
+    // `dotwork:hmr-overflow` instead of silently discarding the oldest revision!
+    const overflowBefore = dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-overflow').length;
+    for (let i = 0; i < 33; i++) {
+      emitHot('dotwork:hmr-settled', {
+        kind: 'draft_updated',
+        treeSha256: `ov-${i}`,
+        generation: 100 + i,
+        awaitsBrowserApply: true,
+        expectedUpdates: [{ type: 'js-update', path: `/pc/ov-${i}.pc`, acceptedPath: `/pc/ov-${i}.pc` }],
+      });
+    }
+    const overflowAfter = dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-overflow');
+    assert.equal(
+      overflowAfter.length,
+      overflowBefore + 1,
+      'M30 P2-09: 33rd queued settlement MUST dispatch explicit dotwork:hmr-overflow!',
+    );
+    assert.equal(
+      (overflowAfter[overflowAfter.length - 1]?.detail as { droppedCount?: number }).droppedCount,
+      32,
+    );
+
+    // M30 (`P2-10`): Full reload MUST emit distinct `dotwork:hmr-full-reload` and MUST NOT emit
+    // premature `dotwork:hmr-settled`!
+    const fullReloadBefore = dispatchedEvents.filter(
+      (e) => e.type === 'dotwork:hmr-full-reload',
+    ).length;
+    const settledBeforeReload = dispatchedEvents.filter(
+      (e) => e.type === 'dotwork:hmr-settled',
+    ).length;
+    emitHot('dotwork:hmr-full-reload', {
+      kind: 'draft_updated',
+      treeSha256: 'reload-tree',
+      generation: 200,
+    });
+    assert.equal(
+      dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-full-reload').length,
+      fullReloadBefore + 1,
+      'M30 P2-10: full reload must dispatch dotwork:hmr-full-reload!',
+    );
+    assert.equal(
+      dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled').length,
+      settledBeforeReload,
+      'M30 P2-10: full reload must NOT dispatch dotwork:hmr-settled on the unloading document!',
+    );
   } finally {
     httpCloseEmitter.emit('close');
     sseServer.closeAllConnections?.();

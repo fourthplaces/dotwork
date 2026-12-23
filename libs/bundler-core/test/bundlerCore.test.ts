@@ -1383,12 +1383,259 @@ test('M29 P1-08 + P2-03: multi-dir dirs=["pc","ui"] preserves pc/pc/card.pc work
         { status: 200, headers: { 'content-type': 'application/json' } },
       ),
     );
-    await slowP;
+    const slowRes = await slowP;
+    assert.equal(
+      slowRes.superseded,
+      true,
+      'M30 P2-05: delayed response after cache eviction MUST be flagged superseded: true!',
+    );
+    assert.equal(
+      slowRes.treeSha256,
+      'ref0-new-v2',
+      'M30 P2-05: delayed response return value MUST NOT leak stale ref0-stale-v1 after eviction!',
+    );
+    assert.equal(
+      slowRes.manifest.draftTreeSha256,
+      'ref0-new-v2',
+      'M30 P2-05: delayed response manifest MUST match last accepted snapshot!',
+    );
     // Now verify an in-flight older response when cache entry is STILL present returns coherent manifest!
     const slow2 = ctrl.refreshManifestForRef('take/ref-0');
     const res2 = await slow2;
     assert.equal(res2.treeSha256, 'ref0-new-v2');
     assert.equal(res2.manifest.draftTreeSha256, res2.treeSha256);
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('M30 P2-04 + P2-06 + P2-07: fallback eviction keeps seq fences, SSE gap invalidates deleted main PC files, and foreign-ref fallback preserves pc/pc/card.pc', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-m30-overlay-'));
+  fs.mkdirSync(path.join(work, 'pc'), { recursive: true });
+  fs.mkdirSync(path.join(work, 'ui'), { recursive: true });
+  fs.writeFileSync(
+    path.join(work, 'dotwork.toml'),
+    '[paperclip]\ndirs = ["pc", "ui"]\n',
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(work, 'pc', 'card.pc'),
+    'target html\npublic component Card { render div { text "c" } }\n',
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(work, 'ui', 'gone.pc'),
+    'target html\npublic component Gone { render div { text "g" } }\n',
+    'utf8',
+  );
+
+  const origFetch = globalThis.fetch;
+  let mainPcFiles = ['pc/card.pc', 'ui/gone.pc'];
+  let mainTreeSha = 'main-sha-1';
+  let slowFallbackResolve!: (res: Response) => void;
+  let refAFetches = 0;
+  let sseConnects = 0;
+  let sseController!: ReadableStreamDefaultController<Uint8Array>;
+  const encoder = new TextEncoder();
+
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes('/events')) {
+      sseConnects += 1;
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          sseController = c;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }
+    if (url.includes('/draft/manifest?ref=take%2Ffallback-fail')) {
+      return new Response('boom', { status: 500 });
+    }
+    if (url.includes('/draft/manifest?ref=take%2Fref-a')) {
+      refAFetches += 1;
+      if (refAFetches === 1) {
+        return new Promise<Response>((resolve) => {
+          slowFallbackResolve = resolve;
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          sessionId: 's-m30',
+          refName: 'take/ref-a',
+          hasDraft: true,
+          unsavedBeats: 1,
+          mainBeatId: 'b-0',
+          mainTreeSha256: mainTreeSha,
+          draftBeatId: 'b-a-new',
+          draftTreeSha256: 'refA-v2',
+          changedPaths: [],
+          pcFiles: ['pc/card.pc', 'ui/gone.pc'],
+          designerReady: true,
+          designerProvider: 'mock',
+          designerModel: 'mock',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url.includes('/draft/manifest?ref=take%2Ffill-')) {
+      const m = url.match(/take%2Ffill-(\d+)/);
+      const n = m ? m[1] : '0';
+      return new Response(
+        JSON.stringify({
+          sessionId: 's-m30',
+          refName: `take/fill-${n}`,
+          hasDraft: true,
+          unsavedBeats: 1,
+          mainBeatId: 'b-0',
+          mainTreeSha256: mainTreeSha,
+          draftBeatId: `b-fill-${n}`,
+          draftTreeSha256: `fill-${n}`,
+          changedPaths: [],
+          pcFiles: mainPcFiles,
+          designerReady: true,
+          designerProvider: 'mock',
+          designerModel: 'mock',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url.includes('/draft/compile')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          refName: 'take/fallback-fail',
+          treeSha256: 'fb-tree',
+          code: 'export default {}',
+          css: '',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url.includes('/draft/manifest')) {
+      return new Response(
+        JSON.stringify({
+          sessionId: 's-m30',
+          refName: 'take/live-bar/default',
+          hasDraft: false,
+          unsavedBeats: 0,
+          mainBeatId: 'b-0',
+          mainTreeSha256: mainTreeSha,
+          draftBeatId: null,
+          draftTreeSha256: null,
+          changedPaths: [],
+          pcFiles: mainPcFiles,
+          designerReady: true,
+          designerProvider: 'mock',
+          designerModel: 'mock',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const ctrl = new DraftOverlayController({
+      daemon: { endpoint: 'http://127.0.0.1:19997', sessionId: 's-m30', projectRoot: work },
+    });
+    await ctrl.refreshManifest();
+
+    // 1. P2-04: Start slow req #1 for `take/ref-a`, finish newer req #2 (`refA-v2`), fill cache
+    //    to 32 entries, then force a FAILED initial manifest lookup on a 33rd override ref so
+    //    fallback eviction evicts `take/ref-a`. Resolving slow #1 MUST still be rejected!
+    const slowA = ctrl.refreshManifestForRef('take/ref-a');
+    const fastA = await ctrl.refreshManifestForRef('take/ref-a');
+    assert.equal(fastA.treeSha256, 'refA-v2');
+    for (let i = 1; i <= 31; i++) {
+      await ctrl.refreshManifestForRef(`take/fill-${i}`);
+    }
+    // Compile triggers failed manifest lookup -> fallback eviction of oldest (`take/ref-a`)!
+    await ctrl.compilePc('pc/card.pc', { refName: 'take/fallback-fail' }).catch(() => {});
+    slowFallbackResolve(
+      new Response(
+        JSON.stringify({
+          sessionId: 's-m30',
+          refName: 'take/ref-a',
+          hasDraft: true,
+          unsavedBeats: 1,
+          mainBeatId: 'b-0',
+          mainTreeSha256: mainTreeSha,
+          draftBeatId: 'b-a-stale',
+          draftTreeSha256: 'refA-stale-v1',
+          changedPaths: [],
+          pcFiles: ['pc/card.pc'],
+          designerReady: true,
+          designerProvider: 'mock',
+          designerModel: 'mock',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    const slowARes = await slowA;
+    assert.equal(
+      slowARes.superseded,
+      true,
+      'M30 P2-04: fallback eviction MUST NOT reset overrideRefAppliedSeq!',
+    );
+    assert.equal(
+      slowARes.treeSha256,
+      'refA-v2',
+      'M30 P2-04: stale response after fallback eviction MUST NOT overwrite or return refA-stale-v1!',
+    );
+
+    // 2. P2-07: Foreign-ref SSE event with empty `changedPaths` on multi-dir `pc/card.pc`
+    //    MUST emit `pc/pc/card.pc` (NOT collapsed `pc/card.pc`)!
+    await ctrl.refreshManifestForRef('take/ref-a');
+    const events: Array<{ refName?: string; changedPaths: string[] }> = [];
+    ctrl.onUpdate((ev) => {
+      events.push({ refName: ev.refName, changedPaths: ev.changedPaths });
+    });
+    ctrl.startEventStream();
+    for (let i = 0; i < 40 && sseConnects < 1; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(sseConnects, 1);
+
+    sseController.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({ eventType: 'live_draft_updated', payload: { refName: 'take/ref-a', treeSha256: 'refA-v2', changedPaths: [] } })}\n\n`,
+      ),
+    );
+    for (let i = 0; i < 40 && !events.some((e) => e.refName === 'take/ref-a'); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const foreignEv = events.find((e) => e.refName === 'take/ref-a');
+    assert.ok(foreignEv, 'M30 P2-07: expected foreign-ref SSE event');
+    assert.ok(
+      foreignEv.changedPaths.includes('pc/pc/card.pc'),
+      `M30 P2-07: foreign-ref fallback MUST preserve pc/pc/card.pc, got: ${JSON.stringify(foreignEv.changedPaths)}`,
+    );
+
+    // 3. P2-06: With NO active Take, externally delete `ui/gone.pc` during an SSE gap
+    //    (`resync_required`) -> gap recovery MUST union prev + next PC inventories and emit `pc/ui/gone.pc`!
+    events.length = 0;
+    mainPcFiles = ['pc/card.pc'];
+    mainTreeSha = 'main-sha-2';
+    sseController.enqueue(
+      encoder.encode(`data: ${JSON.stringify({ eventType: 'resync_required', payload: {} })}\n\n`),
+    );
+    for (
+      let i = 0;
+      i < 40 && !events.some((e) => e.changedPaths.includes('pc/ui/gone.pc'));
+      i++
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    ctrl.stopEventStream();
+    assert.ok(
+      events.some((e) => e.changedPaths.includes('pc/ui/gone.pc')),
+      `M30 P2-06: SSE gap recovery MUST include externally deleted main file pc/ui/gone.pc, got: ${JSON.stringify(events)}`,
+    );
   } finally {
     globalThis.fetch = origFetch;
     fs.rmSync(work, { recursive: true, force: true });

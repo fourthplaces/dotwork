@@ -1275,21 +1275,18 @@ fn check_direct_metadata_locks(
                         }
                     }
 
-                    // Enforce active foreign reconciler FieldLocks BEFORE any state mutation!
-                    let active_foreign_locks: Vec<_> = s
+                    // M30 (`P1-04`): Enforce BOTH active foreign FieldLocks AND active foreign
+                    // FieldLeases uniformly BEFORE any state mutation!
+                    let blocking_paths = s
                         .reconciler
-                        .active_locks()
-                        .into_iter()
-                        .filter(|l| l.owner.as_deref() != Some(cmd_actor.id.as_str()))
-                        .map(|l| l.path)
-                        .collect();
+                        .blocking_paths_for_actor(Some(cmd_actor.id.as_str()), now_epoch_ms());
                     let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
                         &candidate_lock_paths,
-                        &active_foreign_locks,
+                        &blocking_paths,
                     );
                     if !lock_hits.is_empty() {
                         return Err(format!(
-                            "Variation apply blocked by active FieldLock(s): {}",
+                            "Variation apply blocked by active FieldLock/FieldLease(s): {}",
                             lock_hits.join(", ")
                         ));
                     }
@@ -1924,12 +1921,7 @@ fn check_direct_metadata_locks(
                         &res.meta,
                     ),
                 );
-                let active_locks: Vec<_> = s
-                    .reconciler
-                    .active_locks()
-                    .into_iter()
-                    .map(|l| l.path)
-                    .collect();
+                let active_locks = s.reconciler.blocking_paths_for_actor(None, now_epoch_ms());
                 let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
                     &lock_check_paths,
                     &active_locks,
@@ -1943,7 +1935,7 @@ fn check_direct_metadata_locks(
                     s.apply_meta(&next_meta);
                     s.rev = prev_rev;
                     return Err(format!(
-                        "Undo blocked by active FieldLock(s): {}",
+                        "Undo blocked by active FieldLock/FieldLease(s): {}",
                         lock_hits.join(", ")
                     ));
                 }
@@ -2096,12 +2088,7 @@ fn check_direct_metadata_locks(
                         &res.meta,
                     ),
                 );
-                let active_locks: Vec<_> = s
-                    .reconciler
-                    .active_locks()
-                    .into_iter()
-                    .map(|l| l.path)
-                    .collect();
+                let active_locks = s.reconciler.blocking_paths_for_actor(None, now_epoch_ms());
                 let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
                     &lock_check_paths,
                     &active_locks,
@@ -2115,7 +2102,7 @@ fn check_direct_metadata_locks(
                     s.apply_meta(&next_meta);
                     s.rev = prev_rev;
                     return Err(format!(
-                        "Redo blocked by active FieldLock(s): {}",
+                        "Redo blocked by active FieldLock/FieldLease(s): {}",
                         lock_hits.join(", ")
                     ));
                 }
@@ -2286,12 +2273,7 @@ fn check_direct_metadata_locks(
                     &res.meta,
                 ),
             );
-            let active_locks: Vec<_> = s
-                .reconciler
-                .active_locks()
-                .into_iter()
-                .map(|l| l.path)
-                .collect();
+            let active_locks = s.reconciler.blocking_paths_for_actor(None, now_epoch_ms());
             let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
                 &lock_check_paths,
                 &active_locks,
@@ -2305,7 +2287,7 @@ fn check_direct_metadata_locks(
                 s.apply_meta(&next_meta);
                 s.rev = prev_rev;
                 return Err(format!(
-                    "Restore blocked by active FieldLock(s): {}",
+                    "Restore blocked by active FieldLock/FieldLease(s): {}",
                     lock_hits.join(", ")
                 ));
             }

@@ -258,6 +258,7 @@ impl SessionStore {
         };
         let snapshots: Vec<(
             String,
+            u64,
             PathBuf,
             bool,
             Option<PathBuf>,
@@ -286,14 +287,21 @@ impl SessionStore {
                     .find(|e| e.active)
                     .or_else(|| s.pc_entries.first())
                     .map(|e| e.path.clone());
-                let pc_paths: Vec<String> = s
+                // M30 (`P1-09`): Union durable single-file watch subscriptions with live workspace
+                // `.pc` paths so deleting and later recreating `solo.pc` stays observable!
+                let mut pc_set: std::collections::BTreeSet<String> = s
                     .workspace
                     .list_all()
                     .into_iter()
                     .filter_map(|e| e.path.strip_prefix("pc/").map(str::to_string))
                     .collect();
+                if is_single_pc {
+                    pc_set.extend(s.single_file_watched_pc_rels.iter().cloned());
+                }
+                let pc_paths: Vec<String> = pc_set.into_iter().collect();
                 Some((
                     session_id,
+                    s.incarnation,
                     src_path,
                     is_single_pc,
                     pc_root_dir,
@@ -308,6 +316,7 @@ impl SessionStore {
         let mut out = Vec::new();
         for (
             session_id,
+            incarnation,
             src_path,
             is_single_pc,
             pc_root_dir,
@@ -319,6 +328,7 @@ impl SessionStore {
         {
             let push_target = |out: &mut Vec<WatchedPcTarget>,
                                session_id: String,
+                               incarnation: u64,
                                root_dir: PathBuf,
                                only_rel_paths: Option<Vec<String>>,
                                rel_prefix: Option<String>| {
@@ -330,6 +340,7 @@ impl SessionStore {
                 let canonical_root_dir = Self::canonical_or_absolute(&root_dir);
                 out.push(WatchedPcTarget {
                     session_id,
+                    incarnation,
                     root_dir,
                     canonical_root_dir,
                     only_rel_paths,
@@ -337,9 +348,8 @@ impl SessionStore {
                 });
             };
             if is_single_pc {
-                // M29 (`P1-09`): Keep watching single-file `.pc` sessions even after the `.pc`
-                // file has been deleted from disk (do NOT gate on `src_path.is_file()`) so
-                // external deletion of the entry file is detected and reconciled!
+                // M29/M30 (`P1-09`): Keep watching single-file `.pc` sessions across deletion AND
+                // subsequent recreation using durable `single_file_watched_pc_rels`!
                 let resolved_root = pc_root_dir
                     .or_else(|| {
                         let src_canon = Self::canonical_or_absolute(&src_path);
@@ -358,7 +368,7 @@ impl SessionStore {
                             .or_else(|| src_canon.parent().map(Path::to_path_buf))
                     });
                 if let Some(root_dir) = resolved_root {
-                    push_target(&mut out, session_id, root_dir, Some(pc_paths), None);
+                    push_target(&mut out, session_id, incarnation, root_dir, Some(pc_paths), None);
                 }
             } else if !pc_allowed_dirs.is_empty() {
                 // M27 (`P1-8`) + M29 (`P1-09`): Watch ONLY configured `paperclip.dirs` even if a
@@ -375,24 +385,24 @@ impl SessionStore {
                     } else {
                         None
                     };
-                    push_target(&mut out, session_id.clone(), dir, None, rel_prefix);
+                    push_target(&mut out, session_id.clone(), incarnation, dir, None, rel_prefix);
                 }
             } else if src_path.join("project.json").is_file() {
-                push_target(&mut out, session_id, src_path.join("pc"), None, None);
+                push_target(&mut out, session_id, incarnation, src_path.join("pc"), None, None);
             } else {
                 let root_dir = pc_root_dir.unwrap_or_else(|| {
                     let pc_sub = src_path.join("pc");
                     if pc_sub.is_dir() { pc_sub } else { src_path }
                 });
-                push_target(&mut out, session_id, root_dir, None, None);
+                push_target(&mut out, session_id, incarnation, root_dir, None, None);
             }
         }
         out
     }
 
-    /// M29 (`P1-09`): Return the session's currently loaded workspace inventory `(pc_rels,
-    /// code_rels, engines_rels)` so `ProjectWatcher` can reconcile files modified or deleted
-    /// between `open_session` and the very first poll tick.
+    /// M29/M30 (`P1-09`, `P1-10`, `P1-11`): Return the session's disk-backed loaded inventory
+    /// `(pc_rels, code_rels, engines_rels)` EXCLUSIVELY for files actually loaded from or observed
+    /// on disk — never including unpublished memory-only code files created via `write_code_file`!
     pub fn loaded_disk_watch_inventory(
         &self,
         session_id: &str,
@@ -401,17 +411,13 @@ impl SessionStore {
         if s.is_archive_session() {
             return None;
         }
-        let mut pc = Vec::new();
+        let pc: Vec<String> = s.watched_disk_pc_rels.iter().cloned().collect();
         let mut code = Vec::new();
         let mut engines = Vec::new();
-        for entry in s.workspace.list_all() {
-            if let Some(rel) = entry.path.strip_prefix("pc/") {
-                if rel.ends_with(".pc") {
-                    pc.push(rel.to_string());
-                }
-            } else if let Some(rel) = entry.path.strip_prefix("code/") {
+        for key in s.watched_disk_code_fps.keys() {
+            if let Some(rel) = key.strip_prefix("code/") {
                 code.push(rel.to_string());
-            } else if let Some(rel) = entry.path.strip_prefix("engines/") {
+            } else if let Some(rel) = key.strip_prefix("engines/") {
                 engines.push(rel.to_string());
             }
         }
@@ -435,7 +441,7 @@ impl SessionStore {
                 .iter()
                 .any(|r| canon.starts_with(&Self::canonical_or_absolute(r)))
         };
-        let snapshots: Vec<(String, Option<PathBuf>, Option<PathBuf>)> = self
+        let snapshots: Vec<(String, u64, Option<PathBuf>, Option<PathBuf>)> = self
             .sessions
             .all_entries()
             .into_iter()
@@ -446,6 +452,7 @@ impl SessionStore {
                 }
                 Some((
                     session_id,
+                    s.incarnation,
                     s.code_root_dir.clone(),
                     s.engines_root_dir.clone(),
                 ))
@@ -453,7 +460,7 @@ impl SessionStore {
             .collect();
 
         let mut out = Vec::new();
-        for (session_id, code_root, engines_root) in snapshots {
+        for (session_id, incarnation, code_root, engines_root) in snapshots {
             if let Some(code_dir) = code_root {
                 let present_or_absent = matches!(
                     std::fs::symlink_metadata(&code_dir),
@@ -465,6 +472,7 @@ impl SessionStore {
                 if present_or_absent && path_allowed(&code_dir) {
                     out.push(WatchedCodeTarget {
                         session_id: session_id.clone(),
+                        incarnation,
                         namespace: "code",
                         root_dir: code_dir,
                     });
@@ -481,6 +489,7 @@ impl SessionStore {
                 if present_or_absent && path_allowed(&engines_dir) {
                     out.push(WatchedCodeTarget {
                         session_id: session_id.clone(),
+                        incarnation,
                         namespace: "engines",
                         root_dir: engines_dir,
                     });
@@ -574,6 +583,18 @@ impl SessionStore {
                     ));
                 }
             }
+            // M30 (`P1-10`): Compare against the independent disk baseline captured at open/last
+            // disk observation! If disk bytes STILL match our observed disk baseline (the file did
+            // NOT change on disk!), NEVER overwrite unpublished in-memory Studio edits!
+            if s.watched_disk_code_fps
+                .get(&full_key)
+                .map(String::as_str)
+                == Some(incoming_hash.as_str())
+            {
+                return Ok(false);
+            }
+            s.watched_disk_code_fps
+                .insert(full_key.clone(), incoming_hash.clone());
             if s.workspace
                 .read_text(&full_key)
                 .is_some_and(|existing| {
@@ -596,6 +617,7 @@ impl SessionStore {
             tx.next_meta = Some(s.capture_meta());
             let commit = s.workspace.commit(tx)?;
             s.rev = commit.rev;
+            s.watched_disk_code_fps.remove(&full_key);
             let report = s.run_reactors(
                 &self.reactors,
                 &commit.changed_paths,
@@ -643,6 +665,7 @@ impl SessionStore {
             };
             let full_key = format!("pc/{clean}");
             if s.workspace.read_text(&full_key).is_none() {
+                s.watched_disk_pc_rels.remove(&clean);
                 return Ok(false);
             }
             let mut set = std::collections::BTreeSet::new();
@@ -684,6 +707,7 @@ impl SessionStore {
             tx.next_meta = Some(s.capture_meta());
             let commit = s.workspace.commit(tx)?;
             s.rev = commit.rev;
+            s.watched_disk_pc_rels.remove(&clean);
             s.last_flushed_disk_pc.remove(&clean);
             let report = s.run_reactors(
                 &self.reactors,
@@ -732,6 +756,12 @@ impl SessionStore {
                 return Ok(false);
             }
             if s.workspace.read_text(&full_key).is_none() {
+                s.watched_disk_code_fps.remove(&full_key);
+                return Ok(false);
+            }
+            // M30 (`P1-10`): Never treat an unpublished memory-only code file (never observed on
+            // disk) as an external disk deletion!
+            if !s.watched_disk_code_fps.contains_key(&full_key) {
                 return Ok(false);
             }
             let admitted_root = match namespace {
@@ -793,6 +823,7 @@ impl SessionStore {
             tx.next_meta = Some(s.capture_meta());
             let commit = s.workspace.commit(tx)?;
             s.rev = commit.rev;
+            s.watched_disk_code_fps.remove(&full_key);
             let report = s.run_reactors(
                 &self.reactors,
                 &commit.changed_paths,
@@ -1011,6 +1042,7 @@ impl SessionStore {
                 ) = self.ingest_disk_pc_change_with_base_in_session(
                     s, clean, content, false, None,
                 )?;
+                s.watched_disk_pc_rels.insert(clean.to_string());
                 let html_output = s.html_cache.get(clean).cloned();
                 let write_out = WritePcOutcome {
                     snapshot: s.snapshot_json(),
@@ -2789,7 +2821,7 @@ public component {comp_name} {{\n\
     pub fn clear_streaming_preview(&self, session_id: &str, actor_id: &str, stream_id: &str) {
         if let Some(mut s) = self.try_write_session(session_id) {
             s.streaming_pc_buffers
-                .remove(&(actor_id.to_string(), stream_id.to_string()));
+                .retain(|k, _| !(k.actor_id() == actor_id && k.stream_id() == stream_id));
         }
     }
 
@@ -2841,17 +2873,22 @@ public component {comp_name} {{\n\
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("{}:{clean}", actor.id));
-        // M27 (`P0-6`): Namespace ephemeral streaming buffers strictly by `(actor_id, stream_id)`
-        // and bind each buffer immutably to its normalized `.pc` path so no other actor can hijack,
-        // abort, or redirect an in-flight stream!
-        let buf_key = (actor.id.clone(), sid_key.clone());
+        // M27/M30 (`P0-6`, `P1-03`): Typed key separating whole-file vs component-slice streams!
+        let buf_key = super::StreamBufferKey::WholeFile {
+            actor_id: actor.id.clone(),
+            stream_id: sid_key.clone(),
+        };
 
         if mode == "commit" {
             let now = now_epoch_ms();
-            let (final_content, effective_base_rev, committed_gen) = {
-                let guard = self.read_session(session_id)?;
-                let s = &*guard;
-                // M29 (`P2-02`): Never allow an expired-but-unevicted buffer to be committed!
+            // M30 (`P1-02`): Detach the committing stream buffer BEFORE `write_pc_file_reconciled`
+            // (keeping `live_html_cache` intact!) so `reconcile_live_html_after_commit` computes the
+            // exact A->B delta without the retiring preview A still active as an overlay. Restore
+            // on failure ONLY if no newer generation replaced `buf_key`.
+            let (final_content, effective_base_rev, detached_buf) = {
+                let mut guard = self.write_session(session_id)?;
+                let s = &mut *guard;
+                s.evict_expired_streams(now);
                 let buffered = s
                     .streaming_pc_buffers
                     .get(&buf_key)
@@ -2877,35 +2914,35 @@ public component {comp_name} {{\n\
                 } else {
                     chunk.to_string()
                 };
-                (content, base_rev.or(buffered_base), buffered.map(|b| b.generation))
+                let detached = s.streaming_pc_buffers.remove(&buf_key);
+                (content, base_rev.or(buffered_base), detached)
             };
             let policy = if effective_base_rev.is_some() {
                 ConflictPolicy::RejectOnConflict
             } else {
                 ConflictPolicy::LastWriteWins
             };
-            let outcome = self.write_pc_file_reconciled(
+            let outcome = match self.write_pc_file_reconciled(
                 session_id,
                 clean,
                 &final_content,
                 actor,
                 effective_base_rev,
                 policy,
-            )?;
-            // Only remove the stream buffer AFTER `write_pc_file_reconciled` succeeds AND ONLY if
-            // its monotonic generation still matches the committed buffer (`P1-08`)!
-            if let Some(gen_to_remove) = committed_gen {
-                if let Some(mut s) = self.try_write_session(session_id) {
-                    let matches_gen = s
-                        .streaming_pc_buffers
-                        .get(&buf_key)
-                        .is_some_and(|b| b.generation == gen_to_remove);
-                    if matches_gen {
-                        s.streaming_pc_buffers.remove(&buf_key);
+            ) {
+                Ok(o) => o,
+                Err(err) => {
+                    if let Some(prev_buf) = detached_buf {
+                        if let Some(mut s) = self.try_write_session(session_id) {
+                            s.streaming_pc_buffers.entry(buf_key).or_insert(prev_buf);
+                        }
                     }
-                    if s.streaming_pc_buffers.is_empty() {
-                        s.live_html_cache = None;
-                    }
+                    return Err(err);
+                }
+            };
+            if let Some(mut s) = self.try_write_session(session_id) {
+                if s.streaming_pc_buffers.is_empty() {
+                    s.live_html_cache = None;
                 }
             }
             let patch_count: usize = outcome
@@ -2939,99 +2976,7 @@ public component {comp_name} {{\n\
         }
 
         if mode == "abort" {
-            let (rev, payload) = {
-                let mut guard = self.write_session(session_id)?;
-                let s = &mut *guard;
-                if let Some(existing) = s.streaming_pc_buffers.get(&buf_key) {
-                    if existing.path != clean {
-                        return Err(format!(
-                            "Stream `{sid_key}` is bound to `{}` and cannot be aborted via `{clean}`.",
-                            existing.path
-                        ));
-                    }
-                }
-                let now = now_epoch_ms();
-                s.streaming_pc_buffers.remove(&buf_key);
-                s.streaming_pc_buffers
-                    .retain(|_, b| now.saturating_sub(b.updated_at_ms) <= STREAM_IDLE_TTL_MS);
-
-                if !s.streaming_pc_buffers.is_empty() {
-                    // Sibling streams are STILL active (e.g. 3 other Shotgun workers):
-                    // diff `live_html_cache` against `[committed + remaining active streams]`
-                    // so ONLY this aborted stream disappears without blinking sibling streams!
-                    let (_, _, _, mut payload) = self.render_streaming_overlay_locked(
-                        s,
-                        clean,
-                        "html",
-                        false,
-                        true,
-                        now,
-                        Some(&sid_key),
-                        None,
-                    );
-                    if let Some(obj) = payload.as_object_mut() {
-                        obj.insert("aborted".into(), json!(true));
-                    }
-                    (s.rev, payload)
-                } else {
-                    // No active streams remain: revert connected clients cleanly from the
-                    // ephemeral `live_html_cache` back to untouched committed `html_cache`,
-                    // then drop `live_html_cache`.
-                    let mut revert_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>> =
-                        BTreeMap::new();
-                    let mut first_revert_patches: Option<Vec<paperclip_html::HtmlPatch>> = None;
-                    if let Some(live_cache) = s.live_html_cache.as_mut() {
-                        for (canvas, committed_out) in &s.html_cache {
-                            if let Some(ephemeral_out) = live_cache.get(canvas) {
-                                let patches =
-                                    paperclip_html::diff_html(ephemeral_out, committed_out);
-                                if !patches.is_empty() {
-                                    if first_revert_patches.is_none() {
-                                        first_revert_patches = Some(patches.clone());
-                                    }
-                                    revert_patches_by_canvas.insert(canvas.clone(), patches);
-                                }
-                            }
-                        }
-                    }
-                    s.live_html_cache = None;
-                    let mut revert_artifacts = BTreeMap::new();
-                    for key in s
-                        .mount_index
-                        .affected_artifact_keys_for_files(&[clean.to_string()])
-                    {
-                        if let Some(committed) = s.mount_index.artifacts.get(&key) {
-                            revert_artifacts.insert(key, committed.clone());
-                        }
-                    }
-                    let payload =
-                        if !revert_patches_by_canvas.is_empty() || !revert_artifacts.is_empty() {
-                            json!({
-                                "path": clean,
-                                "aborted": true,
-                                "hotReloaded": true,
-                                "htmlPatches": first_revert_patches,
-                                "htmlPatchesByCanvas": revert_patches_by_canvas,
-                                "mountedArtifactsUpdated": revert_artifacts,
-                                "rev": s.rev,
-                            })
-                        } else {
-                            let report = s.run_reactors(
-                                &self.reactors,
-                                &[format!("pc/{clean}")],
-                                WorkspaceChangeReason::Restore,
-                            );
-                            report
-                                .events
-                                .into_iter()
-                                .find(|e| e.event_type == "pc_updated")
-                                .map(|e| e.payload)
-                                .unwrap_or_else(|| json!({ "path": clean, "aborted": true }))
-                        };
-                    (s.rev, payload)
-                }
-            };
-            self.emit(session_id, "pc_updated", rev, payload);
+            self.abort_pc_stream_atomic(session_id, clean, &actor.id, &sid_key, None)?;
             return Ok(json!({ "ok": true, "mode": "abort", "streamId": sid_key, "path": clean }));
         }
 
@@ -3041,6 +2986,19 @@ public component {comp_name} {{\n\
             let s = &mut *guard;
             let now = now_epoch_ms();
             s.evict_expired_streams(now);
+            // M30 (`P1-03`): Reject reusing an active component-slice stream ID for whole-file streaming!
+            let has_incompatible_slice = s.streaming_pc_buffers.keys().any(|k| {
+                matches!(
+                    k,
+                    super::StreamBufferKey::Slice { actor_id, stream_id, .. }
+                        if actor_id == &actor.id && stream_id == &sid_key
+                )
+            });
+            if has_incompatible_slice {
+                return Err(format!(
+                    "Stream `{sid_key}` is already active as a component-slice preview and cannot be reused for whole-file streaming."
+                ));
+            }
             let (buf, stored_gen) = match mode {
                 "append" => {
                     if let Some(existing) = s.streaming_pc_buffers.get(&buf_key) {
@@ -3176,8 +3134,138 @@ public component {comp_name} {{\n\
         }))
     }
 
-    /// M29 (`P2-02`): Generation-fenced stream abort for WebSocket disconnect cleanup so an older
-    /// same-actor connection closing can NEVER abort a newer connection's live stream buffer.
+    /// M30 (`P1-01`): Single write-guarded atomic stream abort combining generation/path check,
+    /// removal, and overlay/restoration patch computation in ONE critical section (zero TOCTOU).
+    fn abort_pc_stream_atomic(
+        &self,
+        session_id: &str,
+        clean: &str,
+        actor_id: &str,
+        sid_key: &str,
+        expected_generation: Option<u64>,
+    ) -> Result<bool, String> {
+        let maybe_emit = {
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
+            let matching_keys: Vec<super::StreamBufferKey> = s
+                .streaming_pc_buffers
+                .keys()
+                .filter(|k| k.actor_id() == actor_id && k.stream_id() == sid_key)
+                .cloned()
+                .collect();
+            if let Some(exp_gen) = expected_generation {
+                let gen_keys: Vec<super::StreamBufferKey> = matching_keys
+                    .into_iter()
+                    .filter(|k| {
+                        s.streaming_pc_buffers
+                            .get(k)
+                            .is_some_and(|b| b.generation == exp_gen && b.path == clean)
+                    })
+                    .collect();
+                if gen_keys.is_empty() {
+                    return Ok(false);
+                }
+                for k in gen_keys {
+                    s.streaming_pc_buffers.remove(&k);
+                }
+            } else {
+                for k in &matching_keys {
+                    if let Some(existing) = s.streaming_pc_buffers.get(k) {
+                        if existing.path != clean {
+                            return Err(format!(
+                                "Stream `{sid_key}` is bound to `{}` and cannot be aborted via `{clean}`.",
+                                existing.path
+                            ));
+                        }
+                    }
+                }
+                for k in matching_keys {
+                    s.streaming_pc_buffers.remove(&k);
+                }
+            }
+            let now = now_epoch_ms();
+            s.streaming_pc_buffers
+                .retain(|_, b| now.saturating_sub(b.updated_at_ms) <= STREAM_IDLE_TTL_MS);
+
+            if !s.streaming_pc_buffers.is_empty() {
+                let (_, _, _, mut payload) = self.render_streaming_overlay_locked(
+                    s,
+                    clean,
+                    "html",
+                    false,
+                    true,
+                    now,
+                    Some(sid_key),
+                    None,
+                );
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("aborted".into(), json!(true));
+                }
+                Some((s.rev, payload))
+            } else {
+                let mut revert_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>> =
+                    BTreeMap::new();
+                let mut first_revert_patches: Option<Vec<paperclip_html::HtmlPatch>> = None;
+                if let Some(live_cache) = s.live_html_cache.as_mut() {
+                    for (canvas, committed_out) in &s.html_cache {
+                        if let Some(ephemeral_out) = live_cache.get(canvas) {
+                            let patches =
+                                paperclip_html::diff_html(ephemeral_out, committed_out);
+                            if !patches.is_empty() {
+                                if first_revert_patches.is_none() {
+                                    first_revert_patches = Some(patches.clone());
+                                }
+                                revert_patches_by_canvas.insert(canvas.clone(), patches);
+                            }
+                        }
+                    }
+                }
+                s.live_html_cache = None;
+                let mut revert_artifacts = BTreeMap::new();
+                for key in s
+                    .mount_index
+                    .affected_artifact_keys_for_files(&[clean.to_string()])
+                {
+                    if let Some(committed) = s.mount_index.artifacts.get(&key) {
+                        revert_artifacts.insert(key, committed.clone());
+                    }
+                }
+                let payload =
+                    if !revert_patches_by_canvas.is_empty() || !revert_artifacts.is_empty() {
+                        json!({
+                            "path": clean,
+                            "aborted": true,
+                            "hotReloaded": true,
+                            "htmlPatches": first_revert_patches,
+                            "htmlPatchesByCanvas": revert_patches_by_canvas,
+                            "mountedArtifactsUpdated": revert_artifacts,
+                            "rev": s.rev,
+                        })
+                    } else {
+                        let report = s.run_reactors(
+                            &self.reactors,
+                            &[format!("pc/{clean}")],
+                            WorkspaceChangeReason::Restore,
+                        );
+                        report
+                            .events
+                            .into_iter()
+                            .find(|e| e.event_type == "pc_updated")
+                            .map(|e| e.payload)
+                            .unwrap_or_else(|| json!({ "path": clean, "aborted": true }))
+                    };
+                Some((s.rev, payload))
+            }
+        };
+        if let Some((rev, payload)) = maybe_emit {
+            self.emit(session_id, "pc_updated", rev, payload);
+        }
+        Ok(true)
+    }
+
+    /// M29/M30 (`P1-01`, `P2-02`): Atomic generation-fenced stream abort for WebSocket disconnect
+    /// cleanup so an older same-actor connection closing can NEVER abort a newer connection's live
+    /// stream buffer (compare, remove, and restore all run under ONE write guard).
     pub fn abort_pc_stream_if_generation(
         &self,
         session_id: &str,
@@ -3186,28 +3274,17 @@ public component {comp_name} {{\n\
         stream_id: &str,
         expected_generation: u64,
     ) -> Result<bool, String> {
-        let still_matches = {
-            let guard = self.read_session(session_id)?;
-            let buf_key = (actor.id.clone(), stream_id.to_string());
-            guard
-                .streaming_pc_buffers
-                .get(&buf_key)
-                .is_some_and(|b| b.generation == expected_generation)
-        };
-        if !still_matches {
-            return Ok(false);
+        let clean = self.normalize_session_pc_rel(session_id, path);
+        if clean.is_empty() || clean.contains("..") {
+            return Err(format!("Invalid .pc path \"{path}\"."));
         }
-        self.stream_pc_chunk_with_options(
+        self.abort_pc_stream_atomic(
             session_id,
-            path,
-            "abort",
-            "",
-            actor,
-            Some(stream_id),
-            None,
-            false,
-        )?;
-        Ok(true)
+            &clean,
+            &actor.id,
+            stream_id,
+            Some(expected_generation),
+        )
     }
 
     /// Shared zero-duplication streaming preview renderer for both whole-file (`stream_pc_chunk`)

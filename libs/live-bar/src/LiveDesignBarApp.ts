@@ -2175,10 +2175,20 @@ export function mountLiveDesignBarApp(
       }
       resetHmrSettlementScope(scopeKey, evEpoch);
     }
-    // P1.8: Reject out-of-order HMR settlements within the same producer epoch.
-    if (typeof detail?.generation === 'number') {
+    // P1.8 + M30 (`P2-11`): Once a versioned producer epoch has been established, require a valid
+    // finite monotonic `generation` on every subsequent settlement so a generation-less event
+    // within the same epoch can NEVER regress or hijack `lastSettledTreeSha`!
+    const producerIsVersioned = Boolean(authoritativeHmrEpoch || lastSettledEpoch || evEpoch);
+    if (typeof detail?.generation === 'number' && Number.isFinite(detail.generation)) {
       if (detail.generation < lastSettledHmrGen) return;
       lastSettledHmrGen = detail.generation;
+    } else if (producerIsVersioned) {
+      return;
+    } else if (lastSettledHmrGen > 0) {
+      // Unversioned legacy producer after a numbered generation: allow config refresh trigger
+      // without mutating `lastSettledTreeSha` or dropping active flight CSS!
+      if (detail?.kind) void refreshConfig();
+      return;
     }
     const settledTree = typeof detail?.treeSha256 === 'string' ? detail.treeSha256 : '';
     if (settledTree.length > 0) {
@@ -2203,6 +2213,14 @@ export function mountLiveDesignBarApp(
     if (detail?.kind) void refreshConfig();
   };
   window.addEventListener('dotwork:hmr-settled', onHmrSettled);
+
+  const onHmrOverflow = () => {
+    // M30 (`P2-09`): Pending settlement queue overflowed — clear stale flight CSS and reconcile
+    // directly from `/config` instead of staying stuck on an abandoned revision.
+    dropFlightCss();
+    void refreshConfig();
+  };
+  window.addEventListener('dotwork:hmr-overflow', onHmrOverflow);
 
   const onKeyDown = (e: KeyboardEvent) => {
     if ((e.metaKey || e.ctrlKey || e.altKey) && e.key === '.') {
@@ -2336,6 +2354,7 @@ export function mountLiveDesignBarApp(
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
       window.removeEventListener('dotwork:hmr-settled', onHmrSettled);
+      window.removeEventListener('dotwork:hmr-overflow', onHmrOverflow);
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('pointerdown', onBarPointerOrMouseDown, true);
       window.removeEventListener('mousedown', onBarPointerOrMouseDown, true);

@@ -843,6 +843,53 @@ impl SessionReconciler {
         Some((lease, deferred))
     }
 
+    /// M30 (`P1-04`): Collect ALL active hard locks AND active foreign leases for `actor_id`
+    /// (pruning expired leases first) so EVERY writer (`variations.apply`, `undo`, `redo`,
+    /// `restore`, `live_draft_save`, `history_apply`, and `prepare_composition`) enforces ONE
+    /// uniform lock + lease authorization authority!
+    pub fn blocking_paths_for_actor(
+        &mut self,
+        actor_id: Option<&str>,
+        now_ms: u64,
+    ) -> Vec<FieldPath> {
+        self.prune_expired_leases_into_pending(now_ms);
+        let mut out = Vec::new();
+        for lock in self.locks.values() {
+            if actor_id.is_none() || lock.owner.as_deref() != actor_id {
+                out.push(lock.path.clone());
+            }
+        }
+        for lease in self.leases.values() {
+            if actor_id.is_none() || Some(lease.holder.as_str()) != actor_id {
+                out.push(lease.path.clone());
+            }
+        }
+        out
+    }
+
+    /// Read-only mirror of [`Self::blocking_paths_for_actor`] for read-guarded `prepare` paths
+    /// (filters leases by `expires_at_ms > now_ms` without mutating state).
+    pub fn blocking_paths_readonly(
+        &self,
+        actor_id: Option<&str>,
+        now_ms: u64,
+    ) -> Vec<FieldPath> {
+        let mut out = Vec::new();
+        for lock in self.locks.values() {
+            if actor_id.is_none() || lock.owner.as_deref() != actor_id {
+                out.push(lock.path.clone());
+            }
+        }
+        for lease in self.leases.values() {
+            if lease.expires_at_ms > now_ms
+                && (actor_id.is_none() || Some(lease.holder.as_str()) != actor_id)
+            {
+                out.push(lease.path.clone());
+            }
+        }
+        out
+    }
+
     pub fn active_leases(&self) -> Vec<FieldLease> {
         self.leases.values().cloned().collect()
     }

@@ -424,6 +424,47 @@ impl SessionStore {
         Ok(suspended)
     }
 
+    /// M30 (`P1-06`): Channel-incarnation-gated eviction for graceful `"bye"` teardown so a
+    /// superseded transport closing AFTER a lossless resume can NEVER evict the resumed session
+    /// or release its active leases (check + eviction + lease release run atomically under ONE
+    /// workspace write guard!).
+    pub fn evict_channel_session_if_active(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        channel_id: &str,
+    ) -> Result<Option<(ParticipantSession, Vec<FieldLease>)>, String> {
+        let (rev, out, roster) = {
+            let mut guard = self.write_session(workspace_id)?;
+            let s = &mut *guard;
+            let is_active = s.roster.read().is_channel_active(session_id, channel_id);
+            if !is_active {
+                return Ok(None);
+            }
+            let evicted = s.roster.get_mut().evict_session(session_id);
+            let released = s.reconciler.release_leases_for_session(session_id);
+            let roster = s.roster.read().list();
+            (s.rev, evicted.map(|e| (e, released)), roster)
+        };
+        if let Some((ref sess, ref leases)) = out {
+            self.emit(
+                workspace_id,
+                "participant_left",
+                rev,
+                json!({ "sessionId": sess.session_id, "roster": roster }),
+            );
+            for lease in leases {
+                self.emit(
+                    workspace_id,
+                    "lease_released",
+                    rev,
+                    json!({ "leaseId": lease.id, "path": lease.path.display(), "reason": "session_evicted" }),
+                );
+            }
+        }
+        Ok(out)
+    }
+
     /// Explicitly evict a session (on `Bye` or grace expiry), immediately releasing all leases.
     pub fn evict_channel_session(
         &self,

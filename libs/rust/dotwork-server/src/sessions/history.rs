@@ -7,7 +7,7 @@
 use serde_json::{json, Value};
 
 use crate::history_engine::{
-    apply_prepared_commit, build_patch_tape, check_take_overlap, evaluate_blast_radius_gate,
+    build_patch_tape, check_take_overlap, evaluate_blast_radius_gate,
     filter_beats_for_element_on_ref, prepare_composition, splice_element_time_machine_view, BeatKind,
     BeatNote, CommitCompatibility, DraftPick, HtmlCompileCache, RequestedScope, MAIN_REF,
 };
@@ -17,6 +17,21 @@ use crate::workspace_store::{WorkspaceReader, WorkspaceTransaction};
 
 use super::helpers::session_engine_registry;
 use super::SessionStore;
+
+/// M30 (`P1-16`): Canonical review-guard key for a [`DraftPick`]. When `source_ref` is present,
+/// includes `@<source_ref>` so multiple explicit picks sharing the same `beat_id` with distinct
+/// Take-level side state (e.g. pending deletions) round-trip without clobbering each other!
+pub(crate) fn pick_guard_key(pick: &DraftPick) -> String {
+    match pick
+        .source_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(src_ref) => format!("{}@{src_ref}", pick.beat_id),
+        None => pick.beat_id.clone(),
+    }
+}
 
 /// M29 (`P1-11`): Single fallible source-aware resolver shared by `history_prepare` and
 /// `history_apply_with_guards` so Prepare and Apply strictly honor `pick.source_ref`, reject
@@ -471,10 +486,7 @@ impl SessionStore {
             if s.workspace.history().resolve_ref(ref_key).is_some() {
                 return Err(format!("Take `{ref_key}` already exists."));
             }
-            let prev_baselines = s.draft_disk_baselines.clone();
-            let prev_beat_baselines = s.beat_disk_baselines.clone();
-            let prev_pending_deletes = s.draft_pending_deletes.clone();
-            let prev_scopes = s.draft_requested_scopes.clone();
+            let prev_side_state = s.snapshot_take_side_state();
 
             let resolve_raw_beat_source_take = |beat_id: &str| -> Result<Option<String>, String> {
                 // When branching explicitly from `main`'s live beat ID, do NOT mistake sibling
@@ -529,6 +541,8 @@ impl SessionStore {
             // forking from ANY historical (non-tip) Take beat preserves its disk-freshness guards!
             let mut inherited_baselines =
                 super::live_draft::resolve_beat_disk_baselines(s, &base_beat);
+            let mut inherited_conflicts: Vec<crate::history_engine::CompositionConflict> =
+                Vec::new();
             if let Some(ref src_ref) = source_take_ref {
                 if let Some(src_baselines) = s.draft_disk_baselines.get(src_ref) {
                     for (k, v) in src_baselines {
@@ -545,6 +559,28 @@ impl SessionStore {
                     s.draft_requested_scopes
                         .insert(ref_key.to_string(), src_scope);
                 }
+                // M30 (`P0-01`): Atomically inherit unresolved restart metadata conflict provenance
+                // from the source Take so forking a conflicted Take can NEVER clear its block!
+                if let Some(src_conflicts) = s.draft_hydrated_meta_conflicts.get(src_ref) {
+                    for c in src_conflicts {
+                        if !inherited_conflicts
+                            .iter()
+                            .any(|e| e.path == c.path && e.reason == c.reason)
+                        {
+                            inherited_conflicts.push(c.clone());
+                        }
+                    }
+                }
+            } else {
+                // Branching from a raw historical beat ID: inherit any conflict provenance along
+                // its non-main Take ancestry (`P0-01`).
+                inherited_conflicts = s.resolve_beat_hydrated_meta_conflicts(&base_beat);
+            }
+            if !inherited_conflicts.is_empty() {
+                s.draft_hydrated_meta_conflicts
+                    .insert(ref_key.to_string(), inherited_conflicts.clone());
+                s.beat_hydrated_meta_conflicts
+                    .insert(base_beat.clone(), inherited_conflicts);
             }
             if !inherited_baselines.is_empty() {
                 s.draft_disk_baselines
@@ -555,10 +591,7 @@ impl SessionStore {
             let persistence_warning = match self.persist_live_draft_store_full(s) {
                 Ok(warn) => warn,
                 Err(err) => {
-                    s.draft_disk_baselines = prev_baselines;
-                    s.beat_disk_baselines = prev_beat_baselines;
-                    s.draft_pending_deletes = prev_pending_deletes;
-                    s.draft_requested_scopes = prev_scopes;
+                    s.restore_take_side_state(prev_side_state);
                     let _ = s.workspace.history_mut().delete_take(ref_key);
                     return Err(format!("Failed to persist take creation to disk: {err}"));
                 }
@@ -599,9 +632,7 @@ impl SessionStore {
             let s = &mut *guard;
             self.hydrate_persisted_live_draft_if_present(s, ref_key)?;
             let prev_ref_head = s.workspace.history().resolve_ref(ref_key).map(str::to_string);
-            let prev_baselines = s.draft_disk_baselines.clone();
-            let prev_pending_deletes = s.draft_pending_deletes.clone();
-            let prev_scopes = s.draft_requested_scopes.clone();
+            let prev_side_state = s.snapshot_take_side_state();
             let discarded_paths: Vec<String> = {
                 let h = s.workspace.history();
                 if let Some(draft_view) = h.project_ref(ref_key) {
@@ -614,15 +645,12 @@ impl SessionStore {
                 }
             };
             let deleted = s.workspace.history_mut().delete_take(ref_key)?;
-            s.draft_disk_baselines.remove(ref_key);
-            s.draft_pending_deletes.remove(ref_key);
-            s.draft_requested_scopes.remove(ref_key);
+            // M30 (`P2-01`): Remove ALL ref-keyed side state (including `draft_hydrated_meta_conflicts`).
+            s.remove_take_side_state(ref_key);
             let persistence_warning = match self.persist_live_draft_store_full(s) {
                 Ok(warn) => warn,
                 Err(err) => {
-                    s.draft_disk_baselines = prev_baselines;
-                    s.draft_pending_deletes = prev_pending_deletes;
-                    s.draft_requested_scopes = prev_scopes;
+                    s.restore_take_side_state(prev_side_state);
                     if let Some(old_beat) = prev_ref_head {
                         let _ = s.workspace.history_mut().create_take(ref_key, Some(&old_beat));
                     }
@@ -880,12 +908,9 @@ impl SessionStore {
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         let h = s.workspace.history();
-        let locked_paths: Vec<_> = s
+        let locked_paths = s
             .reconciler
-            .active_locks()
-            .into_iter()
-            .map(|l| l.path)
-            .collect();
+            .blocking_paths_readonly(None, crate::observe::now_epoch_ms());
         let mut prepared = prepare_composition(h, tgt, picks, &locked_paths, None)?;
         let (pick_pending_deletes, hydrated_conflicts) = resolve_pick_source_metadata(s, picks)?;
         if !pick_pending_deletes.is_empty() {
@@ -946,12 +971,44 @@ impl SessionStore {
             std::collections::BTreeMap::new();
         let mut pick_raw_trees: std::collections::BTreeMap<String, String> =
             std::collections::BTreeMap::new();
-        for pick in picks {
+        let mut pick_guards: Vec<Value> = Vec::with_capacity(picks.len());
+        let mut beat_eff_sets: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeSet<String>,
+        > = std::collections::BTreeMap::new();
+        let mut computed_picks: Vec<(usize, &DraftPick, String, String)> =
+            Vec::with_capacity(picks.len());
+        for (idx, pick) in picks.iter().enumerate() {
             if let Some(beat) = h.get_beat(&pick.beat_id) {
-                pick_raw_trees.insert(pick.beat_id.clone(), beat.tree_sha256.clone());
                 let eff = effective_hash_for_pick(s, pick, &beat.tree_sha256)?;
-                pick_trees.insert(pick.beat_id.clone(), eff);
+                beat_eff_sets
+                    .entry(pick.beat_id.clone())
+                    .or_default()
+                    .insert(eff.clone());
+                computed_picks.push((idx, pick, beat.tree_sha256.clone(), eff));
             }
+        }
+        for (idx, pick, raw_sha, eff) in computed_picks {
+            let guard_key = pick_guard_key(pick);
+            pick_raw_trees.insert(pick.beat_id.clone(), raw_sha.clone());
+            pick_trees.insert(guard_key.clone(), eff.clone());
+            // Keep backward-compatible bare `beat_id` key ONLY when unambiguous across picks
+            // (`P1-16`: two explicit `sourceRef` picks sharing one `beat_id` with different
+            // effective hashes MUST NOT clobber each other in `pickTrees`!).
+            if beat_eff_sets
+                .get(&pick.beat_id)
+                .is_some_and(|set| set.len() == 1)
+            {
+                pick_trees.insert(pick.beat_id.clone(), eff.clone());
+            }
+            pick_guards.push(json!({
+                "index": idx,
+                "beatId": pick.beat_id,
+                "sourceRef": pick.source_ref,
+                "guardKey": guard_key,
+                "effectiveTreeSha256": eff,
+                "rawTreeSha256": raw_sha,
+            }));
         }
 
         Ok(json!({
@@ -962,6 +1019,7 @@ impl SessionStore {
             "targetRawTreeSha256": target_raw_tree_sha,
             "pickTrees": pick_trees,
             "pickRawTrees": pick_raw_trees,
+            "pickGuards": pick_guards,
             "mergeParents": prepared.merge_parents,
             "baseRev": prepared.base_rev,
             "compatibility": prepared.compatibility,
@@ -1093,25 +1151,29 @@ impl SessionStore {
             let mut pick_pending_deletes: std::collections::BTreeSet<String> =
                 std::collections::BTreeSet::new();
             for pick in picks {
+                let guard_key = pick_guard_key(pick);
+                let expected_for_pick = expected_pick_trees.and_then(|pick_trees| {
+                    pick_trees
+                        .get(&guard_key)
+                        .or_else(|| pick_trees.get(&pick.beat_id))
+                });
                 let Some(b) = s.workspace.history().get_beat(&pick.beat_id) else {
-                    if let Some(pick_trees) = expected_pick_trees {
-                        if let Some(want_raw) = pick_trees.get(&pick.beat_id) {
-                            let want_short: String = want_raw.trim().chars().take(12).collect();
-                            return Err(format!(
-                                "Pick beat `{}` contents changed since prepare (expected effective tree `{want_short}`, found `none`). Please review again before applying.",
-                                pick.beat_id
-                            ));
-                        }
+                    if let Some(want_raw) = expected_for_pick {
+                        let want_short: String = want_raw.trim().chars().take(12).collect();
+                        return Err(format!(
+                            "Pick beat `{}` contents changed since prepare (expected effective tree `{want_short}`, found `none`). Please review again before applying.",
+                            guard_key
+                        ));
                     }
                     continue;
                 };
                 let (actual_eff, pending_for_pick) =
                     effective_hash_and_pending_deletes_for_pick(s, pick, &b.tree_sha256)?;
-                if let Some(pick_trees) = expected_pick_trees {
-                    let Some(want_raw) = pick_trees.get(&pick.beat_id) else {
+                if expected_pick_trees.is_some() {
+                    let Some(want_raw) = expected_for_pick else {
                         return Err(format!(
                             "Incomplete `expectedPickTrees`: missing expected tree hash for pick `{}`.",
-                            pick.beat_id
+                            guard_key
                         ));
                     };
                     let want = want_raw.trim();
@@ -1120,7 +1182,7 @@ impl SessionStore {
                         let act_short: String = actual_eff.chars().take(12).collect();
                         return Err(format!(
                             "Pick beat `{}` contents changed since prepare (expected effective tree `{want_short}`, found `{act_short}`). Please review again before applying.",
-                            pick.beat_id
+                            guard_key
                         ));
                     }
                 }
@@ -1147,12 +1209,9 @@ impl SessionStore {
                 }
             }
 
-            let locked_paths: Vec<_> = s
+            let locked_paths = s
                 .reconciler
-                .active_locks()
-                .into_iter()
-                .map(|l| l.path)
-                .collect();
+                .blocking_paths_for_actor(Some(author), crate::observe::now_epoch_ms());
             let mut prepared =
                 prepare_composition(s.workspace.history(), tgt, picks, &locked_paths, None)?;
             let (_resolved_deletes, hydrated_conflicts) = resolve_pick_source_metadata(s, picks)?;
@@ -1445,7 +1504,13 @@ impl SessionStore {
                 }
             }
             s.workspace.history_mut().begin_deferred_compaction();
-            let mut res = match apply_prepared_commit(s.workspace.history_mut(), prepared, author, label) {
+            let mut res = match crate::history_engine::apply_prepared_commit_with_policy(
+                s.workspace.history_mut(),
+                prepared,
+                author,
+                label,
+                allow_warnings,
+            ) {
                 Ok(out) => out,
                 Err(err) => {
                     s.maybe_auto_compact_and_prune();

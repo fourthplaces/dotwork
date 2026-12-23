@@ -332,9 +332,9 @@ if (!window.__dwDevBridgeInstalled) {
   }, true);
   if (import.meta.hot) {
     // M28/M29 (P1-12, P1-13): Correlate pending Dotwork HMR settlements by exact identity-bearing
-    // module update paths (preserving ?take=... / ?import / ?direct and stripping ONLY Vite's
-    // ?t=<digits> cache-buster), consuming each incoming vite:afterUpdate entry AT MOST ONCE
-    // FIFO across queued batches so two pending updates for the same module never settle together!
+    // M30 (P2-08, P2-09, P2-10): Preserve correlated (type, path, acceptedPath) tuples FIFO,
+    // emit explicit dotwork:hmr-overflow on queue overflow instead of silently dropping revisions,
+    // and treat full-reload as a distinct terminal event rather than an immediate settlement!
     const pendingSettlements = [];
     const normUpdatePath = (p) => {
       if (typeof p !== 'string') return '';
@@ -347,16 +347,48 @@ if (!window.__dwDevBridgeInstalled) {
         .filter((part) => part.length > 0 && !/^t=[0-9]+$/.test(part));
       return kept.length > 0 ? base + '?' + kept.join('&') : base;
     };
+    const normalizeExpectedEntry = (item) => {
+      if (typeof item === 'string' && item.length > 0) {
+        const key = normUpdatePath(item);
+        return key ? { legacyKey: key } : null;
+      }
+      if (item && typeof item === 'object') {
+        const type = typeof item.type === 'string' ? item.type : '';
+        const path = normUpdatePath(item.path);
+        const acceptedPath = normUpdatePath(item.acceptedPath);
+        if (path || acceptedPath) {
+          return { type, path, acceptedPath };
+        }
+      }
+      return null;
+    };
+    const updateMatchesExpected = (u, exp) => {
+      if (exp.legacyKey) {
+        return u.path === exp.legacyKey || u.acceptedPath === exp.legacyKey;
+      }
+      if (exp.type && u.type && exp.type !== u.type) return false;
+      if (exp.path && u.path !== exp.path) return false;
+      if (exp.acceptedPath && u.acceptedPath !== exp.acceptedPath) return false;
+      return Boolean(exp.path || exp.acceptedPath);
+    };
+    import.meta.hot.on('dotwork:hmr-full-reload', (detail) => {
+      pendingSettlements.length = 0;
+      sentCount = 0;
+      window.dispatchEvent(new CustomEvent('dotwork:hmr-full-reload', { detail }));
+    });
     import.meta.hot.on('dotwork:hmr-settled', (detail) => {
       if (detail && detail.awaitsBrowserApply === true) {
         const rawExpected = Array.isArray(detail.expectedUpdates) ? detail.expectedUpdates : [];
-        const expected = new Set(
-          rawExpected
-            .filter((p) => typeof p === 'string' && p.length > 0)
-            .map(normUpdatePath)
-            .filter(Boolean),
-        );
-        if (pendingSettlements.length >= 32) pendingSettlements.shift();
+        const expected = rawExpected.map(normalizeExpectedEntry).filter(Boolean);
+        if (pendingSettlements.length >= 32) {
+          const droppedCount = pendingSettlements.length;
+          pendingSettlements.length = 0;
+          window.dispatchEvent(
+            new CustomEvent('dotwork:hmr-overflow', {
+              detail: { droppedCount, latestDetail: detail },
+            }),
+          );
+        }
         pendingSettlements.push({ detail, expected });
         return;
       }
@@ -366,28 +398,19 @@ if (!window.__dwDevBridgeInstalled) {
     import.meta.hot.on('vite:afterUpdate', (payload) => {
       if (pendingSettlements.length === 0) return;
       const updates = payload && Array.isArray(payload.updates) ? payload.updates : [];
-      // Build a per-update pool where each Vite update event can satisfy AT MOST ONE pending
-      // batch (FIFO). Each update carries the set of normalized identifiers (path / acceptedPath)
-      // for that single module reload.
       const availableUpdates = [];
       for (const u of updates) {
-        const keys = new Set();
-        if (u && typeof u.path === 'string' && u.path) {
-          const np = normUpdatePath(u.path);
-          if (np) keys.add(np);
-        }
-        if (u && typeof u.acceptedPath === 'string' && u.acceptedPath) {
-          const na = normUpdatePath(u.acceptedPath);
-          if (na) keys.add(na);
-        }
-        if (keys.size > 0) {
-          availableUpdates.push({ keys, consumed: false });
+        if (!u || typeof u !== 'object') continue;
+        const type = typeof u.type === 'string' ? u.type : '';
+        const path = normUpdatePath(u.path);
+        const acceptedPath = normUpdatePath(u.acceptedPath);
+        if (path || acceptedPath) {
+          availableUpdates.push({ type, path, acceptedPath, consumed: false });
         }
       }
       const remaining = [];
       for (const entry of pendingSettlements) {
-        if (entry.expected.size === 0) {
-          // Legacy fallback when producer did not specify expected update paths.
+        if (entry.expected.length === 0) {
           sentCount = 0;
           window.dispatchEvent(
             new CustomEvent('dotwork:hmr-settled', {
@@ -398,18 +421,13 @@ if (!window.__dwDevBridgeInstalled) {
         }
         for (const u of availableUpdates) {
           if (u.consumed) continue;
-          let matchedAny = false;
-          for (const k of u.keys) {
-            if (entry.expected.has(k)) {
-              entry.expected.delete(k);
-              matchedAny = true;
-            }
-          }
-          if (matchedAny) {
+          const matchIdx = entry.expected.findIndex((exp) => updateMatchesExpected(u, exp));
+          if (matchIdx !== -1) {
+            entry.expected.splice(matchIdx, 1);
             u.consumed = true;
           }
         }
-        if (entry.expected.size === 0) {
+        if (entry.expected.length === 0) {
           sentCount = 0;
           window.dispatchEvent(
             new CustomEvent('dotwork:hmr-settled', {
@@ -1002,13 +1020,13 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     // `pendingSettlement` before Vite applies the update and dispatches `dotwork:hmr-settled`
     // strictly inside `vite:afterUpdate` (or cancels on `vite:error`)!
     if (!isOverrideRefEvent && hasHotModuleUpdates) {
-      const expectedUpdates = Array.from(
-        new Set(
-          updates
-            .flatMap((u) => [u.path, u.acceptedPath])
-            .filter((p): p is string => typeof p === 'string' && p.length > 0),
-        ),
-      );
+      // M30 (`P2-08`): Send correlated `(type, path, acceptedPath)` tuples so unrelated updates
+      // `(A->C)` + `(D->B)` can NEVER falsely settle an expected `(A->B)` pair!
+      const expectedUpdates = updates.map((u) => ({
+        type: u.type,
+        path: u.path,
+        acceptedPath: u.acceptedPath,
+      }));
       server.ws.send({
         type: 'custom',
         event: 'dotwork:hmr-settled',
@@ -1028,11 +1046,28 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       });
     }
     if (needFullReload) {
+      // M30 (`P2-10`): Treat full reload as a distinct terminal event instead of prematurely
+      // emitting `dotwork:hmr-settled` (`awaitsBrowserApply: false`) on the unloading document!
+      if (!isOverrideRefEvent) {
+        server.ws.send({
+          type: 'custom',
+          event: 'dotwork:hmr-full-reload',
+          data: {
+            kind: ev.kind,
+            treeSha256: ev.treeSha256,
+            mode: ev.mode,
+            changedPaths: ev.changedPaths,
+            sessionId: ev.sessionId ?? overlay.daemon.sessionId,
+            refName: ev.refName ?? overlay.refName,
+            epoch: hmrProducerEpoch,
+            generation: myGen,
+          },
+        });
+      }
       server.ws.send({ type: 'full-reload', path: '*' });
     } else if (updates.length > 0) {
       server.ws.send({ type: 'update', updates });
-    }
-    if (!isOverrideRefEvent && !hasHotModuleUpdates) {
+    } else if (!isOverrideRefEvent) {
       server.ws.send({
         type: 'custom',
         event: 'dotwork:hmr-settled',

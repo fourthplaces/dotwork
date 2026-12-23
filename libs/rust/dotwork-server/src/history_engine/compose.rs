@@ -94,6 +94,12 @@ pub enum CommitCompatibility {
 pub struct PreparedCommit {
     pub beat_id: String,
     pub target_ref: String,
+    /// Exact target tree SHA-256 captured at preparation time so `apply_prepared_commit`
+    /// fails closed if a non-`main` target ref (or `main` via switch/undo) drifted (`P0-04`).
+    pub target_tree_sha256: String,
+    /// Exact target `ProjectMetaState` captured at preparation time so `apply_prepared_commit`
+    /// detects intervening metadata-only commits on `main` even when no doc ops overlapped (`P0-04`).
+    pub base_meta: Option<ProjectMetaState>,
     pub merge_parents: Vec<String>,
     pub base_rev: u64,
     pub compatibility: CommitCompatibility,
@@ -854,22 +860,27 @@ fn prepare_commit_mechanical(
                         }
                     }
 
-                    // Binary 3-way conflicts are already reported by `detect_binary_3way_conflicts`
-                    // in `prepare_composition`, but also record non-binary / modify-delete collisions here.
+                    // M30 (`P1-12`): Report binary 3-way conflicts directly inside the shared
+                    // mechanical preparation pipeline so `prepare_commit(FullGraph)` and
+                    // `prepare_composition(FullGraph)` agree identically!
                     let is_both_blob = matches!(
                         (head_doc.map(|d| d.kind), take_doc.map(|d| d.kind)),
                         (Some(DocKind::Blob), Some(DocKind::Blob))
                     );
-                    if !is_both_blob {
-                        conflicts.push(CompositionConflict {
-                            pick_a_index: 0,
-                            pick_b_index: 0,
-                            path: path.to_string(),
-                            reason: format!(
+                    conflicts.push(CompositionConflict {
+                        pick_a_index: 0,
+                        pick_b_index: 0,
+                        path: path.to_string(),
+                        reason: if is_both_blob {
+                            format!(
+                                "3-way binary conflict on `{path}`: both `main` and beat `{beat_id}` modified this binary asset since LCA `{lca_id}`."
+                            )
+                        } else {
+                            format!(
                                 "3-way conflict on `{path}`: both `main` and beat `{beat_id}` modified or deleted it since LCA `{lca_id}`."
-                            ),
-                        });
-                    }
+                            )
+                        },
+                    });
                 }
                 let (merged_meta, meta_conflicts) = three_way_merge_project_meta(
                     &lca_tree.meta,
@@ -962,6 +973,8 @@ fn prepare_commit_mechanical(
             Ok(PreparedCommit {
                 beat_id: beat_id.to_string(),
                 target_ref: MAIN_REF.to_string(),
+                target_tree_sha256: store.live_tree_sha256().to_string(),
+                base_meta: Some(head_tree.meta.clone()),
                 merge_parents: vec![beat_id.to_string()],
                 base_rev: store.rev(),
                 compatibility,
@@ -1002,11 +1015,15 @@ fn prepare_commit_mechanical(
             let past_text = String::from_utf8(past_bytes.to_vec())
                 .map_err(|e| format!("Composition non-UTF-8 text error for view `{past_ws}`: {e}"))?;
 
-            // Compute transitive `.pc` dependencies + referenced deleted non-`.pc` assets/shaders
+            // Compute transitive outgoing `.pc` dependencies ONLY (never unrelated sibling `.pc`
+            // files!) + referenced deleted non-`.pc` assets/shaders (`P1-14`).
             let past_view = store.project_beat(beat_id).unwrap();
             let past_rel = past_ws.strip_prefix("pc/").unwrap_or(&past_ws);
             let mut missing_deps = Vec::new();
-            if let Ok(past_graph) = load_workspace_pc_graph(&past_view, past_rel) {
+            let mut dep_cache = paperclip::ParsedDocCache::new();
+            if let Ok(past_graph) =
+                paperclip::PcGraph::load_cached(&normalize_path(past_rel), &past_view, &mut dep_cache)
+            {
                 for dep_rel in past_graph.documents.keys() {
                     let dep_ws = format!("pc/{dep_rel}");
                     if dep_ws == past_ws {
@@ -1112,6 +1129,8 @@ fn prepare_commit_mechanical(
             Ok(PreparedCommit {
                 beat_id: beat_id.to_string(),
                 target_ref: MAIN_REF.to_string(),
+                target_tree_sha256: store.live_tree_sha256().to_string(),
+                base_meta: Some(head_tree.meta.clone()),
                 // M29 (`P1-12`): Scoped `View` grafts leave other files in the source Take
                 // unmerged and MUST NOT record whole-Take DAG merge ancestry!
                 merge_parents: Vec::new(),
@@ -1138,8 +1157,18 @@ fn prepare_commit_mechanical(
             element_id,
             strategy,
         } => {
-            let head_rel = normalize_path(file.strip_prefix("pc/").unwrap_or(file));
             let head_view = store.live_view();
+            // M30 (`P1-17`): Preserve real multi-dir `pc/` directory prefixes when `pc/<file>`
+            // already resolves in the workspace; only strip a legacy `pc/` namespace prefix when
+            // the workspace stores the stripped path instead.
+            let raw_norm = normalize_path(file);
+            let head_rel = if head_view.effective_doc_ref(&format!("pc/{raw_norm}")).is_some() {
+                raw_norm
+            } else if let Some(stripped) = raw_norm.strip_prefix("pc/") {
+                normalize_path(stripped)
+            } else {
+                raw_norm
+            };
             let head_graph = load_workspace_pc_graph(&head_view, &head_rel)?;
 
             let past_view = store.project_beat(beat_id).unwrap();
@@ -1228,6 +1257,8 @@ fn prepare_commit_mechanical(
             Ok(PreparedCommit {
                 beat_id: beat_id.to_string(),
                 target_ref: MAIN_REF.to_string(),
+                target_tree_sha256: store.live_tree_sha256().to_string(),
+                base_meta: Some(head_tree.meta.clone()),
                 // M29 (`P1-12`): Scoped `Element` grafts leave sibling elements/files in the
                 // source Take unmerged and MUST NOT record whole-Take DAG merge ancestry!
                 merge_parents: Vec::new(),
@@ -1761,8 +1792,17 @@ pub fn prepare_composition(
                 }
             }
         }
-        for c in step.composition_conflicts {
-            conflicts.push(c);
+        for mut c in step.composition_conflicts {
+            if c.pick_a_index == 0 && c.pick_b_index == 0 {
+                c.pick_a_index = idx;
+                c.pick_b_index = idx;
+            }
+            if !conflicts
+                .iter()
+                .any(|existing| existing.path == c.path && existing.pick_b_index == c.pick_b_index)
+            {
+                conflicts.push(c);
+            }
         }
         for w in step.warnings {
             warnings.push(w);
@@ -1889,12 +1929,22 @@ pub fn prepare_composition(
         CommitCompatibility::Clean
     };
 
+    let target_tree_sha256 = if target_ref == MAIN_REF {
+        store.live_tree_sha256().to_string()
+    } else {
+        store
+            .get_beat(&target_beat_id)
+            .map(|b| b.tree_sha256.clone())
+            .unwrap_or_else(|| base_tree.compute_hash())
+    };
     let mut prepared = PreparedCommit {
         beat_id: merge_parents
             .last()
             .cloned()
             .unwrap_or_else(|| target_beat_id.clone()),
         target_ref: target_ref.to_string(),
+        target_tree_sha256,
+        base_meta: Some(base_tree.meta.clone()),
         merge_parents,
         base_rev: store.rev(),
         compatibility,
@@ -2171,18 +2221,112 @@ pub fn build_candidate_view<'a>(
 
 /// Phase 2 of Two-Phase Commit: Apply a [`PreparedCommit`] as ONE atomic forward beat (`1× Undo`)
 /// onto `prepared.target_ref` (`"main"` or any DAG Take), recording exact `merge_parents`.
-/// Supports path-level commutative merge when `"main"` advanced on disjoint paths since `base_rev`,
-/// and rejects cleanly if an overlapping path changed in the meantime!
+///
+/// Enforces compatibility (`P1-13`) and target freshness (`P0-04`) directly at the public history
+/// mutation boundary:
+/// - Rejects `HasConflicts`, `BlockedByLock`, `NeedsDependencies`, and (by default) `HasDiagnostics`.
+/// - Rejects any non-`main` target ref whose `tree_sha256` drifted since preparation.
+/// - On `main`, supports commutative path-level merge across disjoint document commits while
+///   failing closed on overlapping document edits OR any intervening metadata mutation when
+///   `prepared.candidate_meta.is_some()`.
 pub fn apply_prepared_commit(
     store: &mut GraphHistoryStore,
     prepared: PreparedCommit,
     author: &str,
     label: &str,
 ) -> Result<HistoryCommitOutcome, String> {
-    if prepared.target_ref == MAIN_REF && store.rev() != prepared.base_rev {
+    apply_prepared_commit_with_policy(store, prepared, author, label, false)
+}
+
+/// Policy-parameterized variant of [`apply_prepared_commit`] allowing callers with an explicit
+/// `allow_diagnostics` override to proceed on `CommitCompatibility::HasDiagnostics` while still
+/// unconditionally rejecting conflicts, active lock/lease blocks, missing dependencies, and
+/// stale target revisions (`P0-04`, `P1-13`).
+pub fn apply_prepared_commit_with_policy(
+    store: &mut GraphHistoryStore,
+    prepared: PreparedCommit,
+    author: &str,
+    label: &str,
+    allow_diagnostics: bool,
+) -> Result<HistoryCommitOutcome, String> {
+    match prepared.compatibility {
+        CommitCompatibility::Clean => {}
+        CommitCompatibility::HasDiagnostics if allow_diagnostics => {}
+        CommitCompatibility::HasDiagnostics => {
+            return Err(format!(
+                "Cannot apply prepared commit for `{}`: candidate has {} diagnostic error(s).",
+                prepared.target_ref,
+                prepared.diagnostics.len()
+            ));
+        }
+        CommitCompatibility::HasConflicts => {
+            return Err(format!(
+                "Cannot apply prepared commit for `{}`: candidate has {} unresolved conflict(s).",
+                prepared.target_ref,
+                prepared.composition_conflicts.len()
+            ));
+        }
+        CommitCompatibility::BlockedByLock => {
+            return Err(format!(
+                "Cannot apply prepared commit for `{}`: candidate is blocked by active lock/lease ({}).",
+                prepared.target_ref,
+                prepared.locked_conflicts.join(", ")
+            ));
+        }
+        CommitCompatibility::NeedsDependencies => {
+            return Err(format!(
+                "Cannot apply prepared commit for `{}`: candidate is missing required dependencies ({}).",
+                prepared.target_ref,
+                prepared.missing_dependency_paths.join(", ")
+            ));
+        }
+    }
+
+    if prepared.target_ref != MAIN_REF {
+        let current_target_tree = store
+            .resolve_ref(&prepared.target_ref)
+            .and_then(|bid| store.get_beat(bid))
+            .map(|b| b.tree_sha256.as_str());
+        if !prepared.target_tree_sha256.is_empty()
+            && current_target_tree != Some(prepared.target_tree_sha256.as_str())
+        {
+            return Err(format!(
+                "Conflict: target ref `{}` changed after prepare (expected tree `{}`, found `{}`). Re-run prepare.",
+                prepared.target_ref,
+                &prepared.target_tree_sha256[..prepared.target_tree_sha256.len().min(12)],
+                current_target_tree
+                    .map(|s| &s[..s.len().min(12)])
+                    .unwrap_or("none")
+            ));
+        }
+    } else if store.rev() != prepared.base_rev
+        || (!prepared.target_tree_sha256.is_empty()
+            && store.live_tree_sha256() != prepared.target_tree_sha256)
+    {
+        // M30 (`P0-04`): Reject if `candidate_meta` would overwrite an intervening metadata change
+        // on `main` (including metadata-only commits with empty document `ops`!).
+        if prepared.candidate_meta.is_some() {
+            if let Some(ref bm) = prepared.base_meta {
+                if store.live_meta() != bm {
+                    return Err(format!(
+                        "Conflict: project metadata on `main` changed after prepare_commit (base_rev={}, current_rev={}). Re-run prepare_commit.",
+                        prepared.base_rev,
+                        store.rev()
+                    ));
+                }
+            }
+        }
         // Check if any beat committed on main since `base_rev` touched an overlapping path
         let target_set: BTreeSet<&str> = prepared.changed_paths.iter().map(String::as_str).collect();
         for beat in store.beats().iter().filter(|b| b.rev > prepared.base_rev) {
+            if prepared.candidate_meta.is_some() && beat.meta_before != beat.meta_after {
+                return Err(format!(
+                    "Conflict: project metadata was modified in beat `{}` after prepare_commit (base_rev={}, current_rev={}). Re-run prepare_commit.",
+                    beat.id,
+                    prepared.base_rev,
+                    store.rev()
+                ));
+            }
             for op in &beat.ops {
                 for p in op.touched_paths() {
                     if target_set.contains(p) {

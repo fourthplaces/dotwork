@@ -89,15 +89,29 @@ fn inproc_dest_lock_table() -> &'static (Mutex<HashSet<PathBuf>>, Condvar) {
     DEST_LOCKS.get_or_init(|| (Mutex::new(HashSet::new()), Condvar::new()))
 }
 
-fn acquire_inproc_dest_lock(canon: &Path) -> InprocDestLockGuard {
+fn acquire_inproc_dest_lock(
+    canon: &Path,
+    deadline: std::time::Instant,
+) -> Result<InprocDestLockGuard, String> {
     let (mu, cv) = inproc_dest_lock_table();
     let mut held = mu.lock().unwrap_or_else(|p| p.into_inner());
     while held.contains(canon) {
-        held = cv.wait(held).unwrap_or_else(|p| p.into_inner());
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Err(format!(
+                "Timed out waiting for in-process destination lock on `{}`.",
+                canon.display()
+            ));
+        }
+        let wait_for = deadline.saturating_duration_since(now);
+        let (next, _) = cv
+            .wait_timeout(held, wait_for)
+            .unwrap_or_else(|p| p.into_inner());
+        held = next;
     }
     let key = canon.to_path_buf();
     held.insert(key.clone());
-    InprocDestLockGuard { key }
+    Ok(InprocDestLockGuard { key })
 }
 
 impl Drop for InprocDestLockGuard {
@@ -242,11 +256,63 @@ fn ensure_safe_dest_lock_dir(create: bool) -> Result<PathBuf, String> {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::DirBuilderExt as _;
-                let mut builder = std::fs::DirBuilder::new();
-                builder.recursive(true).mode(0o700);
-                builder.create(&dir).map_err(|err| {
+                // M30 (`P1-08`): Combine restrictive `0o700` Unix directory permissions with
+                // durable parent-directory `fsync` for EVERY newly created path component!
+                let mut missing: Vec<PathBuf> = Vec::new();
+                let mut cur = dir.as_path();
+                loop {
+                    match std::fs::symlink_metadata(cur) {
+                        Ok(meta) => {
+                            if meta.file_type().is_symlink() || !meta.is_dir() {
+                                return Err(format!(
+                                    "Destination coordination ancestor `{}` is not a regular directory.",
+                                    cur.display()
+                                ));
+                            }
+                            break;
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                            missing.push(cur.to_path_buf());
+                            match cur.parent() {
+                                Some(p) if !p.as_os_str().is_empty() && p != cur => cur = p,
+                                _ => break,
+                            }
+                        }
+                        Err(err) => {
+                            return Err(format!(
+                                "Cannot inspect destination coordination path `{}`: {err}",
+                                cur.display()
+                            ));
+                        }
+                    }
+                }
+                for to_create in missing.into_iter().rev() {
+                    let mut builder = std::fs::DirBuilder::new();
+                    builder.mode(0o700);
+                    match builder.create(&to_create) {
+                        Ok(()) => {}
+                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(err) => {
+                            return Err(format!(
+                                "create persistent destination coordination dir {}: {err}",
+                                to_create.display()
+                            ));
+                        }
+                    }
+                    if let Some(parent) = to_create.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            fsync_dir_checked(parent).map_err(|err| {
+                                format!(
+                                    "fsync parent of destination coordination dir {}: {err}",
+                                    to_create.display()
+                                )
+                            })?;
+                        }
+                    }
+                }
+                fsync_dir_checked(&dir).map_err(|err| {
                     format!(
-                        "create persistent destination coordination dir {}: {err}",
+                        "fsync destination coordination dir {}: {err}",
                         dir.display()
                     )
                 })?;
@@ -567,13 +633,27 @@ fn remove_file_not_found_ok(path: &Path) -> Result<(), String> {
 pub(crate) fn acquire_physical_dest_locks(
     sorted_canon_dsts: &BTreeSet<PathBuf>,
 ) -> Result<PhysicalDestLocks, String> {
+    acquire_physical_dest_locks_with_timeout(
+        sorted_canon_dsts,
+        crate::history_engine::persist::lock_acquire_timeout(),
+    )
+}
+
+/// M30 (`P1-07`): Acquire sorted destination locks with a shared bounded deadline across both
+/// in-process condvar waits and OS file locks (`try_lock` + short backoff). On timeout, dropping
+/// `guards` atomically releases every partially acquired lock.
+pub(crate) fn acquire_physical_dest_locks_with_timeout(
+    sorted_canon_dsts: &BTreeSet<PathBuf>,
+    timeout: std::time::Duration,
+) -> Result<PhysicalDestLocks, String> {
     if sorted_canon_dsts.is_empty() {
         return Ok(PhysicalDestLocks { _guards: Vec::new() });
     }
+    let deadline = std::time::Instant::now() + timeout;
     let lock_dir = ensure_safe_dest_lock_dir(true)?;
     let mut guards = Vec::with_capacity(sorted_canon_dsts.len());
     for canon in sorted_canon_dsts {
-        let inproc = acquire_inproc_dest_lock(canon);
+        let inproc = acquire_inproc_dest_lock(canon, deadline)?;
         let key_hash = sha256_hex(canon.to_string_lossy().as_bytes());
         let lock_path = lock_dir.join(format!("dest-{key_hash}.lock"));
         if let Ok(m) = std::fs::symlink_metadata(&lock_path) {
@@ -597,8 +677,31 @@ pub(crate) fn acquire_physical_dest_locks(
         let file = opts
             .open(&lock_path)
             .map_err(|e| format!("open destination lock {}: {e}", lock_path.display()))?;
-        file.lock()
-            .map_err(|e| format!("acquire OS destination lock {}: {e}", lock_path.display()))?;
+        let mut backoff_ms: u64 = 1;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    let now = std::time::Instant::now();
+                    if now >= deadline {
+                        return Err(format!(
+                            "Timed out waiting for OS destination lock `{}`.",
+                            lock_path.display()
+                        ));
+                    }
+                    let sleep_dur = std::time::Duration::from_millis(backoff_ms)
+                        .min(deadline.saturating_duration_since(now));
+                    std::thread::sleep(sleep_dur);
+                    backoff_ms = (backoff_ms * 2).min(10);
+                }
+                Err(std::fs::TryLockError::Error(e)) => {
+                    return Err(format!(
+                        "acquire OS destination lock {}: {e}",
+                        lock_path.display()
+                    ));
+                }
+            }
+        }
         guards.push((inproc, file));
     }
     maybe_trigger_test_dest_lock_barrier();

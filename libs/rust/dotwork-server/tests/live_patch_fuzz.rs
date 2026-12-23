@@ -400,7 +400,7 @@ fn fast_lane_stream_make_button_blue_and_commit_never_duplicates_or_drops_text()
     .unwrap()
     .unwrap();
 
-    store.clear_streaming_preview(&sid, "turn-1");
+    store.clear_streaming_preview(&sid, &actor.id, "turn-1");
     store
         .write_pc_file_reconciled(
             &sid,
@@ -438,7 +438,7 @@ fn streaming_insert_child_or_frame_then_commit_never_duplicates_nodes() {
         .expect("stream extra child");
     client.drain().expect("apply stream extra child");
 
-    store.clear_streaming_preview(&sid, "turn-2");
+    store.clear_streaming_preview(&sid, &actor.id, "turn-2");
     store
         .write_pc_file_reconciled(
             &sid,
@@ -460,7 +460,7 @@ fn streaming_insert_child_or_frame_then_commit_never_duplicates_nodes() {
         .expect("stream new frame");
     client.drain().expect("apply stream new frame");
 
-    store.clear_streaming_preview(&sid, "turn-3");
+    store.clear_streaming_preview(&sid, &actor.id, "turn-3");
     store
         .write_pc_file_reconciled(
             &sid,
@@ -515,7 +515,7 @@ fn streaming_ephemeral_duplicate_text_then_clean_commit_leaves_zero_duplicate_to
         .replace("color: t.border", "color: #3b82f6")
         .replace("color: t.inkPrimary\n          font: { size: t.textSm, weight: 500 }", "color: #3b82f6\n          font: { size: t.textSm, weight: 500 }");
 
-    store.clear_streaming_preview(&sid, "turn-dup");
+    store.clear_streaming_preview(&sid, &actor.id, "turn-dup");
     store
         .write_pc_file_reconciled(
             &sid,
@@ -572,7 +572,7 @@ fn interleaved_two_streams_abort_one_and_commit_other_preserves_exact_parity() {
     client.drain().expect("drain abort A");
 
     // Now commit Stream B (`tokens.pc`)!
-    store.clear_streaming_preview(&sid, "stream-b");
+    store.clear_streaming_preview(&sid, &actor_b.id, "stream-b");
     store
         .write_pc_file_reconciled(
             &sid,
@@ -681,7 +681,7 @@ fn fuzz_120_randomized_streaming_fast_lane_and_commit_turns_maintain_exact_dom_p
                             false,
                         );
                     } else {
-                        store.clear_streaming_preview(&sid, &stream_id);
+                        store.clear_streaming_preview(&sid, &actor.id, &stream_id);
                         store
                             .write_pc_file_reconciled(
                                 &sid,
@@ -722,7 +722,7 @@ fn fuzz_120_randomized_streaming_fast_lane_and_commit_turns_maintain_exact_dom_p
                 );
                 client.drain().expect("drain op 1 full");
 
-                store.clear_streaming_preview(&sid, &stream_id);
+                store.clear_streaming_preview(&sid, &actor.id, &stream_id);
                 // Either commit the appended version OR reset back to base PlaygroundCard (shrinking frames!)
                 let target = if current_canvas.matches("public component ").count() >= 4 {
                     PLAYGROUND_CANVAS_PC.to_string()
@@ -777,7 +777,7 @@ fn fuzz_120_randomized_streaming_fast_lane_and_commit_turns_maintain_exact_dom_p
                             }
                         }
                         let final_src = current_canvas.replacen(&old, &new, 1);
-                        store.clear_streaming_preview(&sid, &stream_id);
+                        store.clear_streaming_preview(&sid, &actor.id, &stream_id);
                         store
                             .write_pc_file_reconciled(
                                 &sid,
@@ -806,7 +806,7 @@ fn fuzz_120_randomized_streaming_fast_lane_and_commit_turns_maintain_exact_dom_p
                     &stream_id,
                 );
                 client.drain().expect("drain op 3 preview");
-                store.clear_streaming_preview(&sid, &stream_id);
+                store.clear_streaming_preview(&sid, &actor.id, &stream_id);
                 store
                     .write_pc_file_reconciled(
                         &sid,
@@ -867,7 +867,7 @@ fn fuzz_120_randomized_streaming_fast_lane_and_commit_turns_maintain_exact_dom_p
                     &stream_id,
                 );
                 client.drain().expect("drain op 5 preview");
-                store.clear_streaming_preview(&sid, &stream_id);
+                store.clear_streaming_preview(&sid, &actor.id, &stream_id);
                 store
                     .write_pc_file_reconciled(
                         &sid,
@@ -892,7 +892,7 @@ fn fuzz_120_randomized_streaming_fast_lane_and_commit_turns_maintain_exact_dom_p
                     &stream_id,
                 );
                 client.drain().expect("drain op 6 preview");
-                store.clear_streaming_preview(&sid, &stream_id);
+                store.clear_streaming_preview(&sid, &actor.id, &stream_id);
                 let next_tokens = replace_token_line(&current_tokens, "border:", "#3f3f4e");
                 store
                     .write_pc_file_reconciled(

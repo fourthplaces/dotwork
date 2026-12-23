@@ -72,7 +72,7 @@ pub use disk_tx::resolve_physical_dest_lock_dir;
 mod exploration;
 mod export;
 mod helpers;
-mod history;
+pub(crate) mod history;
 mod live_draft;
 mod pc_live;
 mod presence;
@@ -314,6 +314,86 @@ impl<T> CloneableRwLock<T> {
     }
 }
 
+/// M30 (`P0-03`): Typed project/dir-relative `.pc` path (e.g. `"card.pc"`, `"pc/ui/card.pc"`,
+/// or `"ui/card.pc"`). Distinct from [`WorkspacePcPath`] (`"pc/<rel>"`) so internal code never
+/// guesses whether a leading `"pc/"` is a workspace namespace prefix or a real directory!
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct PcRelPath(String);
+
+impl PcRelPath {
+    #[allow(dead_code)]
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn into_string(self) -> String {
+        self.0
+    }
+
+    pub(crate) fn to_workspace_path(&self) -> WorkspacePcPath {
+        WorkspacePcPath(format!("pc/{}", self.0))
+    }
+}
+
+/// M30 (`P0-03`): Typed workspace-namespaced `.pc` document path (`"pc/<PcRelPath>"`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct WorkspacePcPath(String);
+
+impl WorkspacePcPath {
+    #[allow(dead_code)]
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Strip EXACTLY ONE leading `"pc/"` workspace namespace prefix without guessing.
+    pub(crate) fn to_pc_rel(&self) -> PcRelPath {
+        PcRelPath(self.0.strip_prefix("pc/").unwrap_or(&self.0).to_string())
+    }
+}
+
+/// M30 (`P1-03`): Typed streaming preview key separating whole-file (`stream_pc_chunk`) and
+/// component-scoped slice (`stream_ui_slice_preview`) buffers with immutable target bindings so
+/// incompatible stream kinds can never destructively overwrite each other.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StreamBufferKey {
+    WholeFile {
+        actor_id: String,
+        stream_id: String,
+    },
+    Slice {
+        actor_id: String,
+        stream_id: String,
+        path: String,
+        component_name: String,
+    },
+}
+
+impl StreamBufferKey {
+    pub fn actor_id(&self) -> &str {
+        match self {
+            Self::WholeFile { actor_id, .. } | Self::Slice { actor_id, .. } => actor_id,
+        }
+    }
+
+    pub fn stream_id(&self) -> &str {
+        match self {
+            Self::WholeFile { stream_id, .. } | Self::Slice { stream_id, .. } => stream_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TakeSideStateSnapshot {
+    pub draft_disk_baselines: BTreeMap<String, BTreeMap<String, String>>,
+    pub beat_disk_baselines: BTreeMap<String, BTreeMap<String, String>>,
+    pub draft_pending_deletes: BTreeMap<String, std::collections::BTreeSet<String>>,
+    pub draft_requested_scopes: BTreeMap<String, crate::history_engine::RequestedScope>,
+    pub draft_hydrated_meta_conflicts:
+        BTreeMap<String, Vec<crate::history_engine::CompositionConflict>>,
+    pub beat_hydrated_meta_conflicts:
+        BTreeMap<String, Vec<crate::history_engine::CompositionConflict>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Session {
     pub id: String,
@@ -357,9 +437,9 @@ pub struct Session {
     /// Incremental dependency index mapping compiled cross-target child artifacts to their
     /// transitive `.pc` file closures and parent canvases.
     pub mount_index: crate::engine_policy::MountDependencyIndex,
-    /// Ephemeral live-streaming `.pc` buffers keyed by `stream_id` so concurrent agents streaming
-    /// the same file never overwrite or commit each other's partial buffers.
-    pub streaming_pc_buffers: BTreeMap<(String, String), StreamPcBuffer>,
+    /// Ephemeral live-streaming `.pc` buffers keyed by typed [`StreamBufferKey`] so concurrent
+    /// whole-file and component-slice streams never overwrite or clobber each other (`P1-03`).
+    pub streaming_pc_buffers: BTreeMap<StreamBufferKey, StreamPcBuffer>,
     /// Per-file last streaming overlay emit timestamp (ms) so N parallel workers streaming into
     /// the same `.pc` file coalesce HTML diff projection to one 30fps cadence instead of N×30fps.
     pub last_streaming_overlay_emit_ms: BTreeMap<String, u64>,
@@ -445,6 +525,11 @@ pub struct Session {
     /// draft Take against an independently advanced `main` after restart. Kept explicit until
     /// resolved or discarded so restart hydration never silently overwrites `main` metadata!
     pub draft_hydrated_meta_conflicts: BTreeMap<String, Vec<crate::history_engine::CompositionConflict>>,
+    /// M30 (`P0-01`): Per-beat conflict provenance (`beat_id -> conflicts`) recorded when a Take
+    /// beat is hydrated with unresolved metadata conflicts so branching from a raw historical beat
+    /// ID preserves conflict ancestry even after the original Take advances or is deleted.
+    pub beat_hydrated_meta_conflicts:
+        BTreeMap<String, Vec<crate::history_engine::CompositionConflict>>,
     /// True once all persisted Takes in `~/.dotwork/history/<project>/live-draft/` have been
     /// hydrated into memory for this session (only set AFTER load succeeds).
     pub persisted_drafts_hydrated: bool,
@@ -464,6 +549,17 @@ pub struct Session {
     /// `dotwork.toml` (or default `pc/` dir), stored independently of `pc_root_dir` so multi-dir
     /// workspaces never admit arbitrary non-`.pc` project files outside configured dirs!
     pub pc_allowed_dirs: Vec<PathBuf>,
+    /// M30 (`P1-09`): Durable watch subscription for single-file `.pc` sessions (entry + transitive
+    /// imports) retained across deletions so recreating a deleted `solo.pc` is immediately re-ingested.
+    pub single_file_watched_pc_rels: std::collections::BTreeSet<String>,
+    /// M30 (`P1-10`, `P1-11`): Explicit set of `.pc` relative paths loaded/observed from disk so
+    /// the watcher always probes admitted files beyond `MAX_DEPTH` without depending on directory scans.
+    pub watched_disk_pc_rels: std::collections::BTreeSet<String>,
+    /// M30 (`P1-10`, `P1-11`): Immutable-baseline disk fingerprints (`"code/<rel>"` / `"engines/<rel>"`
+    /// -> SHA-256) captured at `open_session` and updated on disk sync/ingest so first-poll watcher
+    /// reconciliation NEVER overwrites unpublished in-memory Studio edits (`write_code_file`) and
+    /// NEVER treats memory-only code files as deletion candidates!
+    pub watched_disk_code_fps: BTreeMap<String, String>,
     /// True when `pc/*` workspace keys are project-root-relative (`dirs.len() > 1`) so
     /// `pc_disk_base_dir()` is `project_root` while `pc_allowed_dirs` confines admission.
     pub pc_key_is_project_relative: bool,
@@ -723,6 +819,9 @@ pub struct ProjectSourcesListing {
 #[derive(Clone, Debug)]
 pub struct WatchedPcTarget {
     pub session_id: String,
+    /// Monotonic workspace incarnation (`P2-03`) so reopening with the same `session_id` always
+    /// triggers fresh initial watcher reconciliation.
+    pub incarnation: u64,
     pub root_dir: PathBuf,
     pub canonical_root_dir: PathBuf,
     pub only_rel_paths: Option<Vec<String>>,
@@ -735,6 +834,8 @@ pub struct WatchedPcTarget {
 #[derive(Clone, Debug)]
 pub struct WatchedCodeTarget {
     pub session_id: String,
+    /// Monotonic workspace incarnation (`P2-03`).
+    pub incarnation: u64,
     /// Workspace namespace prefix: `"code"` or `"engines"`.
     pub namespace: &'static str,
     pub root_dir: PathBuf,
@@ -1703,6 +1804,16 @@ impl SessionStore {
         self.sessions.keys_set()
     }
 
+    /// M30 (`P2-03`): Return `(session_id, incarnation)` for every open workspace so watcher
+    /// state resets cleanly whenever a workspace ID is closed and reopened.
+    pub fn open_session_incarnations(&self) -> std::collections::HashSet<(String, u64)> {
+        self.sessions
+            .all_entries()
+            .into_iter()
+            .map(|(sid, cell)| (sid, cell.read().incarnation))
+            .collect()
+    }
+
     pub fn list_sessions(&self) -> Vec<SessionSummaryInfo> {
         let arcs = self.sessions.all_arcs();
         let mut out: Vec<_> = arcs
@@ -2589,12 +2700,16 @@ impl SessionStore {
             last_disk_flushed_non_pc: BTreeMap::new(),
             draft_requested_scopes: BTreeMap::new(),
             draft_hydrated_meta_conflicts: BTreeMap::new(),
+            beat_hydrated_meta_conflicts: BTreeMap::new(),
             persisted_drafts_hydrated: false,
             persisted_draft_needs_full_rewrite: false,
             persisted_draft_generation: 0,
             persisted_draft_head_exists: false,
             pc_root_dir,
             pc_allowed_dirs,
+            single_file_watched_pc_rels: std::collections::BTreeSet::new(),
+            watched_disk_pc_rels: std::collections::BTreeSet::new(),
+            watched_disk_code_fps: BTreeMap::new(),
             pc_key_is_project_relative,
             observed_project_manifest,
             code_root_dir,
@@ -2715,7 +2830,17 @@ impl SessionStore {
                 initial_pc_files = next_initial_pc;
             }
         }
+        let is_single_pc_session = session
+            .source_path
+            .as_ref()
+            .is_some_and(|p| p.extension().and_then(OsStr::to_str) == Some("pc"));
         for (rel, src) in initial_pc_files {
+            if is_single_pc_session {
+                session.single_file_watched_pc_rels.insert(rel.clone());
+            }
+            if !session.is_archive_session() {
+                session.watched_disk_pc_rels.insert(rel.clone());
+            }
             let sha = sha256_hex(src.as_bytes());
             session.last_flushed_disk_pc.insert(
                 rel.clone(),
@@ -2728,6 +2853,18 @@ impl SessionStore {
                 },
             );
             session.record_pc_rev_snapshot(&rel, session.rev, src);
+        }
+        if !session.is_archive_session() {
+            for (rel, src) in session.workspace.text_map_under("code/") {
+                session
+                    .watched_disk_code_fps
+                    .insert(format!("code/{rel}"), sha256_hex(src.as_bytes()));
+            }
+            for (rel, src) in session.workspace.text_map_under("engines/") {
+                session
+                    .watched_disk_code_fps
+                    .insert(format!("engines/{rel}"), sha256_hex(src.as_bytes()));
+            }
         }
         // Seed initial companion (`.pc.tsx`/`.pc.css`) and bounded host-file disk baselines at
         // session open so post-open external edits to companions (P0-3) or host files (P1-3) are
@@ -3113,20 +3250,89 @@ impl Session {
                     .is_some_and(|p| !p.is_dir()))
     }
 
-    /// M27 (`P1-7`, `P1-8`): Normalize a `.pc` path (either workspace key `pc/<rel>` or
-    /// disk-relative path `<rel>`) to the session's canonical `pc_rel` key WITHOUT looping
-    /// `trim_start_matches("pc/")`, so multi-dir projects (`dirs = ["pc", "ui"]`) preserve the
-    /// physical `"pc/"` directory segment in `pc/pc/card.pc` <-> `"pc/card.pc"`.
-    pub(crate) fn normalize_pc_rel(&self, raw: &str) -> String {
+    /// M30 (`P0-01`, `P2-01`): Atomic snapshot of ALL Take side-state maps so create, fork,
+    /// retire, discard, and persistence-error rollback NEVER diverge on a single map.
+    pub(crate) fn snapshot_take_side_state(&self) -> TakeSideStateSnapshot {
+        TakeSideStateSnapshot {
+            draft_disk_baselines: self.draft_disk_baselines.clone(),
+            beat_disk_baselines: self.beat_disk_baselines.clone(),
+            draft_pending_deletes: self.draft_pending_deletes.clone(),
+            draft_requested_scopes: self.draft_requested_scopes.clone(),
+            draft_hydrated_meta_conflicts: self.draft_hydrated_meta_conflicts.clone(),
+            beat_hydrated_meta_conflicts: self.beat_hydrated_meta_conflicts.clone(),
+        }
+    }
+
+    pub(crate) fn restore_take_side_state(&mut self, snap: TakeSideStateSnapshot) {
+        self.draft_disk_baselines = snap.draft_disk_baselines;
+        self.beat_disk_baselines = snap.beat_disk_baselines;
+        self.draft_pending_deletes = snap.draft_pending_deletes;
+        self.draft_requested_scopes = snap.draft_requested_scopes;
+        self.draft_hydrated_meta_conflicts = snap.draft_hydrated_meta_conflicts;
+        self.beat_hydrated_meta_conflicts = snap.beat_hydrated_meta_conflicts;
+    }
+
+    /// Remove every ref-keyed side-state record for `ref_key` atomically.
+    pub(crate) fn remove_take_side_state(&mut self, ref_key: &str) {
+        self.draft_disk_baselines.remove(ref_key);
+        self.draft_pending_deletes.remove(ref_key);
+        self.draft_requested_scopes.remove(ref_key);
+        self.draft_hydrated_meta_conflicts.remove(ref_key);
+    }
+
+    /// Walk the ancestor chain of `beat_id` back to (excluding) `main` to collect any durable
+    /// hydrated metadata conflict provenance recorded on historical Take beats (`P0-01`).
+    pub(crate) fn resolve_beat_hydrated_meta_conflicts(
+        &self,
+        beat_id: &str,
+    ) -> Vec<crate::history_engine::CompositionConflict> {
+        let h = self.workspace.history();
+        let main_head = h.live_beat_id();
+        let mut chain: Vec<String> = Vec::new();
+        let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut cursor = Some(beat_id.to_string());
+        while let Some(bid) = cursor {
+            if bid == main_head || !seen.insert(bid.clone()) {
+                break;
+            }
+            chain.push(bid.clone());
+            cursor = h.get_beat(&bid).and_then(|b| b.parent_id.clone());
+        }
+        let mut merged: Vec<crate::history_engine::CompositionConflict> = Vec::new();
+        for bid in chain.into_iter().rev() {
+            if let Some(list) = self.beat_hydrated_meta_conflicts.get(&bid) {
+                for c in list {
+                    if !merged.iter().any(|e| e.path == c.path && e.reason == c.reason) {
+                        merged.push(c.clone());
+                    }
+                }
+            }
+        }
+        merged
+    }
+
+    /// M30 (`P0-03`): Parse a client/API `.pc` path into its canonical [`PcRelPath`] without
+    /// redirecting a real `"pc/..."` directory path onto another configured directory!
+    ///
+    /// Rules for multi-dir projects (`pc_key_is_project_relative == true`, e.g. `dirs = ["pc", "ui"]`):
+    /// - If `clean` ALREADY starts with a configured dir prefix (e.g. `"pc/ui/card.pc"` starts
+    ///   with `"pc/"`): KEEP `clean` as-is unless it has an explicit workspace double-prefix
+    ///   (`"pc/pc/..."`) that resolves to an existing workspace/disk path under `pc/<stripped>`
+    ///   and NOT under `pc/<clean>`.
+    /// - Only when `"pc"` is NOT a configured dir prefix and `stripped` matches a configured dir
+    ///   (e.g. `dirs = ["src/a", "src/b"]`, input `"pc/src/a/card.pc"`) strip the single `"pc/"`
+    ///   workspace namespace prefix.
+    /// - Idempotent on every valid [`PcRelPath`]: normalizing an already-normalized path never
+    ///   strips a second time!
+    pub(crate) fn parse_pc_rel_path(&self, raw: &str) -> PcRelPath {
         let clean = raw.trim().trim_start_matches('/').replace('\\', "/");
         if clean.is_empty() {
-            return clean;
+            return PcRelPath(clean);
         }
         if !self.pc_key_is_project_relative {
-            return clean.strip_prefix("pc/").unwrap_or(&clean).to_string();
+            return PcRelPath(clean.strip_prefix("pc/").unwrap_or(&clean).to_string());
         }
         if let Some(stripped) = clean.strip_prefix("pc/") {
-            // Check configured `pc_allowed_dirs` prefixes relative to `pc_disk_base_dir`.
             let prefixes: Vec<String> = self
                 .pc_disk_base_dir()
                 .map(|base| {
@@ -3143,21 +3349,63 @@ impl Session {
                         .collect()
                 })
                 .unwrap_or_default();
-            let stripped_matches_dir = prefixes
-                .iter()
-                .any(|p| stripped.starts_with(&format!("{p}/")));
-            if stripped_matches_dir {
-                return stripped.to_string();
-            }
             let clean_matches_dir = prefixes
                 .iter()
                 .any(|p| clean.starts_with(&format!("{p}/")));
             if clean_matches_dir {
-                return clean;
+                // Explicit workspace-form `"pc/pc/..."` passed to a legacy API: strip EXACTLY ONE
+                // `"pc/"` only when `stripped` ALSO starts with `"pc/"` and targets an existing
+                // workspace/disk file that does not exist under `"pc/{clean}"`.
+                if stripped.starts_with("pc/") {
+                    let clean_ws = format!("pc/{clean}");
+                    let stripped_ws = format!("pc/{stripped}");
+                    let exists_as_clean = self.workspace.read_text(&clean_ws).is_some()
+                        || self
+                            .pc_disk_base_dir()
+                            .is_some_and(|b| b.join(&clean).exists());
+                    let exists_as_stripped = self.workspace.read_text(&stripped_ws).is_some()
+                        || self
+                            .pc_disk_base_dir()
+                            .is_some_and(|b| b.join(stripped).exists());
+                    if !exists_as_clean && exists_as_stripped {
+                        return PcRelPath(stripped.to_string());
+                    }
+                }
+                return PcRelPath(clean);
             }
-            return stripped.to_string();
+            let stripped_matches_dir = prefixes
+                .iter()
+                .any(|p| stripped.starts_with(&format!("{p}/")));
+            if stripped_matches_dir {
+                return PcRelPath(stripped.to_string());
+            }
+            if prefixes.iter().any(|p| p == "pc") {
+                return PcRelPath(clean);
+            }
+            return PcRelPath(stripped.to_string());
         }
-        clean
+        PcRelPath(clean)
+    }
+
+    /// Convert a known workspace-namespaced `"pc/<rel>"` path into its [`PcRelPath`] by stripping
+    /// EXACTLY ONE leading `"pc/"` (never guessing).
+    #[allow(dead_code)]
+    pub(crate) fn pc_rel_from_workspace_path(&self, ws_path: &str) -> Result<PcRelPath, String> {
+        let clean = ws_path.trim().trim_start_matches('/').replace('\\', "/");
+        if let Some(rel) = clean.strip_prefix("pc/") {
+            if rel.is_empty() {
+                return Err(format!("Invalid empty workspace .pc path \"{ws_path}\"."));
+            }
+            return Ok(WorkspacePcPath(clean).to_pc_rel());
+        }
+        Err(format!(
+            "Expected workspace-namespaced `pc/...` path, got \"{ws_path}\"."
+        ))
+    }
+
+    /// M27/M30 (`P0-03`): Canonical string view of [`Session::parse_pc_rel_path`].
+    pub(crate) fn normalize_pc_rel(&self, raw: &str) -> String {
+        self.parse_pc_rel_path(raw).into_string()
     }
 
     /// M27 (`P1-8`): Single canonical disk admission gate for `.pc` files across watcher and
