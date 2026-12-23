@@ -533,32 +533,24 @@ async fn drive_workspace_channel(
     let mut durable_rx = store.subscribe();
     let mut volatile_rx = store.subscribe_volatile();
 
-    let welcome = match store.join_channel(&workspace_id, principal.clone(), &hello) {
-        Ok(w) => w,
-        Err(err) => {
-            let _ = socket
-                .send(Message::Text(
-                    json!({ "type": "error", "error": err }).to_string().into(),
-                ))
-                .await;
-            return;
-        }
-    };
+    // M31 (`P2-04`): Admit channel AND attach its capture bridge atomically under the same
+    // session write guard so two concurrent resumptions can never attach out of order!
+    let (welcome, mut cap_rx) =
+        match store.join_channel_with_capture(&workspace_id, principal.clone(), &hello) {
+            Ok(pair) => pair,
+            Err(err) => {
+                let _ = socket
+                    .send(Message::Text(
+                        json!({ "type": "error", "error": err }).to_string().into(),
+                    ))
+                    .await;
+                return;
+            }
+        };
 
     let welcome_durable_seq = welcome.durable_seq;
     let session_id = welcome.session_id.clone();
     let channel_id = welcome.channel_id.clone();
-    // Single-socket consolidation: clients declaring `canRenderCapture` register directly on the
-    // workspace's live capture bridge bound to this exact `channel_id` incarnation (`P1-06`).
-    let mut cap_rx = if hello.profile.features.can_render_capture {
-        Some(
-            store
-                .live_bridge()
-                .attach_client_for_channel(&workspace_id, &session_id, &channel_id),
-        )
-    } else {
-        None
-    };
 
     if socket
         .send(Message::Text(

@@ -1792,9 +1792,10 @@ pub(super) fn prepare_project_json_meta_disk_op(
         .map_err(|e| format!("Invalid project.json {}: {e}", manifest_path.display()))?;
     let disk_meta = manifest_to_meta_projection(&existing_manifest);
 
-    // M27 (`P0-3`): If `project.json` changed on disk since this session last observed it, 3-way
-    // merge `(observed_meta, disk_meta, post_proj)` and FAIL CLOSED on overlapping conflicts so
-    // an older session can NEVER silently revert another session's committed metadata!
+    // M27 (`P0-3`) + M31 (`P0-05`): Never discard 3-way metadata merge conflicts in ANY branch!
+    // Whether `project.json` changed on disk since `observed_project_manifest` OR `pre_proj`
+    // drifted from `disk_meta`, an overlapping modification MUST fail closed instead of silently
+    // keeping stale disk values over the user's explicit edit!
     let merged_meta = if let Some((ref obs_manifest, ref obs_fp)) = s.observed_project_manifest {
         if obs_fp != &existing_fp {
             let obs_meta = manifest_to_meta_projection(obs_manifest);
@@ -1815,7 +1816,7 @@ pub(super) fn prepare_project_json_meta_disk_op(
             }
             merged
         } else {
-            let (merged, _conflicts) =
+            let (merged, conflicts) =
                 crate::history_engine::compose::three_way_merge_project_meta(
                     &pre_proj,
                     &disk_meta,
@@ -1823,16 +1824,30 @@ pub(super) fn prepare_project_json_meta_disk_op(
                     "local-meta",
                     "pre-tx",
                 );
+            if !conflicts.is_empty() {
+                let paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
+                return Err(format!(
+                    "Optimistic concurrency conflict on project.json metadata ({}): local preimage diverged from observed disk manifest.",
+                    paths.join(", ")
+                ));
+            }
             merged
         }
     } else {
-        let (merged, _conflicts) = crate::history_engine::compose::three_way_merge_project_meta(
+        let (merged, conflicts) = crate::history_engine::compose::three_way_merge_project_meta(
             &pre_proj,
             &disk_meta,
             &post_proj,
             "local-meta",
             "pre-tx",
         );
+        if !conflicts.is_empty() {
+            let paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
+            return Err(format!(
+                "Optimistic concurrency conflict on project.json metadata ({}): local preimage diverged from disk manifest.",
+                paths.join(", ")
+            ));
+        }
         merged
     };
 
@@ -1870,7 +1885,7 @@ pub(super) fn prepare_project_json_meta_disk_op(
 /// commit or roll back BOTH stores (P1-1)!
 #[allow(clippy::too_many_arguments)]
 pub(super) fn flush_main_commit_to_disk_two_phase(
-    s: &super::Session,
+    s: &mut super::Session,
     changed_paths: &[String],
     validated_non_pc_dsts: &BTreeMap<String, PathBuf>,
     allowed_roots: &[PathBuf],
@@ -1889,15 +1904,16 @@ pub(super) fn flush_main_commit_to_disk_two_phase(
     {
         let live_view = s.workspace.history().live_view();
         for ws_path in changed_paths {
-            if let Some(rel) = ws_path.strip_prefix("pc/") {
+            if let Ok(rel) = s.pc_rel_from_workspace_path(ws_path) {
+                let rel_str = rel.into_string();
                 if explicit_deletes.contains(ws_path)
                     || live_view.effective_doc_ref(ws_path).is_none()
                 {
-                    removed_pc.push(rel.to_string());
+                    removed_pc.push(rel_str);
                 } else if let Some(text) = live_view.read_text_strict(ws_path)? {
-                    written_pc.push((rel.to_string(), text));
+                    written_pc.push((rel_str, text));
                 } else {
-                    removed_pc.push(rel.to_string());
+                    removed_pc.push(rel_str);
                 }
             } else if let Some(dst) = validated_non_pc_dsts.get(ws_path).cloned() {
                 if explicit_deletes.contains(ws_path) {
@@ -1955,6 +1971,11 @@ pub(super) fn flush_main_commit_to_disk_two_phase(
     if let Some((proj_meta_op, canon_manifest, prior_fp, next_manifest, next_fp)) =
         prepare_project_json_meta_disk_op(s, pre_meta, &post_meta, allowed_roots)?
     {
+        // M31 (`P0-05`): If our clean 3-way merge absorbed disjoint metadata from another
+        // cooperating Dotwork session on disk, synchronize `s.workspace` + `s` live metadata BEFORE
+        // `cas_commit` runs so disk, CAS, and in-memory metadata agree 100% (and caller rollback
+        // restores the pre-tx history if the disk batch fails!).
+        s.sync_live_meta_from_manifest(&next_manifest);
         batch_ops.push(proj_meta_op);
         proj_meta_prior_fp = Some((canon_manifest, prior_fp));
         flushed_project_manifest = Some((next_manifest, next_fp));
@@ -2151,6 +2172,7 @@ impl SessionStore {
             pending_deletes: non_empty_pending_deletes,
             requested_scopes: s.draft_requested_scopes.clone(),
             hydrated_meta_conflicts: non_empty_hydrated_meta_conflicts,
+            beat_hydrated_meta_conflicts: s.beat_hydrated_meta_conflicts.clone(),
         }
     }
 
@@ -2261,28 +2283,35 @@ impl SessionStore {
         })?;
         let persisted = loaded.store;
         let loaded_gen = loaded.generation;
-        let (loaded_baselines, loaded_pending_deletes, loaded_scopes, loaded_hydrated_conflicts) =
-            if loaded.had_embedded_meta {
-                (
-                    loaded.draft_meta.disk_baselines,
-                    loaded.draft_meta.pending_deletes,
-                    loaded.draft_meta.requested_scopes,
-                    loaded.draft_meta.hydrated_meta_conflicts,
+        let (
+            loaded_baselines,
+            loaded_pending_deletes,
+            loaded_scopes,
+            loaded_hydrated_conflicts,
+            loaded_beat_hydrated_conflicts,
+        ) = if loaded.had_embedded_meta {
+            (
+                loaded.draft_meta.disk_baselines,
+                loaded.draft_meta.pending_deletes,
+                loaded.draft_meta.requested_scopes,
+                loaded.draft_meta.hydrated_meta_conflicts,
+                loaded.draft_meta.beat_hydrated_meta_conflicts,
+            )
+        } else {
+            let legacy_scopes = load_legacy_draft_scopes_strict(&dir).map_err(|err| {
+                format!(
+                    "Failed to reload persisted draft scopes from {}: {err}. Refusing to overwrite existing draft store.",
+                    dir.display()
                 )
-            } else {
-                let legacy_scopes = load_legacy_draft_scopes_strict(&dir).map_err(|err| {
-                    format!(
-                        "Failed to reload persisted draft scopes from {}: {err}. Refusing to overwrite existing draft store.",
-                        dir.display()
-                    )
-                })?;
-                (
-                    load_draft_baselines(&dir),
-                    BTreeMap::new(),
-                    legacy_scopes,
-                    BTreeMap::new(),
-                )
-            };
+            })?;
+            (
+                load_draft_baselines(&dir),
+                BTreeMap::new(),
+                legacy_scopes,
+                BTreeMap::new(),
+                BTreeMap::new(),
+            )
+        };
         // P1-4: Reconstruct ALL persisted Takes into cloned temporary state FIRST and commit into
         // `s` ONLY AFTER every Take succeeds, so a corrupt or failing Nth Take NEVER leaves half-
         // hydrated Takes or baselines in the live session!
@@ -2305,6 +2334,11 @@ impl SessionStore {
         }
         for (ref_k, scope) in loaded_scopes {
             tmp_scopes.entry(ref_k).or_insert(scope);
+        }
+        for (bid, conflicts) in loaded_beat_hydrated_conflicts {
+            tmp_beat_hydrated_meta_conflicts
+                .entry(bid)
+                .or_insert(conflicts);
         }
         for (ref_k, conflicts) in loaded_hydrated_conflicts {
             if !conflicts.is_empty() {

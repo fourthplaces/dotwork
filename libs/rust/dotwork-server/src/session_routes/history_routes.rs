@@ -477,45 +477,56 @@ pub(super) async fn post_history_apply(
             )
         }
     }
-    if let Some(arr) = val.get("pickGuards").and_then(Value::as_array) {
-        has_expected_pick_trees = true;
-        for item in arr {
-            let Some(beat_id) = item.get("beatId").and_then(Value::as_str) else {
-                return err_json(
-                    StatusCode::BAD_REQUEST,
-                    "`pickGuards` entries require a string `beatId`.",
-                );
-            };
-            let Some(sha) = item
-                .get("effectiveTreeSha256")
-                .or_else(|| item.get("expectedTreeSha256"))
-                .and_then(Value::as_str)
-            else {
-                return err_json(
-                    StatusCode::BAD_REQUEST,
-                    "`pickGuards` entries require a string `effectiveTreeSha256`.",
-                );
-            };
-            let key = match item
-                .get("sourceRef")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(src_ref) => format!("{beat_id}@{src_ref}"),
-                None => beat_id.to_string(),
-            };
-            if let Some(prev) = expected_pick_trees.get(&key) {
-                if prev != sha {
+    // M31 (`P1-08`): Strictly reject malformed non-array `pickGuards` instead of treating a
+    // wrong-type value as absent and silently disabling the requested review check!
+    match val.get("pickGuards") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(arr)) => {
+            has_expected_pick_trees = true;
+            for item in arr {
+                let Some(beat_id) = item.get("beatId").and_then(Value::as_str) else {
                     return err_json(
                         StatusCode::BAD_REQUEST,
-                        format!(
-                            "Conflicting expected tree hash for pick `{key}` between `expectedPickTrees` (`{prev}`) and `pickGuards` (`{sha}`)."
-                        ),
+                        "`pickGuards` entries require a string `beatId`.",
                     );
+                };
+                let Some(sha) = item
+                    .get("effectiveTreeSha256")
+                    .or_else(|| item.get("expectedTreeSha256"))
+                    .and_then(Value::as_str)
+                else {
+                    return err_json(
+                        StatusCode::BAD_REQUEST,
+                        "`pickGuards` entries require a string `effectiveTreeSha256`.",
+                    );
+                };
+                let key = match item
+                    .get("sourceRef")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(src_ref) => format!("{beat_id}@{src_ref}"),
+                    None => beat_id.to_string(),
+                };
+                if let Some(prev) = expected_pick_trees.get(&key) {
+                    if prev != sha {
+                        return err_json(
+                            StatusCode::BAD_REQUEST,
+                            format!(
+                                "Conflicting expected tree hash for pick `{key}` between `expectedPickTrees` (`{prev}`) and `pickGuards` (`{sha}`)."
+                            ),
+                        );
+                    }
                 }
+                expected_pick_trees.insert(key, sha.to_string());
             }
-            expected_pick_trees.insert(key, sha.to_string());
+        }
+        Some(_) => {
+            return err_json(
+                StatusCode::BAD_REQUEST,
+                "`pickGuards` must be an array of `{ beatId, effectiveTreeSha256, sourceRef? }` entries.",
+            );
         }
     }
     if let Some(arr) = raw_picks_val.as_array() {

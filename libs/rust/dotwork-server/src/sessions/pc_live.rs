@@ -156,10 +156,24 @@ impl SessionStore {
         base_rev: Option<u64>,
         policy: ConflictPolicy,
     ) -> Result<WritePcOutcome, String> {
-        let clean_owned = self.normalize_session_pc_rel(session_id, rel_path);
-        let clean = clean_owned.as_str();
+        let typed_rel = self.parse_session_pc_rel(session_id, rel_path);
+        self.write_pc_file_reconciled_typed(session_id, &typed_rel, content, actor, base_rev, policy)
+    }
+
+    /// M31 (`P0-04`): Typed internal entry point receiving an already-normalized [`super::PcRelPath`]
+    /// so streaming commits and internal writers NEVER double-strip a real nested `pc/` directory!
+    pub(crate) fn write_pc_file_reconciled_typed(
+        &self,
+        session_id: &str,
+        rel_path: &super::PcRelPath,
+        content: &str,
+        actor: Actor,
+        base_rev: Option<u64>,
+        policy: ConflictPolicy,
+    ) -> Result<WritePcOutcome, String> {
+        let clean = rel_path.as_str();
         if clean.is_empty() || clean.contains("..") {
-            return Err(format!("Invalid .pc path \"{rel_path}\"."));
+            return Err(format!("Invalid .pc path \"{}\".", rel_path.as_str()));
         }
         // Validate syntax up-front before touching the reconciler.
         let new_doc = paperclip::parse_document(content, clean).map_err(|e| e.to_string())?;
@@ -203,7 +217,7 @@ impl SessionStore {
                 .unwrap_or_default()
         };
         let label = format!("Edited pc/{clean}");
-        let outcome = self.reconcile_batch_core(
+        let outcome = self.reconcile_batch_core_inner(
             session_id,
             actor,
             &label,
@@ -217,6 +231,7 @@ impl SessionStore {
             None,
             true,
             refactor_suggestions,
+            true,
         )?;
         match outcome.status {
             ReconcileStatus::Committed { .. } => {
@@ -424,6 +439,30 @@ impl SessionStore {
         Some((pc, code, engines))
     }
 
+    /// M31 (`P1-07`): Return durable disk-admitted probe paths `(pc_rels, code_rels, engines_rels)`
+    /// that survive confirmed deletions so files deeper than `MAX_DEPTH` are immediately rediscovered
+    /// if recreated at the same path!
+    pub fn durable_disk_probe_paths(
+        &self,
+        session_id: &str,
+    ) -> Option<(Vec<String>, Vec<String>, Vec<String>)> {
+        let s = self.try_read_session(session_id)?;
+        if s.is_archive_session() {
+            return None;
+        }
+        let pc: Vec<String> = s.admitted_deep_disk_pc_rels.iter().cloned().collect();
+        let mut code = Vec::new();
+        let mut engines = Vec::new();
+        for key in &s.admitted_deep_disk_code_paths {
+            if let Some(rel) = key.strip_prefix("code/") {
+                code.push(rel.to_string());
+            } else if let Some(rel) = key.strip_prefix("engines/") {
+                engines.push(rel.to_string());
+            }
+        }
+        Some((pc, code, engines))
+    }
+
     /// List all filesystem-backed `code/` and `engines/` directories owned by active sessions so
     /// `watch.rs` keeps `CodeBundlerReactor` and `CustomEngineReactor` warm on external disk edits.
     ///
@@ -593,15 +632,31 @@ impl SessionStore {
             {
                 return Ok(false);
             }
-            s.watched_disk_code_fps
-                .insert(full_key.clone(), incoming_hash.clone());
             if s.workspace
                 .read_text(&full_key)
                 .is_some_and(|existing| {
                     crate::dotproj::sha256_hex(existing.as_bytes()) == incoming_hash
                 })
             {
+                s.watched_disk_code_fps
+                    .insert(full_key.clone(), incoming_hash.clone());
+                s.admitted_deep_disk_code_paths.insert(full_key.clone());
                 return Ok(false);
+            }
+            // M31 (`P1-04`): Enforce BOTH hard FieldLocks AND active channel leases uniformly!
+            let target_fp = crate::reconciler::FieldPath::from_workspace_path(&full_key);
+            let blockers: Vec<String> = s
+                .reconciler
+                .blocking_paths_for_actor(Some("p:filesystem"), now_epoch_ms())
+                .into_iter()
+                .filter(|bp| bp.conflicts_with(&target_fp))
+                .map(|bp| bp.display())
+                .collect();
+            if !blockers.is_empty() {
+                return Err(format!(
+                    "External edit of `{full_key}` blocked by active lock/lease ({}).",
+                    blockers.join(", ")
+                ));
             }
             let mut tx = WorkspaceTransaction::new(
                 "p:filesystem",
@@ -617,7 +672,12 @@ impl SessionStore {
             tx.next_meta = Some(s.capture_meta());
             let commit = s.workspace.commit(tx)?;
             s.rev = commit.rev;
-            s.watched_disk_code_fps.remove(&full_key);
+            // M31 (`P0-02`): Advance and RETAIN the disk baseline on successful ingestion (never
+            // remove it!) so subsequent unpublished Studio edits are protected from periodic sweeps
+            // AND subsequent deletions are recognized as disk-observed!
+            s.watched_disk_code_fps
+                .insert(full_key.clone(), incoming_hash.clone());
+            s.admitted_deep_disk_code_paths.insert(full_key.clone());
             let report = s.run_reactors(
                 &self.reactors,
                 &commit.changed_paths,
@@ -682,13 +742,19 @@ impl SessionStore {
                     ));
                 }
             }
-            // Respect active foreign FieldLocks on this `.pc` path.
+            // M31 (`P1-04`): Enforce BOTH hard FieldLocks AND active channel leases uniformly!
             let target_fp = crate::reconciler::FieldPath::from_workspace_path(&full_key);
-            if s.reconciler.active_locks().iter().any(|l| {
-                l.owner.as_deref() != Some("p:filesystem") && l.path.conflicts_with(&target_fp)
-            }) {
+            let blockers: Vec<String> = s
+                .reconciler
+                .blocking_paths_for_actor(Some("p:filesystem"), now_epoch_ms())
+                .into_iter()
+                .filter(|bp| bp.conflicts_with(&target_fp))
+                .map(|bp| bp.display())
+                .collect();
+            if !blockers.is_empty() {
                 return Err(format!(
-                    "External deletion of `{full_key}` blocked by active FieldLock."
+                    "External deletion of `{full_key}` blocked by active lock/lease ({}).",
+                    blockers.join(", ")
                 ));
             }
             s.pc_entries.retain(|e| e.path != clean);
@@ -803,12 +869,19 @@ impl SessionStore {
                     ));
                 }
             }
+            // M31 (`P1-04`): Enforce BOTH hard FieldLocks AND active channel leases uniformly!
             let target_fp = crate::reconciler::FieldPath::from_workspace_path(&full_key);
-            if s.reconciler.active_locks().iter().any(|l| {
-                l.owner.as_deref() != Some("p:filesystem") && l.path.conflicts_with(&target_fp)
-            }) {
+            let blockers: Vec<String> = s
+                .reconciler
+                .blocking_paths_for_actor(Some("p:filesystem"), now_epoch_ms())
+                .into_iter()
+                .filter(|bp| bp.conflicts_with(&target_fp))
+                .map(|bp| bp.display())
+                .collect();
+            if !blockers.is_empty() {
                 return Err(format!(
-                    "External deletion of `{full_key}` blocked by active FieldLock."
+                    "External deletion of `{full_key}` blocked by active lock/lease ({}).",
+                    blockers.join(", ")
                 ));
             }
             let mut tx = WorkspaceTransaction::new(
@@ -1043,6 +1116,7 @@ impl SessionStore {
                     s, clean, content, false, None,
                 )?;
                 s.watched_disk_pc_rels.insert(clean.to_string());
+                s.admitted_deep_disk_pc_rels.insert(clean.to_string());
                 let html_output = s.html_cache.get(clean).cloned();
                 let write_out = WritePcOutcome {
                     snapshot: s.snapshot_json(),
@@ -2863,8 +2937,8 @@ public component {comp_name} {{\n\
         include_snapshot: bool,
         fast_preview: bool,
     ) -> Result<Value, String> {
-        let clean_owned = self.normalize_session_pc_rel(session_id, rel_path);
-        let clean = clean_owned.as_str();
+        let typed_rel = self.parse_session_pc_rel(session_id, rel_path);
+        let clean = typed_rel.as_str();
         if clean.is_empty() || clean.contains("..") {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
         }
@@ -2873,6 +2947,7 @@ public component {comp_name} {{\n\
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("{}:{clean}", actor.id));
+        let slot_key = (actor.id.clone(), sid_key.clone());
         // M27/M30 (`P0-6`, `P1-03`): Typed key separating whole-file vs component-slice streams!
         let buf_key = super::StreamBufferKey::WholeFile {
             actor_id: actor.id.clone(),
@@ -2881,14 +2956,19 @@ public component {comp_name} {{\n\
 
         if mode == "commit" {
             let now = now_epoch_ms();
-            // M30 (`P1-02`): Detach the committing stream buffer BEFORE `write_pc_file_reconciled`
-            // (keeping `live_html_cache` intact!) so `reconcile_live_html_after_commit` computes the
-            // exact A->B delta without the retiring preview A still active as an overlay. Restore
-            // on failure ONLY if no newer generation replaced `buf_key`.
-            let (final_content, effective_base_rev, detached_buf) = {
+            // M30 (`P1-02`) + M31 (`P1-03`): Guard the slot against concurrent whole-file or
+            // component-slice re-entry while `write_pc_file_reconciled_typed` runs AND fence
+            // failure rollback by the monotonic per-slot generation so a failed commit can NEVER
+            // resurrect an older buffer after an intervening start/abort cycle!
+            let (final_content, effective_base_rev, detached_buf, commit_slot_gen) = {
                 let mut guard = self.write_session(session_id)?;
                 let s = &mut *guard;
                 s.evict_expired_streams(now);
+                if s.committing_stream_slots.contains(&slot_key) {
+                    return Err(format!(
+                        "Stream `{sid_key}` already has a commit in flight."
+                    ));
+                }
                 let buffered = s
                     .streaming_pc_buffers
                     .get(&buf_key)
@@ -2914,37 +2994,51 @@ public component {comp_name} {{\n\
                 } else {
                     chunk.to_string()
                 };
+                s.committing_stream_slots.insert(slot_key.clone());
+                let cgen = s.stream_slot_gens.get(&slot_key).copied().unwrap_or(0);
                 let detached = s.streaming_pc_buffers.remove(&buf_key);
-                (content, base_rev.or(buffered_base), detached)
+                (content, base_rev.or(buffered_base), detached, cgen)
             };
             let policy = if effective_base_rev.is_some() {
                 ConflictPolicy::RejectOnConflict
             } else {
                 ConflictPolicy::LastWriteWins
             };
-            let outcome = match self.write_pc_file_reconciled(
+            let outcome = match self.write_pc_file_reconciled_typed(
                 session_id,
-                clean,
+                &typed_rel,
                 &final_content,
                 actor,
                 effective_base_rev,
                 policy,
             ) {
-                Ok(o) => o,
+                Ok(o) => {
+                    if let Some(mut s) = self.try_write_session(session_id) {
+                        s.committing_stream_slots.remove(&slot_key);
+                        let g = s.stream_slot_gens.entry(slot_key.clone()).or_insert(0);
+                        *g = g.saturating_add(1);
+                        if s.streaming_pc_buffers.is_empty() {
+                            s.live_html_cache = None;
+                        }
+                    }
+                    o
+                }
                 Err(err) => {
-                    if let Some(prev_buf) = detached_buf {
-                        if let Some(mut s) = self.try_write_session(session_id) {
-                            s.streaming_pc_buffers.entry(buf_key).or_insert(prev_buf);
+                    if let Some(mut s) = self.try_write_session(session_id) {
+                        s.committing_stream_slots.remove(&slot_key);
+                        if let Some(prev_buf) = detached_buf {
+                            let cur_gen = s.stream_slot_gens.get(&slot_key).copied().unwrap_or(0);
+                            let has_slot_buf = s.streaming_pc_buffers.keys().any(|k| {
+                                k.actor_id() == slot_key.0 && k.stream_id() == slot_key.1
+                            });
+                            if cur_gen == commit_slot_gen && !has_slot_buf {
+                                s.streaming_pc_buffers.insert(buf_key, prev_buf);
+                            }
                         }
                     }
                     return Err(err);
                 }
             };
-            if let Some(mut s) = self.try_write_session(session_id) {
-                if s.streaming_pc_buffers.is_empty() {
-                    s.live_html_cache = None;
-                }
-            }
             let patch_count: usize = outcome
                 .html_patches_by_canvas
                 .values()
@@ -2986,6 +3080,12 @@ public component {comp_name} {{\n\
             let s = &mut *guard;
             let now = now_epoch_ms();
             s.evict_expired_streams(now);
+            // M31 (`P1-03`): Reject reusing a stream slot while its commit is in flight!
+            if s.committing_stream_slots.contains(&slot_key) {
+                return Err(format!(
+                    "Stream `{sid_key}` currently has a commit in flight and cannot accept new preview chunks."
+                ));
+            }
             // M30 (`P1-03`): Reject reusing an active component-slice stream ID for whole-file streaming!
             let has_incompatible_slice = s.streaming_pc_buffers.keys().any(|k| {
                 matches!(
@@ -2998,6 +3098,10 @@ public component {comp_name} {{\n\
                 return Err(format!(
                     "Stream `{sid_key}` is already active as a component-slice preview and cannot be reused for whole-file streaming."
                 ));
+            }
+            {
+                let g = s.stream_slot_gens.entry(slot_key.clone()).or_insert(0);
+                *g = g.saturating_add(1);
             }
             let (buf, stored_gen) = match mode {
                 "append" => {
@@ -3168,6 +3272,11 @@ public component {comp_name} {{\n\
                 for k in gen_keys {
                     s.streaming_pc_buffers.remove(&k);
                 }
+                let g = s
+                    .stream_slot_gens
+                    .entry((actor_id.to_string(), sid_key.to_string()))
+                    .or_insert(0);
+                *g = g.saturating_add(1);
             } else {
                 for k in &matching_keys {
                     if let Some(existing) = s.streaming_pc_buffers.get(k) {
@@ -3182,6 +3291,11 @@ public component {comp_name} {{\n\
                 for k in matching_keys {
                     s.streaming_pc_buffers.remove(&k);
                 }
+                let g = s
+                    .stream_slot_gens
+                    .entry((actor_id.to_string(), sid_key.to_string()))
+                    .or_insert(0);
+                *g = g.saturating_add(1);
             }
             let now = now_epoch_ms();
             s.streaming_pc_buffers

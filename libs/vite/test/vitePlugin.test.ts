@@ -1566,6 +1566,60 @@ test('M26 P1-14 + P1-15 + P1-17: host overlay 500 fails closed, ?take=B invalida
       settledBeforeReload,
       'M30 P2-10: full reload must NOT dispatch dotwork:hmr-settled on the unloading document!',
     );
+
+    // M31 (`P2-02`): After queue overflow on repeated updates to the SAME module, a delayed older
+    // `vite:afterUpdate` with a pre-overflow timestamp MUST NOT falsely settle generation 33!
+    const settledBeforeOverflowTs = dispatchedEvents.filter(
+      (e) => e.type === 'dotwork:hmr-settled',
+    ).length;
+    for (let i = 0; i < 33; i++) {
+      emitHot('dotwork:hmr-settled', {
+        kind: 'draft_updated',
+        treeSha256: `same-mod-${i}`,
+        generation: 300 + i,
+        awaitsBrowserApply: true,
+        expectedUpdates: [
+          {
+            type: 'js-update',
+            path: '/pc/same.pc',
+            acceptedPath: '/pc/same.pc',
+            timestamp: 1000 + i,
+          },
+        ],
+      });
+    }
+    emitHot('vite:afterUpdate', {
+      type: 'update',
+      updates: [
+        {
+          type: 'js-update',
+          path: '/pc/same.pc?t=1005',
+          acceptedPath: '/pc/same.pc?t=1005',
+          timestamp: 1005,
+        },
+      ],
+    });
+    assert.equal(
+      dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled').length,
+      settledBeforeOverflowTs,
+      'M31 P2-02: pre-overflow timestamp (1005) MUST NOT falsely settle post-overflow expected timestamp (1032)!',
+    );
+    emitHot('vite:afterUpdate', {
+      type: 'update',
+      updates: [
+        {
+          type: 'js-update',
+          path: '/pc/same.pc?t=1032',
+          acceptedPath: '/pc/same.pc?t=1032',
+          timestamp: 1032,
+        },
+      ],
+    });
+    assert.equal(
+      dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled').length,
+      settledBeforeOverflowTs + 1,
+      'M31 P2-02: matching timestamp (1032) MUST settle generation 33 cleanly!',
+    );
   } finally {
     httpCloseEmitter.emit('close');
     sseServer.closeAllConnections?.();

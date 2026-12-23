@@ -440,6 +440,13 @@ pub struct Session {
     /// Ephemeral live-streaming `.pc` buffers keyed by typed [`StreamBufferKey`] so concurrent
     /// whole-file and component-slice streams never overwrite or clobber each other (`P1-03`).
     pub streaming_pc_buffers: BTreeMap<StreamBufferKey, StreamPcBuffer>,
+    /// M31 (`P1-03`): Monotonic per-`(actor_id, stream_id)` generation counter incremented on every
+    /// stream start, abort, and commit so a failed commit rollback NEVER resurrects an older buffer
+    /// across concurrent start/abort cycles!
+    pub stream_slot_gens: BTreeMap<(String, String), u64>,
+    /// M31 (`P1-03`): Active `(actor_id, stream_id)` slots currently executing `commit`, rejecting
+    /// concurrent whole-file or component-slice re-entry while the reconciled write is in flight.
+    pub committing_stream_slots: std::collections::BTreeSet<(String, String)>,
     /// Per-file last streaming overlay emit timestamp (ms) so N parallel workers streaming into
     /// the same `.pc` file coalesce HTML diff projection to one 30fps cadence instead of N×30fps.
     pub last_streaming_overlay_emit_ms: BTreeMap<String, u64>,
@@ -555,6 +562,13 @@ pub struct Session {
     /// M30 (`P1-10`, `P1-11`): Explicit set of `.pc` relative paths loaded/observed from disk so
     /// the watcher always probes admitted files beyond `MAX_DEPTH` without depending on directory scans.
     pub watched_disk_pc_rels: std::collections::BTreeSet<String>,
+    /// M31 (`P1-07`): Durable watch subscription for admitted directory-project `.pc` files (especially
+    /// files deeper than `MAX_DEPTH`) that survives confirmed deletion so recreating the file at the
+    /// same path is immediately detected on the next watcher poll!
+    pub admitted_deep_disk_pc_rels: std::collections::BTreeSet<String>,
+    /// M31 (`P1-07`): Durable watch subscription for admitted disk code/engine files (`"code/..."` /
+    /// `"engines/..."`) retained across confirmed deletion so recreating a deep code file is detected!
+    pub admitted_deep_disk_code_paths: std::collections::BTreeSet<String>,
     /// M30 (`P1-10`, `P1-11`): Immutable-baseline disk fingerprints (`"code/<rel>"` / `"engines/<rel>"`
     /// -> SHA-256) captured at `open_session` and updated on disk sync/ingest so first-poll watcher
     /// reconciliation NEVER overwrites unpublished in-memory Studio edits (`write_code_file`) and
@@ -675,6 +689,7 @@ pub(super) fn resolve_stale_pc_replace_ops(
     base_rev: Option<u64>,
     ops: Vec<StateOp>,
     policy: ConflictPolicy,
+    pc_paths_normalized: bool,
 ) -> Result<(Vec<StateOp>, Option<u64>), Vec<FieldConflict>> {
     let Some(br) = base_rev else {
         return Ok((ops, base_rev));
@@ -692,10 +707,11 @@ pub(super) fn resolve_stale_pc_replace_ops(
     for op in ops {
         match op {
             StateOp::PcReplace { path, content } => {
-                let clean = path
-                    .trim_start_matches('/')
-                    .trim_start_matches("pc/")
-                    .to_string();
+                let clean = if pc_paths_normalized {
+                    path.clone()
+                } else {
+                    s.normalize_pc_rel(&path)
+                };
                 let full = format!("pc/{clean}");
                 let base_src = s.pc_source_at_rev(&clean, br);
                 let head_src = s.workspace.read_text(&full);
@@ -1792,12 +1808,16 @@ impl SessionStore {
     /// M28 (`P1-02`): Single session-aware `.pc` relative-path normalizer for `SessionStore`
     /// methods that operate before taking a session lock, preserving `pc/` directories in
     /// multi-dir (`dirs = ["pc", "ui"]`) projects!
-    pub(crate) fn normalize_session_pc_rel(&self, session_id: &str, raw: &str) -> String {
+    pub(crate) fn parse_session_pc_rel(&self, session_id: &str, raw: &str) -> PcRelPath {
         if let Some(s) = self.try_read_session(session_id) {
-            return s.normalize_pc_rel(raw);
+            return s.parse_pc_rel_path(raw);
         }
         let clean = raw.trim().trim_start_matches('/').replace('\\', "/");
-        clean.strip_prefix("pc/").unwrap_or(&clean).to_string()
+        PcRelPath(clean.strip_prefix("pc/").unwrap_or(&clean).to_string())
+    }
+
+    pub(crate) fn normalize_session_pc_rel(&self, session_id: &str, raw: &str) -> String {
+        self.parse_session_pc_rel(session_id, raw).into_string()
     }
 
     pub fn open_session_ids(&self) -> std::collections::HashSet<String> {
@@ -2673,6 +2693,8 @@ impl SessionStore {
             diagnostics_cache: CloneableMutex::new(BTreeMap::new()),
             mount_index: crate::engine_policy::MountDependencyIndex::default(),
             streaming_pc_buffers: BTreeMap::new(),
+            stream_slot_gens: BTreeMap::new(),
+            committing_stream_slots: std::collections::BTreeSet::new(),
             last_streaming_overlay_emit_ms: BTreeMap::new(),
             room,
             focus: StudioFocus::default(),
@@ -2709,6 +2731,8 @@ impl SessionStore {
             pc_allowed_dirs,
             single_file_watched_pc_rels: std::collections::BTreeSet::new(),
             watched_disk_pc_rels: std::collections::BTreeSet::new(),
+            admitted_deep_disk_pc_rels: std::collections::BTreeSet::new(),
+            admitted_deep_disk_code_paths: std::collections::BTreeSet::new(),
             watched_disk_code_fps: BTreeMap::new(),
             pc_key_is_project_relative,
             observed_project_manifest,
@@ -2840,6 +2864,7 @@ impl SessionStore {
             }
             if !session.is_archive_session() {
                 session.watched_disk_pc_rels.insert(rel.clone());
+                session.admitted_deep_disk_pc_rels.insert(rel.clone());
             }
             let sha = sha256_hex(src.as_bytes());
             session.last_flushed_disk_pc.insert(
@@ -2856,14 +2881,18 @@ impl SessionStore {
         }
         if !session.is_archive_session() {
             for (rel, src) in session.workspace.text_map_under("code/") {
+                let full_key = format!("code/{rel}");
                 session
                     .watched_disk_code_fps
-                    .insert(format!("code/{rel}"), sha256_hex(src.as_bytes()));
+                    .insert(full_key.clone(), sha256_hex(src.as_bytes()));
+                session.admitted_deep_disk_code_paths.insert(full_key);
             }
             for (rel, src) in session.workspace.text_map_under("engines/") {
+                let full_key = format!("engines/{rel}");
                 session
                     .watched_disk_code_fps
-                    .insert(format!("engines/{rel}"), sha256_hex(src.as_bytes()));
+                    .insert(full_key.clone(), sha256_hex(src.as_bytes()));
+                session.admitted_deep_disk_code_paths.insert(full_key);
             }
         }
         // Seed initial companion (`.pc.tsx`/`.pc.css`) and bounded host-file disk baselines at
@@ -3280,35 +3309,43 @@ impl Session {
         self.draft_hydrated_meta_conflicts.remove(ref_key);
     }
 
-    /// Walk the ancestor chain of `beat_id` back to (excluding) `main` to collect any durable
-    /// hydrated metadata conflict provenance recorded on historical Take beats (`P0-01`).
+    /// Walk the ancestor chain of `beat_id` from newest back toward (excluding) `main` to resolve
+    /// the authoritative durable hydrated metadata conflict snapshot (`P0-01`, `P1-02`).
+    ///
+    /// Stops at the NEAREST beat that has an entry in `beat_hydrated_meta_conflicts` (including
+    /// an explicit empty `Vec::new()` tombstone written when all conflicts were resolved), so
+    /// resolving a conflict on a descendant beat NEVER resurrects older resolved conflicts!
     pub(crate) fn resolve_beat_hydrated_meta_conflicts(
         &self,
         beat_id: &str,
     ) -> Vec<crate::history_engine::CompositionConflict> {
         let h = self.workspace.history();
         let main_head = h.live_beat_id();
-        let mut chain: Vec<String> = Vec::new();
         let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut cursor = Some(beat_id.to_string());
         while let Some(bid) = cursor {
             if bid == main_head || !seen.insert(bid.clone()) {
                 break;
             }
-            chain.push(bid.clone());
+            if let Some(snapshot) = self.beat_hydrated_meta_conflicts.get(&bid) {
+                return snapshot.clone();
+            }
             cursor = h.get_beat(&bid).and_then(|b| b.parent_id.clone());
         }
-        let mut merged: Vec<crate::history_engine::CompositionConflict> = Vec::new();
-        for bid in chain.into_iter().rev() {
-            if let Some(list) = self.beat_hydrated_meta_conflicts.get(&bid) {
-                for c in list {
-                    if !merged.iter().any(|e| e.path == c.path && e.reason == c.reason) {
-                        merged.push(c.clone());
-                    }
-                }
-            }
+        Vec::new()
+    }
+
+    /// M31 (`P0-05`): Synchronize in-memory live workspace & session metadata from a freshly
+    /// merged `DotprojManifest` (preserving `last_style_id` which does not live in `project.json`)
+    /// so cooperating Dotwork sessions never retain stale local metadata after absorbing a
+    /// disjoint disk update.
+    pub(crate) fn sync_live_meta_from_manifest(&mut self, manifest: &crate::dotproj::DotprojManifest) {
+        let mut merged = live_draft::manifest_to_meta_projection(manifest);
+        merged.last_style_id = self.workspace.meta().last_style_id.clone();
+        if self.workspace.meta() != &merged {
+            self.workspace.history_mut().sync_live_meta_projection(merged.clone());
+            self.apply_meta(&merged);
         }
-        merged
     }
 
     /// M30 (`P0-03`): Parse a client/API `.pc` path into its canonical [`PcRelPath`] without
@@ -3330,7 +3367,22 @@ impl Session {
             return PcRelPath(clean);
         }
         if !self.pc_key_is_project_relative {
-            return PcRelPath(clean.strip_prefix("pc/").unwrap_or(&clean).to_string());
+            // M31 (`P0-04`): Even in single-directory projects, preserve a real nested `pc/`
+            // subdirectory (`pc/card.pc` at workspace `pc/pc/card.pc`) whenever `pc/<clean>`
+            // already exists in the workspace or on disk so `parse_pc_rel_path` stays idempotent
+            // and never redirects `pc/card.pc` to `card.pc`!
+            if let Some(stripped) = clean.strip_prefix("pc/") {
+                let clean_ws = format!("pc/{clean}");
+                let exists_as_clean = self.workspace.read_text(&clean_ws).is_some()
+                    || self
+                        .pc_disk_base_dir()
+                        .is_some_and(|b| b.join(&clean).exists());
+                if exists_as_clean {
+                    return PcRelPath(clean);
+                }
+                return PcRelPath(stripped.to_string());
+            }
+            return PcRelPath(clean);
         }
         if let Some(stripped) = clean.strip_prefix("pc/") {
             let prefixes: Vec<String> = self
@@ -3389,7 +3441,6 @@ impl Session {
 
     /// Convert a known workspace-namespaced `"pc/<rel>"` path into its [`PcRelPath`] by stripping
     /// EXACTLY ONE leading `"pc/"` (never guessing).
-    #[allow(dead_code)]
     pub(crate) fn pc_rel_from_workspace_path(&self, ws_path: &str) -> Result<PcRelPath, String> {
         let clean = ws_path.trim().trim_start_matches('/').replace('\\', "/");
         if let Some(rel) = clean.strip_prefix("pc/") {
@@ -3970,6 +4021,7 @@ impl Session {
             merged_expected_fps.as_ref(),
         )?;
         if let Some(updated_manifest) = flushed_project_manifest {
+            self.sync_live_meta_from_manifest(&updated_manifest.0);
             self.observed_project_manifest = Some(updated_manifest);
         }
         self.record_persisted_companion_fps(&batch_ops);

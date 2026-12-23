@@ -30,6 +30,11 @@ pub struct PersistedDraftMeta {
     pub requested_scopes: BTreeMap<String, RequestedScope>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hydrated_meta_conflicts: BTreeMap<String, Vec<super::compose::CompositionConflict>>,
+    /// M31 (`P1-02`): Durable per-beat hydrated metadata conflict snapshots (including explicit
+    /// empty `Vec::new()` tombstones at beats that resolved all conflicts so ancestor walks never
+    /// resurrect resolved fields after restart!).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub beat_hydrated_meta_conflicts: BTreeMap<String, Vec<super::compose::CompositionConflict>>,
 }
 
 /// Loaded history store + its exact `head.json` generation and embedded draft metadata.

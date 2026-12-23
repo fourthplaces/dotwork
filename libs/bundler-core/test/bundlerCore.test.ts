@@ -1636,6 +1636,30 @@ test('M30 P2-04 + P2-06 + P2-07: fallback eviction keeps seq fences, SSE gap inv
       events.some((e) => e.changedPaths.includes('pc/ui/gone.pc')),
       `M30 P2-06: SSE gap recovery MUST include externally deleted main file pc/ui/gone.pc, got: ${JSON.stringify(events)}`,
     );
+
+    // 4. M31 (`P1-09`): Evicting a Take from the 32-entry override manifest cache MUST NOT
+    //    unsubscribe it from live SSE updates or gap reconciliation!
+    for (let i = 0; i < 33; i++) {
+      await ctrl.refreshManifestForRef(`take/sub-${i}`);
+    }
+    events.length = 0;
+    ctrl.startEventStream();
+    for (let i = 0; i < 40 && sseConnects < 2; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    sseController.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({ eventType: 'live_draft_updated', payload: { refName: 'take/sub-0', treeSha256: 'sub0-advanced', changedPaths: ['pc/pc/card.pc'] } })}\n\n`,
+      ),
+    );
+    for (let i = 0; i < 40 && !events.some((e) => e.refName === 'take/sub-0'); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    ctrl.stopEventStream();
+    assert.ok(
+      events.some((e) => e.refName === 'take/sub-0'),
+      `M31 P1-09: evicted take/sub-0 MUST remain subscribed to live SSE updates! got: ${JSON.stringify(events)}`,
+    );
   } finally {
     globalThis.fetch = origFetch;
     fs.rmSync(work, { recursive: true, force: true });

@@ -121,6 +121,7 @@ impl SessionStore {
                 base_rev,
                 ops,
                 ConflictPolicy::RejectOnConflict,
+                false,
             ) {
                 Ok(pair) => pair,
                 Err(conflicts) => {
@@ -178,6 +179,7 @@ impl SessionStore {
                             validate_pc_replace_syntax: true,
                             dedupe_element_names: true,
                             reattach_room_anchors: true,
+                            pc_paths_normalized: false,
                         },
                     )?;
                     let rev = committed.rev;
@@ -522,6 +524,7 @@ impl SessionStore {
                 base_rev,
                 ops,
                 ConflictPolicy::RejectOnConflict,
+                false,
             ) {
                 Ok(pair) => pair,
                 Err(conflicts) => {
@@ -579,6 +582,7 @@ impl SessionStore {
                             validate_pc_replace_syntax: false,
                             dedupe_element_names: false,
                             reattach_room_anchors: true,
+                            pc_paths_normalized: false,
                         },
                     )?;
                     let rev = committed.rev;

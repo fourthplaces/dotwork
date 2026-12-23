@@ -100,6 +100,11 @@ pub struct PreparedCommit {
     /// Exact target `ProjectMetaState` captured at preparation time so `apply_prepared_commit`
     /// detects intervening metadata-only commits on `main` even when no doc ops overlapped (`P0-04`).
     pub base_meta: Option<ProjectMetaState>,
+    /// M31 (`P0-01`): Exact target-tree per-path preimage (`Option<blob_sha256>`) for every
+    /// document path touched by `candidate_ops` / `changed_paths`, so `apply_prepared_commit`
+    /// detects intervening Undo/Redo/Restore, branch switches, and compacted-history changes
+    /// directly against the live tree rather than relying on beat chronology!
+    pub base_doc_preimages: BTreeMap<String, Option<String>>,
     pub merge_parents: Vec<String>,
     pub base_rev: u64,
     pub compatibility: CommitCompatibility,
@@ -970,11 +975,13 @@ fn prepare_commit_mechanical(
             } else {
                 CommitCompatibility::Clean
             };
+            let base_doc_preimages = capture_doc_preimages(&head_tree, &ops, &changed_paths);
             Ok(PreparedCommit {
                 beat_id: beat_id.to_string(),
                 target_ref: MAIN_REF.to_string(),
                 target_tree_sha256: store.live_tree_sha256().to_string(),
                 base_meta: Some(head_tree.meta.clone()),
+                base_doc_preimages,
                 merge_parents: vec![beat_id.to_string()],
                 base_rev: store.rev(),
                 compatibility,
@@ -998,11 +1005,9 @@ fn prepare_commit_mechanical(
             path,
             include_dependencies,
         } => {
-            let norm_ws = if path.starts_with("pc/") {
-                normalize_doc_path(path)?
-            } else {
-                format!("pc/{}", normalize_path(path))
-            };
+            let head_view = store.live_view();
+            let past_view = store.project_beat(beat_id).unwrap();
+            let (_norm_rel, norm_ws) = resolve_scope_pc_paths(&head_view, &past_view, path)?;
             // Follow Move lineage in BOTH directions: find where `path` lived at `beat_id`
             let past_ws = store.trace_path_lineage(store.live_beat_id(), beat_id, &norm_ws);
             let past_doc = past_tree
@@ -1017,7 +1022,6 @@ fn prepare_commit_mechanical(
 
             // Compute transitive outgoing `.pc` dependencies ONLY (never unrelated sibling `.pc`
             // files!) + referenced deleted non-`.pc` assets/shaders (`P1-14`).
-            let past_view = store.project_beat(beat_id).unwrap();
             let past_rel = past_ws.strip_prefix("pc/").unwrap_or(&past_ws);
             let mut missing_deps = Vec::new();
             let mut dep_cache = paperclip::ParsedDocCache::new();
@@ -1052,6 +1056,10 @@ fn prepare_commit_mechanical(
             }];
             let mut changed_paths = vec![norm_ws.clone()];
 
+            // M31 (`P1-01`): Track ONLY dependencies that remain UNRESOLVED after staging so
+            // `include_dependencies: true` clears staged dependencies instead of falsely blocking
+            // `prepare_composition` with `CommitCompatibility::NeedsDependencies`!
+            let mut unresolved_missing_deps: Vec<String> = Vec::new();
             if *include_dependencies {
                 for dep_ws in &missing_deps {
                     if let Some(dep_doc) = past_tree.docs.get(dep_ws) {
@@ -1085,8 +1093,12 @@ fn prepare_commit_mechanical(
                             });
                             changed_paths.push(dep_ws.clone());
                         }
+                    } else {
+                        unresolved_missing_deps.push(dep_ws.clone());
                     }
                 }
+            } else {
+                unresolved_missing_deps = missing_deps;
             }
 
             let schemas = build_schema_registry_for_view(&tentative_view);
@@ -1117,7 +1129,7 @@ fn prepare_commit_mechanical(
                 }
             };
 
-            let compatibility = if !missing_deps.is_empty() && !include_dependencies {
+            let compatibility = if !unresolved_missing_deps.is_empty() {
                 CommitCompatibility::NeedsDependencies
             } else if has_errors {
                 CommitCompatibility::HasDiagnostics
@@ -1126,11 +1138,13 @@ fn prepare_commit_mechanical(
             };
 
             let (affected_components, blast_radius) = compute_ops_blast_radius(store, &ops);
+            let base_doc_preimages = capture_doc_preimages(&head_tree, &ops, &changed_paths);
             Ok(PreparedCommit {
                 beat_id: beat_id.to_string(),
                 target_ref: MAIN_REF.to_string(),
                 target_tree_sha256: store.live_tree_sha256().to_string(),
                 base_meta: Some(head_tree.meta.clone()),
+                base_doc_preimages,
                 // M29 (`P1-12`): Scoped `View` grafts leave other files in the source Take
                 // unmerged and MUST NOT record whole-Take DAG merge ancestry!
                 merge_parents: Vec::new(),
@@ -1143,7 +1157,7 @@ fn prepare_commit_mechanical(
                 affected_components,
                 blast_radius,
                 composition_conflicts: Vec::new(),
-                missing_dependency_paths: missing_deps,
+                missing_dependency_paths: unresolved_missing_deps,
                 locked_conflicts: Vec::new(),
                 diagnostics,
                 warnings: Vec::new(),
@@ -1158,21 +1172,11 @@ fn prepare_commit_mechanical(
             strategy,
         } => {
             let head_view = store.live_view();
-            // M30 (`P1-17`): Preserve real multi-dir `pc/` directory prefixes when `pc/<file>`
-            // already resolves in the workspace; only strip a legacy `pc/` namespace prefix when
-            // the workspace stores the stripped path instead.
-            let raw_norm = normalize_path(file);
-            let head_rel = if head_view.effective_doc_ref(&format!("pc/{raw_norm}")).is_some() {
-                raw_norm
-            } else if let Some(stripped) = raw_norm.strip_prefix("pc/") {
-                normalize_path(stripped)
-            } else {
-                raw_norm
-            };
+            let past_view = store.project_beat(beat_id).unwrap();
+            // M31 (`P1-05`): Use the exact same canonical scope PC path resolver as `CommitScope::View`!
+            let (head_rel, head_ws) = resolve_scope_pc_paths(&head_view, &past_view, file)?;
             let head_graph = load_workspace_pc_graph(&head_view, &head_rel)?;
 
-            let past_view = store.project_beat(beat_id).unwrap();
-            let head_ws = format!("pc/{head_rel}");
             let past_ws = store.trace_path_lineage(store.live_beat_id(), beat_id, &head_ws);
             let past_rel = past_ws.strip_prefix("pc/").unwrap_or(&past_ws).to_string();
             let past_graph = load_workspace_pc_graph(&past_view, &past_rel)?;
@@ -1211,11 +1215,9 @@ fn prepare_commit_mechanical(
                             changed_ws.push(asset_p);
                         }
                     }
-                    let ws_path = if rel.starts_with("pc/") {
-                        rel.clone()
-                    } else {
-                        format!("pc/{rel}")
-                    };
+                    // Keys in `outcome.graph.documents` are always PC-relative; unconditionally
+                    // namespace under `pc/` so multi-dir `pc/ui/card.pc` maps to `pc/pc/ui/card.pc`!
+                    let ws_path = format!("pc/{rel}");
                     tentative_view = tentative_view.with_text_overlay(&ws_path, &serialized)?;
                     ops.push(DocOp::PutText {
                         path: ws_path.clone(),
@@ -1254,11 +1256,13 @@ fn prepare_commit_mechanical(
                 }
             };
 
+            let base_doc_preimages = capture_doc_preimages(&head_tree, &ops, &changed_ws);
             Ok(PreparedCommit {
                 beat_id: beat_id.to_string(),
                 target_ref: MAIN_REF.to_string(),
                 target_tree_sha256: store.live_tree_sha256().to_string(),
                 base_meta: Some(head_tree.meta.clone()),
+                base_doc_preimages,
                 // M29 (`P1-12`): Scoped `Element` grafts leave sibling elements/files in the
                 // source Take unmerged and MUST NOT record whole-Take DAG merge ancestry!
                 merge_parents: Vec::new(),
@@ -1937,6 +1941,7 @@ pub fn prepare_composition(
             .map(|b| b.tree_sha256.clone())
             .unwrap_or_else(|| base_tree.compute_hash())
     };
+    let base_doc_preimages = capture_doc_preimages(&base_tree, &net_ops, &changed_vec);
     let mut prepared = PreparedCommit {
         beat_id: merge_parents
             .last()
@@ -1945,6 +1950,7 @@ pub fn prepare_composition(
         target_ref: target_ref.to_string(),
         target_tree_sha256,
         base_meta: Some(base_tree.meta.clone()),
+        base_doc_preimages,
         merge_parents,
         base_rev: store.rev(),
         compatibility,
@@ -2316,8 +2322,48 @@ pub fn apply_prepared_commit_with_policy(
                 }
             }
         }
-        // Check if any beat committed on main since `base_rev` touched an overlapping path
-        let target_set: BTreeSet<&str> = prepared.changed_paths.iter().map(String::as_str).collect();
+        // M31 (`P0-01`): Compare every candidate path's exact prepared preimage directly against
+        // the current live tree! Unlike beat chronology (`beat.rev > base_rev`), direct preimage
+        // verification catches intervening Undo, Redo, Restore, branch switches, and compacted
+        // histories without losing freshness when no newer beat was appended.
+        let mut target_paths: BTreeSet<&str> =
+            prepared.changed_paths.iter().map(String::as_str).collect();
+        for op in &prepared.candidate_ops {
+            match op {
+                DocOp::PutText { path, .. }
+                | DocOp::PatchText { path, .. }
+                | DocOp::PutBlob { path, .. }
+                | DocOp::Delete { path } => {
+                    target_paths.insert(path.as_str());
+                }
+                DocOp::Move { from, to } => {
+                    target_paths.insert(from.as_str());
+                    target_paths.insert(to.as_str());
+                }
+            }
+        }
+        for p in &target_paths {
+            let current_sha = store.live_docs().get(*p).map(|d| d.sha256.as_str());
+            match prepared.base_doc_preimages.get(*p) {
+                Some(expected_sha) => {
+                    if current_sha != expected_sha.as_deref() {
+                        return Err(format!(
+                            "Conflict: `{p}` changed on `main` after prepare_commit (base_rev={}, current_rev={}). Re-run prepare_commit.",
+                            prepared.base_rev,
+                            store.rev()
+                        ));
+                    }
+                }
+                None => {
+                    return Err(format!(
+                        "Conflict: `{p}` has no recorded preimage while `main` drifted after prepare_commit (base_rev={}, current_rev={}). Re-run prepare_commit.",
+                        prepared.base_rev,
+                        store.rev()
+                    ));
+                }
+            }
+        }
+        // Belt-and-suspenders: also catch intervening forward A->B->A beats on overlapping paths.
         for beat in store.beats().iter().filter(|b| b.rev > prepared.base_rev) {
             if prepared.candidate_meta.is_some() && beat.meta_before != beat.meta_after {
                 return Err(format!(
@@ -2329,7 +2375,7 @@ pub fn apply_prepared_commit_with_policy(
             }
             for op in &beat.ops {
                 for p in op.touched_paths() {
-                    if target_set.contains(p) {
+                    if target_paths.contains(p) {
                         return Err(format!(
                             "Conflict: `{p}` was modified in beat `{}` after prepare_commit (base_rev={}, current_rev={}). Re-run prepare_commit.",
                             beat.id,
@@ -2358,5 +2404,66 @@ pub fn apply_prepared_commit_with_policy(
         prepared.merge_parents,
         None,
     )
+}
+
+/// M31 (`P0-01`): Capture exact per-path preimage hashes (`Option<sha256>`) from `base_tree` for
+/// every document path touched by `ops` or `changed_paths`.
+fn capture_doc_preimages(
+    base_tree: &TreeSnapshot,
+    ops: &[DocOp],
+    changed_paths: &[String],
+) -> BTreeMap<String, Option<String>> {
+    let mut preimages = BTreeMap::new();
+    for p in changed_paths {
+        preimages
+            .entry(p.clone())
+            .or_insert_with(|| base_tree.docs.get(p).map(|d| d.sha256.clone()));
+    }
+    for op in ops {
+        match op {
+            DocOp::PutText { path, .. }
+            | DocOp::PatchText { path, .. }
+            | DocOp::PutBlob { path, .. }
+            | DocOp::Delete { path } => {
+                preimages
+                    .entry(path.clone())
+                    .or_insert_with(|| base_tree.docs.get(path).map(|d| d.sha256.clone()));
+            }
+            DocOp::Move { from, to } => {
+                preimages
+                    .entry(from.clone())
+                    .or_insert_with(|| base_tree.docs.get(from).map(|d| d.sha256.clone()));
+                preimages
+                    .entry(to.clone())
+                    .or_insert_with(|| base_tree.docs.get(to).map(|d| d.sha256.clone()));
+            }
+        }
+    }
+    preimages
+}
+
+/// M31 (`P1-05`): Single canonical PC path resolver shared by `CommitScope::View` and
+/// `CommitScope::Element`. Preserves physical `pc/` subdirectories (e.g. `pc/ui/card.pc` stored
+/// at workspace path `pc/pc/ui/card.pc`) whenever `pc/<raw_norm>` exists in either `head_view` or
+/// `past_view`, stripping a legacy `pc/` namespace prefix only when `pc/<raw_norm>` does not exist
+/// in either view.
+fn resolve_scope_pc_paths(
+    head_view: &TreeView<'_>,
+    past_view: &TreeView<'_>,
+    raw: &str,
+) -> Result<(String, String), String> {
+    let raw_norm = normalize_path(raw);
+    let direct_ws = format!("pc/{raw_norm}");
+    if head_view.effective_doc_ref(&direct_ws).is_some()
+        || past_view.effective_doc_ref(&direct_ws).is_some()
+    {
+        return Ok((raw_norm, normalize_doc_path(&direct_ws)?));
+    }
+    if let Some(stripped) = raw_norm.strip_prefix("pc/") {
+        let stripped_rel = normalize_path(stripped);
+        let stripped_ws = normalize_doc_path(&format!("pc/{stripped_rel}"))?;
+        return Ok((stripped_rel, stripped_ws));
+    }
+    Ok((raw_norm, normalize_doc_path(&direct_ws)?))
 }
 

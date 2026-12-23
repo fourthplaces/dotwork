@@ -160,6 +160,10 @@ export class DraftOverlayController {
     string,
     { manifest: LiveDraftManifest; treeSha256: string; changedPaths: string[] }
   >();
+  // M31 (`P1-09`): Separate live HMR override-ref subscriptions from the 32-entry bounded
+  // `overrideRefManifests` data cache so evicting cached manifests NEVER unsubscribes a mounted
+  // `?take=B` module from SSE updates or gap reconciliation!
+  private subscribedOverrideRefs = new Set<string>();
   // M28 (`P1-10`): Track whether any explicit `?take=main` module has been requested so main
   // advances invalidate main-qualified modules even while the default overlay stays on a Take!
   private watchingExplicitMain = false;
@@ -284,6 +288,9 @@ export class DraftOverlayController {
     superseded?: boolean;
   }> {
     const cleanRef = refName.trim();
+    if (cleanRef && cleanRef !== 'main' && cleanRef !== this.refName) {
+      this.subscribedOverrideRefs.add(cleanRef);
+    }
     const seq = (this.overrideRefReqSeq.get(cleanRef) ?? 0) + 1;
     this.overrideRefReqSeq.set(cleanRef, seq);
     this.overrideRefInFlight.set(cleanRef, (this.overrideRefInFlight.get(cleanRef) ?? 0) + 1);
@@ -956,9 +963,14 @@ export class DraftOverlayController {
             sessionId: this.daemon.sessionId,
           });
         }
-        // M27/M30 (`P1-17`, `P2-06`): Reconcile EVERY active `?take=B` override ref on reconnect
-        // and `resync_required`, unioning previous + current PC inventories!
-        for (const oRef of Array.from(this.overrideRefManifests.keys())) {
+        // M27/M30/M31 (`P1-17`, `P2-06`, `P1-09`): Reconcile EVERY live `?take=B` override
+        // subscription on reconnect and `resync_required` (even if its manifest was evicted from
+        // the bounded 32-entry cache!), unioning previous + current PC inventories!
+        const activeOverrideRefs = new Set<string>([
+          ...this.subscribedOverrideRefs,
+          ...this.overrideRefManifests.keys(),
+        ]);
+        for (const oRef of activeOverrideRefs) {
           const prevOverride = this.overrideRefManifests.get(oRef);
           const prevOverrideTree = prevOverride?.treeSha256 ?? '';
           const prevOverridePaths = prevOverride?.changedPaths ?? [];
@@ -1155,7 +1167,10 @@ export class DraftOverlayController {
                       sessionId: this.daemon.sessionId,
                     });
                   }
-                  if (!this.overrideRefManifests.has(evRef)) {
+                  if (
+                    !this.subscribedOverrideRefs.has(evRef) &&
+                    !this.overrideRefManifests.has(evRef)
+                  ) {
                     continue;
                   }
                   const prevOverrideEntry = this.overrideRefManifests.get(evRef);
@@ -1169,21 +1184,32 @@ export class DraftOverlayController {
                   let refreshedOverridePaths: string[] = [];
                   let refreshedOverridePcPaths: string[] = [];
                   const sseFallbackSeq = this.overrideRefReqSeq.get(evRef) ?? 0;
+                  let supersededByNewer = false;
                   try {
                     const refreshed = await this.refreshManifestForRef(evRef);
+                    if (refreshed.superseded) {
+                      supersededByNewer = true;
+                    }
                     if (refreshed.treeSha256) overrideTree = refreshed.treeSha256;
                     refreshedOverridePaths = refreshed.changedPaths;
                     refreshedOverridePcPaths = this.toWorkspacePcPaths(refreshed.manifest.pcFiles);
                   } catch {
-                    // M28 (`P1-09`): Fence error fallback against concurrent fresher manifest responses!
+                    // M28/M31 (`P1-09`): Fence error fallback against concurrent fresher manifest
+                    // responses AND keep the bounded cache size at <= 32!
                     const appliedSeq = this.overrideRefAppliedSeq.get(evRef) ?? 0;
                     if (overrideTree && appliedSeq <= sseFallbackSeq) {
+                      this.evictOverrideRefIfFull(evRef);
                       this.overrideRefManifests.set(evRef, {
                         treeSha256: overrideTree,
                         changedPaths: payloadPaths,
                         hasDraft: evType !== 'live_draft_discarded',
                       });
+                    } else if (appliedSeq > sseFallbackSeq) {
+                      supersededByNewer = true;
                     }
+                  }
+                  if (supersededByNewer) {
+                    continue;
                   }
                   const fallbackPcPaths =
                     refreshedOverridePcPaths.length > 0

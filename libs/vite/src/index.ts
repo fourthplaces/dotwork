@@ -356,8 +356,12 @@ if (!window.__dwDevBridgeInstalled) {
         const type = typeof item.type === 'string' ? item.type : '';
         const path = normUpdatePath(item.path);
         const acceptedPath = normUpdatePath(item.acceptedPath);
+        const timestamp =
+          typeof item.timestamp === 'number' && Number.isFinite(item.timestamp)
+            ? item.timestamp
+            : null;
         if (path || acceptedPath) {
-          return { type, path, acceptedPath };
+          return { type, path, acceptedPath, timestamp };
         }
       }
       return null;
@@ -369,6 +373,12 @@ if (!window.__dwDevBridgeInstalled) {
       if (exp.type && u.type && exp.type !== u.type) return false;
       if (exp.path && u.path !== exp.path) return false;
       if (exp.acceptedPath && u.acceptedPath !== exp.acceptedPath) return false;
+      // M31 (P2-02): When monotonic timestamps are present on both sides, reject stale older
+      // vite:afterUpdate frames from before a queue overflow so an old update can NEVER satisfy
+      // a newer pending generation for the same module!
+      if (exp.timestamp !== null && u.timestamp !== null && u.timestamp < exp.timestamp) {
+        return false;
+      }
       return Boolean(exp.path || exp.acceptedPath);
     };
     import.meta.hot.on('dotwork:hmr-full-reload', (detail) => {
@@ -404,8 +414,10 @@ if (!window.__dwDevBridgeInstalled) {
         const type = typeof u.type === 'string' ? u.type : '';
         const path = normUpdatePath(u.path);
         const acceptedPath = normUpdatePath(u.acceptedPath);
+        const timestamp =
+          typeof u.timestamp === 'number' && Number.isFinite(u.timestamp) ? u.timestamp : null;
         if (path || acceptedPath) {
-          availableUpdates.push({ type, path, acceptedPath, consumed: false });
+          availableUpdates.push({ type, path, acceptedPath, timestamp, consumed: false });
         }
       }
       const remaining = [];
@@ -801,6 +813,7 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
 
   const hmrProducerEpoch = crypto.randomUUID();
   let hmrGeneration = 0;
+  let lastHmrTimestamp = 0;
   let hmrDraining = false;
   let hmrDrainPromise: Promise<void> | null = null;
   type PendingHmrBatch = {
@@ -820,7 +833,8 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
   ): Promise<boolean> => {
     if (!overlay || myGen !== (latestGenByRef.get(refBucket) ?? hmrGeneration)) return false;
     const isOverrideRefEvent = Boolean(ev.refName && ev.refName !== overlay.refName);
-    const timestamp = Date.now();
+    const timestamp = Math.max(Date.now(), lastHmrTimestamp + 1);
+    lastHmrTimestamp = timestamp;
     const updates: Array<{
       type: 'js-update' | 'css-update';
       path: string;
@@ -1020,12 +1034,14 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     // `pendingSettlement` before Vite applies the update and dispatches `dotwork:hmr-settled`
     // strictly inside `vite:afterUpdate` (or cancels on `vite:error`)!
     if (!isOverrideRefEvent && hasHotModuleUpdates) {
-      // M30 (`P2-08`): Send correlated `(type, path, acceptedPath)` tuples so unrelated updates
-      // `(A->C)` + `(D->B)` can NEVER falsely settle an expected `(A->B)` pair!
+      // M30/M31 (`P2-08`, `P2-02`): Send correlated `(type, path, acceptedPath, timestamp)` tuples
+      // so unrelated `(A->C)` + `(D->B)` updates AND pre-overflow stale timestamps can NEVER
+      // falsely settle a newer expected update!
       const expectedUpdates = updates.map((u) => ({
         type: u.type,
         path: u.path,
         acceptedPath: u.acceptedPath,
+        timestamp: u.timestamp,
       }));
       server.ws.send({
         type: 'custom',

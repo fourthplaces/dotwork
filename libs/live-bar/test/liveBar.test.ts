@@ -1517,6 +1517,46 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
       'M30 P2-09: dotwork:hmr-overflow MUST drop stale flight CSS cleanly!',
     );
 
+    // 11. M31 (`P2-03`): Equal-generation settlements are strictly idempotent — a duplicate
+    //     generation carrying a conflicting `treeSha256` MUST be rejected!
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-settled', {
+        detail: {
+          kind: 'draft_updated',
+          treeSha256: 'tree-gen5-accepted',
+          epoch: 'epoch-B',
+          generation: 5,
+        },
+      }),
+    );
+    flushRafs();
+    lastSse.emitMessage(
+      JSON.stringify({
+        eventType: 'live_draft_updated',
+        payload: {
+          refName: 'take/empty',
+          treeSha256: 'tree-gen5-conflict',
+          liveCssPatch: { 'card.pc': '.card { color: orange; }' },
+        },
+      }),
+    );
+    assert.ok(headEl.querySelector('style'), 'M31 P2-03: flight CSS active for conflicting tree');
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-settled', {
+        detail: {
+          kind: 'draft_updated',
+          treeSha256: 'tree-gen5-conflict',
+          epoch: 'epoch-B',
+          generation: 5,
+        },
+      }),
+    );
+    flushRafs();
+    assert.ok(
+      headEl.querySelector('style'),
+      'M31 P2-03: duplicate generation=5 with conflicting treeSha256 MUST be rejected!',
+    );
+
     mounted.destroy();
   } finally {
     (globalThis as Record<string, unknown>).window = origWindow;

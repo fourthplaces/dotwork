@@ -32,6 +32,9 @@ pub(super) struct StateOpCommitOptions {
     pub validate_pc_replace_syntax: bool,
     pub dedupe_element_names: bool,
     pub reattach_room_anchors: bool,
+    /// M31 (`P0-04`): True when callers already normalized `StateOp::PcReplace`/`PcRemove` paths
+    /// via typed [`PcRelPath`] so `commit_validated_state_ops` NEVER strips `pc/` a second time!
+    pub pc_paths_normalized: bool,
 }
 
 pub(super) struct CommittedStateOps {
@@ -117,7 +120,11 @@ pub(super) fn commit_validated_state_ops(
                 });
             }
             StateOp::PcReplace { path, content } => {
-                let clean = s.normalize_pc_rel(&path);
+                let clean = if opts.pc_paths_normalized {
+                    path.clone()
+                } else {
+                    s.normalize_pc_rel(&path)
+                };
                 if clean.is_empty() || clean.contains("..") {
                     return Err(format!("Invalid .pc path \"{path}\"."));
                 }
@@ -150,7 +157,11 @@ pub(super) fn commit_validated_state_ops(
                 }
             }
             StateOp::PcRemove { path } => {
-                let clean = s.normalize_pc_rel(&path);
+                let clean = if opts.pc_paths_normalized {
+                    path.clone()
+                } else {
+                    s.normalize_pc_rel(&path)
+                };
                 if clean.is_empty() || clean.contains("..") {
                     return Err(format!("Invalid .pc path \"{path}\"."));
                 }

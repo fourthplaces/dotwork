@@ -354,13 +354,23 @@ impl SessionPcWatcher {
                     .collect(),
                 _ => raw_files,
             };
-            // M30 (`P1-11`): Always explicitly probe every startup-loaded/admitted `.pc` file
-            // belonging to this target even if it lives deeper than `MAX_DEPTH`!
-            if let Some((loaded_pc_rels, _, _)) = inventories.get(&target.session_id) {
+            // M30 (`P1-11`) + M31 (`P1-07`): Always explicitly probe BOTH live loaded `.pc` files
+            // AND durable admitted deep-file subscriptions (surviving deletion) so recreating a
+            // depth->MAX_DEPTH file at the same path is immediately detected!
+            {
                 let mut seen_rels: HashSet<String> =
                     files.iter().map(|(r, _)| r.clone()).collect();
-                for loaded_rel in loaded_pc_rels {
-                    if seen_rels.contains(loaded_rel) {
+                let mut probe_rels: Vec<String> = Vec::new();
+                if let Some((loaded_pc_rels, _, _)) = inventories.get(&target.session_id) {
+                    probe_rels.extend(loaded_pc_rels.iter().cloned());
+                }
+                if let Some((durable_pc_rels, _, _)) =
+                    sessions.durable_disk_probe_paths(&target.session_id)
+                {
+                    probe_rels.extend(durable_pc_rels);
+                }
+                for loaded_rel in probe_rels {
+                    if seen_rels.contains(&loaded_rel) {
                         continue;
                     }
                     let maybe_sub = match target.rel_prefix.as_deref() {
@@ -372,7 +382,7 @@ impl SessionPcWatcher {
                     if let Some(sub_rel) = maybe_sub {
                         let full = target.root_dir.join(&sub_rel);
                         seen_rels.insert(loaded_rel.clone());
-                        files.push((loaded_rel.clone(), full));
+                        files.push((loaded_rel, full));
                     }
                 }
             }
@@ -476,20 +486,37 @@ impl SessionPcWatcher {
                 self.dir_scans.insert(scan_key, scanned);
                 out
             };
-            // M30 (`P1-11`): Always explicitly probe every startup-loaded code/engine file even
-            // when its depth exceeds `MAX_DEPTH` or its extension is outside `is_watched_code_ext`!
-            if let Some((_, loaded_code_rels, loaded_eng_rels)) = inventories.get(&target.session_id)
+            // M30 (`P1-11`) + M31 (`P1-07`): Always explicitly probe BOTH live loaded code/engine
+            // files AND durable admitted deep-file subscriptions (surviving deletion) so recreating
+            // a deep or custom-extension file at the same path is immediately detected!
             {
-                let loaded_list = match target.namespace {
-                    "code" => loaded_code_rels,
-                    "engines" => loaded_eng_rels,
-                    _ => loaded_code_rels,
-                };
                 let mut seen_rels: HashSet<String> =
                     files.iter().map(|(r, _)| r.clone()).collect();
-                for loaded_rel in loaded_list {
+                let mut probe_list: Vec<String> = Vec::new();
+                if let Some((_, loaded_code_rels, loaded_eng_rels)) =
+                    inventories.get(&target.session_id)
+                {
+                    let loaded_list = match target.namespace {
+                        "code" => loaded_code_rels,
+                        "engines" => loaded_eng_rels,
+                        _ => loaded_code_rels,
+                    };
+                    probe_list.extend(loaded_list.iter().cloned());
+                }
+                if let Some((_, durable_code_rels, durable_eng_rels)) =
+                    sessions.durable_disk_probe_paths(&target.session_id)
+                {
+                    let durable_list = match target.namespace {
+                        "code" => durable_code_rels,
+                        "engines" => durable_eng_rels,
+                        _ => durable_code_rels,
+                    };
+                    probe_list.extend(durable_list);
+                }
+                for loaded_rel in probe_list {
                     if seen_rels.insert(loaded_rel.clone()) {
-                        files.push((loaded_rel.clone(), target.root_dir.join(loaded_rel)));
+                        let full = target.root_dir.join(&loaded_rel);
+                        files.push((loaded_rel, full));
                     }
                 }
             }
@@ -1251,6 +1278,142 @@ mod tests {
         assert!(
             store.read_pc_file(&sid2, "eq.pc").unwrap().is_none(),
             "M30 P2-03: eq.pc deleted before replacement session's first poll MUST be removed!"
+        );
+    }
+
+    #[test]
+    fn m31_watcher_retained_code_baseline_channel_leases_and_deep_delete_recreate() {
+        use crate::channel::{ChannelPolicy, HelloRequest, Principal, PrincipalBadge};
+        use crate::reconciler::FieldPath;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("m31-watch");
+        let pc_dir = proj.join("pc");
+        let code_dir = proj.join("code");
+        let deep_dir = pc_dir.join("d1/d2/d3/d4/d5/d6/d7");
+        std::fs::create_dir_all(&deep_dir).unwrap();
+        std::fs::create_dir_all(&code_dir).unwrap();
+        std::fs::write(
+            proj.join("project.json"),
+            serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m31-watch",
+                "title": "M31Watch",
+                "engine": "html",
+                "designs": [],
+                "pcEntries": [{ "id": "card", "path": "card.pc", "target": "html", "label": "Card", "active": true }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let card_pc = pc_dir.join("card.pc");
+        let deep_pc = deep_dir.join("deep.pc");
+        let app_ts = code_dir.join("app.ts");
+        std::fs::write(&card_pc, "target html\npublic component Card { render div { text \"v1\" } }\n").unwrap();
+        std::fs::write(&deep_pc, "target html\npublic component Deep { render div { text \"deep-v1\" } }\n").unwrap();
+        std::fs::write(&app_ts, "export const v = 'A';\n").unwrap();
+
+        let store = test_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut watcher = SessionPcWatcher::new();
+        let _ = watcher.poll(&store);
+
+        // 1. M31 (`P0-02` Repro A): External edit A -> B ingested, then unpublished Studio edit B -> C,
+        //    then 20 periodic content-sweep ticks with disk STILL at B -> MUST preserve C!
+        std::fs::write(&app_ts, "export const v = 'B';\n").unwrap();
+        assert!(watcher.poll(&store) >= 1);
+        assert_eq!(store.read_code_file(&sid, "app.ts").unwrap().as_deref(), Some("export const v = 'B';\n"));
+
+        store.write_code_file(&sid, "app.ts", "export const v = 'C-unpublished';\n").unwrap();
+        for _ in 0..20 {
+            let _ = watcher.poll(&store);
+        }
+        assert_eq!(
+            store.read_code_file(&sid, "app.ts").unwrap().as_deref(),
+            Some("export const v = 'C-unpublished';\n"),
+            "M31 P0-02: periodic content sweep MUST NOT clobber unpublished Studio edit C back to unchanged disk B!"
+        );
+
+        // 2. M31 (`P1-04`): Active channel lease (NO hard FieldLock!) blocks BOTH external code
+        //    edit AND external deletions of `.pc` and `code/*`!
+        let alice_p = Principal {
+            id: "u:alice-w".to_string(),
+            policy: ChannelPolicy::Editor,
+            on_behalf_of: None,
+            badge: PrincipalBadge::Guest,
+        };
+        let hello: HelloRequest = serde_json::from_value(serde_json::json!({
+            "protocolVersion": 1,
+            "profile": { "name": "Alice" }
+        }))
+        .unwrap();
+        let w = store.join_channel(&sid, alice_p, &hello).unwrap();
+        let pc_lease = store
+            .acquire_channel_lease(&sid, &w.session_id, FieldPath::parse("pc/card.pc"), 60_000)
+            .unwrap();
+        let code_lease = store
+            .acquire_channel_lease(&sid, &w.session_id, FieldPath::parse("code/app.ts"), 60_000)
+            .unwrap();
+
+        std::fs::write(&app_ts, "export const v = 'D-blocked-by-lease';\n").unwrap();
+        std::fs::remove_file(&card_pc).unwrap();
+        let _ = watcher.poll(&store);
+        assert_eq!(
+            store.read_code_file(&sid, "app.ts").unwrap().as_deref(),
+            Some("export const v = 'C-unpublished';\n"),
+            "M31 P1-04: active channel lease MUST block watcher code replacement!"
+        );
+        assert!(
+            store.read_pc_file(&sid, "card.pc").unwrap().is_some(),
+            "M31 P1-04: active channel lease MUST block watcher .pc deletion!"
+        );
+
+        // Release both leases -> watcher immediately reconciles `app.ts` edit and `card.pc` delete!
+        store.release_lease(&sid, &pc_lease.id).unwrap();
+        store.release_lease(&sid, &code_lease.id).unwrap();
+        assert!(watcher.poll(&store) >= 2);
+        assert_eq!(
+            store.read_code_file(&sid, "app.ts").unwrap().as_deref(),
+            Some("export const v = 'D-blocked-by-lease';\n")
+        );
+        assert!(store.read_pc_file(&sid, "card.pc").unwrap().is_none());
+
+        // 3. M31 (`P0-02` Repro B): Delete `app.ts` immediately after external ingestion -> MUST
+        //    remove `app.ts` from workspace (no ghost document)!
+        std::fs::remove_file(&app_ts).unwrap();
+        assert!(watcher.poll(&store) >= 1);
+        assert!(
+            store.read_code_file(&sid, "app.ts").unwrap().is_none(),
+            "M31 P0-02: deleting code file right after external edit MUST NOT leave ghost document!"
+        );
+
+        // 4. M31 (`P1-07`): Delete depth-7 `.pc` file, confirm watcher removes it, then RECREATE it
+        //    at the exact same depth-7 path -> watcher MUST immediately re-ingest it!
+        std::fs::remove_file(&deep_pc).unwrap();
+        assert!(watcher.poll(&store) >= 1);
+        assert!(store.read_pc_file(&sid, "d1/d2/d3/d4/d5/d6/d7/deep.pc").unwrap().is_none());
+
+        std::fs::write(
+            &deep_pc,
+            "target html\npublic component Deep { render div { text \"deep-recreated\" } }\n",
+        )
+        .unwrap();
+        assert!(
+            watcher.poll(&store) >= 1,
+            "M31 P1-07: recreating a deleted depth-7 admitted .pc file MUST be detected by watcher!"
+        );
+        assert!(
+            store
+                .read_pc_file(&sid, "d1/d2/d3/d4/d5/d6/d7/deep.pc")
+                .unwrap()
+                .unwrap()
+                .contains("deep-recreated")
         );
     }
 }

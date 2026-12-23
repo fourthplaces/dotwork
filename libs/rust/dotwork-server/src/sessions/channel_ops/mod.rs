@@ -286,6 +286,46 @@ impl SessionStore {
         principal: Principal,
         hello: &HelloRequest,
     ) -> Result<WelcomeResponse, String> {
+        let (welcome, _) = self.join_channel_inner(workspace_id, principal, hello, false)?;
+        Ok(welcome)
+    }
+
+    /// M31 (`P2-04`): Atomic channel admission + capture bridge registration under the SAME
+    /// `write_session` lock so two concurrent resumptions are strictly serialized and an earlier
+    /// join can NEVER overwrite a newer channel's capture sender!
+    pub fn join_channel_with_capture(
+        &self,
+        workspace_id: &str,
+        principal: Principal,
+        hello: &HelloRequest,
+    ) -> Result<
+        (
+            WelcomeResponse,
+            Option<tokio::sync::mpsc::UnboundedReceiver<crate::observe::OutboundCaptureRequest>>,
+        ),
+        String,
+    > {
+        self.join_channel_inner(
+            workspace_id,
+            principal,
+            hello,
+            hello.profile.features.can_render_capture,
+        )
+    }
+
+    fn join_channel_inner(
+        &self,
+        workspace_id: &str,
+        principal: Principal,
+        hello: &HelloRequest,
+        attach_capture: bool,
+    ) -> Result<
+        (
+            WelcomeResponse,
+            Option<tokio::sync::mpsc::UnboundedReceiver<crate::observe::OutboundCaptureRequest>>,
+        ),
+        String,
+    > {
         if hello.protocol_version != CHANNEL_PROTOCOL_VERSION {
             return Err(format!(
                 "Unsupported protocolVersion {} (server supports {}).",
@@ -293,7 +333,7 @@ impl SessionStore {
             ));
         }
         let now_ms = now_epoch_ms();
-        let (welcome, evicted_leases, rev, joined_session) = {
+        let (welcome, cap_rx, evicted_leases, rev, joined_session) = {
             let mut guard = self.write_session(workspace_id)?;
             let s = &mut *guard;
             let evicted = s.roster.get_mut().prune_expired(now_ms);
@@ -308,6 +348,15 @@ impl SessionStore {
                         .release_leases_for_session(&joined.session.session_id),
                 );
             }
+            let cap_rx = if attach_capture {
+                Some(self.live_bridge().attach_client_for_channel(
+                    workspace_id,
+                    &joined.session.session_id,
+                    &joined.channel_id,
+                ))
+            } else {
+                None
+            };
             let files: Vec<String> = s
                 .workspace
                 .text_map_under("pc/")
@@ -370,7 +419,7 @@ impl SessionStore {
                 missed_events,
                 resync_required,
             };
-            (welcome, revoked_leases, s.rev, joined)
+            (welcome, cap_rx, revoked_leases, s.rev, joined)
         };
         let event_name = if joined_session.resumed {
             "participant_resumed"
@@ -394,7 +443,7 @@ impl SessionStore {
                 json!({ "leaseId": lease.id, "path": lease.path.display(), "reason": "session_evicted" }),
             );
         }
-        Ok(welcome)
+        Ok((welcome, cap_rx))
     }
 
     /// Suspend a disconnected channel's session into the 15s grace window (`Connected → Suspended`).

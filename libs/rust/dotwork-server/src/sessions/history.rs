@@ -60,14 +60,29 @@ fn resolve_pick_source_metadata(
                 for dp in pending_for_pick {
                     pending_deletes.insert(dp);
                 }
-                for ref_name in &matched_refs {
-                    if let Some(conflicts) = s.draft_hydrated_meta_conflicts.get(ref_name) {
-                        for c in conflicts {
-                            if !hydrated_conflicts
-                                .iter()
-                                .any(|e| e.path == c.path && e.reason == c.reason)
-                            {
-                                hydrated_conflicts.push(c.clone());
+                if matched_refs.is_empty() {
+                    // M31 (`P0-03`): Historical beat with zero surviving Take ref tips MUST still
+                    // consult durable beat-scoped hydrated metadata conflict provenance (stopping at
+                    // any authoritative resolution snapshot) so generic FullGraph picks never drop
+                    // unresolved conflicts!
+                    for c in s.resolve_beat_hydrated_meta_conflicts(&pick.beat_id) {
+                        if !hydrated_conflicts
+                            .iter()
+                            .any(|e| e.path == c.path && e.reason == c.reason)
+                        {
+                            hydrated_conflicts.push(c);
+                        }
+                    }
+                } else {
+                    for ref_name in &matched_refs {
+                        if let Some(conflicts) = s.draft_hydrated_meta_conflicts.get(ref_name) {
+                            for c in conflicts {
+                                if !hydrated_conflicts
+                                    .iter()
+                                    .any(|e| e.path == c.path && e.reason == c.reason)
+                                {
+                                    hydrated_conflicts.push(c.clone());
+                                }
                             }
                         }
                     }
@@ -726,9 +741,7 @@ impl SessionStore {
                 }
             }
             let take_abort_snap = s.workspace.history().take_abort_snapshot(ref_key);
-            let prev_beat_baselines = s.beat_disk_baselines.clone();
-            let prev_pending_deletes = s.draft_pending_deletes.clone();
-            let prev_hydrated_conflicts = s.draft_hydrated_meta_conflicts.clone();
+            let prev_side_state = s.snapshot_take_side_state();
             let prev_take_meta = s
                 .workspace
                 .history()
@@ -778,22 +791,27 @@ impl SessionStore {
             ) {
                 Ok(out) => out,
                 Err(err) => {
+                    s.restore_take_side_state(prev_side_state);
                     s.draft_disk_baselines = prev_baselines;
-                    s.beat_disk_baselines = prev_beat_baselines;
-                    s.draft_pending_deletes = prev_pending_deletes;
-                    s.draft_hydrated_meta_conflicts = prev_hydrated_conflicts;
                     s.workspace
                         .history_mut()
                         .rollback_failed_take_commit(take_abort_snap);
                     return Err(err);
                 }
             };
-            // M29 (`P0-05`): Clear ONLY hydrated metadata conflicts whose specific field paths
-            // were explicitly resolved by `tx.next_meta` (never drop unrelated conflicts!).
+            // M29 (`P0-05`) + M31 (`P1-02`): Clear ONLY hydrated metadata conflicts whose specific
+            // field paths were explicitly resolved by `tx.next_meta`, AND record the authoritative
+            // post-resolution conflict snapshot (including `vec![]` when all conflicts were cleared)
+            // on the newly created beat so ancestor walks can never resurrect resolved fields!
+            let mut recorded_resolution = false;
             if let Some(ref resolved_paths) = resolved_conflict_paths {
                 if !resolved_paths.is_empty() {
                     if let Some(list) = s.draft_hydrated_meta_conflicts.get_mut(ref_key) {
+                        let before_len = list.len();
                         list.retain(|c| !resolved_paths.contains(&c.path));
+                        if list.len() != before_len {
+                            recorded_resolution = true;
+                        }
                         if list.is_empty() {
                             s.draft_hydrated_meta_conflicts.remove(ref_key);
                         }
@@ -804,14 +822,20 @@ impl SessionStore {
                 if let Some(map) = s.draft_disk_baselines.get(ref_key).cloned() {
                     s.beat_disk_baselines.insert(bid.clone(), map);
                 }
+                if recorded_resolution {
+                    let remaining = s
+                        .draft_hydrated_meta_conflicts
+                        .get(ref_key)
+                        .cloned()
+                        .unwrap_or_default();
+                    s.beat_hydrated_meta_conflicts.insert(bid.clone(), remaining);
+                }
             }
             let persistence_warning = match self.persist_live_draft_store_if_disk_backed(s) {
                 Ok(warn) => warn,
                 Err(err) => {
+                    s.restore_take_side_state(prev_side_state);
                     s.draft_disk_baselines = prev_baselines;
-                    s.beat_disk_baselines = prev_beat_baselines;
-                    s.draft_pending_deletes = prev_pending_deletes;
-                    s.draft_hydrated_meta_conflicts = prev_hydrated_conflicts;
                     s.workspace
                         .history_mut()
                         .rollback_failed_take_commit(take_abort_snap);

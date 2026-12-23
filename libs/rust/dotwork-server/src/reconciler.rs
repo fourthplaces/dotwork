@@ -81,6 +81,20 @@ impl FieldPath {
                 }
             }
         }
+        // M31 (`P1-04`): Normalize bare workspace file namespaces (`code/...`, `engines/...`,
+        // `sources/...`) to the canonical `["file", ...]` form used by `from_workspace_path` so
+        // locks/leases acquired via `FieldPath::parse("code/app.ts")` conflict identically with
+        // `FieldPath::from_workspace_path("code/app.ts")`!
+        if matches!(
+            self.0.first().map(String::as_str),
+            Some("code" | "engines" | "sources")
+        ) && self.0.len() >= 2
+        {
+            let mut out = Vec::with_capacity(self.0.len() + 1);
+            out.push("file".to_string());
+            out.extend(self.0.iter().cloned());
+            return out;
+        }
         self.0.clone()
     }
 

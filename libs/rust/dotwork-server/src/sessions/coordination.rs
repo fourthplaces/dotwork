@@ -58,6 +58,36 @@ impl SessionStore {
         emit_tx_event: bool,
         refactor_suggestions: Vec<paperclip::RefactorSuggestion>,
     ) -> Result<ReconcileOutcome, String> {
+        self.reconcile_batch_core_inner(
+            session_id,
+            actor,
+            label,
+            base_rev,
+            ops,
+            policy,
+            reverts_tx_id,
+            mark_undone,
+            emit_tx_event,
+            refactor_suggestions,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn reconcile_batch_core_inner(
+        &self,
+        session_id: &str,
+        actor: Actor,
+        label: &str,
+        base_rev: Option<u64>,
+        ops: Vec<StateOp>,
+        policy: ConflictPolicy,
+        reverts_tx_id: Option<String>,
+        mark_undone: Option<(String, bool)>,
+        emit_tx_event: bool,
+        refactor_suggestions: Vec<paperclip::RefactorSuggestion>,
+        pc_paths_normalized: bool,
+    ) -> Result<ReconcileOutcome, String> {
         if ops.is_empty() {
             return Err("reconcile_batch requires at least one StateOp.".to_string());
         }
@@ -67,7 +97,7 @@ impl SessionStore {
             let s = &mut *guard;
 
             let (ops, effective_base_rev) =
-                match resolve_stale_pc_replace_ops(s, base_rev, ops, policy) {
+                match resolve_stale_pc_replace_ops(s, base_rev, ops, policy, pc_paths_normalized) {
                     Ok(pair) => pair,
                     Err(conflicts) => {
                         let rev = s.rev;
@@ -142,6 +172,7 @@ impl SessionStore {
                             validate_pc_replace_syntax: true,
                             dedupe_element_names: false,
                             reattach_room_anchors: false,
+                            pc_paths_normalized,
                         },
                     )?;
 

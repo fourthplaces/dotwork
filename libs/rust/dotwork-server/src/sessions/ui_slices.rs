@@ -577,6 +577,12 @@ impl SessionStore {
             // M30 (`P1-03`): Reject reusing an active whole-file stream ID for component-slice
             // streaming, and key slices by `(actor_id, stream_id, path, component_name)` so
             // parallel slices never clobber each other or whole-file previews.
+            let slot_key = (actor.id.clone(), stream_id.to_string());
+            if s.committing_stream_slots.contains(&slot_key) {
+                return Err(format!(
+                    "Stream `{stream_id}` currently has a commit in flight and cannot be reused for component-slice streaming."
+                ));
+            }
             let whole_key = super::StreamBufferKey::WholeFile {
                 actor_id: actor.id.clone(),
                 stream_id: stream_id.to_string(),
@@ -585,6 +591,10 @@ impl SessionStore {
                 return Err(format!(
                     "Stream `{stream_id}` is already active as a whole-file preview and cannot be reused for component-slice streaming."
                 ));
+            }
+            {
+                let g = s.stream_slot_gens.entry(slot_key).or_insert(0);
+                *g = g.saturating_add(1);
             }
             let buf_key = super::StreamBufferKey::Slice {
                 actor_id: actor.id.clone(),
