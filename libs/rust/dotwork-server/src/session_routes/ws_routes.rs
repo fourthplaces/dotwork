@@ -122,7 +122,13 @@ pub(super) async fn session_ws(
     if let Err(resp) = verify_ws_handshake(&store, &headers, query.token.as_deref()) {
         return resp;
     }
-    let verified_proxy = crate::channel_routes::resolve_verified_proxy_principal(&headers);
+    let verified_proxy = match crate::channel_routes::verify_proxy_principal_strict(&headers) {
+        crate::channel_routes::ProxyAuthResolution::Verified(p) => Some(p),
+        crate::channel_routes::ProxyAuthResolution::Standalone => None,
+        crate::channel_routes::ProxyAuthResolution::Invalid(reason) => {
+            return err_json(StatusCode::UNAUTHORIZED, reason);
+        }
+    };
     ws.on_upgrade(move |socket| drive_session_ws(socket, store, id, verified_proxy))
 }
 
@@ -341,7 +347,13 @@ pub(super) async fn bridge_ws(
     if let Err(resp) = verify_ws_handshake(&store, &headers, query.token.as_deref()) {
         return resp;
     }
-    let verified_proxy = crate::channel_routes::resolve_verified_proxy_principal(&headers);
+    let verified_proxy = match crate::channel_routes::verify_proxy_principal_strict(&headers) {
+        crate::channel_routes::ProxyAuthResolution::Verified(p) => Some(p),
+        crate::channel_routes::ProxyAuthResolution::Standalone => None,
+        crate::channel_routes::ProxyAuthResolution::Invalid(reason) => {
+            return err_json(StatusCode::UNAUTHORIZED, reason);
+        }
+    };
     ws.on_upgrade(move |socket| drive_bridge_ws(socket, store, verified_proxy))
 }
 
@@ -965,7 +977,13 @@ pub(super) async fn mcp_rpc(
         .or_else(|| headers.get("x-dotwork-profile").and_then(|v| v.to_str().ok()))
         .and_then(dotwork_mcp_schema::ToolProfile::parse)
         .unwrap_or(dotwork_mcp_schema::ToolProfile::Coding);
-    let verified_proxy = crate::channel_routes::resolve_verified_proxy_principal(&headers);
+    let verified_proxy = match crate::channel_routes::verify_proxy_principal_strict(&headers) {
+        crate::channel_routes::ProxyAuthResolution::Verified(p) => Some(p),
+        crate::channel_routes::ProxyAuthResolution::Standalone => None,
+        crate::channel_routes::ProxyAuthResolution::Invalid(reason) => {
+            return err_json(StatusCode::UNAUTHORIZED, reason);
+        }
+    };
     let reply = mcp::handle_rpc_with_proxy_window_profile(
         store,
         session_client_name.as_deref(),

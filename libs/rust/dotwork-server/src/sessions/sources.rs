@@ -449,6 +449,15 @@ impl SessionStore {
         let (commit, report, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            // M28 (`P1-03`): Enforce the single `.pc` disk admission gate (`.pc` extension +
+            // configured `paperclip.dirs` + `allowed_roots`) BEFORE committing any generic
+            // workspace transaction that touches `pc/*`!
+            if !s.is_archive_session() {
+                for pc_ws_path in &tx_pc_paths {
+                    let rel = pc_ws_path.strip_prefix("pc/").unwrap_or(pc_ws_path.as_str());
+                    s.validate_pc_disk_admission(rel, &allowed_roots)?;
+                }
+            }
             // Enforce active reconciler FieldLock(s) BEFORE mutating history across BOTH document
             // paths AND metadata field paths (`P1-10`) using resolved actor identity!
             let pre_meta = s.workspace.meta().clone();

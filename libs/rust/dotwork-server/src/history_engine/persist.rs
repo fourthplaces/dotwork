@@ -82,6 +82,11 @@ pub struct PersistDirLock {
 }
 
 impl PersistDirLock {
+    /// M28 (`P0-11`): Canonical absolute persistence directory protected by this held lock.
+    pub fn dir(&self) -> &Path {
+        &self.canon_dir
+    }
+
     fn assert_matches(&self, dir: &Path) -> Result<(), String> {
         let target = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         if self.canon_dir != target {
@@ -219,6 +224,16 @@ pub(crate) fn create_dir_all_durable(dir: &Path) -> std::io::Result<()> {
         None
     };
     if !missing.is_empty() {
+        // M28 (`P1-01`): Invalidate `first_existing_parent_canon` in `CONFIRMED_SYNCED_DIRS`
+        // BEFORE mutating its directory entries via `create_dir_all`. If syncing that parent
+        // subsequently fails and a caller retries after the child directory already exists, the
+        // retry cannot falsely stop at a stale cached parent confirmation!
+        if let Some(ref parent_canon) = first_existing_parent_canon {
+            if let Ok(parent_ident) = dir_identity(parent_canon) {
+                let mut guard = confirmed.lock().unwrap_or_else(|p| p.into_inner());
+                guard.remove(&parent_ident);
+            }
+        }
         fs::create_dir_all(dir)?;
     }
 

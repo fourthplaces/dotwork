@@ -243,12 +243,19 @@ impl SessionPcWatcher {
         }
         let targets = sessions.watched_pc_targets();
         let mut keep: HashMap<(String, String), DiskSig> = HashMap::new();
+        let mut healthy_pc_sessions: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut healthy_code_namespaces: std::collections::HashSet<(String, &'static str)> =
+            std::collections::HashSet::new();
         let mut ingested = 0usize;
 
         for target in targets {
             let target_seed_key = format!("{}:{}", target.session_id, target.root_dir.display());
             let is_initial_seed = !self.seeded_sessions.contains(&target_seed_key);
             self.seeded_sessions.insert(target_seed_key);
+            if target.root_dir.is_dir() {
+                healthy_pc_sessions.insert(target.session_id.clone());
+            }
 
             let scan_key = (target.session_id.clone(), target.root_dir.clone());
             let (raw_files, companions): (Vec<(String, PathBuf)>, Vec<(String, PathBuf)>) =
@@ -383,6 +390,9 @@ impl SessionPcWatcher {
             let seed_key = format!("{}:{}", target.session_id, target.namespace);
             let is_initial_seed = !self.seeded_code_sessions.contains(&seed_key);
             self.seeded_code_sessions.insert(seed_key);
+            if target.root_dir.is_dir() {
+                healthy_code_namespaces.insert((target.session_id.clone(), target.namespace));
+            }
 
             let scan_key = (
                 format!("{}:code:{}", target.session_id, target.namespace),
@@ -443,6 +453,54 @@ impl SessionPcWatcher {
                         if let Some(prev) = self.sigs.get(&key).cloned() {
                             keep.insert(key, prev);
                         }
+                    }
+                }
+            }
+        }
+
+        // M28 (`P1-04`): Reconcile disappeared previously-observed files against confirmed disk
+        // absence (under `PhysicalDestLocks`) so external deletes & renames never leave ghosts!
+        for ((sid, raw_key), prev_sig) in &self.sigs {
+            if !open_sessions.contains(sid) || keep.contains_key(&(sid.clone(), raw_key.clone())) {
+                continue;
+            }
+            if raw_key.starts_with("companion:") {
+                continue;
+            }
+            if let Some(rel) = raw_key.strip_prefix("code:") {
+                if !healthy_code_namespaces.contains(&(sid.clone(), "code")) {
+                    keep.insert((sid.clone(), raw_key.clone()), prev_sig.clone());
+                    continue;
+                }
+                match sessions.ingest_external_code_deletion(sid, "code", rel) {
+                    Ok(true) => ingested += 1,
+                    Ok(false) => {}
+                    Err(_) => {
+                        keep.insert((sid.clone(), raw_key.clone()), prev_sig.clone());
+                    }
+                }
+            } else if let Some(rel) = raw_key.strip_prefix("engines:") {
+                if !healthy_code_namespaces.contains(&(sid.clone(), "engines")) {
+                    keep.insert((sid.clone(), raw_key.clone()), prev_sig.clone());
+                    continue;
+                }
+                match sessions.ingest_external_code_deletion(sid, "engines", rel) {
+                    Ok(true) => ingested += 1,
+                    Ok(false) => {}
+                    Err(_) => {
+                        keep.insert((sid.clone(), raw_key.clone()), prev_sig.clone());
+                    }
+                }
+            } else {
+                if !healthy_pc_sessions.contains(sid) {
+                    keep.insert((sid.clone(), raw_key.clone()), prev_sig.clone());
+                    continue;
+                }
+                match sessions.ingest_external_pc_deletion(sid, raw_key) {
+                    Ok(true) => ingested += 1,
+                    Ok(false) => {}
+                    Err(_) => {
+                        keep.insert((sid.clone(), raw_key.clone()), prev_sig.clone());
                     }
                 }
             }

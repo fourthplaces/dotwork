@@ -116,10 +116,11 @@ function parseDotworkTomlPcDirs(projectRoot: string): string[] {
   while ((match = strRe.exec(dirsChunk)) !== null) {
     const entry = (match[1] ?? match[2] ?? '').trim();
     if (entry && !entry.includes('..')) {
+      // M28 (`P1-11`): Keep ALL configured dirs regardless of current filesystem existence so
+      // `isMultiDir` identity matches `dotwork-server`'s `configured_dirs.len() > 1` rule even
+      // before a configured directory has been created on disk!
       const abs = path.resolve(projectRoot, entry);
-      if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
-        dirs.push(realpathSafe(abs));
-      }
+      dirs.push(realpathSafe(abs));
     }
   }
   return dirs;
@@ -149,6 +150,13 @@ export class DraftOverlayController {
     string,
     { treeSha256: string; changedPaths: string[]; hasDraft: boolean }
   >();
+  // M28 (`P1-09`): Independent monotonic request/applied sequence fences for every watched ref
+  // so out-of-order foreign-Take manifest responses or error fallbacks can NEVER regress state!
+  private overrideRefReqSeq = new Map<string, number>();
+  private overrideRefAppliedSeq = new Map<string, number>();
+  // M28 (`P1-10`): Track whether any explicit `?take=main` module has been requested so main
+  // advances invalidate main-qualified modules even while the default overlay stays on a Take!
+  private watchingExplicitMain = false;
   private listeners = new Set<(ev: OverlayUpdateEvent) => void>();
   private sseAbort: AbortController | null = null;
 
@@ -244,26 +252,44 @@ export class DraftOverlayController {
     changedPaths: string[];
   }> {
     const cleanRef = refName.trim();
+    const seq = (this.overrideRefReqSeq.get(cleanRef) ?? 0) + 1;
+    this.overrideRefReqSeq.set(cleanRef, seq);
     const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/manifest?ref=${encodeURIComponent(cleanRef)}`;
     const res = await fetch(url, { headers: this.headers() });
     if (!res.ok) {
       throw new Error(`Failed to fetch draft manifest for ref "${cleanRef}" (${res.status})`);
     }
     const next = (await res.json()) as LiveDraftManifest;
-    const treeSha256 = next.hasDraft
-      ? (next.draftTreeSha256 ?? next.mainTreeSha256 ?? '')
-      : (next.mainTreeSha256 ?? '');
+    const treeSha256 =
+      cleanRef === 'main'
+        ? (next.mainTreeSha256 ?? '')
+        : next.hasDraft
+          ? (next.draftTreeSha256 ?? next.mainTreeSha256 ?? '')
+          : (next.mainTreeSha256 ?? '');
     const changedPaths = (next.changedPaths ?? []).map((c) => c.path);
-    if (this.overrideRefManifests.size >= 32 && !this.overrideRefManifests.has(cleanRef)) {
-      const oldest = this.overrideRefManifests.keys().next().value;
-      if (oldest !== undefined) this.overrideRefManifests.delete(oldest);
+    const appliedSeq = this.overrideRefAppliedSeq.get(cleanRef) ?? 0;
+    if (seq >= appliedSeq) {
+      this.overrideRefAppliedSeq.set(cleanRef, seq);
+      if (this.overrideRefManifests.size >= 32 && !this.overrideRefManifests.has(cleanRef)) {
+        const oldest = this.overrideRefManifests.keys().next().value;
+        if (oldest !== undefined) {
+          this.overrideRefManifests.delete(oldest);
+          this.overrideRefReqSeq.delete(oldest);
+          this.overrideRefAppliedSeq.delete(oldest);
+        }
+      }
+      this.overrideRefManifests.set(cleanRef, {
+        treeSha256,
+        changedPaths,
+        hasDraft: cleanRef === 'main' ? false : Boolean(next.hasDraft),
+      });
     }
-    this.overrideRefManifests.set(cleanRef, {
-      treeSha256,
-      changedPaths,
-      hasDraft: Boolean(next.hasDraft),
-    });
-    return { manifest: next, treeSha256, changedPaths };
+    const current = this.overrideRefManifests.get(cleanRef);
+    return {
+      manifest: next,
+      treeSha256: current?.treeSha256 ?? treeSha256,
+      changedPaths: current?.changedPaths ?? changedPaths,
+    };
   }
 
   clearCache(): void {
@@ -344,18 +370,47 @@ export class DraftOverlayController {
   }
 
   /**
+   * Authoritative configured `.pc` directories & key mode (`P1-11`):
+   * Prefer daemon-declared `manifest.pcKeyMode` and `manifest.pcDirs` whenever loaded, falling
+   * back to parsed `dotwork.toml` directories (including dirs not yet created on disk!).
+   */
+  private effectivePcDirs(): string[] {
+    const manifestDirs = this.manifest?.pcDirs;
+    if (Array.isArray(manifestDirs) && manifestDirs.length > 0) {
+      const resolved: string[] = [];
+      for (const raw of manifestDirs) {
+        const clean = raw.trim();
+        if (!clean || clean.includes('..')) continue;
+        const abs = path.isAbsolute(clean)
+          ? realpathSafe(clean)
+          : realpathSafe(path.resolve(this.projectRootCanon, clean));
+        if (!resolved.includes(abs)) resolved.push(abs);
+      }
+      if (resolved.length > 0) return resolved;
+    }
+    return this.pcDirs;
+  }
+
+  private isProjectRelativePcKeyMode(): boolean {
+    if (this.manifest?.pcKeyMode === 'project-relative') return true;
+    if (this.manifest?.pcKeyMode === 'dir-relative') return false;
+    return this.effectivePcDirs().length > 1;
+  }
+
+  /**
    * Resolve an absolute disk path inside the tracked Dotwork project into `{ pcRel, kind, pcDir }`.
-   * M26 (`P1-13`): When `dotwork.toml` configures multiple `[paperclip] dirs`, use canonical
-   * project-relative `pcRel` (e.g. `src/designA/widget.pc` vs `src/designB/widget.pc`) matching
-   * `dotwork-server` so identically named `.pc` files in sibling directories never collide.
+   * M26/M28 (`P1-13`, `P1-11`): Uses daemon-authoritative `manifest.pcKeyMode` / `pcDirs` (or
+   * configured `dotwork.toml` dirs independent of filesystem existence) so multi-dir projects
+   * never disagree with `dotwork-server` when a configured directory does not exist yet.
    */
   resolvePcTargetWithDir(
     absFilePath: string,
   ): { pcRel: string; kind: 'tsx' | 'css'; pcDir: string } | null {
     const clean = absFilePath.split('?')[0]!;
     const resolved = realpathSafe(clean);
-    const isMultiDir = this.pcDirs.length > 1;
-    for (const pcBase of this.pcDirs) {
+    const dirs = this.effectivePcDirs();
+    const isMultiDir = this.isProjectRelativePcKeyMode();
+    for (const pcBase of dirs) {
       if (!resolved.startsWith(pcBase + path.sep)) {
         continue;
       }
@@ -375,14 +430,14 @@ export class DraftOverlayController {
   }
 
   /**
-   * Return canonical absolute `.pc` paths for a `pcRel` key (`P1-13`): project-root-relative for
-   * multi-dir workspaces, `pcDir`-relative for single-dir workspaces.
+   * Return canonical absolute `.pc` paths for a `pcRel` key (`P1-13`, `P1-11`): project-root-relative
+   * when in project-relative key mode, `pcDir`-relative otherwise.
    */
   resolvePcAbsPaths(pcRel: string): string[] {
-    if (this.pcDirs.length > 1) {
+    if (this.isProjectRelativePcKeyMode()) {
       return [path.join(this.projectRootCanon, pcRel)];
     }
-    return this.pcDirs.map((dir) => path.join(dir, pcRel));
+    return this.effectivePcDirs().map((dir) => path.join(dir, pcRel));
   }
 
   /**
@@ -480,24 +535,36 @@ export class DraftOverlayController {
     };
 
     const trimmedOverride = refNameOverride?.trim() || undefined;
+    if (trimmedOverride === 'main') {
+      this.watchingExplicitMain = true;
+    }
     const isExplicitForeignOverride = Boolean(
       trimmedOverride && trimmedOverride !== this.refName && trimmedOverride !== 'main',
     );
     if (isExplicitForeignOverride && trimmedOverride) {
       if (!this.overrideRefManifests.has(trimmedOverride)) {
+        const fallbackSeq = this.overrideRefReqSeq.get(trimmedOverride) ?? 0;
         try {
           await this.refreshManifestForRef(trimmedOverride);
         } catch {
-          // Track ref even if initial manifest lookup failed so SSE/resync still reconciles it.
-          if (this.overrideRefManifests.size >= 32) {
-            const oldest = this.overrideRefManifests.keys().next().value;
-            if (oldest !== undefined) this.overrideRefManifests.delete(oldest);
+          // Track ref even if initial manifest lookup failed, fenced so we never overwrite a
+          // concurrent fresher manifest installed while we awaited!
+          const appliedSeq = this.overrideRefAppliedSeq.get(trimmedOverride) ?? 0;
+          if (!this.overrideRefManifests.has(trimmedOverride) && appliedSeq <= fallbackSeq) {
+            if (this.overrideRefManifests.size >= 32) {
+              const oldest = this.overrideRefManifests.keys().next().value;
+              if (oldest !== undefined) {
+                this.overrideRefManifests.delete(oldest);
+                this.overrideRefReqSeq.delete(oldest);
+                this.overrideRefAppliedSeq.delete(oldest);
+              }
+            }
+            this.overrideRefManifests.set(trimmedOverride, {
+              treeSha256: '',
+              changedPaths: [],
+              hasDraft: true,
+            });
           }
-          this.overrideRefManifests.set(trimmedOverride, {
-            treeSha256: '',
-            changedPaths: [],
-            hasDraft: true,
-          });
         }
       }
     }
@@ -789,14 +856,17 @@ export class DraftOverlayController {
       let hasConnectedOnce = false;
       const reconcileAfterGap = async (forceNotifyOnPaths: boolean) => {
         const prevTree = this.effectiveTreeSha();
+        const prevMainTree = this.manifest?.mainTreeSha256 ?? '';
         const prevPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
         const prevPathSig = [...prevPaths].sort().join('\0');
         await this.refreshManifest().catch(() => {});
         const nextTree = this.effectiveTreeSha();
+        const nextMainTree = this.manifest?.mainTreeSha256 ?? '';
         const nextPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
         const nextPathSig = [...nextPaths].sort().join('\0');
         const changed = nextTree !== prevTree || nextPathSig !== prevPathSig;
-        if (changed || forceNotifyOnPaths) {
+        const mainChanged = nextMainTree !== prevMainTree;
+        if (changed || mainChanged || forceNotifyOnPaths) {
           this.compileCache.clear();
         }
         const allPaths = Array.from(
@@ -815,6 +885,21 @@ export class DraftOverlayController {
             mode: this.mode,
             changedPaths: allPaths,
             refName: this.refName,
+            sessionId: this.daemon.sessionId,
+          });
+        }
+        // M28 (`P1-10`): Invalidate explicit `?take=main` modules whenever `main` advances
+        // (or on forced gap resync), independent of whether the default overlay is on a Take!
+        if (
+          this.watchingExplicitMain &&
+          (mainChanged || (forceNotifyOnPaths && allPaths.length > 0))
+        ) {
+          this.notify({
+            kind: 'draft_updated',
+            treeSha256: nextMainTree,
+            mode: 'disk',
+            changedPaths: allPaths,
+            refName: 'main',
             sessionId: this.daemon.sessionId,
           });
         }
@@ -937,19 +1022,31 @@ export class DraftOverlayController {
                 }
                 this.compileCache.clear();
                 await this.refreshManifest().catch(() => {});
+                const effectivePaths =
+                  normalizedPaths.length > 0
+                    ? normalizedPaths
+                    : (this.manifest?.pcFiles ?? []).map((p) =>
+                        p.startsWith('pc/') ? p : `pc/${p}`,
+                      );
                 this.notify({
                   kind: 'draft_updated',
                   treeSha256: this.effectiveTreeSha(),
                   mode: this.mode,
-                  changedPaths:
-                    normalizedPaths.length > 0
-                      ? normalizedPaths
-                      : (this.manifest?.pcFiles ?? []).map((p) =>
-                          p.startsWith('pc/') ? p : `pc/${p}`,
-                        ),
+                  changedPaths: effectivePaths,
                   refName: this.refName,
                   sessionId: this.daemon.sessionId,
                 });
+                // M28 (`P1-10`): Disk/main edits also invalidate explicit `?take=main` modules!
+                if (this.watchingExplicitMain && this.refName !== 'main') {
+                  this.notify({
+                    kind: 'draft_updated',
+                    treeSha256: this.manifest?.mainTreeSha256 ?? '',
+                    mode: 'disk',
+                    changedPaths: effectivePaths,
+                    refName: 'main',
+                    sessionId: this.daemon.sessionId,
+                  });
+                }
               } else if (
                 evType === 'live_draft_updated' ||
                 evType === 'live_draft_saved' ||
@@ -977,6 +1074,28 @@ export class DraftOverlayController {
                 // another Take ref, notify bundler listeners scoped strictly to `evRef` WITHOUT
                 // clearing default `this.manifest` or altering default `this.mode`!
                 if (evRef !== this.refName) {
+                  if (evType === 'live_draft_saved' && this.watchingExplicitMain) {
+                    this.compileCache.clear();
+                    await this.refreshManifest().catch(() => {});
+                    const mainPaths = Array.from(
+                      new Set(
+                        [
+                          ...payloadPaths,
+                          ...(this.manifest?.pcFiles ?? []).map((p) =>
+                            p.startsWith('pc/') ? p : `pc/${p}`,
+                          ),
+                        ].filter(Boolean),
+                      ),
+                    );
+                    this.notify({
+                      kind: 'draft_saved',
+                      treeSha256: this.manifest?.mainTreeSha256 ?? '',
+                      mode: 'disk',
+                      changedPaths: mainPaths,
+                      refName: 'main',
+                      sessionId: this.daemon.sessionId,
+                    });
+                  }
                   if (!this.overrideRefManifests.has(evRef)) {
                     continue;
                   }
@@ -985,12 +1104,15 @@ export class DraftOverlayController {
                   let overrideTree =
                     typeof payload.treeSha256 === 'string' ? payload.treeSha256 : '';
                   let refreshedOverridePaths: string[] = [];
+                  const sseFallbackSeq = this.overrideRefReqSeq.get(evRef) ?? 0;
                   try {
                     const refreshed = await this.refreshManifestForRef(evRef);
                     if (refreshed.treeSha256) overrideTree = refreshed.treeSha256;
                     refreshedOverridePaths = refreshed.changedPaths;
                   } catch {
-                    if (overrideTree) {
+                    // M28 (`P1-09`): Fence error fallback against concurrent fresher manifest responses!
+                    const appliedSeq = this.overrideRefAppliedSeq.get(evRef) ?? 0;
+                    if (overrideTree && appliedSeq <= sseFallbackSeq) {
                       this.overrideRefManifests.set(evRef, {
                         treeSha256: overrideTree,
                         changedPaths: payloadPaths,
@@ -1056,6 +1178,20 @@ export class DraftOverlayController {
                   refName: this.refName,
                   sessionId: this.daemon.sessionId,
                 });
+                if (
+                  evType === 'live_draft_saved' &&
+                  this.watchingExplicitMain &&
+                  this.refName !== 'main'
+                ) {
+                  this.notify({
+                    kind: 'draft_saved',
+                    treeSha256: this.manifest?.mainTreeSha256 ?? '',
+                    mode: 'disk',
+                    changedPaths: mergedPaths,
+                    refName: 'main',
+                    sessionId: this.daemon.sessionId,
+                  });
+                }
               }
             }
           }

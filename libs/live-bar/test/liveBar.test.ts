@@ -1378,6 +1378,61 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
       `M25 P2-5: stale failed compare toggle MUST be ignored after newer toggle succeeded, got: ${dumpText(rootEl)}`,
     );
 
+    // 8. M28 P2-05 + P2-06: Live Bar honors explicit `resync_required` SSE events AND refuses
+    //    delayed HMR settlements from a retired producer epoch (A -> B -> delayed A)!
+    lastSse.emitMessage(
+      JSON.stringify({
+        eventType: 'live_draft_updated',
+        payload: {
+          refName: 'take/empty',
+          treeSha256: 'tree-epoch-1',
+          liveCssPatch: { 'card.pc': '.card { color: purple; }' },
+        },
+      }),
+    );
+    assert.ok(headEl.querySelector('style'), 'P2-05: flight CSS installed prior to resync_required');
+    lastSse.emitMessage(JSON.stringify({ eventType: 'resync_required' }));
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(
+      headEl.querySelector('style'),
+      null,
+      'M28 P2-05: explicit resync_required SSE event MUST drop stale flight CSS and resync config!',
+    );
+
+    // Establish epoch A -> epoch B -> install flight CSS for tree-epoch-B -> delayed epoch A MUST be ignored!
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-settled', {
+        detail: { kind: 'draft_updated', treeSha256: 'tree-a1', epoch: 'epoch-A', generation: 5 },
+      }),
+    );
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-settled', {
+        detail: { kind: 'draft_updated', treeSha256: 'tree-b1', epoch: 'epoch-B', generation: 1 },
+      }),
+    );
+    flushRafs();
+    lastSse.emitMessage(
+      JSON.stringify({
+        eventType: 'live_draft_updated',
+        payload: {
+          refName: 'take/empty',
+          treeSha256: 'tree-b2',
+          liveCssPatch: { 'card.pc': '.card { color: green; }' },
+        },
+      }),
+    );
+    assert.ok(headEl.querySelector('style'), 'P2-06: flight CSS active for tree-b2');
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-settled', {
+        detail: { kind: 'draft_updated', treeSha256: 'tree-b2', epoch: 'epoch-A', generation: 99 },
+      }),
+    );
+    flushRafs();
+    assert.ok(
+      headEl.querySelector('style'),
+      'M28 P2-06: delayed settlement from retired epoch-A MUST be ignored and NEVER clear active flight CSS!',
+    );
+
     mounted.destroy();
   } finally {
     (globalThis as Record<string, unknown>).window = origWindow;

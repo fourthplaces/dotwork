@@ -128,7 +128,7 @@ impl SessionStore {
                 // Phase 2: All touched files verified — clear previews and commit!
                 if !streamed_paths.is_empty() {
                     streamed_paths.clear();
-                    self.clear_streaming_preview(session_id, live_stream_id);
+                    self.clear_streaming_preview(session_id, &chat_ctx.actor.id, live_stream_id);
                 }
                 let mut last_compact = serde_json::Map::new();
                 let mut commit_err: Option<String> = None;
@@ -248,7 +248,11 @@ impl SessionStore {
                     Ok(_) => {
                         if !streamed_paths.is_empty() {
                             streamed_paths.clear();
-                            self.clear_streaming_preview(session_id, live_stream_id);
+                            self.clear_streaming_preview(
+                                session_id,
+                                &chat_ctx.actor.id,
+                                live_stream_id,
+                            );
                         }
                         let mut write_args = args.clone();
                         if let Some(obj) = write_args.as_object_mut() {
@@ -585,7 +589,11 @@ impl SessionStore {
                                 Ok(_) => {
                                     if !streamed_paths.is_empty() {
                                         streamed_paths.clear();
-                                        self.clear_streaming_preview(session_id, live_stream_id);
+                                        self.clear_streaming_preview(
+                                            session_id,
+                                            &chat_ctx.actor.id,
+                                            live_stream_id,
+                                        );
                                     }
                                     let write_args = json!({
                                         "sessionId": session_id,

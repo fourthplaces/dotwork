@@ -331,27 +331,71 @@ if (!window.__dwDevBridgeInstalled) {
     reportError({ kind: 'webgl', message: (ev && ev.statusMessage) || 'WebGL context creation failed' });
   }, true);
   if (import.meta.hot) {
-    let pendingSettlement = null;
+    // M28 (P1-12): Correlate pending Dotwork HMR settlements by exact expected module update
+    // paths (independent per-batch queue) so unrelated host-app vite:afterUpdate events can
+    // NEVER prematurely confirm a Dotwork revision and successive batches never clobber each other!
+    const pendingSettlements = [];
+    const normUpdatePath = (p) => (typeof p === 'string' ? p.split('?')[0] : '');
     import.meta.hot.on('dotwork:hmr-settled', (detail) => {
       if (detail && detail.awaitsBrowserApply === true) {
-        pendingSettlement = detail;
+        const rawExpected = Array.isArray(detail.expectedUpdates) ? detail.expectedUpdates : [];
+        const expectedExact = new Set(rawExpected.filter((p) => typeof p === 'string' && p.length > 0));
+        const expectedBase = new Set(Array.from(expectedExact, normUpdatePath).filter(Boolean));
+        if (pendingSettlements.length >= 32) pendingSettlements.shift();
+        pendingSettlements.push({ detail, expectedExact, expectedBase });
         return;
       }
-      pendingSettlement = null;
       sentCount = 0;
       window.dispatchEvent(new CustomEvent('dotwork:hmr-settled', { detail }));
     });
-    import.meta.hot.on('vite:afterUpdate', () => {
-      if (!pendingSettlement) return;
-      const d = pendingSettlement;
-      pendingSettlement = null;
-      sentCount = 0;
-      window.dispatchEvent(
-        new CustomEvent('dotwork:hmr-settled', { detail: Object.assign({}, d, { browserApplied: true }) }),
-      );
+    import.meta.hot.on('vite:afterUpdate', (payload) => {
+      if (pendingSettlements.length === 0) return;
+      const updates = payload && Array.isArray(payload.updates) ? payload.updates : [];
+      const seenExact = new Set();
+      const seenBase = new Set();
+      for (const u of updates) {
+        if (u && typeof u.path === 'string' && u.path) {
+          seenExact.add(u.path);
+          seenBase.add(normUpdatePath(u.path));
+        }
+        if (u && typeof u.acceptedPath === 'string' && u.acceptedPath) {
+          seenExact.add(u.acceptedPath);
+          seenBase.add(normUpdatePath(u.acceptedPath));
+        }
+      }
+      const remaining = [];
+      for (const entry of pendingSettlements) {
+        if (entry.expectedExact.size === 0) {
+          // Legacy fallback when producer did not specify expected update paths.
+          sentCount = 0;
+          window.dispatchEvent(
+            new CustomEvent('dotwork:hmr-settled', {
+              detail: Object.assign({}, entry.detail, { browserApplied: true }),
+            }),
+          );
+          continue;
+        }
+        for (const p of Array.from(entry.expectedExact)) {
+          if (seenExact.has(p) || seenBase.has(normUpdatePath(p))) {
+            entry.expectedExact.delete(p);
+          }
+        }
+        if (entry.expectedExact.size === 0) {
+          sentCount = 0;
+          window.dispatchEvent(
+            new CustomEvent('dotwork:hmr-settled', {
+              detail: Object.assign({}, entry.detail, { browserApplied: true }),
+            }),
+          );
+        } else {
+          remaining.push(entry);
+        }
+      }
+      pendingSettlements.length = 0;
+      for (const entry of remaining) pendingSettlements.push(entry);
     });
     import.meta.hot.on('vite:error', (payload) => {
-      pendingSettlement = null;
+      pendingSettlements.length = 0;
       const err = payload && payload.err ? payload.err : {};
       try {
         window.dispatchEvent(new CustomEvent('dotwork:hmr-error', { detail: { message: err.message || 'Vite HMR transform error' } }));
@@ -929,6 +973,13 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     // `pendingSettlement` before Vite applies the update and dispatches `dotwork:hmr-settled`
     // strictly inside `vite:afterUpdate` (or cancels on `vite:error`)!
     if (!isOverrideRefEvent && hasHotModuleUpdates) {
+      const expectedUpdates = Array.from(
+        new Set(
+          updates
+            .flatMap((u) => [u.path, u.acceptedPath])
+            .filter((p): p is string => typeof p === 'string' && p.length > 0),
+        ),
+      );
       server.ws.send({
         type: 'custom',
         event: 'dotwork:hmr-settled',
@@ -943,6 +994,7 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
           epoch: hmrProducerEpoch,
           generation: myGen,
           awaitsBrowserApply: true,
+          expectedUpdates,
         },
       });
     }
@@ -1151,6 +1203,7 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
               mode: active.getMode(),
               projectRoot: active.daemon.projectRoot,
               mcpEndpoint: '/__dotwork/mcp',
+              hmrEpoch: hmrProducerEpoch,
               editorHandoff,
               manifest,
             });

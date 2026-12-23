@@ -1053,13 +1053,13 @@ fn build_ghost_slice_spec(slice: &ShotgunSlicePlan, target_kw: &str) -> UiSliceS
 }
 
 /// RAII guard that immediately cleans up any lingering ghost/streaming slice previews across ALL
-/// files touched by this Shotgun wave if `run_shotgun` is cancelled (e.g. Stop button) or exits
-/// early — zero 30s TTL ghost leftovers!
+/// streams explicitly owned by this Shotgun run if `run_shotgun` is cancelled or exits early.
+/// M28 (`P1-07`): Tracks exact `(actor_id, target_file, stream_id)` keys owned by this run so
+/// cleanup NEVER scans by prefix or touches another actor's stream.
 struct ShotgunStreamCleanupGuard<'a> {
     store: &'a SessionStore,
     session_id: String,
-    tracked_files: Arc<Mutex<BTreeSet<String>>>,
-    stream_prefix: String,
+    owned_streams: Arc<Mutex<BTreeSet<(String, String, String)>>>,
     armed: bool,
 }
 
@@ -1068,34 +1068,12 @@ impl Drop for ShotgunStreamCleanupGuard<'_> {
         if !self.armed {
             return;
         }
-        let stale_entries: Vec<(String, String)> = {
-            self.store.try_read_session(&self.session_id)
-                .map(|s| {
-                    s.streaming_pc_buffers
-                        .keys()
-                        .filter(|(_, sid)| sid.starts_with(&self.stream_prefix))
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let files: Vec<String> = self.tracked_files.lock().iter().cloned().collect();
-        for (actor_id, sid) in stale_entries {
+        let owned: Vec<(String, String, String)> =
+            self.owned_streams.lock().iter().cloned().collect();
+        for (actor_id, file, sid) in owned {
             let actor = Actor::new(actor_id, ParticipantKind::Agent, "Shotgun Cleanup");
-            // Stream IDs have the format `shotgun:{run_id}:{file}:{comp}` — abort on the matching file
-            // (or fallback across tracked files).
-            let matched = files
-                .iter()
-                .find(|f| sid.starts_with(&format!("{}{f}:", self.stream_prefix)));
-            if let Some(f) = matched {
-                self.store
-                    .abort_ui_slice_preview(&self.session_id, f, actor.clone(), &sid);
-            } else {
-                for f in &files {
-                    self.store
-                        .abort_ui_slice_preview(&self.session_id, f, actor.clone(), &sid);
-                }
-            }
+            self.store
+                .abort_ui_slice_preview(&self.session_id, &file, actor, &sid);
         }
     }
 }
@@ -1223,6 +1201,7 @@ struct SliceWorkerParams {
     shared_child_signals: Option<Arc<Mutex<Vec<watch::Receiver<bool>>>>>,
     arch_done_rx: Option<watch::Receiver<bool>>,
     has_mixed_engines: bool,
+    owned_streams: Arc<Mutex<BTreeSet<(String, String, String)>>>,
 }
 
 /// RAII signal fired when a child mixed-media slice finishes (committed OR failed/cancelled) so
@@ -1266,6 +1245,7 @@ struct WaveDispatchState<'a> {
     semaphore: Arc<Semaphore>,
     run_cancel_all_rx: watch::Receiver<bool>,
     tracked_files: Arc<Mutex<BTreeSet<String>>>,
+    owned_streams: Arc<Mutex<BTreeSet<(String, String, String)>>>,
     occupied_frames_by_file: BTreeMap<String, Vec<[f64; 4]>>,
     blueprint: ShotgunBlueprint,
     shared_sys_by_target: BTreeMap<(String, String), Arc<String>>,
@@ -1397,6 +1377,7 @@ impl SessionStore {
             shared_child_signals,
             mut arch_done_rx,
             has_mixed_engines,
+            owned_streams,
         } = p;
 
         let wt0 = Instant::now();
@@ -1407,6 +1388,8 @@ impl SessionStore {
             format!("Shotgun: {}", slice.name),
         );
         let stream_id = format!("shotgun:{rid}:{t_file}:{}", slice.name);
+        let stream_ownership_key = (worker_actor.id.clone(), t_file.clone(), stream_id.clone());
+        owned_streams.lock().insert(stream_ownership_key.clone());
         let _presence_guard = WorkerPresenceGuard {
             store: self,
             session_id: sid.clone(),
@@ -1594,6 +1577,7 @@ impl SessionStore {
             if streamed_any {
                 self.abort_ui_slice_preview(&sid, &t_file, worker_actor.clone(), &stream_id);
             }
+            owned_streams.lock().remove(&stream_ownership_key);
             if let Some(ref mut g) = child_guard {
                 g.signal();
             }
@@ -1616,6 +1600,7 @@ impl SessionStore {
                 if streamed_any {
                     self.abort_ui_slice_preview(&sid, &t_file, worker_actor.clone(), &stream_id);
                 }
+                owned_streams.lock().remove(&stream_ownership_key);
                 if let Some(ref mut g) = child_guard {
                     g.signal();
                 }
@@ -1679,6 +1664,7 @@ impl SessionStore {
             if streamed_any {
                 self.abort_ui_slice_preview(&sid, &t_file, worker_actor.clone(), &stream_id);
             }
+            owned_streams.lock().remove(&stream_ownership_key);
             if let Some(ref mut g) = child_guard {
                 g.signal();
             }
@@ -1696,8 +1682,9 @@ impl SessionStore {
         }
 
         if streamed_any {
-            self.clear_streaming_preview(&sid, &stream_id);
+            self.clear_streaming_preview(&sid, &worker_actor.id, &stream_id);
         }
+        owned_streams.lock().remove(&stream_ownership_key);
 
         let mut source = infer_slice_source(
             &raw,
@@ -1885,6 +1872,7 @@ impl SessionStore {
                 if streamed_any {
                     self.abort_ui_slice_preview(&sid, &t_file, worker_actor.clone(), &stream_id);
                 }
+                owned_streams.lock().remove(&stream_ownership_key);
                 let rev = self.try_read_session(&sid).map(|s| s.rev).unwrap_or(0);
                 self.emit(
                     &sid,
@@ -2191,6 +2179,7 @@ impl SessionStore {
                     shared_child_signals,
                     arch_done_rx,
                     has_mixed_engines,
+                    owned_streams: st.owned_streams.clone(),
                 };
                 workers.push(Box::pin(async move {
                     self.execute_slice_worker(params).await
@@ -2327,11 +2316,12 @@ impl SessionStore {
             set.insert(target_file.clone());
             set
         }));
+        let owned_streams: Arc<Mutex<BTreeSet<(String, String, String)>>> =
+            Arc::new(Mutex::new(BTreeSet::new()));
         let mut cleanup_guard = ShotgunStreamCleanupGuard {
             store: self,
             session_id: session_id.to_string(),
-            tracked_files: tracked_files.clone(),
-            stream_prefix: format!("shotgun:{run_id}:"),
+            owned_streams: owned_streams.clone(),
             armed: !req.plan_only,
         };
         let mut occupied_frames_by_file = BTreeMap::new();
@@ -2536,6 +2526,7 @@ impl SessionStore {
                             shared_child_signals: None,
                             arch_done_rx: None,
                             has_mixed_engines: false,
+                            owned_streams: owned_streams.clone(),
                         };
                         workers.push(Box::pin(async move {
                             self.execute_slice_worker(params).await
@@ -2631,6 +2622,7 @@ impl SessionStore {
                             shared_child_signals: None,
                             arch_done_rx: None,
                             has_mixed_engines: false,
+                            owned_streams: owned_streams.clone(),
                         };
                         let outcome = self.execute_slice_worker(params).await;
                         if outcome.status == "committed" {
@@ -2791,6 +2783,7 @@ impl SessionStore {
             semaphore: Arc::new(Semaphore::new(max_workers)),
             run_cancel_all_rx: run_cancel_all_rx.clone(),
             tracked_files,
+            owned_streams,
             occupied_frames_by_file,
             blueprint: ShotgunBlueprint::default(),
             shared_sys_by_target: BTreeMap::new(),

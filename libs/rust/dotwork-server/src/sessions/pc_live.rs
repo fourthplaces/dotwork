@@ -156,7 +156,8 @@ impl SessionStore {
         base_rev: Option<u64>,
         policy: ConflictPolicy,
     ) -> Result<WritePcOutcome, String> {
-        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        let clean_owned = self.normalize_session_pc_rel(session_id, rel_path);
+        let clean = clean_owned.as_str();
         if clean.is_empty() || clean.contains("..") {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
         }
@@ -367,56 +368,56 @@ impl SessionStore {
 
     /// List all filesystem-backed `code/` and `engines/` directories owned by active sessions so
     /// `watch.rs` keeps `CodeBundlerReactor` and `CustomEngineReactor` warm on external disk edits.
+    ///
+    /// M28 (`P0-08`, `P1-05`): Built EXCLUSIVELY from each session's startup-admitted
+    /// `code_root_dir` and `engines_root_dir` (confined to `allowed_roots`) — NEVER independently
+    /// walking parent directories or assuming `<base>/code`!
     pub fn watched_code_targets(&self) -> Vec<WatchedCodeTarget> {
-        let snapshots: Vec<(String, PathBuf)> = self
+        let allowed_roots = self.allowed_roots();
+        let path_allowed = |p: &Path| {
+            if allowed_roots.is_empty() {
+                return true;
+            }
+            let canon = Self::canonical_or_absolute(p);
+            allowed_roots
+                .iter()
+                .any(|r| canon.starts_with(&Self::canonical_or_absolute(r)))
+        };
+        let snapshots: Vec<(String, Option<PathBuf>, Option<PathBuf>)> = self
             .sessions
             .all_entries()
             .into_iter()
             .filter_map(|(session_id, cell)| {
                 let s = cell.read();
-                let src_path = s.source_path.as_ref()?.clone();
-                Some((session_id, src_path))
+                if s.is_archive_session() {
+                    return None;
+                }
+                Some((
+                    session_id,
+                    s.code_root_dir.clone(),
+                    s.engines_root_dir.clone(),
+                ))
             })
             .collect();
 
         let mut out = Vec::new();
-        for (session_id, src_path) in snapshots {
-            let base_dir = if src_path.is_dir() {
-                src_path.clone()
-            } else if let Some(parent) = src_path.parent() {
-                parent.to_path_buf()
-            } else {
-                continue;
-            };
-
-            let code_dir = base_dir.join("code");
-            if code_dir.is_dir() {
-                out.push(WatchedCodeTarget {
-                    session_id: session_id.clone(),
-                    namespace: "code",
-                    root_dir: code_dir,
-                });
-            }
-
-            // Locate sibling or ancestor `engines/` directory (mirrors session open seeding).
-            let canon = std::fs::canonicalize(&src_path).unwrap_or(src_path);
-            for anc in canon.ancestors().take(4) {
-                if anc.file_name().and_then(OsStr::to_str) == Some("engines") && anc.is_dir() {
+        for (session_id, code_root, engines_root) in snapshots {
+            if let Some(code_dir) = code_root {
+                if code_dir.is_dir() && path_allowed(&code_dir) {
                     out.push(WatchedCodeTarget {
                         session_id: session_id.clone(),
-                        namespace: "engines",
-                        root_dir: anc.to_path_buf(),
+                        namespace: "code",
+                        root_dir: code_dir,
                     });
-                    break;
                 }
-                let sub = anc.join("engines");
-                if sub.is_dir() {
+            }
+            if let Some(engines_dir) = engines_root {
+                if engines_dir.is_dir() && path_allowed(&engines_dir) {
                     out.push(WatchedCodeTarget {
                         session_id: session_id.clone(),
                         namespace: "engines",
-                        root_dir: sub,
+                        root_dir: engines_dir,
                     });
-                    break;
                 }
             }
         }
@@ -427,6 +428,10 @@ impl SessionStore {
     /// disk revalidation (`P1-11`: `write_session -> PhysicalDestLocks` + `check_no_unresolved_dest_owner_locked`
     /// + fresh disk byte re-read) and SHA-256 echo suppression, firing `CodeBundlerReactor` /
     /// `CustomEngineReactor` to keep bundles warm.
+    ///
+    /// M28 (`P0-08`, `P1-05`): Requires an admitted session `code_root_dir`/`engines_root_dir`
+    /// inside `allowed_roots` (failing closed when absent or out-of-root) and returns a retryable
+    /// `Err(...)` when disk bytes changed between watcher read and locked re-read.
     pub fn ingest_external_code_change(
         &self,
         session_id: &str,
@@ -443,46 +448,66 @@ impl SessionStore {
             let _: paperclip::TargetSchema = serde_json::from_str(content)
                 .map_err(|e| format!("invalid TargetSchema JSON in engines/{clean}: {e}"))?;
         }
+        let allowed_roots = self.allowed_roots();
         let full_key = format!("{namespace}/{clean}");
         let incoming_hash = crate::dotproj::sha256_hex(content.as_bytes());
         let committed_events = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            let disk_abs: Option<PathBuf> = if s.is_archive_session() {
-                None
-            } else {
-                match namespace {
-                    "code" => s.code_root_dir.as_ref().map(|r| r.join(&clean)),
-                    "engines" => s.engines_root_dir.as_ref().map(|r| r.join(&clean)),
-                    _ => None,
-                }
-            };
-            let _held_dest_lock = if let Some(ref abs_path) = disk_abs {
-                let mut set = std::collections::BTreeSet::new();
-                let canon = Self::canonical_or_absolute(abs_path);
-                set.insert(canon.clone());
-                let lock = acquire_physical_dest_locks(&set)?;
-                check_no_unresolved_dest_owner_locked(&canon)?;
-                match std::fs::read(abs_path) {
-                    Ok(current_bytes) => {
-                        if crate::dotproj::sha256_hex(&current_bytes) != incoming_hash {
-                            return Ok(false);
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        return Ok(false);
-                    }
-                    Err(e) => {
+            if s.is_archive_session() {
+                return Err(format!(
+                    "Refusing external `{namespace}` watcher ingest on archive session."
+                ));
+            }
+            let admitted_root = match namespace {
+                "code" => s.code_root_dir.as_ref(),
+                "engines" => s.engines_root_dir.as_ref(),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                format!("Session \"{session_id}\" has no admitted `{namespace}` root directory.")
+            })?;
+            let canon_root = Self::canonical_or_absolute(admitted_root);
+            let abs_path = admitted_root.join(&clean);
+            let canon = Self::canonical_or_absolute(&abs_path);
+            if !canon.starts_with(&canon_root) {
+                return Err(format!(
+                    "Path `{namespace}/{clean}` escapes admitted `{namespace}` root."
+                ));
+            }
+            if !allowed_roots.is_empty()
+                && !allowed_roots
+                    .iter()
+                    .any(|r| canon.starts_with(&Self::canonical_or_absolute(r)))
+            {
+                return Err(format!(
+                    "Path `{namespace}/{clean}` is outside allowed workspace roots."
+                ));
+            }
+            let mut set = std::collections::BTreeSet::new();
+            set.insert(canon.clone());
+            let _held_dest_lock = acquire_physical_dest_locks(&set)?;
+            check_no_unresolved_dest_owner_locked(&canon)?;
+            match std::fs::read(&canon) {
+                Ok(current_bytes) => {
+                    if crate::dotproj::sha256_hex(&current_bytes) != incoming_hash {
                         return Err(format!(
-                            "Re-read disk {namespace} file {} during watcher admission: {e}",
-                            abs_path.display()
+                            "Transient disk mismatch for `{full_key}` during watcher admission (retry)."
                         ));
                     }
                 }
-                Some(lock)
-            } else {
-                None
-            };
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(format!(
+                        "Watched file `{full_key}` disappeared before locked re-read (retry)."
+                    ));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "Re-read disk {namespace} file {} during watcher admission: {e}",
+                        canon.display()
+                    ));
+                }
+            }
             if s.workspace
                 .read_text(&full_key)
                 .is_some_and(|existing| {
@@ -523,6 +548,203 @@ impl SessionStore {
             json!({
                 "origin": "tool:fs-watch",
                 "command": "code.disk_observe",
+                "path": full_key,
+                "snapshot": snap,
+            }),
+        );
+        Ok(true)
+    }
+
+    /// M28 (`P1-04`): Lock-guarded ingestion of an external deletion/rename-away of a watched `.pc`
+    /// file. Confirms `NotFound` under `PhysicalDestLocks` (and rejects if an unresolved disk-tx
+    /// owns the path or a foreign FieldLock blocks removal) before deleting `pc/<rel>` from the
+    /// workspace so external deletes/renames never leave ghost documents in memory.
+    pub fn ingest_external_pc_deletion(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+    ) -> Result<bool, String> {
+        let allowed_roots = self.allowed_roots();
+        let committed = {
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
+            if s.is_archive_session() {
+                return Ok(false);
+            }
+            let clean = s.normalize_pc_rel(rel_path);
+            let Some(canon_full) = s.validate_pc_disk_admission(&clean, &allowed_roots)? else {
+                return Ok(false);
+            };
+            let full_key = format!("pc/{clean}");
+            if s.workspace.read_text(&full_key).is_none() {
+                return Ok(false);
+            }
+            let mut set = std::collections::BTreeSet::new();
+            set.insert(canon_full.clone());
+            let _held_dest_lock = acquire_physical_dest_locks(&set)?;
+            check_no_unresolved_dest_owner_locked(&canon_full)?;
+            match std::fs::symlink_metadata(&canon_full) {
+                Ok(_) => return Ok(false),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(format!(
+                        "Stat disk .pc file {} during deletion check: {e}",
+                        canon_full.display()
+                    ));
+                }
+            }
+            // Respect active foreign FieldLocks on this `.pc` path.
+            let target_fp = crate::reconciler::FieldPath::from_workspace_path(&full_key);
+            if s.reconciler.active_locks().iter().any(|l| {
+                l.owner.as_deref() != Some("p:filesystem") && l.path.conflicts_with(&target_fp)
+            }) {
+                return Err(format!(
+                    "External deletion of `{full_key}` blocked by active FieldLock."
+                ));
+            }
+            s.pc_entries.retain(|e| e.path != clean);
+            if !s.pc_entries.is_empty() && !s.pc_entries.iter().any(|e| e.active) {
+                s.pc_entries[0].active = true;
+            }
+            let mut tx = WorkspaceTransaction::new(
+                "p:filesystem",
+                "user",
+                format!("Disk delete: {full_key}"),
+            );
+            tx.actor_id = Some("p:filesystem".to_string());
+            tx.ops.push(DocOp::Delete {
+                path: full_key.clone(),
+            });
+            tx.next_meta = Some(s.capture_meta());
+            let commit = s.workspace.commit(tx)?;
+            s.rev = commit.rev;
+            s.last_flushed_disk_pc.remove(&clean);
+            let report = s.run_reactors(
+                &self.reactors,
+                &commit.changed_paths,
+                WorkspaceChangeReason::Commit,
+            );
+            (s.rev, full_key, report.events, s.snapshot_json())
+        };
+        let (rev, full_key, events, snap) = committed;
+        for ev in events {
+            self.emit(session_id, &ev.event_type, rev, ev.payload);
+        }
+        self.emit(
+            session_id,
+            "session_updated",
+            rev,
+            json!({
+                "origin": "tool:fs-watch",
+                "command": "pc.disk_delete",
+                "path": full_key,
+                "snapshot": snap,
+            }),
+        );
+        Ok(true)
+    }
+
+    /// M28 (`P1-04`): Lock-guarded ingestion of an external deletion/rename-away of a watched
+    /// `code/<rel>` or `engines/<rel>` file.
+    pub fn ingest_external_code_deletion(
+        &self,
+        session_id: &str,
+        namespace: &str,
+        rel_path: &str,
+    ) -> Result<bool, String> {
+        let clean = match namespace {
+            "code" => crate::code_bundler::normalize_code_path(rel_path)?,
+            "engines" => normalize_engine_path(rel_path)?,
+            other => return Err(format!("Unsupported code watch namespace \"{other}\".")),
+        };
+        let allowed_roots = self.allowed_roots();
+        let full_key = format!("{namespace}/{clean}");
+        let committed = {
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
+            if s.is_archive_session() {
+                return Ok(false);
+            }
+            if s.workspace.read_text(&full_key).is_none() {
+                return Ok(false);
+            }
+            let admitted_root = match namespace {
+                "code" => s.code_root_dir.as_ref(),
+                "engines" => s.engines_root_dir.as_ref(),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                format!("Session \"{session_id}\" has no admitted `{namespace}` root directory.")
+            })?;
+            let canon_root = Self::canonical_or_absolute(admitted_root);
+            let abs_path = admitted_root.join(&clean);
+            let canon = Self::canonical_or_absolute(&abs_path);
+            if !canon.starts_with(&canon_root) {
+                return Err(format!(
+                    "Path `{full_key}` escapes admitted `{namespace}` root."
+                ));
+            }
+            if !allowed_roots.is_empty()
+                && !allowed_roots
+                    .iter()
+                    .any(|r| canon.starts_with(&Self::canonical_or_absolute(r)))
+            {
+                return Err(format!(
+                    "Path `{full_key}` is outside allowed workspace roots."
+                ));
+            }
+            let mut set = std::collections::BTreeSet::new();
+            set.insert(canon.clone());
+            let _held_dest_lock = acquire_physical_dest_locks(&set)?;
+            check_no_unresolved_dest_owner_locked(&canon)?;
+            match std::fs::symlink_metadata(&canon) {
+                Ok(_) => return Ok(false),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(format!(
+                        "Stat disk {namespace} file {} during deletion check: {e}",
+                        canon.display()
+                    ));
+                }
+            }
+            let target_fp = crate::reconciler::FieldPath::from_workspace_path(&full_key);
+            if s.reconciler.active_locks().iter().any(|l| {
+                l.owner.as_deref() != Some("p:filesystem") && l.path.conflicts_with(&target_fp)
+            }) {
+                return Err(format!(
+                    "External deletion of `{full_key}` blocked by active FieldLock."
+                ));
+            }
+            let mut tx = WorkspaceTransaction::new(
+                "p:filesystem",
+                "user",
+                format!("Disk delete: {full_key}"),
+            );
+            tx.actor_id = Some("p:filesystem".to_string());
+            tx.ops.push(DocOp::Delete {
+                path: full_key.clone(),
+            });
+            tx.next_meta = Some(s.capture_meta());
+            let commit = s.workspace.commit(tx)?;
+            s.rev = commit.rev;
+            let report = s.run_reactors(
+                &self.reactors,
+                &commit.changed_paths,
+                WorkspaceChangeReason::Commit,
+            );
+            (s.rev, report.events, s.snapshot_json())
+        };
+        let (rev, events, snap) = committed;
+        for ev in events {
+            self.emit(session_id, &ev.event_type, rev, ev.payload);
+        }
+        self.emit(
+            session_id,
+            "session_updated",
+            rev,
+            json!({
+                "origin": "tool:fs-watch",
+                "command": "code.disk_delete",
                 "path": full_key,
                 "snapshot": snap,
             }),
@@ -1613,7 +1835,8 @@ public component {comp_name} {{\n\
         session_id: &str,
         pc_path: &str,
     ) -> Result<Arc<Value>, String> {
-        let clean = pc_path.trim_start_matches('/').trim_start_matches("pc/");
+        let clean_owned = self.normalize_session_pc_rel(session_id, pc_path);
+        let clean = clean_owned.as_str();
         // Phase 1 (short READ lock): check `(clean, rev)` cache, load cached AST graph via
         // `s.pc_ast_cache.lock()`, and snapshot compile inputs — NEVER acquires `sessions.write()`
         // on cache hits or during AST loading.
@@ -1924,15 +2147,15 @@ public component {comp_name} {{\n\
     ) -> Result<Option<String>, String> {
         let guard = self.read_session(session_id)?;
         let s = &*guard;
-        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
-        if let Some(hist) = s.pc_rev_history.get(clean) {
+        let clean = s.normalize_pc_rel(rel_path);
+        if let Some(hist) = s.pc_rev_history.get(&clean) {
             for (_, src) in hist.iter().rev() {
                 if paperclip_html::lens::compute_lens_base_hash(src) == lens_base_hash {
                     return Ok(Some(src.clone()));
                 }
             }
         }
-        if let Some(pinned) = s.last_flushed_disk_pc.get(clean) {
+        if let Some(pinned) = s.last_flushed_disk_pc.get(&clean) {
             if paperclip_html::lens::compute_lens_base_hash(&pinned.source) == lens_base_hash {
                 return Ok(Some(pinned.source.clone()));
             }
@@ -2349,9 +2572,8 @@ public component {comp_name} {{\n\
         file: &str,
         component: &str,
     ) -> Result<paperclip::ComponentSlice, String> {
-        let norm = file
-            .trim()
-            .trim_start_matches("pc/")
+        let norm = self
+            .normalize_session_pc_rel(session_id, file)
             .trim_start_matches("./")
             .to_string();
         let (src, doc, idx, token_values) = {
@@ -2481,10 +2703,13 @@ public component {comp_name} {{\n\
     /// (`project_write_pc` or `upsert_ui_slices`). Intentionally leaves `live_html_cache` intact
     /// so the immediately following `run_reactors` bridges connected clients smoothly from
     /// `live_html_cache -> new committed (+ any remaining sibling streams)` before dropping it.
-    pub fn clear_streaming_preview(&self, session_id: &str, stream_id: &str) {
+    ///
+    /// M28 (`P1-07`): Requires the exact `(actor_id, stream_id)` ownership key so one actor's
+    /// cleanup can NEVER remove another actor's stream that shares the same `stream_id`.
+    pub fn clear_streaming_preview(&self, session_id: &str, actor_id: &str, stream_id: &str) {
         if let Some(mut s) = self.try_write_session(session_id) {
             s.streaming_pc_buffers
-                .retain(|(_, sid), _| sid != stream_id);
+                .remove(&(actor_id.to_string(), stream_id.to_string()));
         }
     }
 
@@ -2526,10 +2751,8 @@ public component {comp_name} {{\n\
         include_snapshot: bool,
         fast_preview: bool,
     ) -> Result<Value, String> {
-        let clean = rel_path
-            .trim_start_matches('/')
-            .strip_prefix("pc/")
-            .unwrap_or_else(|| rel_path.trim_start_matches('/'));
+        let clean_owned = self.normalize_session_pc_rel(session_id, rel_path);
+        let clean = clean_owned.as_str();
         if clean.is_empty() || clean.contains("..") {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
         }
@@ -2544,7 +2767,7 @@ public component {comp_name} {{\n\
         let buf_key = (actor.id.clone(), sid_key.clone());
 
         if mode == "commit" {
-            let (final_content, effective_base_rev) = {
+            let (final_content, effective_base_rev, committed_gen) = {
                 let guard = self.read_session(session_id)?;
                 let s = &*guard;
                 let buffered = s.streaming_pc_buffers.get(&buf_key);
@@ -2557,12 +2780,19 @@ public component {comp_name} {{\n\
                     }
                 }
                 let buffered_base = buffered.and_then(|b| b.base_rev);
+                // M28 (`P0-07`): Reject empty-chunk commit when no matching live buffer exists
+                // (e.g. expired by TTL or already committed) instead of publishing an empty file!
                 let content = if chunk.is_empty() {
-                    buffered.map(|b| b.content.clone()).unwrap_or_default()
+                    let Some(existing) = buffered else {
+                        return Err(format!(
+                            "Cannot commit empty chunk for stream `{sid_key}`: no active stream buffer exists (expired or already committed)."
+                        ));
+                    };
+                    existing.content.clone()
                 } else {
                     chunk.to_string()
                 };
-                (content, base_rev.or(buffered_base))
+                (content, base_rev.or(buffered_base), buffered.map(|b| b.generation))
             };
             let policy = if effective_base_rev.is_some() {
                 ConflictPolicy::RejectOnConflict
@@ -2577,12 +2807,20 @@ public component {comp_name} {{\n\
                 effective_base_rev,
                 policy,
             )?;
-            // Only remove the stream buffer AFTER `write_pc_file_reconciled` succeeds so a
-            // conflict/lock rejection never destroys the caller's buffered draft!
-            if let Some(mut s) = self.try_write_session(session_id) {
-                s.streaming_pc_buffers.remove(&buf_key);
-                if s.streaming_pc_buffers.is_empty() {
-                    s.live_html_cache = None;
+            // Only remove the stream buffer AFTER `write_pc_file_reconciled` succeeds AND ONLY if
+            // its monotonic generation still matches the committed buffer (`P1-08`)!
+            if let Some(gen_to_remove) = committed_gen {
+                if let Some(mut s) = self.try_write_session(session_id) {
+                    let matches_gen = s
+                        .streaming_pc_buffers
+                        .get(&buf_key)
+                        .is_some_and(|b| b.generation == gen_to_remove);
+                    if matches_gen {
+                        s.streaming_pc_buffers.remove(&buf_key);
+                    }
+                    if s.streaming_pc_buffers.is_empty() {
+                        s.live_html_cache = None;
+                    }
                 }
             }
             let patch_count: usize = outcome
@@ -2743,9 +2981,11 @@ public component {comp_name} {{\n\
                                 .unwrap_or_default(),
                             parsed: None,
                             updated_at_ms: now,
+                            generation: super::next_stream_buffer_generation(),
                         });
                     entry.content.push_str(chunk);
                     entry.updated_at_ms = now;
+                    entry.generation = super::next_stream_buffer_generation();
                     entry.content.clone()
                 }
                 _ => {
@@ -2772,6 +3012,7 @@ public component {comp_name} {{\n\
                             content: chunk.to_string(),
                             parsed: None,
                             updated_at_ms: now,
+                            generation: super::next_stream_buffer_generation(),
                         },
                     );
                     chunk.to_string()
@@ -3212,8 +3453,27 @@ public component {comp_name} {{\n\
         rel_path: &str,
         content: &str,
     ) -> Result<Value, String> {
+        self.write_code_file_as_actor(session_id, rel_path, content, "designer")
+    }
+
+    /// M28 (`P1-15`): Write a code document attributed to a verified transport `actor_id` so
+    /// FieldLock ownership checks and audit history honor the caller's real principal.
+    pub fn write_code_file_as_actor(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        content: &str,
+        actor_id: &str,
+    ) -> Result<Value, String> {
         let clean = crate::code_bundler::normalize_code_path(rel_path)?;
-        let mut tx = WorkspaceTransaction::new("designer", "user", format!("Edited code/{clean}"));
+        let clean_actor = if actor_id.trim().is_empty() {
+            "designer"
+        } else {
+            actor_id.trim()
+        };
+        let mut tx =
+            WorkspaceTransaction::new(clean_actor, "user", format!("Edited code/{clean}"));
+        tx.actor_id = Some(clean_actor.to_string());
         tx.ops.push(DocOp::PutText {
             path: format!("code/{clean}"),
             content: content.to_string(),
@@ -3510,12 +3770,31 @@ impl SessionStore {
         rel_path: &str,
         content: &str,
     ) -> Result<Value, String> {
+        self.write_engine_file_as_actor(session_id, rel_path, content, "designer")
+    }
+
+    /// M28 (`P1-15`): Write an engine document attributed to a verified transport `actor_id` so
+    /// FieldLock ownership checks and audit history honor the caller's real principal.
+    pub fn write_engine_file_as_actor(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        content: &str,
+        actor_id: &str,
+    ) -> Result<Value, String> {
         let clean = normalize_engine_path(rel_path)?;
         if clean.ends_with("schema.json") {
             let _: paperclip::TargetSchema = serde_json::from_str(content)
                 .map_err(|e| format!("invalid TargetSchema JSON in engines/{clean}: {e}"))?;
         }
-        let mut tx = WorkspaceTransaction::new("designer", "user", format!("Edited engines/{clean}"));
+        let clean_actor = if actor_id.trim().is_empty() {
+            "designer"
+        } else {
+            actor_id.trim()
+        };
+        let mut tx =
+            WorkspaceTransaction::new(clean_actor, "user", format!("Edited engines/{clean}"));
+        tx.actor_id = Some(clean_actor.to_string());
         tx.ops.push(DocOp::PutText {
             path: format!("engines/{clean}"),
             content: content.to_string(),
@@ -3688,11 +3967,15 @@ pub(super) fn resolve_pc_entry_path(
     requested: Option<&str>,
 ) -> Result<String, String> {
     if let Some(req) = requested {
-        let clean = req.trim().trim_start_matches('/').trim_start_matches("pc/");
-        if files.contains_key(clean) {
-            return Ok(clean.to_string());
+        let trimmed = req.trim().trim_start_matches('/');
+        if files.contains_key(trimmed) {
+            return Ok(trimmed.to_string());
         }
-        return Err(format!("Paperclip entry `{clean}` not found in session."));
+        let stripped = trimmed.strip_prefix("pc/").unwrap_or(trimmed);
+        if files.contains_key(stripped) {
+            return Ok(stripped.to_string());
+        }
+        return Err(format!("Paperclip entry `{trimmed}` not found in session."));
     }
     if let Some(ep) = entries
         .iter()

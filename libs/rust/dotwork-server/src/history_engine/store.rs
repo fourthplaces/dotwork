@@ -1270,46 +1270,75 @@ impl GraphHistoryStore {
         self.ancestor_chain(beat_id)
     }
 
-    /// M27 (`P1-14`): Deterministic DAG Lowest Common Ancestor (merge-base) between any two beats,
-    /// traversing BOTH `parent_id` and `merge_parents` so composed/merged Takes find their true
-    /// maximal common ancestor instead of truncating at a first-parent-only fork.
-    pub fn lca_beat(&self, beat_a: &str, beat_b: &str) -> Option<String> {
-        let anc_a = self.reachable_ancestors(beat_a);
-        if anc_a.is_empty() {
+    /// M28 (`P2-07`): Linear-time maximal common ancestor computation from precomputed ancestor sets.
+    /// Because `anc_a` and `anc_b` are ancestor-closed, `common = anc_a ∩ anc_b` is also
+    /// ancestor-closed: any node `x ∈ common` is dominated by another `y ∈ common` iff some
+    /// `u ∈ common` has a direct `parent_id` or `merge_parent` edge to `x`!
+    fn lca_from_ancestor_sets(
+        &self,
+        anc_a: &std::collections::BTreeSet<String>,
+        anc_b: &std::collections::BTreeSet<String>,
+    ) -> Option<String> {
+        if anc_a.is_empty() || anc_b.is_empty() {
             return None;
         }
-        let anc_b = self.reachable_ancestors(beat_b);
-        if anc_b.is_empty() {
-            return None;
-        }
-        let common: Vec<String> = anc_a.intersection(&anc_b).cloned().collect();
+        let (smaller, larger) = if anc_a.len() <= anc_b.len() {
+            (anc_a, anc_b)
+        } else {
+            (anc_b, anc_a)
+        };
+        let common: std::collections::HashSet<&str> = smaller
+            .iter()
+            .filter(|id| larger.contains(id.as_str()))
+            .map(String::as_str)
+            .collect();
         if common.is_empty() {
             return None;
         }
         if common.len() == 1 {
-            return common.into_iter().next();
+            return common.into_iter().next().map(str::to_string);
         }
-        let mut dominated: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for c in &common {
-            for anc in self.reachable_ancestors(c) {
-                if &anc != c {
-                    dominated.insert(anc);
+        let mut dominated: std::collections::HashSet<&str> =
+            std::collections::HashSet::with_capacity(common.len());
+        for &c in &common {
+            if let Some(beat) = self.get_beat(c) {
+                if let Some(ref p) = beat.parent_id {
+                    if p != c && common.contains(p.as_str()) {
+                        dominated.insert(p.as_str());
+                    }
+                }
+                for mp in &beat.merge_parents {
+                    if mp != c && common.contains(mp.as_str()) {
+                        dominated.insert(mp.as_str());
+                    }
                 }
             }
         }
-        let mut maximal: Vec<&String> = common
+        let mut maximal: Vec<&str> = common
             .iter()
-            .filter(|c| !dominated.contains(*c))
+            .copied()
+            .filter(|c| !dominated.contains(c))
             .collect();
         if maximal.is_empty() {
-            maximal = common.iter().collect();
+            maximal = common.into_iter().collect();
         }
         maximal.sort_by(|x, y| {
             let rx = self.get_beat(x).map(|b| b.rev).unwrap_or(0);
             let ry = self.get_beat(y).map(|b| b.rev).unwrap_or(0);
             ry.cmp(&rx).then_with(|| y.cmp(x))
         });
-        maximal.into_iter().next().cloned()
+        maximal.into_iter().next().map(str::to_string)
+    }
+
+    /// M27/M28 (`P1-14`, `P2-07`): Deterministic linear-time DAG Lowest Common Ancestor
+    /// (merge-base) between any two beats traversing BOTH `parent_id` and `merge_parents`.
+    pub fn lca_beat(&self, beat_a: &str, beat_b: &str) -> Option<String> {
+        let anc_a = self.reachable_ancestors(beat_a);
+        if anc_a.is_empty() {
+            return None;
+        }
+        let anc_b = self.reachable_ancestors(beat_b);
+        self.lca_from_ancestor_sets(&anc_a, &anc_b)
     }
 
     /// Commit an atomic multi-file transaction onto `Committed` (`"main"`), recording explicit
@@ -2316,15 +2345,23 @@ impl GraphHistoryStore {
     pub fn compact(&mut self, max_unprotected_beats: usize) -> CompactionReport {
         let ref_tips: Vec<String> = self.refs.values().cloned().collect();
         let ref_tip_set: BTreeSet<&str> = ref_tips.iter().map(String::as_str).collect();
+        // M28 (`P2-07`): Memoize reachable ancestor sets once per tip so pairwise LCA protection
+        // avoids repeated quadratic ancestry walks over shared chains.
+        let live_ancestors = self.reachable_ancestors(&self.live_beat_id);
+        let tip_ancestors: Vec<std::collections::BTreeSet<String>> = ref_tips
+            .iter()
+            .map(|tip| self.reachable_ancestors(tip))
+            .collect();
         let mut lca_protected: BTreeSet<String> = BTreeSet::new();
-        for tip in &ref_tips {
-            if let Some(lca) = self.lca_beat(&self.live_beat_id, tip) {
+        for tip_anc in &tip_ancestors {
+            if let Some(lca) = self.lca_from_ancestor_sets(&live_ancestors, tip_anc) {
                 lca_protected.insert(lca);
             }
         }
-        for i in 0..ref_tips.len() {
-            for j in (i + 1)..ref_tips.len() {
-                if let Some(lca) = self.lca_beat(&ref_tips[i], &ref_tips[j]) {
+        for i in 0..tip_ancestors.len() {
+            for j in (i + 1)..tip_ancestors.len() {
+                if let Some(lca) = self.lca_from_ancestor_sets(&tip_ancestors[i], &tip_ancestors[j])
+                {
                     lca_protected.insert(lca);
                 }
             }
@@ -2566,11 +2603,26 @@ impl GraphHistoryStore {
         for (i, b) in self.beats.iter().enumerate() {
             self.beat_index.insert(b.id.clone(), i);
         }
+        // M28 (`P1-14`): Preserve pre-compaction undo semantics for off-stack (`record_history = false`)
+        // live beats! Never push an off-stack `live_beat_id` onto `undo_stack` solely because
+        // compaction ran.
+        let live_was_on_undo_stack = self.undo_stack.iter().any(|id| id == &self.live_beat_id);
+        let pre_cursor_beat_id = self.undo_stack.get(self.undo_cursor).cloned();
         self.undo_stack.retain(|id| kept_id_set.contains(id));
-        if let Some(pos) = self.undo_stack.iter().position(|id| id == &self.live_beat_id) {
-            self.undo_cursor = pos;
+        if live_was_on_undo_stack {
+            if let Some(pos) = self.undo_stack.iter().position(|id| id == &self.live_beat_id) {
+                self.undo_cursor = pos;
+            } else {
+                self.undo_stack.push(self.live_beat_id.clone());
+                self.undo_cursor = self.undo_stack.len().saturating_sub(1);
+            }
+        } else if let Some(prev_cursor_id) = pre_cursor_beat_id {
+            if let Some(pos) = self.undo_stack.iter().position(|id| id == &prev_cursor_id) {
+                self.undo_cursor = pos;
+            } else {
+                self.undo_cursor = self.undo_stack.len().saturating_sub(1);
+            }
         } else {
-            self.undo_stack.push(self.live_beat_id.clone());
             self.undo_cursor = self.undo_stack.len().saturating_sub(1);
         }
 

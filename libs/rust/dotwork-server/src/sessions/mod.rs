@@ -156,6 +156,13 @@ pub struct ChatTurnOutcome {
 /// external editor never leaves stale ephemeral state pinned in memory.
 const STREAM_IDLE_TTL_MS: u64 = 30_000;
 
+/// Monotonic generation stamped onto every created/updated [`StreamPcBuffer`] so stream commit
+/// cleanup can NEVER delete a newer buffer generation written concurrently by the same actor (`P1-08`).
+pub(super) fn next_stream_buffer_generation() -> u64 {
+    static NEXT_STREAM_BUFFER_GEN: AtomicU64 = AtomicU64::new(1);
+    NEXT_STREAM_BUFFER_GEN.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Debug, Clone)]
 pub struct StreamPcBuffer {
     pub stream_id: String,
@@ -171,6 +178,8 @@ pub struct StreamPcBuffer {
     /// Pre-parsed tolerant AST cached on ingest so streaming never re-parses or re-serializes.
     pub parsed: Option<paperclip::Document>,
     pub updated_at_ms: u64,
+    /// Monotonic generation identifying this exact buffer revision for fenced commit cleanup.
+    pub generation: u64,
 }
 
 /// Bounded dev-only browser/HMR/WebGL runtime error captured by `@dotwork/vite` + Live Design Bar
@@ -428,6 +437,10 @@ pub struct Session {
     /// Persisted requested Blast-Radius scope per Take so browser reload / server restart
     /// preserves instance-scoped review verdicts instead of defaulting to `SystemWide` `AutoPass`.
     pub draft_requested_scopes: BTreeMap<String, crate::history_engine::RequestedScope>,
+    /// M28 (`P0-10`): Unresolved 3-way metadata conflicts discovered when hydrating a persisted
+    /// draft Take against an independently advanced `main` after restart. Kept explicit until
+    /// resolved or discarded so restart hydration never silently overwrites `main` metadata!
+    pub draft_hydrated_meta_conflicts: BTreeMap<String, Vec<crate::history_engine::CompositionConflict>>,
     /// True once all persisted Takes in `~/.dotwork/history/<project>/live-draft/` have been
     /// hydrated into memory for this session (only set AFTER load succeeds).
     pub persisted_drafts_hydrated: bool,
@@ -837,12 +850,45 @@ pub(super) type SessionWriteGuard =
 /// Slow operations on Session A therefore never block unrelated Session B.
 struct SessionTable {
     map: RwLock<HashMap<String, Arc<RwLock<Session>>>>,
+    /// M28 (`P0-06`): In-flight session IDs reserved atomically before opening so neither
+    /// automatic `sess-N` allocation nor concurrent explicit opens can ever clobber an active
+    /// session! Lock order is ALWAYS `map` then `reserved`.
+    reserved: Mutex<std::collections::HashSet<String>>,
+}
+
+/// RAII reservation guard for a session ID being opened; releases the reservation automatically
+/// if `open_session` returns early with an error.
+struct SessionIdReservation<'a> {
+    table: &'a SessionTable,
+    id: String,
+    committed: bool,
+}
+
+impl<'a> SessionIdReservation<'a> {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn commit(mut self, session: Session) -> String {
+        self.table.commit_reserved(self.id.clone(), session);
+        self.committed = true;
+        self.id.clone()
+    }
+}
+
+impl Drop for SessionIdReservation<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.table.release_reservation(&self.id);
+        }
+    }
 }
 
 impl SessionTable {
     fn new() -> Self {
         Self {
             map: RwLock::new(HashMap::new()),
+            reserved: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -850,6 +896,55 @@ impl SessionTable {
         self.map.read().get(id).cloned()
     }
 
+    /// Atomically reserve an explicit session ID. Returns `Ok(None)` if the session already exists
+    /// in `map` (so the caller can return its existing snapshot), `Err(...)` if another concurrent
+    /// `open_session` already reserved the same ID, or `Ok(Some(reservation))` on success.
+    fn reserve_explicit<'a>(&'a self, id: &str) -> Result<Option<SessionIdReservation<'a>>, String> {
+        let map = self.map.read();
+        if map.contains_key(id) {
+            return Ok(None);
+        }
+        let mut reserved = self.reserved.lock();
+        if !reserved.insert(id.to_string()) {
+            return Err(format!(
+                "Session id \"{id}\" is already being opened concurrently."
+            ));
+        }
+        Ok(Some(SessionIdReservation {
+            table: self,
+            id: id.to_string(),
+            committed: false,
+        }))
+    }
+
+    /// Atomically reserve the next unused automatic `sess-N` ID, skipping any active or reserved IDs.
+    fn reserve_auto<'a>(&'a self, next_id: &AtomicU64) -> SessionIdReservation<'a> {
+        let map = self.map.read();
+        let mut reserved = self.reserved.lock();
+        loop {
+            let candidate = format!("sess-{}", next_id.fetch_add(1, Ordering::Relaxed));
+            if !map.contains_key(&candidate) && reserved.insert(candidate.clone()) {
+                return SessionIdReservation {
+                    table: self,
+                    id: candidate,
+                    committed: false,
+                };
+            }
+        }
+    }
+
+    fn commit_reserved(&self, id: String, session: Session) {
+        let mut map = self.map.write();
+        let mut reserved = self.reserved.lock();
+        reserved.remove(&id);
+        map.insert(id, Arc::new(RwLock::new(session)));
+    }
+
+    fn release_reservation(&self, id: &str) {
+        self.reserved.lock().remove(id);
+    }
+
+    #[allow(dead_code)]
     fn insert(&self, id: String, session: Session) {
         self.map
             .write()
@@ -1583,6 +1678,17 @@ impl SessionStore {
 
     /// Fast allocation-light set of open session IDs (used by background watchers to avoid
     /// computing full `SessionSummaryInfo` room-thread scans on idle ticks).
+    /// M28 (`P1-02`): Single session-aware `.pc` relative-path normalizer for `SessionStore`
+    /// methods that operate before taking a session lock, preserving `pc/` directories in
+    /// multi-dir (`dirs = ["pc", "ui"]`) projects!
+    pub(crate) fn normalize_session_pc_rel(&self, session_id: &str, raw: &str) -> String {
+        if let Some(s) = self.try_read_session(session_id) {
+            return s.normalize_pc_rel(raw);
+        }
+        let clean = raw.trim().trim_start_matches('/').replace('\\', "/");
+        clean.strip_prefix("pc/").unwrap_or(&clean).to_string()
+    }
+
     pub fn open_session_ids(&self) -> std::collections::HashSet<String> {
         self.sessions.keys_set()
     }
@@ -1644,17 +1750,29 @@ impl SessionStore {
             None
         };
 
-        let id = match input.session_id.clone() {
+        let id_reservation = match input.session_id.clone() {
             Some(want) => {
                 if !valid_session_id(&want) {
                     return Err(format!(
                         "Invalid session id \"{want}\": use 1-64 letters, digits, '-', '_' or '.'."
                     ));
                 }
-                if let Ok((rev, snap)) = self.snapshot(&want) {
-                    return Ok((want, rev, snap));
+                match self.sessions.reserve_explicit(&want)? {
+                    Some(res) => res,
+                    None => {
+                        if let Ok((rev, snap)) = self.snapshot(&want) {
+                            return Ok((want, rev, snap));
+                        }
+                        // Session closed between check and snapshot — retry reservation once.
+                        match self.sessions.reserve_explicit(&want)? {
+                            Some(res) => res,
+                            None => {
+                                let (rev, snap) = self.snapshot(&want)?;
+                                return Ok((want, rev, snap));
+                            }
+                        }
+                    }
                 }
-                want
             }
             None => {
                 if !has_inline_bytes {
@@ -1664,9 +1782,10 @@ impl SessionStore {
                         }
                     }
                 }
-                format!("sess-{}", self.next_id.fetch_add(1, Ordering::Relaxed))
+                self.sessions.reserve_auto(&self.next_id)
             }
         };
+        let id = id_reservation.id().to_string();
 
         let mut designs = Vec::new();
         let mut title = input.title.clone().unwrap_or_else(|| "Untitled Project".to_string());
@@ -2457,6 +2576,7 @@ impl SessionStore {
             draft_pending_deletes: BTreeMap::new(),
             last_disk_flushed_non_pc: BTreeMap::new(),
             draft_requested_scopes: BTreeMap::new(),
+            draft_hydrated_meta_conflicts: BTreeMap::new(),
             persisted_drafts_hydrated: false,
             persisted_draft_needs_full_rewrite: false,
             persisted_draft_generation: 0,
@@ -2610,7 +2730,7 @@ impl SessionStore {
         // can attach directly to `DOTWORK_SESSION_ID` instead of opening a duplicate session!
         // Release startup persist lock now that recovery + initial snapshot + baselines completed.
         drop(_startup_persist_lock);
-        self.sessions.insert(id.clone(), session);
+        id_reservation.commit(session);
 
         let managed_web_stage_res: Result<Option<Arc<dotwork_env::ManagedWebStage>>, String> =
             if let Some(ref root) = stage_project_root {
@@ -3150,14 +3270,7 @@ impl Session {
                 sp.display()
             ));
         }
-        let is_safe_rel = |rel: &str| {
-            let p = Path::new(rel);
-            !rel.is_empty()
-                && !p.is_absolute()
-                && !p
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-        };
+        // M28 (`P1-03`): All `.pc` path safety & configured-dir admission runs through `validate_pc_disk_admission`.
 
         let mut ops: Vec<DiskBatchOp> = Vec::new();
         let mut persisted_written: Vec<(String, String)> = Vec::new();
@@ -3177,16 +3290,9 @@ impl Session {
             ));
         }
         for (clean, content) in written {
-            if !is_safe_rel(clean) {
-                return Err(format!("Unsafe relative .pc path \"{clean}\""));
-            }
-            let dst = base.join(clean);
-            if !path_allowed(&dst) {
-                return Err(format!(
-                    "Refusing to persist .pc path outside allowed roots: {}",
-                    dst.display()
-                ));
-            }
+            let Some(dst) = self.validate_pc_disk_admission(clean, allowed_roots)? else {
+                continue;
+            };
             ops.push(DiskBatchOp::Write {
                 dst,
                 bytes: content.as_bytes().to_vec(),
@@ -3195,16 +3301,9 @@ impl Session {
             persisted_paths.push(clean.clone());
         }
         for clean in removed {
-            if !is_safe_rel(clean) {
-                return Err(format!("Unsafe relative .pc path \"{clean}\""));
-            }
-            let dst = base.join(clean);
-            if !path_allowed(&dst) {
-                return Err(format!(
-                    "Refusing to remove .pc path outside allowed roots: {}",
-                    dst.display()
-                ));
-            }
+            let Some(dst) = self.validate_pc_disk_admission(clean, allowed_roots)? else {
+                continue;
+            };
             match std::fs::symlink_metadata(&dst) {
                 Ok(m) if m.is_file() => ops.push(DiskBatchOp::Remove { dst }),
                 Ok(_) => {

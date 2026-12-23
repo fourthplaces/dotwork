@@ -208,27 +208,19 @@ impl SessionStore {
             .filter(|t| !t.is_empty())
             .or_else(|| active_entry.map(|e| e.target.clone()))
             .unwrap_or_else(|| "html".to_string());
-        let file = req_file
-            .map(str::to_string)
-            .or_else(|| active_entry.map(|e| e.path.clone()))
-            .unwrap_or_else(|| "app.pc".to_string())
-            .trim_start_matches('/')
-            .trim_start_matches("pc/")
-            .to_string();
-        let tokens_file = req_tokens_file
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                if pc_files.contains_key("tokens.pc") {
-                    "tokens.pc".to_string()
-                } else if pc_files.contains_key("theme.pc") {
-                    "theme.pc".to_string()
-                } else {
-                    "tokens.pc".to_string()
-                }
-            })
-            .trim_start_matches('/')
-            .trim_start_matches("pc/")
-            .to_string();
+        let file = s.normalize_pc_rel(
+            req_file
+                .or_else(|| active_entry.map(|e| e.path.as_str()))
+                .unwrap_or("app.pc"),
+        );
+        let default_tokens = if pc_files.contains_key("tokens.pc") {
+            "tokens.pc"
+        } else if pc_files.contains_key("theme.pc") {
+            "theme.pc"
+        } else {
+            "tokens.pc"
+        };
+        let tokens_file = s.normalize_pc_rel(req_tokens_file.unwrap_or(default_tokens));
         Ok((target, file, tokens_file, s.rev, pc_files))
     }
 
@@ -554,7 +546,8 @@ impl SessionStore {
         actor: Actor,
         stream_id: &str,
     ) -> Result<bool, String> {
-        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        let clean_owned = self.normalize_session_pc_rel(session_id, rel_path);
+        let clean = clean_owned.as_str();
         if clean.is_empty() || clean.contains("..") {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
         }
@@ -594,6 +587,7 @@ impl SessionStore {
                     content: String::new(),
                     parsed: Some(slice_doc),
                     updated_at_ms: now,
+                    generation: super::next_stream_buffer_generation(),
                 },
             );
 

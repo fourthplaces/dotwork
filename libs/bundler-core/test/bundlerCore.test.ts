@@ -994,7 +994,28 @@ test('M27 P1-16 + P1-17 + P1-18 + P1-19: override compile staleness retry/fail-c
     assert.equal(compiledAlt.treeSha256, 'alt-v1');
     assert.equal(altCompileCalls, 2, 'P1-16: stale override compile must retry once');
 
-    // P1-17: `resync_required` SSE event reconciles watched `?take=take/alt` override ref!
+    // P1-17 + M28 P2-03: Wait for an observable initial reconciliation barrier BEFORE advancing
+    // `altTree = 'alt-v2'` and injecting `resync_required` so the test proves the injected event
+    // itself triggered the refresh (never fulfilled accidentally by initial connect reconciliation)!
+    let altManifestCalls = 0;
+    let initialAltSyncResolve!: () => void;
+    const initialAltSyncDone = new Promise<void>((r) => {
+      initialAltSyncResolve = r;
+    });
+    const innerFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const resp = await innerFetch(input, init);
+      if (url.includes('/draft/manifest') && url.includes('ref=take%2Falt')) {
+        altManifestCalls += 1;
+        if (altManifestCalls === 1) {
+          // Defer microtask so overlay installs the response before resolving barrier
+          queueMicrotask(() => initialAltSyncResolve());
+        }
+      }
+      return resp;
+    }) as typeof fetch;
+
     let altResyncResolve!: (ev: { refName?: string; treeSha256: string }) => void;
     const altResyncPromise = new Promise<{ refName?: string; treeSha256: string }>((r) => {
       altResyncResolve = r;
@@ -1006,6 +1027,8 @@ test('M27 P1-16 + P1-17 + P1-18 + P1-19: override compile staleness retry/fail-c
     });
     ctrl.startEventStream();
     await sseReady;
+    await initialAltSyncDone;
+    assert.equal(altManifestCalls, 1, 'P2-03: initial reconciliation must complete before advancing altTree');
     altTree = 'alt-v2';
     sseController!.enqueue(
       encoder.encode(`data: ${JSON.stringify({ eventType: 'resync_required' })}\n\n`),
@@ -1014,8 +1037,192 @@ test('M27 P1-16 + P1-17 + P1-18 + P1-19: override compile staleness retry/fail-c
     ctrl.stopEventStream();
     assert.equal(resynced.refName, 'take/alt');
     assert.equal(resynced.treeSha256, 'alt-v2');
+    assert.ok(altManifestCalls >= 2, 'P2-03: injected resync_required must trigger a second manifest fetch');
   } finally {
     globalThis.fetch = origFetch;
     fs.rmSync(outer, { recursive: true, force: true });
+  }
+});
+
+test('M28 P1-09, P1-10, P1-11: foreign-Take manifest sequencing, explicit ?take=main invalidation, and non-existent multi-dir key identity', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-m28-overlay-'));
+  const origFetch = globalThis.fetch;
+  try {
+    // P1-11: Configure `dirs = ["design", "future"]` where `future/` does NOT exist yet!
+    fs.mkdirSync(path.join(work, 'design'), { recursive: true });
+    const cardPath = path.join(work, 'design', 'card.pc');
+    fs.writeFileSync(cardPath, 'target html\npublic component Card { render div { text "hi" } }\n');
+    fs.writeFileSync(path.join(work, 'dotwork.toml'), '[paperclip]\ndirs = ["design", "future"]\n');
+
+    let resolveSlowAlt!: (res: Response) => void;
+    let altFetchCount = 0;
+    let mainTree = 'main-v1';
+    let sseController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let sseReadyResolve!: () => void;
+    const sseReady = new Promise<void>((r) => {
+      sseReadyResolve = r;
+    });
+    const encoder = new TextEncoder();
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/draft/manifest')) {
+        if (url.includes('ref=take%2Falt')) {
+          altFetchCount += 1;
+          if (altFetchCount === 1) {
+            return new Promise<Response>((resolve) => {
+              resolveSlowAlt = resolve;
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              sessionId: 's-m28',
+              refName: 'take/alt',
+              hasDraft: true,
+              unsavedBeats: 2,
+              mainBeatId: 'b-0',
+              mainTreeSha256: mainTree,
+              draftBeatId: 'b-alt-2',
+              draftTreeSha256: 'alt-newer-v2',
+              changedPaths: [],
+              pcFiles: ['design/card.pc'],
+              pcKeyMode: 'project-relative',
+              pcDirs: ['design', 'future'],
+              designerReady: true,
+              designerProvider: 'mock',
+              designerModel: 'mock',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            sessionId: 's-m28',
+            refName: 'take/live-bar/default',
+            hasDraft: true,
+            unsavedBeats: 1,
+            mainBeatId: 'b-0',
+            mainTreeSha256: mainTree,
+            draftBeatId: 'b-1',
+            draftTreeSha256: 'draft-v1',
+            changedPaths: [],
+            pcFiles: ['design/card.pc'],
+            pcKeyMode: 'project-relative',
+            pcDirs: ['design', 'future'],
+            designerReady: true,
+            designerProvider: 'mock',
+            designerModel: 'mock',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/draft/compile-pc')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            pcPath: 'design/card.pc',
+            refName: 'main',
+            treeSha256: mainTree,
+            js: `export const t = "${mainTree}";`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/events')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            sseController = controller;
+            sseReadyResolve();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      daemon: {
+        endpoint: 'http://127.0.0.1:1',
+        sessionId: 's-m28',
+        projectRoot: work,
+        spawned: false,
+        close: async () => {},
+      },
+      refName: 'take/live-bar/default',
+    });
+
+    // P1-11: Even BEFORE manifest loads AND while `future/` does not exist, identity is project-relative!
+    const preTarget = ctrl.resolvePcTargetWithDir(cardPath);
+    assert.equal(
+      preTarget?.pcRel,
+      'design/card.pc',
+      'P1-11: missing second configured dir must NOT collapse pcRel to dir-relative card.pc',
+    );
+
+    // P1-09: Out-of-order foreign-Take manifest response MUST NOT regress newer treeSha256!
+    const slowP = ctrl.refreshManifestForRef('take/alt');
+    const fastRes = await ctrl.refreshManifestForRef('take/alt');
+    assert.equal(fastRes.treeSha256, 'alt-newer-v2');
+    resolveSlowAlt(
+      new Response(
+        JSON.stringify({
+          sessionId: 's-m28',
+          refName: 'take/alt',
+          hasDraft: true,
+          unsavedBeats: 1,
+          mainBeatId: 'b-0',
+          mainTreeSha256: mainTree,
+          draftBeatId: 'b-alt-1',
+          draftTreeSha256: 'alt-stale-v1',
+          changedPaths: [],
+          pcFiles: ['design/card.pc'],
+          designerReady: true,
+          designerProvider: 'mock',
+          designerModel: 'mock',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    const slowRes = await slowP;
+    assert.equal(
+      slowRes.treeSha256,
+      'alt-newer-v2',
+      'P1-09: stale out-of-order foreign-Take response must NOT regress applied manifest state!',
+    );
+
+    // P1-10: Compiling an explicit `?take=main` module subscribes to `main` invalidations!
+    await ctrl.refreshManifest();
+    const compiledMain = await ctrl.compilePc('design/card.pc', undefined, true, 'main');
+    assert.equal(compiledMain.ok, true);
+    let mainUpdateResolve!: (ev: { refName?: string; treeSha256: string }) => void;
+    const mainUpdatePromise = new Promise<{ refName?: string; treeSha256: string }>((r) => {
+      mainUpdateResolve = r;
+    });
+    ctrl.onUpdate((ev) => {
+      if (ev.refName === 'main' && ev.treeSha256 === 'main-v2') {
+        mainUpdateResolve(ev);
+      }
+    });
+    ctrl.startEventStream();
+    await sseReady;
+    mainTree = 'main-v2';
+    sseController!.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({
+          eventType: 'pc_updated',
+          payload: { path: 'design/card.pc' },
+        })}\n\n`,
+      ),
+    );
+    const mainEv = await mainUpdatePromise;
+    ctrl.stopEventStream();
+    assert.equal(mainEv.refName, 'main');
+    assert.equal(mainEv.treeSha256, 'main-v2');
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(work, { recursive: true, force: true });
   }
 });

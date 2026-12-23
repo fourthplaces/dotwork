@@ -403,12 +403,10 @@ impl SessionStore {
                     .verify_lease(&path, &actor.id, token, now)
                     .map_err(|c| format!("Lease fencing mismatch on thread \"{thread_id}\": {:?}", c.detail))?;
             } else if let Some(active) = s.reconciler.active_lease_for(&path, now) {
-                if active.holder != actor.id {
-                    return Err(format!(
-                        "Thread \"{thread_id}\" is currently claimed by {}.",
-                        active.holder
-                    ));
-                }
+                return Err(format!(
+                    "Thread \"{thread_id}\" is currently claimed by {} — supply matching leaseToken to resolve.",
+                    active.holder
+                ));
             }
             let updated = s
                 .room
@@ -633,9 +631,48 @@ impl SessionStore {
             let restored_events: Vec<crate::workspace_reactors::ReactorEvent> = Vec::new();
             let mut post_checkpoint: Option<(String, &str)> = None;
 
+/// M28 (`P0-12`): Enforce `FieldLock` and active `FieldLease` ownership for direct metadata
+/// commands (`title.set`, `design.select`, `design.remove`, `driver.set`, `cue.fire`,
+/// `pc.selectEntry`) BEFORE mutating session state.
+fn check_direct_metadata_locks(
+    s: &mut Session,
+    actor_id: &str,
+    touched_paths: &[String],
+) -> Result<(), String> {
+    let now = now_epoch_ms();
+    let active_locks = s.reconciler.active_locks();
+    for raw in touched_paths {
+        let target = FieldPath::parse(raw);
+        for lock in &active_locks {
+            if lock.path.conflicts_with(&target) && lock.owner.as_deref() != Some(actor_id) {
+                return Err(format!(
+                    "Field `{}` is locked by `{}`.",
+                    target.display(),
+                    lock.owner.as_deref().unwrap_or("locked")
+                ));
+            }
+        }
+        if let Some(lease) = s.reconciler.active_lease_for(&target, now) {
+            if lease.holder != actor_id {
+                return Err(format!(
+                    "Field `{}` is currently leased by `{}`.",
+                    target.display(),
+                    lease.holder
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
             match command {
                 "title.set" => {
                     if let Some(t) = params.get("title").and_then(Value::as_str) {
+                        check_direct_metadata_locks(
+                            s,
+                            &cmd_actor.id,
+                            &["design/meta/title".to_string()],
+                        )?;
                         s.title = t.to_string();
                     }
                 }
@@ -647,6 +684,11 @@ impl SessionStore {
                     if !s.designs.iter().any(|d| d.id == id) {
                         return Err(format!("Unknown designId \"{id}\""));
                     }
+                    check_direct_metadata_locks(
+                        s,
+                        &cmd_actor.id,
+                        &["design/meta/activeDesignId".to_string()],
+                    )?;
                     s.active_design_id = id.to_string();
                 }
                 "design.remove" => {
@@ -654,6 +696,14 @@ impl SessionStore {
                         .get("designId")
                         .and_then(Value::as_str)
                         .ok_or_else(|| "design.remove requires designId".to_string())?;
+                    check_direct_metadata_locks(
+                        s,
+                        &cmd_actor.id,
+                        &[
+                            "design/meta/activeDesignId".to_string(),
+                            format!("design/{id}"),
+                        ],
+                    )?;
                     s.designs.retain(|d| d.id != id);
                     if s.active_design_id == id {
                         s.active_design_id = s.designs.first().map(|d| d.id.clone()).unwrap_or_default();
@@ -787,17 +837,29 @@ impl SessionStore {
                     return finish_reconciled_command(self, session_id, command, origin, params, outcome);
                 }
                 "driver.set" => {
-                    let d = s.active_design_mut()?;
+                    let design_id = s.active_design_id.clone();
                     if let (Some(id), Some(val)) = (
                         params.get("id").and_then(Value::as_str),
                         params.get("value").and_then(Value::as_f64),
                     ) {
+                        check_direct_metadata_locks(
+                            s,
+                            &cmd_actor.id,
+                            &[format!("design/{design_id}/driver/{id}")],
+                        )?;
+                        let d = s.active_design_mut()?;
                         d.drivers.insert(id.to_string(), val);
                     }
                 }
                 "cue.fire" => {
-                    let d = s.active_design_mut()?;
+                    let design_id = s.active_design_id.clone();
                     if let Some(id) = params.get("id").and_then(Value::as_str) {
+                        check_direct_metadata_locks(
+                            s,
+                            &cmd_actor.id,
+                            &[format!("design/{design_id}/trigger")],
+                        )?;
+                        let d = s.active_design_mut()?;
                         d.active_trigger = Some(id.to_string());
                     }
                 }
@@ -1230,11 +1292,16 @@ impl SessionStore {
                     };
 
                     if has_doc_writes {
-                        let _held_persist_lock = if let Some(root) =
-                            s.draft_persist_anchor().map(Path::to_path_buf)
-                        {
-                            let dir = super::live_draft::live_draft_persist_dir(&root);
-                            Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+                        // M28 (`P0-01`): Acquire ONE persist lock covering both disk freshness
+                        // verification and checked publication (eliminating the M27 double-lock
+                        // self-deadlock on the same thread!).
+                        let held_persist_lock = if !s.is_archive_session() {
+                            if let Some(root) = s.draft_persist_anchor().map(Path::to_path_buf) {
+                                let dir = super::live_draft::live_draft_persist_dir(&root);
+                                Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         };
@@ -1267,18 +1334,6 @@ impl SessionStore {
                                 &pc_tx_paths,
                                 &pre_fps,
                             )?)
-                        } else {
-                            None
-                        };
-                        let held_persist_lock = if !s.is_archive_session() {
-                            if let Some(root) =
-                                s.draft_persist_anchor().map(std::path::Path::to_path_buf)
-                            {
-                                let dir = super::live_draft::live_draft_persist_dir(&root);
-                                Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
-                            } else {
-                                None
-                            }
                         } else {
                             None
                         };
@@ -1406,13 +1461,20 @@ impl SessionStore {
                         .get("path")
                         .and_then(Value::as_str)
                         .ok_or_else(|| "pc.selectEntry requires \"path\".".to_string())?;
-                    let clean = raw_path
-                        .trim_start_matches('/')
-                        .trim_start_matches("pc/")
-                        .to_string();
+                    let clean = s.normalize_pc_rel(raw_path);
                     let Some(src) = s.workspace.read_text(&format!("pc/{clean}")) else {
                         return Err(format!("Paperclip file \"pc/{clean}\" not found."));
                     };
+                    let mut touched_meta_paths: Vec<String> = s
+                        .pc_entries
+                        .iter()
+                        .filter(|entry| entry.active != (entry.path == clean))
+                        .map(|entry| format!("design/meta/pcEntries/{}", entry.path))
+                        .collect();
+                    if !s.pc_entries.iter().any(|e| e.path == clean) {
+                        touched_meta_paths.push(format!("design/meta/pcEntries/{clean}"));
+                    }
+                    check_direct_metadata_locks(s, &cmd_actor.id, &touched_meta_paths)?;
                     if !s.pc_entries.iter().any(|e| e.path == clean) {
                         let target = paperclip::parse_document(&src, &clean)
                             .map(|d| d.effective_target().to_string())

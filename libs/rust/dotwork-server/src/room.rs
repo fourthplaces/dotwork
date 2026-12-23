@@ -48,6 +48,8 @@ pub enum ToolPolicy {
     Editor,
     /// Review-only collaborator — read, observe, presence, and thread/comment posts only.
     Commenter,
+    /// Read-only observer — strictly read/inspect/observe tools (zero thread or document mutations).
+    Viewer,
     /// Autonomous agent reacting to room comments / chat — allowed to read, select, observe,
     /// edit `.pc`, propose variations, and reply/resolve threads, while privileged tools
     /// (`dotwork_write_code`, `session_delete`, arbitrary GitHub issue filing) require approval.
@@ -63,6 +65,7 @@ impl ToolPolicy {
                 ToolPolicy::Commenter => {
                     matches!(cap, ToolCapability::Read | ToolCapability::Comment)
                 }
+                ToolPolicy::Viewer => matches!(cap, ToolCapability::Read),
                 ToolPolicy::ScopedAgent => matches!(
                     cap,
                     ToolCapability::Read | ToolCapability::Comment | ToolCapability::EditUi
@@ -107,6 +110,36 @@ impl ToolPolicy {
                     | "room_thread_create"
                     | "room_message_post"
                     | "room_thread_resolve"
+                    | "room_wait"
+            ),
+            // M28 (`P0-04`): Strictly read-only Viewer policy matching HTTP & `/channel` `ChannelPolicy::Viewer`.
+            ToolPolicy::Viewer => matches!(
+                tool_name,
+                "dotwork_capabilities"
+                    | "dotwork_project_config"
+                    | "sessions_list"
+                    | "feedback_list"
+                    | "session_snapshot"
+                    | "session_observe"
+                    | "session_brief"
+                    | "session_watch_motion"
+                    | "session_pc_outline"
+                    | "session_pc_interface"
+                    | "dotwork_pc_outline"
+                    | "dotwork_pc_interface"
+                    | "dotwork_pc_inspect"
+                    | "dotwork_pc_find"
+                    | "dotwork_pc_read_component"
+                    | "dotwork_target_schemas"
+                    | "dotwork_workspace_docs"
+                    | "dotwork_workspace_read"
+                    | "dotwork_history_beats"
+                    | "dotwork_history_element_beats"
+                    | "dotwork_take_overlap"
+                    | "dotwork_inspect_impact"
+                    | "project_list_sources"
+                    | "project_conversation_read"
+                    | "room_thread_list"
                     | "room_wait"
             ),
             // Strict explicit allowlist (replaces leaky denylist so arbitrary code writes,
@@ -275,7 +308,7 @@ impl CallContext {
                 self.policy = match proxy.role {
                     ProxyRole::Owner => ToolPolicy::Owner,
                     ProxyRole::Collaborator => ToolPolicy::Editor,
-                    ProxyRole::Viewer | ProxyRole::Agent => ToolPolicy::Commenter,
+                    ProxyRole::Viewer | ProxyRole::Agent => ToolPolicy::Viewer,
                 };
             }
             PrincipalKind::PersonalAgent => {
@@ -285,7 +318,7 @@ impl CallContext {
                     .as_deref()
                     .map(crate::channel_routes::dotwork_principal_id);
                 self.policy = match proxy.role {
-                    ProxyRole::Viewer => ToolPolicy::Commenter,
+                    ProxyRole::Viewer => ToolPolicy::Viewer,
                     _ => ToolPolicy::ScopedAgent,
                 };
             }
@@ -293,7 +326,7 @@ impl CallContext {
                 self.principal_kind = PrincipalKind::ServiceAgent;
                 self.on_behalf_of = None;
                 self.policy = match proxy.role {
-                    ProxyRole::Viewer => ToolPolicy::Commenter,
+                    ProxyRole::Viewer => ToolPolicy::Viewer,
                     _ => ToolPolicy::ScopedAgent,
                 };
             }

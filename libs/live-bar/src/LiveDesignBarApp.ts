@@ -66,6 +66,7 @@ interface BarConfigResponse {
   mode: 'draft' | 'disk';
   projectRoot?: string;
   mcpEndpoint?: string;
+  hmrEpoch?: string;
   editorHandoff?: EditorHandoffSpec | null;
   manifest: LiveDraftManifest;
 }
@@ -1057,10 +1058,19 @@ export function mountLiveDesignBarApp(
   let activeSaveOpSeq = 0;
   let lastSettledHmrGen = 0;
   let lastSettledScopeKey = '';
+  let lastSettledEpoch = '';
+  let authoritativeHmrEpoch: string | null = null;
+  const retiredHmrEpochs = new Set<string>();
+  let settlementRaf = 0;
   let lastSettledTreeSha: string | null = null;
 
-  function resetHmrSettlementScope(nextScopeKey: string) {
+  function resetHmrSettlementScope(nextScopeKey: string, nextEpoch = '') {
+    if (settlementRaf) {
+      cancelAnimationFrame(settlementRaf);
+      settlementRaf = 0;
+    }
     lastSettledScopeKey = nextScopeKey;
+    lastSettledEpoch = nextEpoch;
     lastSettledHmrGen = 0;
     lastSettledTreeSha = null;
   }
@@ -1104,11 +1114,22 @@ export function mountLiveDesignBarApp(
         (prevRefName !== undefined && prevRefName !== data.refName) ||
         (prevMode !== undefined && prevMode !== data.mode) ||
         (appliedTreeSha !== null && appliedTreeSha !== nextTreeSha);
+      const nextEpoch = typeof data.hmrEpoch === 'string' ? data.hmrEpoch.trim() : '';
+      if (nextEpoch) {
+        if (authoritativeHmrEpoch && authoritativeHmrEpoch !== nextEpoch) {
+          retiredHmrEpochs.add(authoritativeHmrEpoch);
+          resetHmrSettlementScope(`${data.sessionId}|${data.refName}|${nextEpoch}`, nextEpoch);
+        }
+        authoritativeHmrEpoch = nextEpoch;
+      }
       if (
         (prevSessionId !== undefined && prevSessionId !== data.sessionId) ||
         (prevRefName !== undefined && prevRefName !== data.refName)
       ) {
-        resetHmrSettlementScope(`${data.sessionId}|${data.refName}|`);
+        resetHmrSettlementScope(
+          `${data.sessionId}|${data.refName}|${authoritativeHmrEpoch ?? ''}`,
+          authoritativeHmrEpoch ?? '',
+        );
       } else if (appliedTreeSha !== null && appliedTreeSha !== nextTreeSha) {
         lastSettledTreeSha = null;
       }
@@ -1955,6 +1976,15 @@ export function mountLiveDesignBarApp(
     const es = new EventSource(
       `/__dotwork/api/sessions/${encodeURIComponent(sessionId)}/events`,
     );
+    let sseOpenedOnce = false;
+    es.addEventListener('open', () => {
+      if (sseOpenedOnce) {
+        // M28 (`P2-05`): Reconcile authoritative config, source map, and flight CSS on reconnect!
+        dropFlightCss();
+        void refreshConfig();
+      }
+      sseOpenedOnce = true;
+    });
     const onMsg = (ev: MessageEvent<string>) => {
       try {
         const parsed = JSON.parse(ev.data) as {
@@ -1974,6 +2004,12 @@ export function mountLiveDesignBarApp(
             };
           };
         };
+        if (parsed.eventType === 'resync_required' || ev.type === 'resync_required') {
+          // M28 (`P2-05`): Explicitly honor server `resync_required` gap notifications!
+          dropFlightCss();
+          void refreshConfig();
+          return;
+        }
         if (parsed.eventType === 'live_draft_updated') {
           const evRef =
             typeof (parsed.payload as { refName?: unknown } | undefined)?.refName === 'string'
@@ -2060,6 +2096,7 @@ export function mountLiveDesignBarApp(
       }
     };
     es.addEventListener('message', onMsg);
+    es.addEventListener('resync_required', onMsg as EventListener);
     es.addEventListener('live_draft_updated', onMsg as EventListener);
     es.addEventListener('live_draft_saved', onMsg as EventListener);
     es.addEventListener('live_draft_discarded', onMsg as EventListener);
@@ -2112,10 +2149,21 @@ export function mountLiveDesignBarApp(
     const evSession =
       (typeof detail?.sessionId === 'string' && detail.sessionId) || config?.sessionId || '';
     const evRef = (typeof detail?.refName === 'string' && detail.refName) || config?.refName || '';
-    const evEpoch = typeof detail?.epoch === 'string' ? detail.epoch : '';
+    const evEpoch = typeof detail?.epoch === 'string' ? detail.epoch.trim() : '';
+    // M28 (`P2-06`): Reject delayed settlements from any retired or non-authoritative producer epoch
+    // so an older epoch A can NEVER regress or reset the generation fence after epoch B!
+    if (evEpoch && retiredHmrEpochs.has(evEpoch)) {
+      return;
+    }
+    if (authoritativeHmrEpoch && evEpoch && evEpoch !== authoritativeHmrEpoch) {
+      return;
+    }
     const scopeKey = `${evSession}|${evRef}|${evEpoch}`;
     if (scopeKey !== lastSettledScopeKey) {
-      resetHmrSettlementScope(scopeKey);
+      if (lastSettledEpoch && evEpoch && lastSettledEpoch !== evEpoch) {
+        retiredHmrEpochs.add(lastSettledEpoch);
+      }
+      resetHmrSettlementScope(scopeKey, evEpoch);
     }
     // P1.8: Reject out-of-order HMR settlements within the same producer epoch.
     if (typeof detail?.generation === 'number') {
@@ -2126,7 +2174,13 @@ export function mountLiveDesignBarApp(
     if (settledTree.length > 0) {
       lastSettledTreeSha = settledTree;
     }
-    requestAnimationFrame(() => {
+    if (settlementRaf) {
+      cancelAnimationFrame(settlementRaf);
+    }
+    const scheduledScopeKey = lastSettledScopeKey;
+    settlementRaf = requestAnimationFrame(() => {
+      settlementRaf = 0;
+      if (scheduledScopeKey !== lastSettledScopeKey) return;
       // M27 (`P2-1`, `P2-2`): Only clear in-flight CSS when the confirmed settled tree matches
       // the active flight patch (or no flight patch is active).
       if (

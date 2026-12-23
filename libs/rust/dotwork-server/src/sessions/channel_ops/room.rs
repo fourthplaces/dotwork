@@ -536,6 +536,19 @@ impl SessionStore {
         session_id: Option<&str>,
         thread_id: &str,
     ) -> Result<u64, String> {
+        self.cancel_channel_thread_with_policy(workspace_id, session_id, None, thread_id)
+    }
+
+    /// M28 (`P0-04`): Single fail-closed thread-cancel authority shared by `/channel` WS and HTTP.
+    /// Every caller MUST authorize via either a live channel `session_id` or a transport-verified
+    /// `caller_policy` — passing neither is rejected.
+    pub fn cancel_channel_thread_with_policy(
+        &self,
+        workspace_id: &str,
+        session_id: Option<&str>,
+        caller_policy: Option<ChannelPolicy>,
+        thread_id: &str,
+    ) -> Result<u64, String> {
         let rev = {
             let guard = self.read_session(workspace_id)?;
             let s = &*guard;
@@ -544,6 +557,13 @@ impl SessionStore {
                     .roster_session(sid)
                     .ok_or_else(|| format!("Unknown channel session \"{sid}\"."))?;
                 authorize_command(sess.principal.policy, WorkspaceCommandKind::ThreadCancel)?;
+            } else if let Some(policy) = caller_policy {
+                authorize_command(policy, WorkspaceCommandKind::ThreadCancel)?;
+            } else {
+                return Err(
+                    "Permission denied: thread cancellation requires a verified principal or channel session."
+                        .to_string(),
+                );
             }
             s.rev
         };

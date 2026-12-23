@@ -76,10 +76,7 @@ pub(super) fn commit_validated_state_ops(
     for op in validated_ops {
         match op {
             StateOp::Pc { path, op: pc_op } => {
-                let clean = path
-                    .trim_start_matches('/')
-                    .trim_start_matches("pc/")
-                    .to_string();
+                let clean = s.normalize_pc_rel(&path);
                 if clean.is_empty() || clean.contains("..") {
                     return Err(format!("Invalid .pc path \"{path}\"."));
                 }
@@ -120,10 +117,7 @@ pub(super) fn commit_validated_state_ops(
                 });
             }
             StateOp::PcReplace { path, content } => {
-                let clean = path
-                    .trim_start_matches('/')
-                    .trim_start_matches("pc/")
-                    .to_string();
+                let clean = s.normalize_pc_rel(&path);
                 if clean.is_empty() || clean.contains("..") {
                     return Err(format!("Invalid .pc path \"{path}\"."));
                 }
@@ -156,10 +150,7 @@ pub(super) fn commit_validated_state_ops(
                 }
             }
             StateOp::PcRemove { path } => {
-                let clean = path
-                    .trim_start_matches('/')
-                    .trim_start_matches("pc/")
-                    .to_string();
+                let clean = s.normalize_pc_rel(&path);
                 if clean.is_empty() || clean.contains("..") {
                     return Err(format!("Invalid .pc path \"{path}\"."));
                 }

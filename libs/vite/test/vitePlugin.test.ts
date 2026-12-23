@@ -1308,15 +1308,102 @@ test('M26 P1-14 + P1-15 + P1-17: host overlay 500 fails closed, ?take=B invalida
       `P1-17: network failure in handleHotUpdate must emit dotwork:sync-error, got: ${JSON.stringify(wsSent)}`,
     );
 
-    // M27 P2-1 + P2-2: VIRTUAL_DEV_BRIDGE_ID waits for `vite:afterUpdate` when `awaitsBrowserApply: true`,
-    // cancels pending settlement on `vite:error`, and emits scoped `epoch`/`sessionId`/`refName`!
+    // M27/M28 (`P1-12`, `P2-04`): Actually EXECUTE the rendered `VIRTUAL_DEV_BRIDGE_ID` JS with a
+    // controlled mock `import.meta.hot` emitter to prove exact module-path correlation across
+    // interleaved unrelated host updates, matching Dotwork updates, and `vite:error` cancellation!
     const devBridgeCode = await plugin.load?.(VIRTUAL_DEV_BRIDGE_ID);
-    assert.ok(
-      typeof devBridgeCode === 'string' &&
-        devBridgeCode.includes('vite:afterUpdate') &&
-        devBridgeCode.includes('awaitsBrowserApply') &&
-        devBridgeCode.includes('dotwork:hmr-error'),
-      'M27 P2-1: dev-bridge must confirm settlement via vite:afterUpdate and cancel on vite:error',
+    assert.equal(typeof devBridgeCode, 'string');
+    const hotHandlers = new Map<string, Array<(payload: unknown) => void>>();
+    const dispatchedEvents: Array<{ type: string; detail: unknown }> = [];
+    const fakeHot = {
+      on(event: string, fn: (payload: unknown) => void) {
+        const list = hotHandlers.get(event) ?? [];
+        list.push(fn);
+        hotHandlers.set(event, list);
+      },
+    };
+    const emitHot = (event: string, payload: unknown) => {
+      for (const fn of hotHandlers.get(event) ?? []) fn(payload);
+    };
+    const fakeWindow: Record<string, unknown> = {
+      addEventListener() {},
+      dispatchEvent(ev: { type: string; detail: unknown }) {
+        dispatchedEvents.push({ type: ev.type, detail: ev.detail });
+      },
+    };
+    class FakeCustomEvent {
+      type: string;
+      detail: unknown;
+      constructor(type: string, init?: { detail?: unknown }) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    }
+    const executable = String(devBridgeCode).replace(/import\.meta\.hot/g, '__hot');
+    const runBridge = new Function(
+      'window',
+      '__hot',
+      'CustomEvent',
+      'console',
+      'fetch',
+      executable,
+    );
+    runBridge(
+      fakeWindow,
+      fakeHot,
+      FakeCustomEvent,
+      { error() {} },
+      async () => ({ ok: true }),
+    );
+    // Arm Dotwork batch 1 waiting for `/pc/card.pc`.
+    emitHot('dotwork:hmr-settled', {
+      kind: 'draft_updated',
+      treeSha256: 'tree-1',
+      generation: 1,
+      awaitsBrowserApply: true,
+      expectedUpdates: ['/pc/card.pc'],
+    });
+    // Interleave an UNRELATED host app module update -> MUST NOT confirm Dotwork batch 1!
+    emitHot('vite:afterUpdate', {
+      type: 'update',
+      updates: [{ type: 'js-update', path: '/src/HostApp.tsx', acceptedPath: '/src/HostApp.tsx' }],
+    });
+    assert.equal(
+      dispatchedEvents.length,
+      0,
+      'P1-12/P2-04: unrelated host vite:afterUpdate MUST NOT settle pending Dotwork batch!',
+    );
+    // Now deliver the matching Dotwork update -> MUST dispatch with browserApplied: true!
+    emitHot('vite:afterUpdate', {
+      type: 'update',
+      updates: [{ type: 'js-update', path: '/pc/card.pc', acceptedPath: '/pc/card.pc' }],
+    });
+    assert.equal(dispatchedEvents.length, 1);
+    assert.equal(dispatchedEvents[0]?.type, 'dotwork:hmr-settled');
+    assert.equal((dispatchedEvents[0]?.detail as { browserApplied?: boolean }).browserApplied, true);
+    assert.equal((dispatchedEvents[0]?.detail as { treeSha256?: string }).treeSha256, 'tree-1');
+    // Arm batch 2 then inject `vite:error` -> MUST cancel batch 2 and fire `dotwork:hmr-error`!
+    emitHot('dotwork:hmr-settled', {
+      kind: 'draft_updated',
+      treeSha256: 'tree-2',
+      generation: 2,
+      awaitsBrowserApply: true,
+      expectedUpdates: ['/pc/card.pc'],
+    });
+    emitHot('vite:error', { err: { message: 'Broken syntax in card.pc' } });
+    emitHot('vite:afterUpdate', {
+      type: 'update',
+      updates: [{ type: 'js-update', path: '/pc/card.pc', acceptedPath: '/pc/card.pc' }],
+    });
+    assert.equal(
+      dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled').length,
+      1,
+      'P2-04: vite:error must cancel pending batch 2 so later afterUpdate does not confirm failed transform',
+    );
+    assert.equal(
+      dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-error').length,
+      1,
+      'P2-04: vite:error must dispatch dotwork:hmr-error',
     );
   } finally {
     httpCloseEmitter.emit('close');

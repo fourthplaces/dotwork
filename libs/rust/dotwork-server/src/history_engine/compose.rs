@@ -372,6 +372,10 @@ fn three_way_merge_project_meta_inner(
                 }
             }
             // Enforce single active entry invariant across `merged_entries`.
+            // M28 (`P1-13`): If one side explicitly selected an entry that the other side removed,
+            // surface a composition conflict on `design/meta/activePcEntry` instead of silently
+            // activating an unrelated remaining entry! Automatic fallback is reserved for the
+            // unambiguous case where neither side changed active selection (`merged_active == lca_active`).
             let mut active_set = false;
             if let Some(ref want_path) = merged_active {
                 for e in &mut merged_entries {
@@ -382,10 +386,13 @@ fn three_way_merge_project_meta_inner(
                         e.active = false;
                     }
                 }
-            }
-            if !active_set {
-                if let Some(first) = merged_entries.first_mut() {
-                    if merged_active.is_some() {
+                if !active_set {
+                    let explicitly_selected_deleted =
+                        head_active == Some(want_path.as_str()) && head_active != lca_active
+                            || take_active == Some(want_path.as_str()) && take_active != lca_active;
+                    if explicitly_selected_deleted {
+                        push_conflict("design/meta/activePcEntry".to_string());
+                    } else if let Some(first) = merged_entries.first_mut() {
                         first.active = true;
                     }
                 }
@@ -576,6 +583,19 @@ pub(crate) fn three_way_merge_project_meta_preserving_take_conflicts(
     lca_id: &str,
 ) -> ProjectMetaState {
     three_way_merge_project_meta_inner(lca, head, take, beat_id, lca_id, true).0
+}
+
+/// M28 (`P0-10`): Same per-key conflict-preserving 3-way metadata merge, returning BOTH the
+/// merged metadata snapshot AND any unresolved [`CompositionConflict`] records so restart
+/// hydration never silently drops metadata conflicts!
+pub(crate) fn three_way_merge_project_meta_preserving_take_conflicts_with_report(
+    lca: &ProjectMetaState,
+    head: &ProjectMetaState,
+    take: &ProjectMetaState,
+    beat_id: &str,
+    lca_id: &str,
+) -> (ProjectMetaState, Vec<CompositionConflict>) {
+    three_way_merge_project_meta_inner(lca, head, take, beat_id, lca_id, true)
 }
 
 pub(crate) fn find_locked_path_conflicts(
@@ -1591,7 +1611,10 @@ pub fn prepare_composition(
     let mut final_meta: Option<ProjectMetaState> = None;
 
     for (idx, pick) in picks.iter().enumerate() {
-        if !merge_parents.contains(&pick.beat_id) {
+        // M28 (`P0-09`): Record full DAG merge ancestry ONLY when the complete Take delta is
+        // integrated (`CommitScope::FullGraph`). Scoped grafts (`View` / `Element`) leave other
+        // files in the Take unmerged and MUST NOT mark the entire Take as an ancestor of target!
+        if matches!(pick.scope, CommitScope::FullGraph) && !merge_parents.contains(&pick.beat_id) {
             merge_parents.push(pick.beat_id.clone());
         }
         detect_binary_3way_conflicts(store, &target_beat_id, &pick.beat_id, idx, &mut conflicts);

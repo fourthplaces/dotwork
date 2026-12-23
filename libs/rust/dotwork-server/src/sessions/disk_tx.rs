@@ -118,18 +118,23 @@ pub(crate) struct PhysicalDestLocks {
 }
 
 fn physical_dest_lock_dir() -> PathBuf {
-    // M27 (`P1-4`): Stable host-global coordination namespace independent of `DOTWORK_HISTORY_DIR`
-    // so two Dotwork processes with different history directories still serialize on the exact
-    // same OS `flock` and `dest-*.owner.json` records! Honor explicit `DOTWORK_DEST_LOCKS_DIR`
-    // ONLY when explicitly configured (e.g. isolated test harnesses).
+    // M28 (`P0-13`): Stable host-global coordination namespace independent of both
+    // `DOTWORK_HISTORY_DIR` and per-user `$HOME` / per-user macOS `$TMPDIR`, so two cooperating
+    // Dotwork processes with different `$HOME` directories editing the same workspace serialize
+    // on the exact same OS `flock` and `dest-*.owner.json` records!
     if let Some(explicit) = std::env::var_os("DOTWORK_DEST_LOCKS_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(explicit);
+        return SessionStore::canonical_or_absolute(&PathBuf::from(explicit));
     }
-    let base = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join(".dotwork").join("dest-locks")
+    #[cfg(unix)]
+    {
+        let dir = PathBuf::from("/tmp/dotwork-dest-locks");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o1777));
+            return dir;
+        }
+    }
+    std::env::temp_dir().join("dotwork-dest-locks")
 }
 
 fn dest_owner_record_path(canon: &Path) -> PathBuf {
@@ -641,13 +646,40 @@ pub(crate) fn recover_pending_disk_tx_if_present(
 
     if let Some(ref marker) = manifest.cas_commit {
         let cas_dir = PathBuf::from(&marker.cas_dir);
-        let commit_info = crate::history_engine::persist::read_head_commit_info_strict(&cas_dir)?;
+        // M28 (`P0-11`): Require canonical absolute `cas_dir` matching this journal's owning
+        // persistence directory so cwd changes or mismatched markers can never cause a committed
+        // transaction to be misclassified as missing and rolled back!
+        if !cas_dir.is_absolute() {
+            return Err(format!(
+                "Crash recovery refused in {}: embedded CAS commit marker path `{}` is not absolute.",
+                tx_dir.display(),
+                cas_dir.display()
+            ));
+        }
+        let expected_owner_dir = tx_dir.parent().ok_or_else(|| {
+            format!(
+                "Crash recovery refused in {}: journal directory has no owning persistence parent.",
+                tx_dir.display()
+            )
+        })?;
+        let canon_marker_dir = SessionStore::canonical_or_absolute(&cas_dir);
+        let canon_owner_dir = SessionStore::canonical_or_absolute(expected_owner_dir);
+        if canon_marker_dir != canon_owner_dir {
+            return Err(format!(
+                "Crash recovery refused in {}: CAS commit marker `{}` does not match owning persistence directory `{}`.",
+                tx_dir.display(),
+                canon_marker_dir.display(),
+                canon_owner_dir.display()
+            ));
+        }
+        let commit_info =
+            crate::history_engine::persist::read_head_commit_info_strict(&canon_marker_dir)?;
         if let Some((cas_gen, head_tx_id, committed_tx_ids)) = commit_info {
             let tx_recorded = !marker.tx_id.is_empty()
                 && (head_tx_id.as_deref() == Some(marker.tx_id.as_str())
                     || committed_tx_ids.iter().any(|id| id == &marker.tx_id));
             if cas_gen >= marker.target_generation && tx_recorded {
-                crate::history_engine::persist::sync_dir_checked(&cas_dir)?;
+                crate::history_engine::persist::sync_dir_checked(&canon_marker_dir)?;
                 if let Some(warn) = finalize_disk_tx_commit(tx_dir)? {
                     return Err(format!(
                         "Crash recovery finalized CAS head sync, but disk-tx journal directory fsync failed: {warn}"

@@ -167,14 +167,33 @@ pub async fn workspace_channel_ws(
     // Derive transport-level Principal strictly from server-verified capability grant or
     // signed `X-Fourthplaces-Principal` proxy header (never trusted from WS JSON frames or
     // untrusted query-string policy/principal params).
-    let verified_proxy = resolve_verified_proxy_principal(&headers);
+    // M28 (`P0-02`, `P0-03`): Fail closed on invalid/expired proxy assertions and prevent
+    // capability grants from elevating a verified lower-privilege proxy principal.
+    let proxy_res = verify_proxy_principal_strict(&headers);
+    let has_proxy_header = headers
+        .get(collab_guard::PROXY_IDENTITY_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_proxy_header {
+        if let ProxyAuthResolution::Invalid(reason) = &proxy_res {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "ok": false, "error": reason })),
+            )
+                .into_response();
+        }
+    }
+    let verified_proxy = match &proxy_res {
+        ProxyAuthResolution::Verified(p) => Some(p.clone()),
+        _ => None,
+    };
     let principal = if let Some(grant_tok) = query
         .grant
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        match store.resolve_channel_grant(&workspace_id, grant_tok) {
+        let grant_principal = match store.resolve_channel_grant(&workspace_id, grant_tok) {
             Some(p) => p,
             None => {
                 return (
@@ -186,11 +205,43 @@ pub async fn workspace_channel_ws(
                 )
                     .into_response();
             }
+        };
+        if let Some(ref proxy) = verified_proxy {
+            let proxy_principal = principal_from_proxy(proxy);
+            if channel_policy_rank(grant_principal.policy) > channel_policy_rank(proxy_principal.policy) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "ok": false,
+                        "error": "Forbidden: channel capability grant cannot elevate verified proxy principal policy."
+                    })),
+                )
+                    .into_response();
+            }
+            if proxy_principal.policy != ChannelPolicy::Owner && grant_principal.id != proxy_principal.id {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "ok": false,
+                        "error": "Forbidden: channel capability grant principal does not match verified proxy identity."
+                    })),
+                )
+                    .into_response();
+            }
         }
-    } else if let Some(ref proxy) = verified_proxy {
-        principal_from_proxy(proxy)
+        grant_principal
     } else {
-        Principal::local_owner("p:local-owner")
+        match proxy_res {
+            ProxyAuthResolution::Verified(ref proxy) => principal_from_proxy(proxy),
+            ProxyAuthResolution::Standalone => Principal::local_owner("p:local-owner"),
+            ProxyAuthResolution::Invalid(reason) => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "ok": false, "error": reason })),
+                )
+                    .into_response();
+            }
+        }
     };
     let attested_label = verified_proxy.as_ref().map(|p| p.label.clone());
     let attested_palette_slot = verified_proxy.as_ref().and_then(|p| p.palette_slot);
@@ -218,24 +269,66 @@ pub fn dotwork_principal_id(raw: &str) -> String {
     }
 }
 
-/// Fail-closed verification of `X-Fourthplaces-Principal` against `FOURTHPLACES_PROXY_SECRET`.
-/// When standalone (`FOURTHPLACES_PROXY_SECRET` unset), ALWAYS returns `None` and ignores headers.
-pub fn resolve_verified_proxy_principal(
-    headers: &HeaderMap,
-) -> Option<collab_guard::ProxyPrincipal> {
-    let secret = collab_guard::proxy_secret_from_env()?;
-    let raw = headers
+/// M28 (`P0-03`): Typed proxy-authentication resolution separating explicit standalone local
+/// deployment (`FOURTHPLACES_PROXY_SECRET` unset), verified proxy identity, and fail-closed
+/// invalid/missing assertions when proxy authentication is configured.
+#[derive(Debug, Clone)]
+pub enum ProxyAuthResolution {
+    Standalone,
+    Verified(collab_guard::ProxyPrincipal),
+    Invalid(String),
+}
+
+/// Strict proxy-identity verification shared by HTTP, legacy WS, `/channel`, and `/mcp`.
+pub fn verify_proxy_principal_strict(headers: &HeaderMap) -> ProxyAuthResolution {
+    let Some(secret) = collab_guard::proxy_secret_from_env() else {
+        return ProxyAuthResolution::Standalone;
+    };
+    let Some(raw) = headers
         .get(collab_guard::PROXY_IDENTITY_HEADER)
-        .and_then(|v| v.to_str().ok())?;
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return ProxyAuthResolution::Invalid(
+            "Unauthorized: missing required X-Fourthplaces-Principal header while proxy authentication is enabled."
+                .to_string(),
+        );
+    };
     let now_ms = crate::observe::now_epoch_ms();
-    collab_guard::verify_proxy_identity(
+    match collab_guard::verify_proxy_identity(
         &secret,
         raw,
         None,
         now_ms,
         collab_guard::DEFAULT_PROXY_IDENTITY_MAX_AGE_MS,
-    )
-    .ok()
+    ) {
+        Ok(principal) => ProxyAuthResolution::Verified(principal),
+        Err(err) => ProxyAuthResolution::Invalid(format!(
+            "Unauthorized: invalid or expired X-Fourthplaces-Principal header ({err})."
+        )),
+    }
+}
+
+/// Monotonic privilege rank for [`ChannelPolicy`] (`Viewer < Commenter < Editor < Owner`).
+pub fn channel_policy_rank(policy: ChannelPolicy) -> u8 {
+    match policy {
+        ChannelPolicy::Viewer => 0,
+        ChannelPolicy::Commenter => 1,
+        ChannelPolicy::Editor => 2,
+        ChannelPolicy::Owner => 3,
+    }
+}
+
+/// Fail-closed verification of `X-Fourthplaces-Principal` against `FOURTHPLACES_PROXY_SECRET`.
+/// Prefer [`verify_proxy_principal_strict`] at transport boundaries so invalid assertions return `401`.
+pub fn resolve_verified_proxy_principal(
+    headers: &HeaderMap,
+) -> Option<collab_guard::ProxyPrincipal> {
+    match verify_proxy_principal_strict(headers) {
+        ProxyAuthResolution::Verified(p) => Some(p),
+        ProxyAuthResolution::Standalone | ProxyAuthResolution::Invalid(_) => None,
+    }
 }
 
 /// Maps a verified [`collab_guard::ProxyPrincipal`] (Omono-aligned `Human | PersonalAgent | ServiceAgent`)
@@ -290,24 +383,39 @@ pub fn is_proxy_read_only(proxy: Option<&collab_guard::ProxyPrincipal>) -> bool 
     proxy.is_some_and(|p| principal_from_proxy(p).policy == ChannelPolicy::Viewer)
 }
 
-/// M27 (`P0-5`): Single verified HTTP write-principal authority shared across all mutating
-/// session HTTP routes. Rejects verified read-only `Viewer` principals with `403 Forbidden`,
-/// matching `/channel` `ChannelPolicy` enforcement.
+/// M28 (`P0-02`, `P0-03`, `P0-04`): Resolve the transport-verified [`Principal`] for any HTTP route.
+/// Fails closed with `401 Unauthorized` when `FOURTHPLACES_PROXY_SECRET` is configured and the
+/// proxy header is absent, malformed, tampered, or expired.
+pub fn resolve_http_principal(
+    headers: &HeaderMap,
+    proxy_ext: Option<&collab_guard::ProxyPrincipal>,
+) -> Result<(Principal, Option<collab_guard::ProxyPrincipal>), (axum::http::StatusCode, String)> {
+    if let Some(p) = proxy_ext {
+        return Ok((principal_from_proxy(p), Some(p.clone())));
+    }
+    match verify_proxy_principal_strict(headers) {
+        ProxyAuthResolution::Verified(p) => Ok((principal_from_proxy(&p), Some(p))),
+        ProxyAuthResolution::Standalone => Ok((Principal::local_owner("p:local-owner"), None)),
+        ProxyAuthResolution::Invalid(reason) => Err((axum::http::StatusCode::UNAUTHORIZED, reason)),
+    }
+}
+
+/// M27/M28 (`P0-03`, `P0-04`): Single verified HTTP write-principal authority shared across all
+/// mutating session HTTP routes. Rejects invalid/missing proxy headers with `401 Unauthorized`
+/// when proxy auth is active, and rejects read-only `Viewer` principals with `403 Forbidden`.
 pub fn require_http_write_principal(
     headers: &HeaderMap,
     proxy_ext: Option<&collab_guard::ProxyPrincipal>,
     default_local_id: &str,
 ) -> Result<String, (axum::http::StatusCode, String)> {
-    let verified = proxy_ext
-        .cloned()
-        .or_else(|| resolve_verified_proxy_principal(headers));
-    if let Some(p) = verified {
-        if principal_from_proxy(&p).policy == ChannelPolicy::Viewer {
-            return Err((
-                axum::http::StatusCode::FORBIDDEN,
-                "Forbidden: Viewer role is read-only and cannot mutate this session.".to_string(),
-            ));
-        }
+    let (principal, verified_proxy) = resolve_http_principal(headers, proxy_ext)?;
+    if principal.policy == ChannelPolicy::Viewer {
+        return Err((
+            axum::http::StatusCode::FORBIDDEN,
+            "Forbidden: Viewer role is read-only and cannot mutate this session.".to_string(),
+        ));
+    }
+    if let Some(p) = verified_proxy {
         let pid = dotwork_principal_id(&p.principal_id);
         if !pid.trim().is_empty() {
             return Ok(pid);
@@ -1811,6 +1919,9 @@ pub async fn upload_avatar(
     if let Err(resp) = verify_http_security(&store, &headers, query.token.as_deref()) {
         return resp;
     }
+    if let Err((status, msg)) = require_http_write_principal(&headers, None, "p:local-owner") {
+        return (status, Json(json!({ "ok": false, "error": msg }))).into_response();
+    }
     match store.avatars().ingest_raster(&body) {
         Ok(hash) => Json(json!({
             "ok": true,
@@ -1860,13 +1971,27 @@ pub async fn cancel_room_thread_http(
     if let Err(resp) = verify_http_security(&store, &headers, query.token.as_deref()) {
         return resp;
     }
-    match store.cancel_channel_thread(&workspace_id, None, &thread_id) {
+    let (principal, _) = match resolve_http_principal(&headers, None) {
+        Ok(p) => p,
+        Err((status, msg)) => {
+            return (status, Json(json!({ "ok": false, "error": msg }))).into_response();
+        }
+    };
+    match store.cancel_channel_thread_with_policy(
+        &workspace_id,
+        None,
+        Some(principal.policy),
+        &thread_id,
+    ) {
         Ok(rev) => Json(json!({ "ok": true, "threadId": thread_id, "rev": rev })).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err })),
-        )
-            .into_response(),
+        Err(err) => {
+            let status = if err.to_ascii_lowercase().contains("permission denied") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(json!({ "ok": false, "error": err }))).into_response()
+        }
     }
 }
 
@@ -1926,7 +2051,64 @@ pub async fn create_workspace_grant_http(
     if let Err(resp) = verify_http_security(&store, &headers, query.token.as_deref()) {
         return resp;
     }
+    // M28 (`P0-02`): Require an authenticated grant-issuing capability and strictly bound
+    // delegated privileges to the issuer's own authority (Viewer/Commenter cannot issue grants;
+    // Editor may issue at most Commenter/Viewer grants and never Owner/Editor or foreign OBO).
+    let (issuer, _) = match resolve_http_principal(&headers, None) {
+        Ok(p) => p,
+        Err((status, msg)) => {
+            return (status, Json(json!({ "ok": false, "error": msg }))).into_response();
+        }
+    };
     let policy = body.policy.unwrap_or(ChannelPolicy::Viewer);
+    match issuer.policy {
+        ChannelPolicy::Viewer | ChannelPolicy::Commenter => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "ok": false,
+                    "error": format!(
+                        "Forbidden: {:?} principals cannot issue workspace capability grants.",
+                        issuer.policy
+                    )
+                })),
+            )
+                .into_response();
+        }
+        ChannelPolicy::Editor => {
+            if channel_policy_rank(policy) >= channel_policy_rank(ChannelPolicy::Editor) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "ok": false,
+                        "error": format!(
+                            "Forbidden: Editor principals cannot issue {:?} workspace grants (max Commenter).",
+                            policy
+                        )
+                    })),
+                )
+                    .into_response();
+            }
+            if let Some(obo) = body
+                .on_behalf_of
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if dotwork_principal_id(obo) != issuer.id {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "ok": false,
+                            "error": "Forbidden: Editor principals may only delegate on behalf of themselves."
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        ChannelPolicy::Owner => {}
+    }
     let principal_id = body
         .principal_id
         .as_deref()
@@ -1985,6 +2167,9 @@ pub async fn upload_workspace_blob(
 ) -> Response {
     if let Err(resp) = verify_http_security(&store, &headers, query.token.as_deref()) {
         return resp;
+    }
+    if let Err((status, msg)) = require_http_write_principal(&headers, None, "p:local-owner") {
+        return (status, Json(json!({ "ok": false, "error": msg }))).into_response();
     }
     let header_ct = headers
         .get(header::CONTENT_TYPE)

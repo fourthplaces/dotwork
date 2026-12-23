@@ -106,10 +106,11 @@ pub(super) fn live_draft_persist_dir(project_root: &Path) -> PathBuf {
                 .unwrap_or_else(std::env::temp_dir);
             home.join(".dotwork").join("history")
         });
+    let abs_base = SessionStore::canonical_or_absolute(&base);
     let canon = SessionStore::canonical_or_absolute(project_root);
     let digest = sha256_hex(canon.to_string_lossy().as_bytes());
     let short = &digest[..16.min(digest.len())];
-    base.join(short).join("live-draft")
+    abs_base.join(short).join("live-draft")
 }
 
 /// Single canonical predicate for non-`.pc` workspace paths that map to real project files
@@ -1505,11 +1506,14 @@ pub(super) fn prevalidate_main_disk_destinations(
     let mut seen_disk_dsts: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut pre_existing_companions: BTreeSet<PathBuf> = BTreeSet::new();
     let mut prospective_companions: BTreeMap<PathBuf, String> = BTreeMap::new();
-    if let Some(pc_base) = s.pc_disk_base_dir() {
+    if let Some(_pc_base) = s.pc_disk_base_dir() {
         for ws_path in changed_paths {
             if let Some(rel) = ws_path.strip_prefix("pc/") {
-                let pc_abs = pc_base.join(rel);
-                let canon_dst = SessionStore::canonical_or_absolute(&pc_abs);
+                // M28 (`P1-03`): Route every `.pc` publication path through the single canonical
+                // disk admission gate (`.pc` extension, traversal, `paperclip.dirs`, `allowed_roots`).
+                let Some(canon_dst) = s.validate_pc_disk_admission(rel, allowed_roots)? else {
+                    continue;
+                };
                 if let Some(prev) = seen_disk_dsts.insert(canon_dst.clone(), ws_path.clone()) {
                     return Err(format!(
                         "Duplicate disk destination `{}` mapped from both `{prev}` and `{ws_path}`.",
@@ -1518,7 +1522,7 @@ pub(super) fn prevalidate_main_disk_destinations(
                 }
                 if check_companions {
                     for ext in ["tsx", "css"] {
-                        let comp = PathBuf::from(format!("{}.{ext}", pc_abs.display()));
+                        let comp = PathBuf::from(format!("{}.{ext}", canon_dst.display()));
                         let canon_comp = SessionStore::canonical_or_absolute(&comp);
                         let was_removed = s
                             .removed_pc_companions
@@ -2241,6 +2245,7 @@ impl SessionStore {
         let mut tmp_beat_baselines = s.beat_disk_baselines.clone();
         let mut tmp_pending_deletes = s.draft_pending_deletes.clone();
         let mut tmp_scopes = s.draft_requested_scopes.clone();
+        let mut tmp_hydrated_meta_conflicts = s.draft_hydrated_meta_conflicts.clone();
 
         for (ref_k, map) in loaded_baselines {
             let dst = tmp_baselines.entry(ref_k).or_default();
@@ -2367,17 +2372,23 @@ impl SessionStore {
             let mut tx = WorkspaceTransaction::new("live-bar", "user", "Restored unsaved draft");
             tx.ops = ops;
             if meta_changed {
-                // M26 (`P0-6`): Per-key conflict-preserving 3-way metadata merge keeps ALL
-                // unrelated `main` edits alongside non-conflicting Take edits and overrides ONLY
-                // the exact conflicting keys with the Take's authored value!
-                let merged_meta =
-                    crate::history_engine::compose::three_way_merge_project_meta_preserving_take_conflicts(
+                // M26/M28 (`P0-6`, `P0-10`): Per-key conflict-preserving 3-way metadata merge keeps
+                // ALL unrelated `main` edits alongside non-conflicting Take edits AND records any
+                // unresolved metadata conflicts explicitly on the session so Prepare/Keep MUST
+                // surface `HasConflicts` instead of silently overwriting `main`!
+                let (merged_meta, meta_conflicts) =
+                    crate::history_engine::compose::three_way_merge_project_meta_preserving_take_conflicts_with_report(
                         persisted_base_meta,
                         &current_main_meta,
                         persisted_draft_meta,
                         &persisted_draft_beat,
                         persisted.live_beat_id(),
                     );
+                if !meta_conflicts.is_empty() {
+                    tmp_hydrated_meta_conflicts.insert(take_ref.clone(), meta_conflicts);
+                } else {
+                    tmp_hydrated_meta_conflicts.remove(&take_ref);
+                }
                 tx.next_meta = Some(merged_meta);
             }
             let commit_out = tmp_history
@@ -2403,6 +2414,7 @@ impl SessionStore {
         s.beat_disk_baselines = tmp_beat_baselines;
         s.draft_pending_deletes = tmp_pending_deletes;
         s.draft_requested_scopes = tmp_scopes;
+        s.draft_hydrated_meta_conflicts = tmp_hydrated_meta_conflicts;
         s.persisted_drafts_hydrated = true;
         s.persisted_draft_generation = loaded_gen;
         s.persisted_draft_head_exists = true;
@@ -3216,6 +3228,18 @@ impl SessionStore {
             }
         }
         let mut prepared = prepare_composition(h, MAIN_REF, &picks, &locked_paths, None)?;
+        if let Some(hydrated_conflicts) = s.draft_hydrated_meta_conflicts.get(ref_key) {
+            for c in hydrated_conflicts {
+                if !prepared.composition_conflicts.iter().any(|e| e.path == c.path && e.reason == c.reason) {
+                    prepared.composition_conflicts.push(c.clone());
+                }
+            }
+            if !prepared.composition_conflicts.is_empty()
+                && !matches!(prepared.compatibility, CommitCompatibility::BlockedByLock)
+            {
+                prepared.compatibility = CommitCompatibility::HasConflicts;
+            }
+        }
         if !pending_deletes.is_empty() {
             for del_p in &pending_deletes {
                 if !prepared.changed_paths.contains(del_p) {
@@ -3623,6 +3647,18 @@ impl SessionStore {
                         &locked_paths,
                         None,
                     )?;
+                    if let Some(hydrated_conflicts) = s.draft_hydrated_meta_conflicts.get(&ref_key) {
+                        for c in hydrated_conflicts {
+                            if !prepared.composition_conflicts.iter().any(|e| e.path == c.path && e.reason == c.reason) {
+                                prepared.composition_conflicts.push(c.clone());
+                            }
+                        }
+                        if !prepared.composition_conflicts.is_empty()
+                            && !matches!(prepared.compatibility, CommitCompatibility::BlockedByLock)
+                        {
+                            prepared.compatibility = CommitCompatibility::HasConflicts;
+                        }
+                    }
                     if !pending_deletes.is_empty() {
                         for del_p in &pending_deletes {
                             if !prepared.changed_paths.contains(del_p) {
@@ -4093,10 +4129,10 @@ impl SessionStore {
                     KEEP_TX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 );
                 let cas_commit_marker = match held_persist_lock {
-                    Some((ref dir, _)) => {
+                    Some((ref dir, ref lock)) => {
                         match crate::history_engine::persist::next_head_generation_strict(dir) {
                             Ok(target_gen) => Some(super::DiskTxCasCommitMarker {
-                                cas_dir: dir.to_string_lossy().to_string(),
+                                cas_dir: lock.dir().to_string_lossy().to_string(),
                                 target_generation: target_gen,
                                 tx_id: tx_id.clone(),
                             }),
@@ -4450,6 +4486,7 @@ impl SessionStore {
             s.draft_disk_baselines.remove(&ref_key);
             s.draft_pending_deletes.remove(&ref_key);
             s.draft_requested_scopes.remove(&ref_key);
+            s.draft_hydrated_meta_conflicts.remove(&ref_key);
             let durability_warning = match self.persist_live_draft_store_full(s) {
                 Ok(warn) => warn,
                 Err(err) => {
@@ -4496,8 +4533,24 @@ impl SessionStore {
             (rel, canon_full)
         };
 
-        if !disk_path.is_file() {
-            return Ok(json!({ "ok": true, "pcPath": rel, "ingested": false }));
+        match std::fs::symlink_metadata(&disk_path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // M28 (`P1-04`): Explicit disk sync reconciles confirmed deletions too!
+                let ingested = self.ingest_external_pc_deletion(session_id, &rel)?;
+                return Ok(json!({
+                    "ok": true,
+                    "pcPath": rel,
+                    "deleted": ingested,
+                    "ingested": ingested,
+                }));
+            }
+            Ok(m) if !m.is_file() => {
+                return Ok(json!({ "ok": true, "pcPath": rel, "ingested": false }));
+            }
+            Err(e) => {
+                return Err(format!("Failed to stat {}: {e}", disk_path.display()));
+            }
+            Ok(_) => {}
         }
         let content = std::fs::read_to_string(&disk_path)
             .map_err(|e| format!("Failed to read {}: {e}", disk_path.display()))?;

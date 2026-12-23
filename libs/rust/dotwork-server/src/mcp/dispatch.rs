@@ -762,6 +762,7 @@ pub async fn dispatch_session_tool(
                     crate::channel::ChannelPolicy::Editor
                 }
                 crate::room::ToolPolicy::Commenter => crate::channel::ChannelPolicy::Commenter,
+                crate::room::ToolPolicy::Viewer => crate::channel::ChannelPolicy::Viewer,
             };
             let _ = store.ensure_mcp_channel_session_with_window(
                 &sid,
@@ -1600,7 +1601,7 @@ pub async fn dispatch_session_tool(
             let sid = str_arg("sessionId")?;
             let path = args.get("path").and_then(Value::as_str).unwrap_or("behavior.js");
             let content = str_arg("content")?;
-            let out = store.write_code_file(&sid, path, &content)?;
+            let out = store.write_code_file_as_actor(&sid, path, &content, &ctx.actor.id)?;
             Ok(ToolReply::json(&out))
         }
         "dotwork_workspace_read" => {
@@ -3413,7 +3414,12 @@ pub async fn dispatch_session_tool(
                                     crate::reconciler::ConflictPolicy::LastWriteWins,
                                 )?;
                             } else {
-                                let _ = store.write_code_file(&sid, rel, &f.content)?;
+                                let _ = store.write_code_file_as_actor(
+                                    &sid,
+                                    rel,
+                                    &f.content,
+                                    &ctx.actor.id,
+                                )?;
                             }
                         }
                     }

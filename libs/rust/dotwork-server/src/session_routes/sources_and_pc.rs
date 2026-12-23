@@ -19,6 +19,40 @@ fn require_write_principal_json(
         .map_err(|(status, msg)| (status, Json(json!({ "error": msg }))))
 }
 
+/// M28 (`P0-05`): Derive a transport-verified room [`crate::reconciler::Actor`] for HTTP room
+/// mutations (`create`, `post`, `claim`, `resolve`), rejecting invalid proxy headers (`401`) and
+/// read-only Viewers (`403`) so distinct HTTP collaborators never collapse into `human:designer`.
+fn require_write_room_actor(
+    headers: &HeaderMap,
+) -> Result<crate::reconciler::Actor, (StatusCode, Json<Value>)> {
+    let (principal, verified_proxy) = crate::channel_routes::resolve_http_principal(headers, None)
+        .map_err(|(status, msg)| (status, Json(json!({ "ok": false, "error": msg }))))?;
+    if principal.policy == crate::channel::ChannelPolicy::Viewer {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "error": "Forbidden: Viewer role is read-only and cannot mutate room threads."
+            })),
+        ));
+    }
+    if let Some(proxy) = verified_proxy {
+        let kind = match proxy.kind {
+            collab_guard::PrincipalKind::Human => crate::observe::ParticipantKind::Human,
+            collab_guard::PrincipalKind::PersonalAgent
+            | collab_guard::PrincipalKind::ServiceAgent => crate::observe::ParticipantKind::Agent,
+        };
+        let label = if !proxy.label.trim().is_empty() {
+            proxy.label.trim().to_string()
+        } else {
+            principal.id.clone()
+        };
+        Ok(crate::reconciler::Actor::new(principal.id, kind, label))
+    } else {
+        Ok(crate::room::CallContext::local_human().actor)
+    }
+}
+
 pub(super) async fn list_sources(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
     match store.list_sources(&id) {
         Ok(listing) => ok_json(json!({
@@ -1099,14 +1133,16 @@ pub(super) async fn post_live_draft_pin_turn(
     headers: HeaderMap,
     Json(body): Json<LiveDraftPinTurnRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (_, verified_proxy) = crate::channel_routes::resolve_http_principal(
+        &headers,
+        proxy.as_ref().map(|axum::Extension(p)| p),
+    )
+    .map_err(|(status, msg)| (status, Json(json!({ "error": msg }))))?;
     let _ = require_write_principal_json(
         &headers,
         proxy.as_ref().map(|axum::Extension(p)| p),
     )?;
     // Derive author strictly from transport/proxy principal — never trust untrusted JSON body `author`.
-    let verified_proxy = proxy
-        .map(|axum::Extension(p)| p)
-        .or_else(|| crate::channel_routes::resolve_verified_proxy_principal(&headers));
     let transport_author = verified_proxy
         .as_ref()
         .and_then(|p| {
@@ -1264,9 +1300,15 @@ pub(super) async fn serve_surface_stream(
         crate::native_preview::clamp_dimensions(query.width, query.height, query.scale);
     let color_scheme =
         crate::native_preview::normalize_color_scheme(query.color_scheme.as_deref());
-    let client_identity = crate::channel_routes::resolve_verified_proxy_principal(&headers)
-        .map(crate::surface_runner::RunnerClientIdentity::from_proxy)
-        .unwrap_or_default();
+    let client_identity = match crate::channel_routes::verify_proxy_principal_strict(&headers) {
+        crate::channel_routes::ProxyAuthResolution::Verified(p) => {
+            crate::surface_runner::RunnerClientIdentity::from_proxy(p)
+        }
+        crate::channel_routes::ProxyAuthResolution::Standalone => Default::default(),
+        crate::channel_routes::ProxyAuthResolution::Invalid(reason) => {
+            return err_json(StatusCode::UNAUTHORIZED, reason);
+        }
+    };
     let launch = crate::surface_runner::SurfaceRunnerLaunch {
         session_id: id,
         target_id,
@@ -1460,9 +1502,10 @@ pub(super) async fn write_code_file(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(resp) = require_write_principal(&headers, None) {
-        return resp;
-    }
+    let actor_id = match require_write_principal(&headers, None) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -1470,7 +1513,7 @@ pub(super) async fn write_code_file(
     let Some(content) = val.get("content").and_then(Value::as_str) else {
         return err_json(StatusCode::BAD_REQUEST, "Missing \"content\" field.");
     };
-    match store.write_code_file(&id, &path, content) {
+    match store.write_code_file_as_actor(&id, &path, content, &actor_id) {
         Ok(res) => ok_json(json!({
             "ok": true,
             "sessionId": id,
@@ -1577,9 +1620,10 @@ pub(super) async fn write_engine_file(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(resp) = require_write_principal(&headers, None) {
-        return resp;
-    }
+    let actor_id = match require_write_principal(&headers, None) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
@@ -1587,7 +1631,7 @@ pub(super) async fn write_engine_file(
     let Some(content) = val.get("content").and_then(Value::as_str) else {
         return err_json(StatusCode::BAD_REQUEST, "Missing \"content\" field.");
     };
-    match store.write_engine_file(&id, &path, content) {
+    match store.write_engine_file_as_actor(&id, &path, content, &actor_id) {
         Ok(res) => ok_json(json!({
             "ok": true,
             "sessionId": id,
@@ -2102,10 +2146,10 @@ pub(super) async fn create_room_thread(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    if let Err(err) = require_write_principal_json(&headers, None) {
-        return err;
-    }
-    let ctx = crate::room::CallContext::local_human();
+    let actor = match require_write_room_actor(&headers) {
+        Ok(a) => a,
+        Err(err) => return err,
+    };
     let thread_id = body
         .get("id")
         .or_else(|| body.get("threadId"))
@@ -2123,7 +2167,7 @@ pub(super) async fn create_room_thread(
         .get("messageId")
         .and_then(Value::as_str)
         .map(str::to_string);
-    match store.create_room_thread(&id, thread_id, anchor, ctx.actor, text, message_id) {
+    match store.create_room_thread(&id, thread_id, anchor, actor, text, message_id) {
         Ok((thread, message)) => (
             StatusCode::OK,
             Json(json!({ "ok": true, "thread": thread, "message": message })),
@@ -2153,10 +2197,10 @@ pub(super) async fn post_room_message(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    if let Err(err) = require_write_principal_json(&headers, None) {
-        return err;
-    }
-    let ctx = crate::room::CallContext::local_human();
+    let actor = match require_write_room_actor(&headers) {
+        Ok(a) => a,
+        Err(err) => return err,
+    };
     let text = body
         .get("text")
         .and_then(Value::as_str)
@@ -2176,7 +2220,7 @@ pub(super) async fn post_room_message(
     match store.post_room_message(
         &id,
         &thread_id,
-        ctx.actor,
+        actor,
         text,
         message_id,
         None,
@@ -2194,12 +2238,12 @@ pub(super) async fn claim_room_thread(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    if let Err(err) = require_write_principal_json(&headers, None) {
-        return err;
-    }
-    let ctx = crate::room::CallContext::local_human();
+    let actor = match require_write_room_actor(&headers) {
+        Ok(a) => a,
+        Err(err) => return err,
+    };
     let ttl_ms = body.get("ttlMs").and_then(Value::as_u64).unwrap_or(60_000);
-    match store.claim_room_thread(&id, &thread_id, &ctx.actor, ttl_ms) {
+    match store.claim_room_thread(&id, &thread_id, &actor, ttl_ms) {
         Ok(lease) => (StatusCode::OK, Json(json!({ "ok": true, "lease": lease }))),
         Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e }))),
     }
@@ -2211,15 +2255,15 @@ pub(super) async fn resolve_room_thread(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    if let Err(err) = require_write_principal_json(&headers, None) {
-        return err;
-    }
-    let ctx = crate::room::CallContext::local_human();
+    let actor = match require_write_room_actor(&headers) {
+        Ok(a) => a,
+        Err(err) => return err,
+    };
     let status = parse_thread_status_opt(body.get("status").and_then(Value::as_str))
         .unwrap_or(crate::room::ThreadStatus::Resolved);
     let expected_version = body.get("expectedVersion").and_then(Value::as_u64);
     let lease_token = body.get("leaseToken").and_then(Value::as_u64);
-    match store.resolve_room_thread(&id, &thread_id, &ctx.actor, status, expected_version, lease_token) {
+    match store.resolve_room_thread(&id, &thread_id, &actor, status, expected_version, lease_token) {
         Ok(thread) => (StatusCode::OK, Json(json!({ "ok": true, "thread": thread }))),
         Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e }))),
     }

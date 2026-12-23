@@ -18,6 +18,77 @@ use crate::workspace_store::{WorkspaceReader, WorkspaceTransaction};
 use super::helpers::session_engine_registry;
 use super::SessionStore;
 
+/// M28 (`P1-06`): Single pending-deletion projection shared by `history_prepare` and
+/// `history_apply_with_guards` so Prepare and Apply report identical scope, changed paths,
+/// and FieldLock verdicts!
+fn collect_pick_pending_deletes(
+    s: &super::Session,
+    picks: &[crate::history_engine::DraftPick],
+) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for pick in picks {
+        let pending_for_pick: Vec<String> = s
+            .workspace
+            .history()
+            .refs()
+            .iter()
+            .filter(|(r, bid)| r.as_str() != MAIN_REF && bid.as_str() == pick.beat_id.as_str())
+            .flat_map(|(r, _)| {
+                s.draft_pending_deletes
+                    .get(r)
+                    .into_iter()
+                    .flat_map(|set| set.iter().cloned())
+            })
+            .collect();
+        match &pick.scope {
+            crate::history_engine::CommitScope::FullGraph => {
+                for dp in pending_for_pick {
+                    out.insert(dp);
+                }
+            }
+            crate::history_engine::CommitScope::View { path, .. } => {
+                let clean = path.trim().trim_start_matches('/');
+                let alt = if clean.starts_with("pc/") {
+                    clean.to_string()
+                } else {
+                    format!("pc/{clean}")
+                };
+                for dp in pending_for_pick {
+                    if dp == clean || dp == alt {
+                        out.insert(dp);
+                    }
+                }
+            }
+            crate::history_engine::CommitScope::Element { .. } => {}
+        }
+    }
+    out
+}
+
+/// M28 (`P0-10`): Collect any unresolved restart-hydration metadata conflicts for the picked beats.
+fn collect_pick_hydrated_meta_conflicts(
+    s: &super::Session,
+    picks: &[crate::history_engine::DraftPick],
+) -> Vec<crate::history_engine::CompositionConflict> {
+    let mut out = Vec::new();
+    for pick in picks {
+        for (ref_name, bid) in s.workspace.history().refs() {
+            if ref_name != MAIN_REF && bid == &pick.beat_id {
+                if let Some(conflicts) = s.draft_hydrated_meta_conflicts.get(ref_name) {
+                    for c in conflicts {
+                        if !out.iter().any(|e: &crate::history_engine::CompositionConflict| {
+                            e.path == c.path && e.reason == c.reason
+                        }) {
+                            out.push(c.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 impl SessionStore {
     /// Full DAG history state: beats, named Takes (`refs`), live beat ID, tree SHA-256, and undo cursor.
     pub fn history_beats(&self, session_id: &str) -> Result<Value, String> {
@@ -641,6 +712,8 @@ impl SessionStore {
             let take_abort_snap = s.workspace.history().take_abort_snapshot(ref_key);
             let prev_beat_baselines = s.beat_disk_baselines.clone();
             let prev_pending_deletes = s.draft_pending_deletes.clone();
+            let prev_hydrated_conflicts = s.draft_hydrated_meta_conflicts.clone();
+            let resolves_meta = tx.next_meta.is_some();
             super::live_draft::record_take_first_touch_baselines(s, ref_key, &touched_paths, None)?;
             // P0-2: Reconcile `draft_pending_deletes` on generic Take writes so a subsequent
             // PutText/PutBlob/PatchText/Move destination resolves any stale pending deletion!
@@ -665,12 +738,16 @@ impl SessionStore {
                     s.draft_disk_baselines = prev_baselines;
                     s.beat_disk_baselines = prev_beat_baselines;
                     s.draft_pending_deletes = prev_pending_deletes;
+                    s.draft_hydrated_meta_conflicts = prev_hydrated_conflicts;
                     s.workspace
                         .history_mut()
                         .rollback_failed_take_commit(take_abort_snap);
                     return Err(err);
                 }
             };
+            if resolves_meta {
+                s.draft_hydrated_meta_conflicts.remove(ref_key);
+            }
             if let Some(ref bid) = outcome.beat_id {
                 if let Some(map) = s.draft_disk_baselines.get(ref_key).cloned() {
                     s.beat_disk_baselines.insert(bid.clone(), map);
@@ -784,7 +861,42 @@ impl SessionStore {
             .into_iter()
             .map(|l| l.path)
             .collect();
-        let prepared = prepare_composition(h, tgt, picks, &locked_paths, None)?;
+        let mut prepared = prepare_composition(h, tgt, picks, &locked_paths, None)?;
+        let pick_pending_deletes = collect_pick_pending_deletes(s, picks);
+        if !pick_pending_deletes.is_empty() {
+            let pending_vec: Vec<String> = pick_pending_deletes.iter().cloned().collect();
+            for dp in &pending_vec {
+                if !prepared.changed_paths.contains(dp) {
+                    prepared.changed_paths.push(dp.clone());
+                }
+                if !prepared.affected_files.contains(dp) {
+                    prepared.affected_files.push(dp.clone());
+                }
+            }
+            let del_locks = crate::history_engine::compose::find_locked_path_conflicts(
+                &pending_vec,
+                &locked_paths,
+            );
+            for lp in del_locks {
+                if !prepared.locked_conflicts.contains(&lp) {
+                    prepared.locked_conflicts.push(lp);
+                }
+            }
+            if !prepared.locked_conflicts.is_empty() {
+                prepared.compatibility = CommitCompatibility::BlockedByLock;
+            }
+        }
+        let hydrated_conflicts = collect_pick_hydrated_meta_conflicts(s, picks);
+        if !hydrated_conflicts.is_empty() {
+            for c in hydrated_conflicts {
+                if !prepared.composition_conflicts.iter().any(|e| e.path == c.path && e.reason == c.reason) {
+                    prepared.composition_conflicts.push(c);
+                }
+            }
+            if !matches!(prepared.compatibility, CommitCompatibility::BlockedByLock) {
+                prepared.compatibility = CommitCompatibility::HasConflicts;
+            }
+        }
         let gate_verdict = requested_scope.map(|req| evaluate_blast_radius_gate(h, &prepared, req));
 
         let gallery_cards: Vec<Value> = if include_html_gallery {
@@ -1019,6 +1131,17 @@ impl SessionStore {
                 .collect();
             let mut prepared =
                 prepare_composition(s.workspace.history(), tgt, picks, &locked_paths, None)?;
+            let hydrated_conflicts = collect_pick_hydrated_meta_conflicts(s, picks);
+            if !hydrated_conflicts.is_empty() {
+                for c in hydrated_conflicts {
+                    if !prepared.composition_conflicts.iter().any(|e| e.path == c.path && e.reason == c.reason) {
+                        prepared.composition_conflicts.push(c);
+                    }
+                }
+                if !matches!(prepared.compatibility, CommitCompatibility::BlockedByLock) {
+                    prepared.compatibility = CommitCompatibility::HasConflicts;
+                }
+            }
             if !pick_pending_deletes.is_empty() {
                 let locked_del_conflicts: Vec<String> = pick_pending_deletes
                     .iter()
@@ -1382,10 +1505,10 @@ impl SessionStore {
                     APPLY_TX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 );
                 let cas_commit_marker = match held_persist_lock {
-                    Some((ref dir, _)) => {
+                    Some((ref dir, ref lock)) => {
                         match crate::history_engine::persist::next_head_generation_strict(dir) {
                             Ok(target_gen) => Some(super::DiskTxCasCommitMarker {
-                                cas_dir: dir.to_string_lossy().to_string(),
+                                cas_dir: lock.dir().to_string_lossy().to_string(),
                                 target_generation: target_gen,
                                 tx_id: tx_id.clone(),
                             }),

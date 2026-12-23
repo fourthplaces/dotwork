@@ -303,7 +303,7 @@ mod brushwork_bundle_tests {
         }
 
         // 3. Worker 1 commits final `MetricStrip` ($99.9K) while Workers 2 & 3 are STILL streaming!
-        store.clear_streaming_preview(&sid, "shotgun:r1:app.pc:MetricStrip");
+        store.clear_streaming_preview(&sid, &actor_a.id, "shotgun:r1:app.pc:MetricStrip");
         let _ = store
             .upsert_ui_slices(
                 &sid,
@@ -356,7 +356,7 @@ mod brushwork_bundle_tests {
         }
 
         // 5. Worker 2 (LAST active stream) commits -> bridges `live_html_cache -> committed` and drops it!
-        store.clear_streaming_preview(&sid, "shotgun:r1:app.pc:ActivityFeed");
+        store.clear_streaming_preview(&sid, &actor_b.id, "shotgun:r1:app.pc:ActivityFeed");
         let _ = store
             .upsert_ui_slices(
                 &sid,
