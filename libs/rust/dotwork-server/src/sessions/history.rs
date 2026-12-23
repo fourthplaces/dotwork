@@ -854,10 +854,12 @@ impl SessionStore {
                     .and_then(|bid| s.workspace.history().get_beat(bid))
                     .map(|b| b.tree_sha256.as_str());
                 if current != Some(want) {
+                    let want_short: String = want.chars().take(12).collect();
+                    let cur_short: String = current
+                        .map(|h| h.chars().take(12).collect())
+                        .unwrap_or_else(|| "none".to_string());
                     return Err(format!(
-                        "Target ref `{tgt}` changed since prepare (expected tree `{}`, found `{}`). Please review again before applying.",
-                        &want[..12.min(want.len())],
-                        current.map(|h| &h[..12.min(h.len())]).unwrap_or("none")
+                        "Target ref `{tgt}` changed since prepare (expected tree `{want_short}`, found `{cur_short}`). Please review again before applying."
                     ));
                 }
             }
@@ -876,11 +878,13 @@ impl SessionStore {
                         .get_beat(&pick.beat_id)
                         .map(|b| b.tree_sha256.as_str());
                     if actual != Some(want) {
+                        let want_short: String = want.chars().take(12).collect();
+                        let act_short: String = actual
+                            .map(|h| h.chars().take(12).collect())
+                            .unwrap_or_else(|| "none".to_string());
                         return Err(format!(
-                            "Pick beat `{}` contents changed since prepare (expected tree `{}`, found `{}`). Please review again before applying.",
-                            pick.beat_id,
-                            &want[..12.min(want.len())],
-                            actual.map(|h| &h[..12.min(h.len())]).unwrap_or("none")
+                            "Pick beat `{}` contents changed since prepare (expected tree `{want_short}`, found `{act_short}`). Please review again before applying.",
+                            pick.beat_id
                         ));
                     }
                 }
@@ -1028,32 +1032,47 @@ impl SessionStore {
                     }
                     if let Some(fp) = exact_pick_fp {
                         inherited.insert(ws_path.clone(), fp);
-                    } else if let Some(target_fp) = target_prev_baselines.get(ws_path) {
-                        if !allow_disk_overwrite {
-                            if let Some(conflict_fp) =
-                                mixed_pick_fps.iter().find(|pfp| pfp.as_str() != target_fp.as_str())
-                            {
-                                s.draft_disk_baselines = prev_draft_baselines;
-                                s.beat_disk_baselines = prev_beat_baselines;
-                                match prev_tgt_head {
-                                    Some(old_beat) => {
-                                        let _ =
-                                            s.workspace.history_mut().create_take(tgt, Some(&old_beat));
-                                    }
-                                    None => {
-                                        let _ = s.workspace.history_mut().delete_take(tgt);
-                                    }
+                    } else {
+                        // Collect ALL distinct contributing baselines across target (if present)
+                        // AND every contributing pick so mixed-origin same-file composition onto
+                        // EITHER an already-baselined target OR a fresh empty Take fails closed
+                        // whenever contributors disagree!
+                        let mut distinct_fps: std::collections::BTreeSet<String> =
+                            std::collections::BTreeSet::new();
+                        if let Some(target_fp) = target_prev_baselines.get(ws_path) {
+                            distinct_fps.insert(target_fp.clone());
+                        }
+                        for pfp in &mixed_pick_fps {
+                            distinct_fps.insert(pfp.clone());
+                        }
+                        if distinct_fps.len() > 1 && !allow_disk_overwrite {
+                            let summary: Vec<String> = distinct_fps
+                                .iter()
+                                .map(|fp| fp.chars().take(12).collect())
+                                .collect();
+                            s.draft_disk_baselines = prev_draft_baselines;
+                            s.beat_disk_baselines = prev_beat_baselines;
+                            match prev_tgt_head {
+                                Some(old_beat) => {
+                                    let _ = s
+                                        .workspace
+                                        .history_mut()
+                                        .create_take(tgt, Some(&old_beat));
                                 }
-                                return Err(format!(
-                                    "Optimistic concurrency conflict: mixed-origin composition of `{ws_path}` combines incompatible disk baselines (target {}, pick {}). Pass allowDiskOverwrite: true to force.",
-                                    &target_fp[..12.min(target_fp.len())],
-                                    &conflict_fp[..12.min(conflict_fp.len())]
-                                ));
+                                None => {
+                                    let _ = s.workspace.history_mut().delete_take(tgt);
+                                }
+                            }
+                            return Err(format!(
+                                "Optimistic concurrency conflict: mixed-origin composition of `{ws_path}` combines incompatible disk baselines ({}). Pass allowDiskOverwrite: true to force.",
+                                summary.join(" vs ")
+                            ));
+                        }
+                        if !target_prev_baselines.contains_key(ws_path) {
+                            if let Some(fp) = distinct_fps.into_iter().next() {
+                                inherited.insert(ws_path.clone(), fp);
                             }
                         }
-                        // Preserve target's existing baseline for mixed-origin documents.
-                    } else if let Some(fp) = mixed_pick_fps.into_iter().next() {
-                        inherited.insert(ws_path.clone(), fp);
                     }
                 }
                 if !inherited.is_empty() {

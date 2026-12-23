@@ -395,6 +395,12 @@ pub struct Session {
     ///   tree-loaded earlier beats).
     /// - Intentional deletions (`None`) stay deleted on Redo/Restore and never resurrect V1.
     pub beat_host_disk_images: BTreeMap<String, BTreeMap<String, (PathBuf, Option<Vec<u8>>)>>,
+    /// Session-resident record of paired `.pc.tsx`/`.pc.css` companions removed when a `.pc` source
+    /// was deleted (`pc_rel -> {"tsx", "css"}`) so Undo restores deleted companions alongside `.pc`!
+    pub removed_pc_companions: BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// Staged host-file deletions rehydrated after a server restart when plain-folder `main` does
+    /// not materialize the host file in its initial tree (`take_ref -> { ws_path }`).
+    pub draft_pending_deletes: BTreeMap<String, std::collections::BTreeSet<String>>,
     /// Last disk fingerprint (`__MISSING__` or SHA-256) actually flushed by Dotwork for non-`.pc`
     /// paths so Undo/Redo/Restore detects post-Keep IDE edits without falsely blocking memory-only
     /// workspace edits (`write_code_file`/`write_engine_file`).
@@ -2256,6 +2262,8 @@ impl SessionStore {
             draft_disk_baselines: BTreeMap::new(),
             beat_disk_baselines: BTreeMap::new(),
             beat_host_disk_images: BTreeMap::new(),
+            removed_pc_companions: BTreeMap::new(),
+            draft_pending_deletes: BTreeMap::new(),
             last_disk_flushed_non_pc: BTreeMap::new(),
             draft_requested_scopes: BTreeMap::new(),
             persisted_drafts_hydrated: false,
@@ -2915,7 +2923,7 @@ impl Session {
             self.prepare_pc_disk_ops(&written, &removed, allowed_roots)?;
         // Regenerate or remove paired `.pc.tsx`/`.pc.css` companions INSIDE the same atomic batch,
         // failing closed on compile errors so Undo/Redo/Restore never leaves companions out of sync!
-        let companion_ops =
+        let (companion_ops, removed_companions, restored_companions) =
             live_draft::prepare_companion_disk_ops(self, &written, &removed, None, allowed_roots)?;
         batch_ops.extend(companion_ops);
         for (_, dst, maybe_bytes) in &non_pc_writes {
@@ -2931,6 +2939,20 @@ impl Session {
             .draft_persist_anchor()
             .map(|root| live_draft::live_draft_persist_dir(root).join("disk-tx"));
         apply_disk_batch_atomic_with_journal(&batch_ops, tx_dir.as_deref())?;
+        for (rel, ext) in removed_companions {
+            self.removed_pc_companions
+                .entry(rel)
+                .or_default()
+                .insert(ext);
+        }
+        for (rel, ext) in restored_companions {
+            if let Some(set) = self.removed_pc_companions.get_mut(&rel) {
+                set.remove(&ext);
+                if set.is_empty() {
+                    self.removed_pc_companions.remove(&rel);
+                }
+            }
+        }
         self.record_persisted_pc_flush(&persisted_written, &persisted_removed);
         for (ws_path, _, maybe_bytes) in &non_pc_writes {
             let fp = match maybe_bytes {
@@ -3744,32 +3766,41 @@ struct DiskTxManifest {
     entries: Vec<DiskTxManifestEntry>,
 }
 
-fn cleanup_disk_tx_dir(tx_dir: &Path) -> Result<(), String> {
+/// Atomically clear the durable commit-authority marker (`pending.json`) and fsync `tx_dir`
+/// FIRST, then clean up `pending-priors/` as recoverable garbage collection.
+fn finalize_disk_tx_commit(tx_dir: &Path) -> Result<(), String> {
     let pending = tx_dir.join("pending.json");
     if pending.exists() {
         std::fs::remove_file(&pending)
             .map_err(|e| format!("remove disk-tx pending.json {}: {e}", pending.display()))?;
     }
-    let priors_dir = tx_dir.join("pending-priors");
-    if priors_dir.exists() {
-        std::fs::remove_dir_all(&priors_dir)
-            .map_err(|e| format!("remove disk-tx pending-priors {}: {e}", priors_dir.display()))?;
-    }
     if tx_dir.is_dir() {
         fsync_dir_checked(tx_dir)?;
+    }
+    // `pending.json` is now durably unlinked; removing `pending-priors/` is pure GC and must
+    // NEVER trigger rollback of an already-committed batch!
+    let priors_dir = tx_dir.join("pending-priors");
+    if priors_dir.exists() {
+        let _ = std::fs::remove_dir_all(&priors_dir);
     }
     Ok(())
 }
 
+fn cleanup_disk_tx_dir(tx_dir: &Path) -> Result<(), String> {
+    finalize_disk_tx_commit(tx_dir)
+}
+
 /// Conflict-aware crash recovery for an unfinished `disk-tx/pending.json` batch left behind by a
 /// prior crash:
-/// 1. Validates ALL destinations BEFORE modifying any file on disk:
+/// 1. Validates manifest version, operation shape, ALL destinations, AND ALL required prior
+///    payload files + SHA-256 checksums BEFORE modifying any file on disk:
 ///    - Already matches `prior` -> skip (never applied or already rolled back).
-///    - Matches `expected_after` -> schedule rollback to `prior`.
-///    - Matches neither (third state: developer edited/created the file after the crash!) ->
-///      FAIL CLOSED with conflict details and leave ALL files and `pending.json` untouched!
-/// 2. Rolls back only exact transaction-produced files in reverse order, fsyncs touched parent
-///    directories, and removes the recovery journal only once rollback succeeds.
+///    - Matches `expected_after` -> pre-load & SHA-256 verify prior bytes, schedule rollback.
+///    - Matches neither (third state: developer edited/created the file after the crash!), OR any
+///      prior payload is missing/corrupt -> FAIL CLOSED and leave ALL files and `pending.json` untouched!
+/// 2. Rolls back only exact transaction-produced files in reverse order using the verified
+///    in-memory bytes, fsyncs touched parent directories, and clears `pending.json` only once
+///    rollback succeeds.
 pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, String> {
     let pending_path = tx_dir.join("pending.json");
     if !pending_path.is_file() {
@@ -3779,15 +3810,28 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
         .map_err(|e| format!("read pending disk-tx {}: {e}", pending_path.display()))?;
     let manifest: DiskTxManifest = serde_json::from_slice(&raw)
         .map_err(|e| format!("parse pending disk-tx {}: {e}", pending_path.display()))?;
+    if manifest.version != 2 {
+        return Err(format!(
+            "Unsupported disk-tx manifest version {} in {} (expected 2).",
+            manifest.version,
+            pending_path.display()
+        ));
+    }
 
     enum RecoveryAction {
         Skip,
-        RollbackToPrior,
+        RollbackToMissing,
+        RollbackToFile(Vec<u8>),
     }
-    let mut plan: Vec<(&DiskTxManifestEntry, RecoveryAction)> = Vec::with_capacity(manifest.entries.len());
+    let mut plan: Vec<(&DiskTxManifestEntry, RecoveryAction)> =
+        Vec::with_capacity(manifest.entries.len());
     let mut conflicts: Vec<String> = Vec::new();
     for entry in &manifest.entries {
         let dst = PathBuf::from(&entry.dst);
+        if !matches!(entry.op_kind.as_str(), "write" | "remove") {
+            conflicts.push(format!("{}: invalid opKind `{}`", dst.display(), entry.op_kind));
+            continue;
+        }
         let actual_sha = match std::fs::metadata(&dst) {
             Ok(meta) if meta.is_file() => {
                 let bytes = std::fs::read(&dst)
@@ -3804,15 +3848,11 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
         let matches_prior = match entry.prior_kind.as_str() {
             "missing" => actual_sha.is_none(),
             "file" => {
-                let expected_prior = match &entry.prior_sha256 {
-                    Some(s) => Some(s.clone()),
-                    None => entry
-                        .prior_file
-                        .as_ref()
-                        .and_then(|rel| std::fs::read(tx_dir.join("pending-priors").join(rel)).ok())
-                        .map(|b| sha256_hex(&b)),
+                let Some(ref expected_prior) = entry.prior_sha256 else {
+                    conflicts.push(format!("{}: missing priorSha256 in manifest", dst.display()));
+                    continue;
                 };
-                actual_sha.is_some() && actual_sha == expected_prior
+                actual_sha.as_deref() == Some(expected_prior.as_str())
             }
             other => {
                 conflicts.push(format!("{}: unknown priorKind `{other}`", dst.display()));
@@ -3831,21 +3871,58 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
             _ => false,
         };
         if matches_after {
-            plan.push((entry, RecoveryAction::RollbackToPrior));
+            match entry.prior_kind.as_str() {
+                "missing" => plan.push((entry, RecoveryAction::RollbackToMissing)),
+                "file" => {
+                    let Some(ref rel_prior) = entry.prior_file else {
+                        conflicts.push(format!("{}: missing priorFile in manifest", dst.display()));
+                        continue;
+                    };
+                    let Some(ref expected_prior_sha) = entry.prior_sha256 else {
+                        conflicts.push(format!("{}: missing priorSha256 in manifest", dst.display()));
+                        continue;
+                    };
+                    let prior_path = tx_dir.join("pending-priors").join(rel_prior);
+                    match std::fs::read(&prior_path) {
+                        Ok(orig_bytes) => {
+                            let actual_prior_sha = sha256_hex(&orig_bytes);
+                            if actual_prior_sha != *expected_prior_sha {
+                                conflicts.push(format!(
+                                    "Corrupt recovery prior {} for {} (expected {}, found {})",
+                                    prior_path.display(),
+                                    dst.display(),
+                                    expected_prior_sha.chars().take(12).collect::<String>(),
+                                    actual_prior_sha.chars().take(12).collect::<String>()
+                                ));
+                            } else {
+                                plan.push((entry, RecoveryAction::RollbackToFile(orig_bytes)));
+                            }
+                        }
+                        Err(e) => {
+                            conflicts.push(format!(
+                                "Missing or unreadable recovery prior {} for {}: {e}",
+                                prior_path.display(),
+                                dst.display()
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
         } else {
             conflicts.push(format!(
                 "{} changed on disk after interrupted batch (found {}, neither prior nor expected batch output)",
                 dst.display(),
                 actual_sha
                     .as_deref()
-                    .map(|s| &s[..12.min(s.len())])
-                    .unwrap_or("missing")
+                    .map(|s| s.chars().take(12).collect::<String>())
+                    .unwrap_or_else(|| "missing".to_string())
             ));
         }
     }
     if !conflicts.is_empty() {
         return Err(format!(
-            "Crash recovery conflict in {} (refusing to overwrite post-crash disk changes): {}",
+            "Crash recovery conflict in {} (refusing to overwrite post-crash disk changes or use corrupt priors): {}",
             tx_dir.display(),
             conflicts.join("; ")
         ));
@@ -3859,57 +3936,45 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
     let mut touched_parents: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
     let mut errors: Vec<String> = Vec::new();
     for (entry, action) in plan.into_iter().rev() {
-        if matches!(action, RecoveryAction::Skip) {
-            continue;
-        }
         let dst = PathBuf::from(&entry.dst);
-        if let Some(parent) = dst.parent() {
-            touched_parents.insert(parent.to_path_buf());
-        }
-        match entry.prior_kind.as_str() {
-            "missing" => {
+        match action {
+            RecoveryAction::Skip => continue,
+            RecoveryAction::RollbackToMissing => {
+                if let Some(parent) = dst.parent() {
+                    touched_parents.insert(parent.to_path_buf());
+                }
                 if dst.exists() {
                     if let Err(e) = std::fs::remove_file(&dst) {
                         errors.push(format!("remove {}: {e}", dst.display()));
                     }
                 }
             }
-            "file" => {
-                let Some(ref rel_prior) = entry.prior_file else {
-                    errors.push(format!("missing priorFile for {}", dst.display()));
-                    continue;
-                };
-                let prior_path = tx_dir.join("pending-priors").join(rel_prior);
-                match std::fs::read(&prior_path) {
-                    Ok(orig_bytes) => {
-                        if let Some(parent) = dst.parent() {
-                            if let Err(e) = std::fs::create_dir_all(parent) {
-                                errors.push(format!("create_dir_all {}: {e}", parent.display()));
-                                continue;
-                            }
-                        }
-                        let fname = dst.file_name().and_then(OsStr::to_str).unwrap_or("file");
-                        let rb_tmp = dst
-                            .parent()
-                            .unwrap_or_else(|| Path::new("."))
-                            .join(format!(".{fname}.dotwork-recover-{pid}-{nonce}-{}.tmp", entry.idx));
-                        if let Err(e) = write_file_synced(&rb_tmp, &orig_bytes) {
-                            let _ = std::fs::remove_file(&rb_tmp);
-                            errors.push(format!("write recovery temp {}: {e}", rb_tmp.display()));
-                            continue;
-                        }
-                        if let Err(e) = std::fs::rename(&rb_tmp, &dst) {
-                            let _ = std::fs::remove_file(&rb_tmp);
-                            errors.push(format!("rename recovery {} -> {}: {e}", rb_tmp.display(), dst.display()));
-                        }
-                    }
-                    Err(e) => {
-                        errors.push(format!("read prior {}: {e}", prior_path.display()));
+            RecoveryAction::RollbackToFile(orig_bytes) => {
+                if let Some(parent) = dst.parent() {
+                    touched_parents.insert(parent.to_path_buf());
+                    if let Err(e) = std::fs::create_dir_all(parent) {
+                        errors.push(format!("create_dir_all {}: {e}", parent.display()));
+                        continue;
                     }
                 }
-            }
-            other => {
-                errors.push(format!("unknown priorKind `{other}` for {}", dst.display()));
+                let fname = dst.file_name().and_then(OsStr::to_str).unwrap_or("file");
+                let rb_tmp = dst
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(format!(".{fname}.dotwork-recover-{pid}-{nonce}-{}.tmp", entry.idx));
+                if let Err(e) = write_file_synced(&rb_tmp, &orig_bytes) {
+                    let _ = std::fs::remove_file(&rb_tmp);
+                    errors.push(format!("write recovery temp {}: {e}", rb_tmp.display()));
+                    continue;
+                }
+                if let Err(e) = std::fs::rename(&rb_tmp, &dst) {
+                    let _ = std::fs::remove_file(&rb_tmp);
+                    errors.push(format!(
+                        "rename recovery {} -> {}: {e}",
+                        rb_tmp.display(),
+                        dst.display()
+                    ));
+                }
             }
         }
     }
@@ -3927,7 +3992,7 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
             errors.join("; ")
         ));
     }
-    cleanup_disk_tx_dir(tx_dir)?;
+    finalize_disk_tx_commit(tx_dir)?;
     Ok(true)
 }
 
@@ -4193,10 +4258,11 @@ pub(crate) fn apply_disk_batch_atomic_with_journal(
             }
         }
     }
+    // Durable commit point: all renames/removals and parent-dir fsyncs have succeeded.
+    // Remove `pending.json` + fsync `tx_dir` first, then GC `pending-priors/` best-effort
+    // (NEVER initiate rollback after deleting `pending.json`!).
     if let Some(dir) = tx_dir {
-        if let Err(err) = cleanup_disk_tx_dir(dir) {
-            return rollback_applied(applied_count, err);
-        }
+        finalize_disk_tx_commit(dir)?;
     }
     Ok(())
 }

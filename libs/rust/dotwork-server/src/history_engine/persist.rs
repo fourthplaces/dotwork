@@ -24,6 +24,8 @@ pub struct PersistedDraftMeta {
     #[serde(default)]
     pub beat_disk_baselines: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
+    pub pending_deletes: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default)]
     pub requested_scopes: BTreeMap<String, RequestedScope>,
 }
 

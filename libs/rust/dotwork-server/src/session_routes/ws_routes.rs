@@ -472,10 +472,21 @@ pub(super) async fn drive_bridge_ws(mut socket: WebSocket, store: Arc<SessionSto
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("lsp");
                 let actor = crate::reconciler::Actor::from_origin(origin);
-                let expected_rev = req
-                    .get("expectedRev")
-                    .and_then(Value::as_u64)
-                    .filter(|v| *v > 0);
+                let expected_rev = match history_routes::parse_optional_expected_rev(&req) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        let reply = json!({
+                            "type": "refactor_pc_reply",
+                            "id": req_id,
+                            "ok": false,
+                            "error": err,
+                        });
+                        if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                };
                 let dry_run = req.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
                 let include_snapshot = req
                     .get("includeSnapshot")

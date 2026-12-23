@@ -1165,7 +1165,9 @@ export function mountLiveDesignBarApp(
         };
       };
 
-      if (!res.ok || data.ok === false) {
+      const isValidPinSuccess =
+        res.ok && data.ok === true && (data.mode === 'applied' || data.mode === 'mcp_queued');
+      if (!isValidPinSuccess) {
         const errMsg = data.error ?? `Edit failed (HTTP ${res.status}).`;
         pins = pins.map((p) => (p.id === pinId ? appendPinReply(p, 'error', errMsg) : p));
         showToast(errMsg, 'error');
@@ -1177,17 +1179,18 @@ export function mountLiveDesignBarApp(
         showToast(data.reply ?? 'Updated live.', 'ok');
         await refreshConfig();
 
-        // `/pin` intentionally defers blast-radius compilation; run `/draft/prepare` directly
-        // whenever a pin turn produced an active draft using the EXACT same `prep.needsReview`
-        // gate as Keep, advancing `strategyPrepareSeq` so any stale strategy response is discarded!
-        if (config?.sessionId && config.manifest?.hasDraft) {
+        // `/pin` intentionally defers blast-radius compilation; capture a generation BEFORE
+        // calling `/draft/prepare` so a delayed pin prepare can NEVER overwrite a newer review
+        // or reopen a dismissed modal!
+        if (config?.sessionId) {
+          const pinPrepSeq = ++strategyPrepareSeq;
           const prep = await prepareLiveDraftSave(fetch, config.sessionId, config.refName, {
             file: hit.file,
             nodeId: hit.nodeId,
             componentName: hit.componentName,
           });
+          if (destroyed || pinPrepSeq !== strategyPrepareSeq) return;
           if (prep.ok && prep.payload && prep.needsReview) {
-            strategyPrepareSeq += 1;
             saveState = {
               open: true,
               preparing: false,
@@ -1702,7 +1705,17 @@ export function mountLiveDesignBarApp(
           };
         };
         if (parsed.eventType === 'live_draft_updated') {
-          if (parsed.payload?.liveCssPatch && parsed.payload.treeSha256) {
+          const evRef =
+            typeof (parsed.payload as { refName?: unknown } | undefined)?.refName === 'string'
+              ? ((parsed.payload as { refName?: string }).refName ?? '')
+              : '';
+          const matchesActiveRef = !evRef || !config?.refName || evRef === config.refName;
+          if (
+            matchesActiveRef &&
+            compareMode !== 'disk' &&
+            parsed.payload?.liveCssPatch &&
+            parsed.payload.treeSha256
+          ) {
             applyFlightCssPatch(parsed.payload.treeSha256, parsed.payload.liveCssPatch);
           }
           void refreshConfig();
@@ -1710,7 +1723,14 @@ export function mountLiveDesignBarApp(
           parsed.eventType === 'live_draft_saved' ||
           parsed.eventType === 'live_draft_discarded'
         ) {
-          clearFlightCssPatch();
+          const evRef =
+            typeof (parsed.payload as { refName?: unknown } | undefined)?.refName === 'string'
+              ? ((parsed.payload as { refName?: string }).refName ?? '')
+              : '';
+          const matchesActiveRef = !evRef || !config?.refName || evRef === config.refName;
+          if (matchesActiveRef) {
+            clearFlightCssPatch();
+          }
           void refreshConfig();
         } else if (
           parsed.eventType === 'room_message_appended' ||

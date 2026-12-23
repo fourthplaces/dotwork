@@ -1015,19 +1015,27 @@ pub(super) fn commit_post_publish_disk_images(
                     .get(earlier_id)
                     .is_some_and(|m| m.contains_key(ws_path));
                 if !already {
-                    let earlier_bytes = s
+                    // NEVER backfill a beat that directly mutated `ws_path` in memory
+                    // (`write_code_file`) without publishing to disk — otherwise restoring that
+                    // memory-only beat would flush unpublished bytes to disk!
+                    let is_memory_only_edit = s
                         .workspace
                         .history()
-                        .project_beat(earlier_id)
-                        .and_then(|v| v.read_bytes(ws_path).map(|b| b.as_ref().to_vec()));
-                    let backfill_opt = match earlier_bytes {
-                        Some(tree_bytes) => Some(tree_bytes),
-                        None => orig_opt.clone(),
-                    };
+                        .get_beat(earlier_id)
+                        .is_some_and(|beat| {
+                            beat.ops
+                                .iter()
+                                .any(|op| op.touched_paths().iter().any(|p| *p == ws_path))
+                        });
+                    if is_memory_only_edit {
+                        continue;
+                    }
+                    // For all non-memory-only earlier beats (including `b0` loaded from disk and
+                    // intervening `.pc`-only beats), disk held `orig_opt` prior to this publish!
                     s.beat_host_disk_images
                         .entry(earlier_id.clone())
                         .or_default()
-                        .insert(ws_path.clone(), (dst.clone(), backfill_opt));
+                        .insert(ws_path.clone(), (dst.clone(), orig_opt.clone()));
                 }
             }
         }
@@ -1047,23 +1055,26 @@ pub(super) fn commit_post_publish_disk_images(
     }
 }
 
-/// Build `DiskBatchOp::Write` / `DiskBatchOp::Remove` operations for any existing paired
-/// `.pc.tsx` / `.pc.css` companions of `written_pc` and `removed_pc` so Keep, `history_apply(main)`,
-/// AND Undo/Redo/Restore regenerate or remove companions atomically inside the SAME journaled
-/// disk batch as the `.pc` source files, failing closed on compilation errors!
+/// Build `DiskBatchOp::Write` / `DiskBatchOp::Remove` operations for any existing (or recently
+/// deleted-by-Dotwork) paired `.pc.tsx` / `.pc.css` companions of `written_pc` and `removed_pc`
+/// so Keep, `history_apply(main)`, AND Undo/Redo/Restore regenerate, restore, or remove companions
+/// atomically inside the SAME journaled disk batch as the `.pc` source files, failing closed on
+/// compilation errors!
 pub(super) fn prepare_companion_disk_ops(
     s: &super::Session,
     written_pc: &[(String, String)],
     removed_pc: &[String],
     pre_existing_companions: Option<&BTreeSet<PathBuf>>,
     allowed_roots: &[PathBuf],
-) -> Result<Vec<super::DiskBatchOp>, String> {
+) -> Result<(Vec<super::DiskBatchOp>, Vec<(String, String)>, Vec<(String, String)>), String> {
     let mut ops = Vec::new();
+    let mut removed_companions: Vec<(String, String)> = Vec::new();
+    let mut restored_companions: Vec<(String, String)> = Vec::new();
     if (written_pc.is_empty() && removed_pc.is_empty()) || s.is_archive_session() {
-        return Ok(ops);
+        return Ok((ops, removed_companions, restored_companions));
     }
     let Some(pc_base) = s.pc_disk_base_dir() else {
-        return Ok(ops);
+        return Ok((ops, removed_companions, restored_companions));
     };
     let allowed_ok = |canon: &Path| {
         allowed_roots.is_empty()
@@ -1078,14 +1089,22 @@ pub(super) fn prepare_companion_disk_ops(
         let css_abs = PathBuf::from(format!("{}.css", pc_abs.display()));
         let canon_tsx = SessionStore::canonical_or_absolute(&tsx_abs);
         let canon_css = SessionStore::canonical_or_absolute(&css_abs);
+        let was_removed_tsx = s
+            .removed_pc_companions
+            .get(rel)
+            .is_some_and(|exts| exts.contains("tsx"));
+        let was_removed_css = s
+            .removed_pc_companions
+            .get(rel)
+            .is_some_and(|exts| exts.contains("css"));
         let regen_tsx = allowed_ok(&canon_tsx)
             && pre_existing_companions
                 .map(|set| set.contains(&canon_tsx))
-                .unwrap_or_else(|| tsx_abs.is_file());
+                .unwrap_or_else(|| tsx_abs.is_file() || was_removed_tsx);
         let regen_css = allowed_ok(&canon_css)
             && pre_existing_companions
                 .map(|set| set.contains(&canon_css))
-                .unwrap_or_else(|| css_abs.is_file());
+                .unwrap_or_else(|| css_abs.is_file() || was_removed_css);
         if !(regen_tsx || regen_css) {
             continue;
         }
@@ -1108,6 +1127,9 @@ pub(super) fn prepare_companion_disk_ops(
                 dst: tsx_abs,
                 bytes: tsx.as_bytes().to_vec(),
             });
+            if was_removed_tsx {
+                restored_companions.push((rel.clone(), "tsx".to_string()));
+            }
         }
         if regen_css {
             let css = compiled
@@ -1118,6 +1140,9 @@ pub(super) fn prepare_companion_disk_ops(
                 dst: css_abs,
                 bytes: css.as_bytes().to_vec(),
             });
+            if was_removed_css {
+                restored_companions.push((rel.clone(), "css".to_string()));
+            }
         }
     }
     for rel in removed_pc {
@@ -1131,10 +1156,11 @@ pub(super) fn prepare_companion_disk_ops(
                     .unwrap_or_else(|| comp_abs.is_file());
             if should_remove && comp_abs.is_file() {
                 ops.push(super::DiskBatchOp::Remove { dst: comp_abs });
+                removed_companions.push((rel.clone(), ext.to_string()));
             }
         }
     }
-    Ok(ops)
+    Ok((ops, removed_companions, restored_companions))
 }
 
 /// Record per-Take first-touch baseline fingerprints (`Missing` or `sha256`) for any workspace
@@ -1343,8 +1369,8 @@ pub(super) fn flush_main_commit_to_disk(
     let (mut batch_ops, persisted_pc_written, persisted_pc_removed, persisted_pc_paths) = s
         .prepare_pc_disk_ops(&written_pc, &removed_pc, allowed_roots)
         .map_err(|err| format!("Failed to prepare saved draft .pc files for disk: {err}"))?;
-    if regenerate_compiled {
-        let companion_ops = prepare_companion_disk_ops(
+    let (removed_companions, restored_companions) = if regenerate_compiled {
+        let (companion_ops, rem_comp, res_comp) = prepare_companion_disk_ops(
             s,
             &written_pc,
             &removed_pc,
@@ -1352,7 +1378,10 @@ pub(super) fn flush_main_commit_to_disk(
             allowed_roots,
         )?;
         batch_ops.extend(companion_ops);
-    }
+        (rem_comp, res_comp)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     for (_, dst, maybe_bytes) in &non_pc_writes {
         match maybe_bytes {
             Some(bytes) => batch_ops.push(super::DiskBatchOp::Write {
@@ -1367,6 +1396,17 @@ pub(super) fn flush_main_commit_to_disk(
         .map(|root| live_draft_persist_dir(root).join("disk-tx"));
     super::apply_disk_batch_atomic_with_journal(&batch_ops, tx_dir.as_deref())
         .map_err(|err| format!("Failed to persist saved draft files to disk: {err}"))?;
+    for (rel, ext) in removed_companions {
+        s.removed_pc_companions.entry(rel).or_default().insert(ext);
+    }
+    for (rel, ext) in restored_companions {
+        if let Some(set) = s.removed_pc_companions.get_mut(&rel) {
+            set.remove(&ext);
+            if set.is_empty() {
+                s.removed_pc_companions.remove(&rel);
+            }
+        }
+    }
     s.record_persisted_pc_flush(&persisted_pc_written, &persisted_pc_removed);
     let mut disk_written_paths = Vec::new();
     for rel in &persisted_pc_paths {
@@ -1515,9 +1555,16 @@ impl SessionStore {
             .filter(|(_, m)| !m.is_empty())
             .map(|(k, m)| (k.clone(), m.clone()))
             .collect();
+        let non_empty_pending_deletes = s
+            .draft_pending_deletes
+            .iter()
+            .filter(|(_, set)| !set.is_empty())
+            .map(|(k, set)| (k.clone(), set.clone()))
+            .collect();
         crate::history_engine::persist::PersistedDraftMeta {
             disk_baselines: non_empty_baselines,
             beat_disk_baselines: non_empty_beat_baselines,
+            pending_deletes: non_empty_pending_deletes,
             requested_scopes: s.draft_requested_scopes.clone(),
         }
     }
@@ -1619,9 +1666,10 @@ impl SessionStore {
         })?;
         let persisted = loaded.store;
         let loaded_gen = loaded.generation;
-        let (loaded_baselines, loaded_scopes) = if loaded.had_embedded_meta {
+        let (loaded_baselines, loaded_pending_deletes, loaded_scopes) = if loaded.had_embedded_meta {
             (
                 loaded.draft_meta.disk_baselines,
+                loaded.draft_meta.pending_deletes,
                 loaded.draft_meta.requested_scopes,
             )
         } else {
@@ -1631,13 +1679,19 @@ impl SessionStore {
                     dir.display()
                 )
             })?;
-            (load_draft_baselines(&dir), legacy_scopes)
+            (load_draft_baselines(&dir), BTreeMap::new(), legacy_scopes)
         };
         for (ref_k, map) in loaded_baselines {
             let dst = s.draft_disk_baselines.entry(ref_k).or_default();
             for (k, v) in map {
                 dst.entry(k).or_insert(v);
             }
+        }
+        for (ref_k, set) in loaded_pending_deletes {
+            s.draft_pending_deletes
+                .entry(ref_k)
+                .or_default()
+                .extend(set);
         }
         for (ref_k, scope) in loaded_scopes {
             s.draft_requested_scopes.entry(ref_k).or_insert(scope);
@@ -1695,9 +1749,20 @@ impl SessionStore {
                     .and_then(Value::as_str)
                     .unwrap_or("modified");
                 if kind == "removed" {
-                    ops.push(DocOp::Delete {
-                        path: path.to_string(),
-                    });
+                    // If the freshly opened workspace omits this host file (e.g. plain Vite folder
+                    // restart after staging deletion of a previously published file), preserve the
+                    // deletion intent in `draft_pending_deletes` so Keep still deletes it instead
+                    // of collapsing into an empty ancestor no-op!
+                    if s.workspace.history().live_view().effective_doc_ref(path).is_none() {
+                        s.draft_pending_deletes
+                            .entry(take_ref.clone())
+                            .or_default()
+                            .insert(path.to_string());
+                    } else {
+                        ops.push(DocOp::Delete {
+                            path: path.to_string(),
+                        });
+                    }
                 } else if let Some(doc_ref) = persisted_draft_view.effective_doc_ref(path) {
                     let media = Some(doc_ref.media_type.clone());
                     let retention = Some(doc_ref.retention);
@@ -1787,19 +1852,39 @@ impl SessionStore {
         let main_beat_id = h.live_beat_id().to_string();
         let main_tree_sha = h.live_tree_sha256().to_string();
 
+        let pending_del_set = s.draft_pending_deletes.get(ref_key);
         let (has_draft, draft_beat_id, draft_tree_sha, changed_paths, unsaved_beats) =
             if let Some(draft_beat) = h.resolve_ref(ref_key).map(str::to_string) {
                 if let Some(draft_view) = h.project_ref(ref_key) {
                     let sha = draft_view.tree_snapshot().compute_hash();
                     let is_ancestor = h.lca_beat(h.live_beat_id(), &draft_beat).as_deref()
                         == Some(draft_beat.as_str());
-                    if is_ancestor {
-                        (false, Some(draft_beat), Some(sha), Vec::new(), 0)
+                    let mut changes = if is_ancestor {
+                        Vec::new()
                     } else {
-                        let changes = diff_tree_paths(&main_view, &draft_view);
-                        let ahead = count_beats_ahead(h, ref_key);
-                        (!changes.is_empty(), Some(draft_beat), Some(sha), changes, ahead)
+                        diff_tree_paths(&main_view, &draft_view)
+                    };
+                    if let Some(del_paths) = pending_del_set {
+                        for dp in del_paths {
+                            let already = changes
+                                .iter()
+                                .any(|v| v.get("path").and_then(Value::as_str) == Some(dp.as_str()));
+                            if !already {
+                                changes.push(json!({
+                                    "path": dp,
+                                    "changeKind": "removed",
+                                    "sha256": Value::Null,
+                                    "mediaType": Value::Null,
+                                }));
+                            }
+                        }
                     }
+                    let ahead = if is_ancestor {
+                        if changes.is_empty() { 0 } else { 1 }
+                    } else {
+                        count_beats_ahead(h, ref_key)
+                    };
+                    (!changes.is_empty(), Some(draft_beat), Some(sha), changes, ahead)
                 } else {
                     (false, None, None, Vec::new(), 0)
                 }
@@ -2600,13 +2685,13 @@ impl SessionStore {
                     .project_ref(&ref_key)
                     .map(|v| v.tree_snapshot().compute_hash());
                 if current_sha.as_deref() != Some(expected_sha) {
+                    let exp_short: String = expected_sha.chars().take(12).collect();
+                    let cur_short: String = current_sha
+                        .as_deref()
+                        .map(|h| h.chars().take(12).collect())
+                        .unwrap_or_else(|| "none".to_string());
                     return Err(format!(
-                        "Draft contents changed since prepare (expected tree `{}`, found `{}`). Please review again before saving.",
-                        &expected_sha[..12.min(expected_sha.len())],
-                        current_sha
-                            .as_deref()
-                            .map(|h| &h[..12.min(h.len())])
-                            .unwrap_or("none")
+                        "Draft contents changed since prepare (expected tree `{exp_short}`, found `{cur_short}`). Please review again before saving."
                     ));
                 }
             }
@@ -2617,10 +2702,10 @@ impl SessionStore {
                 }
                 let current_main = s.workspace.history().live_tree_sha256();
                 if current_main != expected_main {
+                    let exp_short: String = expected_main.chars().take(12).collect();
+                    let cur_short: String = current_main.chars().take(12).collect();
                     return Err(format!(
-                        "Target `main` changed since prepare (expected tree `{}`, found `{}`). Please review again before saving.",
-                        &expected_main[..12.min(expected_main.len())],
-                        &current_main[..12.min(current_main.len())]
+                        "Target `main` changed since prepare (expected tree `{exp_short}`, found `{cur_short}`). Please review again before saving."
                     ));
                 }
             }
@@ -2630,11 +2715,19 @@ impl SessionStore {
             let is_full_graph_save = picks
                 .iter()
                 .all(|p| matches!(p.scope, CommitScope::FullGraph));
+            let pending_deletes: Vec<String> = if is_full_graph_save {
+                s.draft_pending_deletes
+                    .get(&ref_key)
+                    .map(|set| set.iter().cloned().collect())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
 
-            // If the Take tip is ALREADY an ancestor of `main` (e.g. an empty Take created before
-            // another Take saved to `main`), it has ZERO new edits of its own — treat Keep as a
-            // safe no-op instead of rolling `main` backwards to an older ancestor!
-            let take_is_ancestor_of_main = {
+            // If the Take tip is ALREADY an ancestor of `main` AND carries no rehydrated pending
+            // deletions, it has ZERO new edits of its own — treat Keep as a safe no-op instead of
+            // rolling `main` backwards to an older ancestor!
+            let take_is_ancestor_of_main = pending_deletes.is_empty() && {
                 let h = s.workspace.history();
                 if let Some(draft_beat) = h.resolve_ref(&ref_key) {
                     h.lca_beat(h.live_beat_id(), draft_beat).as_deref() == Some(draft_beat)
@@ -2676,8 +2769,13 @@ impl SessionStore {
                 .into_iter()
                 .map(|l| l.path)
                 .collect();
-            let prepared =
+            let mut prepared =
                 prepare_composition(s.workspace.history(), MAIN_REF, &picks, &locked_paths, None)?;
+            for del_p in &pending_deletes {
+                if !prepared.changed_paths.contains(del_p) {
+                    prepared.changed_paths.push(del_p.clone());
+                }
+            }
 
             match prepared.compatibility {
                 CommitCompatibility::BlockedByLock => {
@@ -2831,11 +2929,17 @@ impl SessionStore {
             let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
             let mut disk_written_paths: Vec<String> = Vec::new();
 
-            if res.mutated {
+            let mut all_commit_changed_paths = res.changed_paths.clone();
+            for del_p in &pending_deletes {
+                if !all_commit_changed_paths.contains(del_p) {
+                    all_commit_changed_paths.push(del_p.clone());
+                }
+            }
+            if res.mutated || !pending_deletes.is_empty() {
                 let (written_pc, written_non_pc, regeneration_warnings) =
                     match flush_main_commit_to_disk(
                         s,
-                        &res.changed_paths,
+                        &all_commit_changed_paths,
                         &validated_non_pc_dsts,
                         &allowed_roots,
                         regenerate_compiled,
@@ -2863,6 +2967,9 @@ impl SessionStore {
                     prev_disk_images,
                     &written_non_pc,
                 );
+                if is_full_graph_save {
+                    s.draft_pending_deletes.remove(&ref_key);
+                }
 
                 // Explicit Save (`Keep`) establishes a new clean disk baseline: clear the S1
                 // burst ancestor so subsequent editor saves on the same property within 15s are
@@ -3036,6 +3143,7 @@ impl SessionStore {
             self.hydrate_persisted_live_draft_if_present(s, &ref_key)?;
             let prev_ref_head = s.workspace.history().resolve_ref(&ref_key).map(str::to_string);
             let prev_baselines = s.draft_disk_baselines.clone();
+            let prev_pending_deletes = s.draft_pending_deletes.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
             let discarded_paths: Vec<String> = {
                 let h = s.workspace.history();
@@ -3050,9 +3158,11 @@ impl SessionStore {
             };
             let deleted = s.workspace.history_mut().delete_take(&ref_key)?;
             s.draft_disk_baselines.remove(&ref_key);
+            s.draft_pending_deletes.remove(&ref_key);
             s.draft_requested_scopes.remove(&ref_key);
             if let Err(err) = self.persist_live_draft_store_full(s) {
                 s.draft_disk_baselines = prev_baselines;
+                s.draft_pending_deletes = prev_pending_deletes;
                 s.draft_requested_scopes = prev_scopes;
                 if let Some(old_beat) = prev_ref_head {
                     let _ = s.workspace.history_mut().create_take(&ref_key, Some(&old_beat));

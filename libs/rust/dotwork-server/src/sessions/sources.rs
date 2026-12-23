@@ -248,9 +248,61 @@ impl SessionStore {
         let label = tx.label.clone();
         let author = tx.author.clone();
         let allowed_roots = self.allowed_roots();
+        let tx_pc_paths: Vec<String> = {
+            let mut set = std::collections::BTreeSet::new();
+            for op in &tx.ops {
+                match op {
+                    DocOp::PutText { path, .. }
+                    | DocOp::PatchText { path, .. }
+                    | DocOp::PutBlob { path, .. }
+                    | DocOp::Delete { path } => {
+                        if let Ok(norm) = crate::workspace_store::normalize_doc_path(path) {
+                            if norm.starts_with("pc/") {
+                                set.insert(norm);
+                            }
+                        }
+                    }
+                    DocOp::Move { from, to } => {
+                        for p in [from, to] {
+                            if let Ok(norm) = crate::workspace_store::normalize_doc_path(p) {
+                                if norm.starts_with("pc/") {
+                                    set.insert(norm);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            set.into_iter().collect()
+        };
         let (commit, report, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            // Acquire the OS persist lock and verify `.pc` disk freshness BEFORE mutating `main`
+            // so a failed lock or external uningested IDE edit NEVER mutates memory or overwrites disk!
+            let _held_persist_lock = if !tx_pc_paths.is_empty() && !s.is_archive_session() {
+                if let Some(root) = s.draft_persist_anchor().map(std::path::Path::to_path_buf) {
+                    let dir = super::live_draft::live_draft_persist_dir(&root);
+                    Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if !tx_pc_paths.is_empty() && !s.is_archive_session() {
+                let pre_fps: BTreeMap<String, String> = {
+                    let lv = s.workspace.history().live_view();
+                    tx_pc_paths
+                        .iter()
+                        .filter_map(|p| {
+                            lv.read_bytes(p)
+                                .map(|b| (p.clone(), super::sha256_hex(b.as_ref())))
+                        })
+                        .collect()
+                };
+                super::live_draft::verify_disk_matches_snapshot_fps(s, &tx_pc_paths, &pre_fps)?;
+            }
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
             let commit = s.workspace.commit(tx)?;
@@ -262,14 +314,6 @@ impl SessionStore {
                     .cloned()
                     .collect();
                 if !pc_only_paths.is_empty() {
-                    let _held_persist_lock = if let Some(root) =
-                        s.draft_persist_anchor().map(std::path::Path::to_path_buf)
-                    {
-                        let dir = super::live_draft::live_draft_persist_dir(&root);
-                        Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
-                    } else {
-                        None
-                    };
                     if let Err(err) =
                         s.persist_changed_workspace_pc_to_disk(&pc_only_paths, &allowed_roots)
                     {
