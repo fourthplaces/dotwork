@@ -1140,10 +1140,11 @@ export function mountLiveDesignBarApp(
             sourceMap?: PcSourceMap;
           };
           const refMatches = typeof smData.refName === 'string' && smData.refName === smEffectiveRef;
+          // P2.3: Require BOTH a known nonempty expected tree AND an exact match from the daemon!
           const treeMatches =
+            smExpectedTree.length > 0 &&
             typeof smData.treeSha256 === 'string' &&
-            smData.treeSha256.length > 0 &&
-            (!smExpectedTree || smData.treeSha256 === smExpectedTree);
+            smData.treeSha256 === smExpectedTree;
           if (
             smData.sourceMap &&
             refMatches &&
@@ -1410,8 +1411,14 @@ export function mountLiveDesignBarApp(
   async function handleKeepDraft() {
     if (!config?.sessionId || saving) return;
     const keepSeq = ++strategyPrepareSeq;
+    activeSaveOpSeq = keepSeq;
     const keepSessionId = config.sessionId;
     const keepRefName = config.refName;
+    const isCurrentKeepContext = () =>
+      !destroyed &&
+      keepSeq === strategyPrepareSeq &&
+      config?.sessionId === keepSessionId &&
+      config?.refName === keepRefName;
     saving = true;
     render();
     const latestPin = pins[pins.length - 1];
@@ -1429,12 +1436,7 @@ export function mountLiveDesignBarApp(
         keepRefName,
         scopeHint,
       );
-      if (
-        destroyed ||
-        keepSeq !== strategyPrepareSeq ||
-        config?.sessionId !== keepSessionId ||
-        config?.refName !== keepRefName
-      ) {
+      if (!isCurrentKeepContext()) {
         return;
       }
       if (!prep.ok || !prep.payload) {
@@ -1471,8 +1473,6 @@ export function mountLiveDesignBarApp(
       const autoBeatId = prep.payload.beatId;
       const autoTreeSha = prep.payload.draftTreeSha256;
       const autoMainTreeSha = prep.payload.mainTreeSha256;
-      saving = false;
-      render();
       await commitSaveToDisk(
         keepSessionId,
         keepRefName,
@@ -1486,11 +1486,15 @@ export function mountLiveDesignBarApp(
       );
       return;
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to prepare save', 'error');
+      if (isCurrentKeepContext()) {
+        showToast(err instanceof Error ? err.message : 'Failed to prepare save', 'error');
+      }
       return;
     } finally {
-      saving = false;
-      render();
+      if (activeSaveOpSeq === keepSeq) {
+        saving = false;
+        render();
+      }
     }
   }
 
@@ -1537,12 +1541,13 @@ export function mountLiveDesignBarApp(
         return;
       }
       dropFlightCss();
-      strategyPrepareSeq += 1;
+      const postRefreshSeq = ++strategyPrepareSeq;
       saveState = null;
       compareMode = 'draft';
       await refreshConfig();
       if (
         destroyed ||
+        strategyPrepareSeq !== postRefreshSeq ||
         config?.sessionId !== targetSessionId ||
         config?.refName !== targetRefName
       ) {
@@ -1599,7 +1604,7 @@ export function mountLiveDesignBarApp(
         return;
       }
       dropFlightCss();
-      strategyPrepareSeq += 1;
+      const postRefreshSeq = ++strategyPrepareSeq;
       saveState = null;
       pins = [];
       activePinId = null;
@@ -1607,6 +1612,7 @@ export function mountLiveDesignBarApp(
       await refreshConfig();
       if (
         !destroyed &&
+        strategyPrepareSeq === postRefreshSeq &&
         config?.sessionId === targetSessionId &&
         config?.refName === targetRefName
       ) {
@@ -2019,7 +2025,11 @@ export function mountLiveDesignBarApp(
     }
     const settledTree = typeof detail?.treeSha256 === 'string' ? detail.treeSha256 : '';
     requestAnimationFrame(() => {
-      if (activeFlightTreeSha === null || !settledTree || settledTree === activeFlightTreeSha) {
+      // P2.4: Never clear an active flight CSS patch when `settledTree` is missing/empty!
+      if (
+        activeFlightTreeSha === null ||
+        (settledTree.length > 0 && settledTree === activeFlightTreeSha)
+      ) {
         dropFlightCss();
       }
     });

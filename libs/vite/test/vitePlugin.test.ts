@@ -549,6 +549,16 @@ test('M23 (P1.8 + P2.5): overlapping Vite HMR updates abort stale slower compile
       res.end(JSON.stringify({ sessionId: 's-vite-m23' }));
       return;
     }
+    if (url.includes('/api/dotwork/health')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (url.endsWith('/api/dotwork/sessions') && req.method === 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ sessionId: 's-m24' }));
+      return;
+    }
     if (url.includes('/events')) {
       res.writeHead(200, {
         'content-type': 'text/event-stream',
@@ -590,10 +600,10 @@ test('M23 (P1.8 + P2.5): overlapping Vite HMR updates abort stale slower compile
             ok: true,
             pcPath: 'button.pc',
             refName: 'take/live-bar/default',
-            treeSha256: callIdx === 2 ? 'tree-A' : 'tree-B',
+            treeSha256: callIdx <= 2 ? 'tree-A' : 'tree-B',
             js: 'export function Button() { return null; }',
             tsx: 'export function Button() { return null; }',
-            css: `.btn { color: ${callIdx === 2 ? 'red' : 'blue'}; }`,
+            css: `.btn { color: ${callIdx <= 2 ? 'red' : 'blue'}; }`,
           }),
         );
       };
@@ -694,7 +704,213 @@ test('M23 (P1.8 + P2.5): overlapping Vite HMR updates abort stale slower compile
 
     httpCloseEmitter.emit('close');
   } finally {
-    globalThis.fetch = origFetch;
+    sseServer.closeAllConnections?.();
+    await new Promise<void>((r) => sseServer.close(() => r()));
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('M24 P1.12 + P1.7: overlapping disjoint HMR updates coalesce both files and failed disk sync surfaces dotwork:sync-error', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-vite-m24-'));
+  const pcDir = path.join(work, 'pc');
+  fs.mkdirSync(pcDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(work, 'project.json'),
+    JSON.stringify({ format: 'dotwork.project', version: 1, id: 'm24', title: 'M24', engine: 'html', designs: [] }),
+  );
+  const headerAbs = path.join(pcDir, 'header.pc');
+  const footerAbs = path.join(pcDir, 'footer.pc');
+  fs.writeFileSync(headerAbs, 'target html\npublic component Header { render div { text "h0" } }\n');
+  fs.writeFileSync(footerAbs, 'target html\npublic component Footer { render div { text "f0" } }\n');
+
+  const sseChunks: Array<(chunk: string) => void> = [];
+  let currentTree = 'tree-0';
+  let releaseSlowHeader!: () => void;
+  const slowHeaderGate = new Promise<void>((r) => {
+    releaseSlowHeader = r;
+  });
+  let headerCompileCount = 0;
+
+  const sseServer = http.createServer((req, res) => {
+    const url = req.url ?? '';
+    if (url.includes('/api/dotwork/health')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (url.endsWith('/api/dotwork/sessions') && req.method === 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ sessionId: 's-m24' }));
+      return;
+    }
+    if (url.includes('/events')) {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      sseChunks.push((chunk) => res.write(chunk));
+      return;
+    }
+    if (url.includes('/draft/manifest')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          sessionId: 's-m24',
+          refName: 'take/live-bar/default',
+          hasDraft: true,
+          unsavedBeats: 1,
+          mainBeatId: 'b-0',
+          mainTreeSha256: 'main-0',
+          draftBeatId: 'b-1',
+          draftTreeSha256: currentTree,
+          changedPaths: [],
+          pcFiles: ['header.pc', 'footer.pc'],
+          designerReady: true,
+          designerProvider: 'mock',
+          designerModel: 'mock',
+        }),
+      );
+      return;
+    }
+    if (url.includes('/draft/compile-pc')) {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(Buffer.from(c)));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { pcPath?: string };
+        const sendReply = () => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              pcPath: body.pcPath,
+              refName: 'take/live-bar/default',
+              treeSha256: currentTree,
+              js: `export const mod = "${body.pcPath}@${currentTree}";`,
+              tsx: `export const mod = "${body.pcPath}@${currentTree}";`,
+              css: `.x { content: "${currentTree}"; }`,
+            }),
+          );
+        };
+        if (body.pcPath === 'header.pc') {
+          headerCompileCount += 1;
+          if (headerCompileCount === 2) {
+            void slowHeaderGate.then(sendReply);
+            return;
+          }
+        }
+        sendReply();
+      });
+      return;
+    }
+    if (url.includes('/draft/sync-disk')) {
+      res.writeHead(409, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Disk sync rejected by FieldLock' }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((resolve) => sseServer.listen(0, '127.0.0.1', resolve));
+  const ssePort = (sseServer.address() as { port: number }).port;
+
+  try {
+    const plugin = dotworkServe({
+      endpoint: `http://127.0.0.1:${ssePort}`,
+      sessionId: 's-m24',
+      projectRoot: work,
+      liveBar: false,
+      stage: false,
+    });
+
+    const headerJs = { id: headerAbs, file: headerAbs, url: '/src/design/header.pc', type: 'js' as const, isSelfAccepting: true, importers: new Set<never>() };
+    const headerCss = { id: `${headerAbs}?dotwork-pc.css`, file: headerAbs, url: '/src/design/header.pc?dotwork-pc.css', type: 'css' as const, isSelfAccepting: true, importers: new Set<never>() };
+    const footerJs = { id: footerAbs, file: footerAbs, url: '/src/design/footer.pc', type: 'js' as const, isSelfAccepting: true, importers: new Set<never>() };
+    const footerCss = { id: `${footerAbs}?dotwork-pc.css`, file: footerAbs, url: '/src/design/footer.pc?dotwork-pc.css', type: 'css' as const, isSelfAccepting: true, importers: new Set<never>() };
+
+    const wsSent: Array<Record<string, unknown>> = [];
+    const httpCloseEmitter = new EventEmitter();
+    const mockServer = {
+      config: { root: work },
+      httpServer: httpCloseEmitter,
+      middlewares: { use: () => {} },
+      moduleGraph: {
+        idToModuleMap: new Map([
+          [headerJs.id, headerJs],
+          [headerCss.id, headerCss],
+          [footerJs.id, footerJs],
+          [footerCss.id, footerCss],
+        ]),
+        getModuleById: (id: string) =>
+          [headerJs, headerCss, footerJs, footerCss].find((m) => m.id === id),
+        getModulesByFile: (f: string) => {
+          if (f === headerAbs) return new Set([headerJs, headerCss]);
+          if (f === footerAbs) return new Set([footerJs, footerCss]);
+          return undefined;
+        },
+        invalidateModule: () => {},
+      },
+      ws: {
+        send: (payload: Record<string, unknown>) => {
+          wsSent.push(payload);
+        },
+      },
+    };
+
+    await plugin.configureServer?.(mockServer as never);
+    await plugin.load?.(headerAbs);
+    await plugin.load?.(footerAbs);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(sseChunks.length >= 1, 'SSE stream must connect');
+
+    const pushEvent = (treeSha256: string, changedPaths: string[]) => {
+      currentTree = treeSha256;
+      const payload = JSON.stringify({
+        eventType: 'live_draft_updated',
+        payload: {
+          refName: 'take/live-bar/default',
+          treeSha256,
+          changedPaths,
+        },
+      });
+      sseChunks[0](`data: ${payload}\n\n`);
+    };
+
+    // Update A edits `header.pc` (slow compile); Update B edits disjoint `footer.pc` while A is in flight!
+    pushEvent('tree-A', ['pc/header.pc']);
+    await new Promise((r) => setTimeout(r, 30));
+    pushEvent('tree-B', ['pc/footer.pc']);
+    await new Promise((r) => setTimeout(r, 30));
+    releaseSlowHeader();
+    await new Promise((r) => setTimeout(r, 100));
+
+    const settled = wsSent.filter((e) => e.type === 'custom' && e.event === 'dotwork:hmr-settled');
+    assert.equal(settled.length, 1, `P1.12: coalesced overlapping disjoint updates should emit ONE final settled event: ${JSON.stringify(settled)}`);
+    const settledData = settled[0].data as { treeSha256?: string; changedPaths?: string[] };
+    assert.equal(settledData.treeSha256, 'tree-B');
+    assert.ok(
+      settledData.changedPaths?.includes('pc/header.pc') &&
+        settledData.changedPaths?.includes('pc/footer.pc'),
+      `P1.12: coalesced HMR MUST include BOTH header.pc and footer.pc, got: ${JSON.stringify(settledData.changedPaths)}`,
+    );
+    const updateFrames = wsSent.filter((e) => e.type === 'update');
+    const updatedUrls = updateFrames.flatMap((f) =>
+      ((f.updates as Array<{ path: string }>) ?? []).map((u) => u.path),
+    );
+    assert.ok(
+      updatedUrls.some((u) => u.includes('header.pc')) &&
+        updatedUrls.some((u) => u.includes('footer.pc')),
+      `P1.12: Vite WS updates MUST invalidate BOTH header.pc and footer.pc, got: ${JSON.stringify(updatedUrls)}`,
+    );
+
+    // P1.7: Failed `/draft/sync-disk` in `handleHotUpdate` emits `dotwork:sync-error` and does
+    // NOT emit a fake `dotwork:hmr-settled`!
+    const settledBefore = settled.length;
+    await plugin.handleHotUpdate?.({ file: headerAbs, server: mockServer } as never);
+    const syncErrors = wsSent.filter((e) => e.type === 'custom' && e.event === 'dotwork:sync-error');
+    const settledAfter = wsSent.filter((e) => e.type === 'custom' && e.event === 'dotwork:hmr-settled');
+    assert.equal(syncErrors.length, 1, 'P1.7: failed sync-disk must emit dotwork:sync-error');
+    assert.equal(settledAfter.length, settledBefore, 'P1.7: failed sync-disk must NOT emit fake hmr-settled');
+
+    httpCloseEmitter.emit('close');
+  } finally {
+    sseServer.closeAllConnections?.();
     await new Promise<void>((r) => sseServer.close(() => r()));
     fs.rmSync(work, { recursive: true, force: true });
   }

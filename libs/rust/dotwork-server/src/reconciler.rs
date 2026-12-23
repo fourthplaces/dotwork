@@ -56,15 +56,23 @@ impl FieldPath {
         Self::workspace_file(trimmed)
     }
 
-    /// Canonicalize `["pc", "components", "card.pc", "el", "root"]` into
-    /// `["pc", "components/card.pc", "el", "root"]` so nested `.pc` paths match identically
-    /// whether constructed via `FieldPath::pc_file`/`pc_field` or `FieldPath::parse` (P1.4)!
+    /// Canonicalize `["pc", "components", "card.pc", "el", "root"]` and internal `.` segments
+    /// (`"components/./card.pc"`) into `["pc", "components/card.pc", "el", "root"]` so nested `.pc`
+    /// paths match identically whether constructed via `FieldPath::pc_file`/`pc_field` or
+    /// `FieldPath::parse` (P1.4 + P1.6)!
     fn canonical_segments_for_conflict(&self) -> Vec<String> {
-        if self.0.first().map(String::as_str) == Some("pc") && self.0.len() >= 3 {
-            if !self.0[1].ends_with(".pc") {
+        if self.0.first().map(String::as_str) == Some("pc") && self.0.len() >= 2 {
+            if self.0[1].ends_with(".pc") {
+                let norm = paperclip::semantic::normalize_path(&self.0[1]);
+                if norm != self.0[1] {
+                    let mut out = self.0.clone();
+                    out[1] = norm;
+                    return out;
+                }
+            } else if self.0.len() >= 3 {
                 if let Some(pc_idx) = self.0.iter().skip(1).position(|s| s.ends_with(".pc")) {
                     let end_idx = 1 + pc_idx;
-                    let joined = self.0[1..=end_idx].join("/");
+                    let joined = paperclip::semantic::normalize_path(&self.0[1..=end_idx].join("/"));
                     let mut out = Vec::with_capacity(self.0.len() - pc_idx);
                     out.push("pc".to_string());
                     out.push(joined);
@@ -93,15 +101,17 @@ impl FieldPath {
     }
 
     pub fn pc_field(rel_path: &str, op: &paperclip::MutationOp) -> Self {
-        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
-        let mut segs = vec!["pc".to_string(), clean.to_string()];
+        let raw = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        let clean = paperclip::semantic::normalize_path(raw);
+        let mut segs = vec!["pc".to_string(), clean];
         segs.extend(op.address_segments());
         Self::new(segs)
     }
 
     pub fn pc_file(rel_path: &str) -> Self {
-        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
-        Self::new(vec!["pc".to_string(), clean.to_string()])
+        let raw = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        let clean = paperclip::semantic::normalize_path(raw);
+        Self::new(vec!["pc".to_string(), clean])
     }
 
     pub fn room_thread(thread_id: &str) -> Self {

@@ -1213,6 +1213,13 @@ impl GraphHistoryStore {
         self.trees.get(tree_sha256).cloned()
     }
 
+    /// O(1) projection over an immutable content-addressed `tree_sha256` snapshot (P1.4:
+    /// immune to in-place `record_history = false` beat rewrites).
+    pub fn project_tree(&self, tree_sha256: &str) -> Option<TreeView<'_>> {
+        let tree = self.trees.get(tree_sha256)?.clone();
+        Some(TreeView::new(&self.blobs, tree))
+    }
+
     // ── First-Class DAG Refs / Isolated Parallel Takes (0 extra bytes!) ─────────
 
     pub fn refs(&self) -> &BTreeMap<String, String> {
@@ -1338,6 +1345,7 @@ impl GraphHistoryStore {
             )
         };
         let mut recorded_ops: Vec<HistoryOp> = Vec::new();
+        let mut has_undoable_ops = false;
         let mut changed_paths_set: BTreeSet<String> = BTreeSet::new();
 
         for op in tx.ops {
@@ -1372,14 +1380,18 @@ impl GraphHistoryStore {
                         staged_docs.insert(norm.clone(), after.clone());
                         changed_paths_set.insert(norm.clone());
                         if after.retention != RetentionPolicy::ImmutableSource {
-                            match before {
-                                Some(b) => recorded_ops.push(HistoryOp::Edit {
-                                    path: norm,
-                                    before: b,
-                                    after,
-                                }),
-                                None => recorded_ops.push(HistoryOp::Add { path: norm, after }),
-                            }
+                            has_undoable_ops = true;
+                        }
+                        // P2.2: Record `HistoryOp` even for brand-new `ImmutableSource` additions
+                        // so `replay_ops_to_beat` reproduces exact `tree_sha256` snapshots
+                        // (artistic Undo/Redo retention is enforced separately via `live_docs`).
+                        match before {
+                            Some(b) => recorded_ops.push(HistoryOp::Edit {
+                                path: norm,
+                                before: b,
+                                after,
+                            }),
+                            None => recorded_ops.push(HistoryOp::Add { path: norm, after }),
                         }
                     }
                 }
@@ -1430,12 +1442,13 @@ impl GraphHistoryStore {
                         staged_docs.insert(norm.clone(), after.clone());
                         changed_paths_set.insert(norm.clone());
                         if after.retention != RetentionPolicy::ImmutableSource {
-                            recorded_ops.push(HistoryOp::Edit {
-                                path: norm,
-                                before,
-                                after,
-                            });
+                            has_undoable_ops = true;
                         }
+                        recorded_ops.push(HistoryOp::Edit {
+                            path: norm,
+                            before,
+                            after,
+                        });
                     }
                 }
                 DocOp::PutBlob {
@@ -1468,14 +1481,17 @@ impl GraphHistoryStore {
                         staged_docs.insert(norm.clone(), after.clone());
                         changed_paths_set.insert(norm.clone());
                         if after.retention != RetentionPolicy::ImmutableSource {
-                            match before {
-                                Some(b) => recorded_ops.push(HistoryOp::Edit {
-                                    path: norm,
-                                    before: b,
-                                    after,
-                                }),
-                                None => recorded_ops.push(HistoryOp::Add { path: norm, after }),
-                            }
+                            has_undoable_ops = true;
+                        }
+                        // P2.2: Record `HistoryOp` for brand-new `ImmutableSource` additions so
+                        // `replay_ops_to_beat` matches `tree_sha256` exactly.
+                        match before {
+                            Some(b) => recorded_ops.push(HistoryOp::Edit {
+                                path: norm,
+                                before: b,
+                                after,
+                            }),
+                            None => recorded_ops.push(HistoryOp::Add { path: norm, after }),
                         }
                     }
                 }
@@ -1486,6 +1502,7 @@ impl GraphHistoryStore {
                             return Err(format!("Immutable source `{norm}` cannot be deleted"));
                         }
                         changed_paths_set.insert(norm.clone());
+                        has_undoable_ops = true;
                         recorded_ops.push(HistoryOp::Delete { path: norm, before });
                     }
                 }
@@ -1520,6 +1537,7 @@ impl GraphHistoryStore {
                     }
                     changed_paths_set.insert(from_norm.clone());
                     changed_paths_set.insert(to_norm.clone());
+                    has_undoable_ops = true;
                     recorded_ops.push(HistoryOp::Move {
                         from: from_norm,
                         to: to_norm,
@@ -1559,7 +1577,7 @@ impl GraphHistoryStore {
             self.live_tree_sha256 = next_tree_sha.clone();
         }
 
-        if (!tx.record_history || (recorded_ops.is_empty() && !meta_changed)) && is_main {
+        if (!tx.record_history || (!has_undoable_ops && !meta_changed)) && is_main {
             // Keep `project_ref("main")` strictly converged with `live_view()` even for
             // non-undoable commits (e.g. attaching immutable sources or silent metadata sync).
             let live_is_shared_by_other_ref = self
@@ -1576,6 +1594,9 @@ impl GraphHistoryStore {
                         live_beat.tree_sha256 = next_tree_sha.clone();
                         live_beat.meta_after = meta_after;
                         live_beat.rev = self.rev;
+                        if live_beat.parent_id.is_some() {
+                            live_beat.ops.extend(recorded_ops);
+                        }
                     }
                 }
             } else {
@@ -2258,10 +2279,24 @@ impl GraphHistoryStore {
             .map(|b| b.id.clone())
             .collect();
 
-        let pre_parents: HashMap<String, (Option<String>, usize)> = self
+        struct PreCompactNode {
+            parent_id: Option<String>,
+            merge_parents: Vec<String>,
+            compacted_parent_hops: usize,
+        }
+        let pre_nodes: HashMap<String, PreCompactNode> = self
             .beats
             .iter()
-            .map(|b| (b.id.clone(), (b.parent_id.clone(), b.compacted_parent_hops)))
+            .map(|b| {
+                (
+                    b.id.clone(),
+                    PreCompactNode {
+                        parent_id: b.parent_id.clone(),
+                        merge_parents: b.merge_parents.clone(),
+                        compacted_parent_hops: b.compacted_parent_hops,
+                    },
+                )
+            })
             .collect();
 
         let unprotected_indices: Vec<usize> = self
@@ -2300,42 +2335,72 @@ impl GraphHistoryStore {
             .map(|b| (b.id.clone(), b.tree_sha256.clone()))
             .collect();
         let fallback_root_id = kept_beats.first().map(|r| r.id.clone());
-        let max_hops = pre_parents.len() + 2;
-        let resolve_surviving_ancestor_with_hops =
-            |start_id: &str, exclude_id: &str| -> (Option<String>, usize) {
-                let mut cur = Some(start_id.to_string());
-                let mut hops = 0usize;
-                let mut collapsed_beats = 0usize;
-                while let Some(anc) = cur {
-                    hops += 1;
-                    if hops > max_hops {
-                        break;
+        let max_hops = pre_nodes.len() + 2;
+        // Walk the primary `parent_id` chain from `start_id` to the nearest surviving ancestor,
+        // returning `(surviving_ancestor, visited_dropped_beat_ids)` so first-parent re-linking
+        // stays faithful to the linear parent spine.
+        let resolve_primary_ancestor = |start_id: &str, exclude_id: &str| -> Option<String> {
+            let mut cur = Some(start_id.to_string());
+            let mut hops = 0usize;
+            while let Some(anc) = cur {
+                hops += 1;
+                if hops > max_hops {
+                    break;
+                }
+                if kept_id_set.contains(&anc) && anc != exclude_id {
+                    return Some(anc);
+                }
+                cur = pre_nodes.get(&anc).and_then(|n| n.parent_id.clone());
+            }
+            None
+        };
+        // P2.1: Walk ALL dropped beats reachable from a set of dropped edge targets (following
+        // BOTH `parent_id` and `merge_parents` of dropped beats, stopping at any surviving beat in
+        // `kept_id_set`). Returns `(surviving_boundary_ancestors, total_collapsed_beats)` with zero
+        // double-counting across first-parent and merge-parent edges!
+        let absorb_dropped_subgraph =
+            |roots: &[String], exclude_id: &str| -> (Vec<String>, usize) {
+                let mut visited_dropped: BTreeSet<String> = BTreeSet::new();
+                let mut surviving_boundary: Vec<String> = Vec::new();
+                let mut stack: Vec<String> = roots.to_vec();
+                let mut collapsed = 0usize;
+                while let Some(id) = stack.pop() {
+                    if id == exclude_id {
+                        continue;
                     }
-                    if kept_id_set.contains(&anc) && anc != exclude_id {
-                        return (Some(anc), collapsed_beats);
+                    if kept_id_set.contains(&id) {
+                        if !surviving_boundary.contains(&id) {
+                            surviving_boundary.push(id);
+                        }
+                        continue;
                     }
-                    if let Some((next_parent, extra_hops)) = pre_parents.get(&anc) {
-                        collapsed_beats = collapsed_beats.saturating_add(1 + *extra_hops);
-                        cur = next_parent.clone();
-                    } else {
-                        break;
+                    if !visited_dropped.insert(id.clone()) {
+                        continue;
+                    }
+                    if let Some(node) = pre_nodes.get(&id) {
+                        collapsed = collapsed.saturating_add(1 + node.compacted_parent_hops);
+                        if let Some(ref p) = node.parent_id {
+                            stack.push(p.clone());
+                        }
+                        for mp in &node.merge_parents {
+                            stack.push(mp.clone());
+                        }
                     }
                 }
-                (None, collapsed_beats)
+                (surviving_boundary, collapsed)
             };
-        let resolve_surviving_ancestor = |start_id: &str, exclude_id: &str| -> Option<String> {
-            let next_start = pre_parents
-                .get(start_id)
-                .and_then(|(p, _)| p.as_deref())?;
-            resolve_surviving_ancestor_with_hops(next_start, exclude_id).0
-        };
         for b in &mut kept_beats {
-            if let Some(ref pid) = b.parent_id {
-                if !kept_id_set.contains(pid) {
-                    let (resolved, collapsed) = resolve_surviving_ancestor_with_hops(pid, &b.id);
-                    let new_parent = resolved
+            let mut dropped_edge_roots: Vec<String> = Vec::new();
+            let mut surviving_merge_parents: Vec<String> = Vec::new();
+            let parent_dropped = b
+                .parent_id
+                .as_ref()
+                .is_some_and(|pid| !kept_id_set.contains(pid));
+            if parent_dropped {
+                if let Some(pid) = b.parent_id.clone() {
+                    dropped_edge_roots.push(pid.clone());
+                    let new_parent = resolve_primary_ancestor(&pid, &b.id)
                         .or_else(|| fallback_root_id.clone().filter(|r| r != &b.id));
-                    b.compacted_parent_hops = b.compacted_parent_hops.saturating_add(collapsed);
                     b.parent_id = new_parent.clone();
                     // Recompute exact minimal `HistoryOp` delta `new_parent -> b` so operation
                     // replay from root produces the exact `b.tree_sha256` snapshot!
@@ -2376,24 +2441,29 @@ impl GraphHistoryStore {
                     }
                 }
             }
-            if !b.merge_parents.is_empty() {
-                let mut repaired: Vec<String> = Vec::with_capacity(b.merge_parents.len());
-                for mp in &b.merge_parents {
-                    let candidate = if kept_id_set.contains(mp) && mp != &b.id {
-                        Some(mp.clone())
-                    } else {
-                        resolve_surviving_ancestor(mp, &b.id)
-                    };
-                    if let Some(anc) = candidate {
-                        if b.parent_id.as_deref() != Some(anc.as_str())
-                            && !repaired.contains(&anc)
-                        {
-                            repaired.push(anc);
-                        }
+            for mp in &b.merge_parents {
+                if kept_id_set.contains(mp) && mp != &b.id {
+                    if b.parent_id.as_deref() != Some(mp.as_str())
+                        && !surviving_merge_parents.contains(mp)
+                    {
+                        surviving_merge_parents.push(mp.clone());
+                    }
+                } else if mp != &b.id {
+                    dropped_edge_roots.push(mp.clone());
+                }
+            }
+            if !dropped_edge_roots.is_empty() {
+                let (boundary, collapsed) = absorb_dropped_subgraph(&dropped_edge_roots, &b.id);
+                b.compacted_parent_hops = b.compacted_parent_hops.saturating_add(collapsed);
+                for anc in boundary {
+                    if b.parent_id.as_deref() != Some(anc.as_str())
+                        && !surviving_merge_parents.contains(&anc)
+                    {
+                        surviving_merge_parents.push(anc);
                     }
                 }
-                b.merge_parents = repaired;
             }
+            b.merge_parents = surviving_merge_parents;
         }
         self.beats = kept_beats;
         self.beat_index.clear();

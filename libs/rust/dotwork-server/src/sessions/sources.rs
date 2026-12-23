@@ -133,6 +133,49 @@ impl SessionStore {
                 );
             }
             tx.next_meta = Some(s.capture_meta());
+            // P1.6: Enforce active reconciler FieldLock(s) BEFORE mutating history or disk!
+            {
+                let all_tx_paths: Vec<String> = tx
+                    .ops
+                    .iter()
+                    .flat_map(|op| match op {
+                        DocOp::PutText { path, .. }
+                        | DocOp::PutBlob { path, .. }
+                        | DocOp::PatchText { path, .. }
+                        | DocOp::Delete { path } => crate::workspace_store::normalize_doc_path(path)
+                            .ok()
+                            .into_iter()
+                            .collect::<Vec<_>>(),
+                        DocOp::Move { from, to } => crate::workspace_store::normalize_doc_path(from)
+                            .ok()
+                            .into_iter()
+                            .chain(crate::workspace_store::normalize_doc_path(to).ok())
+                            .collect::<Vec<_>>(),
+                    })
+                    .collect();
+                let active_foreign_locks: Vec<_> = s
+                    .reconciler
+                    .active_locks()
+                    .into_iter()
+                    .filter(|l| l.owner.as_deref() != Some(author))
+                    .map(|l| l.path)
+                    .collect();
+                let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
+                    &all_tx_paths,
+                    &active_foreign_locks,
+                );
+                if !lock_hits.is_empty() {
+                    if let Some(orig_hist) = prev_history_for_replace {
+                        *s.workspace.history_mut() = orig_hist;
+                    }
+                    s.sources = prev_sources;
+                    s.pc_entries = prev_pc_entries;
+                    return Err(format!(
+                        "Attachment ingest blocked by active FieldLock(s): {}",
+                        lock_hits.join(", ")
+                    ));
+                }
+            }
             // P0-4: Verify prior disk freshness of ALL `.pc` files targeted by attachment ingest
             // under `acquire_persist_lock` BEFORE mutating `s.workspace`!
             let pc_tx_paths: Vec<String> = tx
@@ -151,18 +194,10 @@ impl SessionStore {
                 })
                 .collect();
             let verified_prior_fps = if !s.is_archive_session() && !pc_tx_paths.is_empty() {
-                let pre_fps: BTreeMap<String, String> = {
-                    let lv = s.workspace.history().live_view();
-                    lv.tree_snapshot()
-                        .docs
-                        .keys()
-                        .filter(|p| p.starts_with("pc/"))
-                        .filter_map(|p| {
-                            lv.read_bytes(p)
-                                .map(|b| (p.clone(), super::sha256_hex(b.as_ref())))
-                        })
-                        .collect()
-                };
+                let pre_fps: BTreeMap<String, String> = pc_tx_paths
+                    .iter()
+                    .filter_map(|p| s.observed_pc_disk_fp(p).map(|fp| (p.clone(), fp)))
+                    .collect();
                 match super::live_draft::verify_disk_matches_snapshot_fps(s, &pc_tx_paths, &pre_fps) {
                     Ok(fps) => Some(fps),
                     Err(err) => {
@@ -179,7 +214,7 @@ impl SessionStore {
             };
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
-            let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
+            let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let commit = match s.workspace.commit(tx) {
                 Ok(c) => c,
@@ -198,7 +233,7 @@ impl SessionStore {
                 &commit.changed_paths,
                 &allowed_roots,
                 verified_prior_fps.as_ref(),
-                &pre_mutation_beat_id,
+                &pre_mutation_tree_sha,
             ) {
                 Ok((_, warn)) => warn,
                 Err(err) => {
@@ -535,16 +570,10 @@ impl SessionStore {
                 None
             };
             let verified_prior_fps = if !tx_pc_paths.is_empty() && !s.is_archive_session() {
-                let pre_fps: BTreeMap<String, String> = {
-                    let lv = s.workspace.history().live_view();
-                    tx_pc_paths
-                        .iter()
-                        .filter_map(|p| {
-                            lv.read_bytes(p)
-                                .map(|b| (p.clone(), super::sha256_hex(b.as_ref())))
-                        })
-                        .collect()
-                };
+                let pre_fps: BTreeMap<String, String> = tx_pc_paths
+                    .iter()
+                    .filter_map(|p| s.observed_pc_disk_fp(p).map(|fp| (p.clone(), fp)))
+                    .collect();
                 let fps =
                     super::live_draft::verify_disk_matches_snapshot_fps(s, &tx_pc_paths, &pre_fps)?;
                 let _ = super::live_draft::prevalidate_main_disk_destinations(
@@ -559,7 +588,7 @@ impl SessionStore {
             };
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
-            let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
+            let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let commit = match s.workspace.commit(tx) {
                 Ok(c) => c,
@@ -581,7 +610,7 @@ impl SessionStore {
                         &pc_only_paths,
                         &allowed_roots,
                         verified_prior_fps.as_ref(),
-                        &pre_mutation_beat_id,
+                        &pre_mutation_tree_sha,
                     ) {
                         Ok((_, warn)) => {
                             durability_warning = warn;
@@ -919,7 +948,59 @@ impl SessionStore {
                 }
             }
 
-            tx.next_meta = Some(s.capture_meta());
+            let next_meta = s.capture_meta();
+            // P1.6: Enforce active reconciler FieldLock(s) across touched docs AND design metadata
+            // BEFORE mutating workspace or disk!
+            {
+                let mut lock_check_paths: Vec<String> = tx
+                    .ops
+                    .iter()
+                    .flat_map(|op| match op {
+                        DocOp::PutText { path, .. }
+                        | DocOp::PutBlob { path, .. }
+                        | DocOp::PatchText { path, .. }
+                        | DocOp::Delete { path } => crate::workspace_store::normalize_doc_path(path)
+                            .ok()
+                            .into_iter()
+                            .collect::<Vec<_>>(),
+                        DocOp::Move { from, to } => crate::workspace_store::normalize_doc_path(from)
+                            .ok()
+                            .into_iter()
+                            .chain(crate::workspace_store::normalize_doc_path(to).ok())
+                            .collect::<Vec<_>>(),
+                    })
+                    .collect();
+                lock_check_paths.extend(
+                    crate::history_engine::compose::collect_meta_changed_field_paths(
+                        s.workspace.meta(),
+                        &next_meta,
+                    ),
+                );
+                let active_foreign_locks: Vec<_> = s
+                    .reconciler
+                    .active_locks()
+                    .into_iter()
+                    .filter(|l| l.owner.as_deref() != Some(author))
+                    .map(|l| l.path)
+                    .collect();
+                let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
+                    &lock_check_paths,
+                    &active_foreign_locks,
+                );
+                if !lock_hits.is_empty() {
+                    s.sources = prev_sources;
+                    s.pc_entries = prev_pc_entries;
+                    s.engine = prev_engine;
+                    s.render_module_id = prev_render_module_id;
+                    s.last_style_id = prev_last_style_id;
+                    s.designs = prev_designs;
+                    return Err(format!(
+                        "Synthesis blocked by active FieldLock(s): {}",
+                        lock_hits.join(", ")
+                    ));
+                }
+            }
+            tx.next_meta = Some(next_meta);
             // P0-4: Verify prior disk freshness of ALL `.pc` files targeted by synthesis under
             // `acquire_persist_lock` BEFORE mutating `s.workspace`!
             let pc_tx_paths: Vec<String> = synth
@@ -928,18 +1009,10 @@ impl SessionStore {
                 .map(|(p, _)| format!("pc/{p}"))
                 .collect();
             let verified_prior_fps = if !s.is_archive_session() && !pc_tx_paths.is_empty() {
-                let pre_fps: BTreeMap<String, String> = {
-                    let lv = s.workspace.history().live_view();
-                    lv.tree_snapshot()
-                        .docs
-                        .keys()
-                        .filter(|p| p.starts_with("pc/"))
-                        .filter_map(|p| {
-                            lv.read_bytes(p)
-                                .map(|b| (p.clone(), super::sha256_hex(b.as_ref())))
-                        })
-                        .collect()
-                };
+                let pre_fps: BTreeMap<String, String> = pc_tx_paths
+                    .iter()
+                    .filter_map(|p| s.observed_pc_disk_fp(p).map(|fp| (p.clone(), fp)))
+                    .collect();
                 match super::live_draft::verify_disk_matches_snapshot_fps(s, &pc_tx_paths, &pre_fps) {
                     Ok(fps) => Some(fps),
                     Err(err) => {
@@ -957,7 +1030,7 @@ impl SessionStore {
             };
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
-            let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
+            let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let commit = match s.workspace.commit(tx) {
                 Ok(c) => c,
@@ -976,7 +1049,7 @@ impl SessionStore {
                 &commit.changed_paths,
                 &self.allowed_roots(),
                 verified_prior_fps.as_ref(),
-                &pre_mutation_beat_id,
+                &pre_mutation_tree_sha,
             ) {
                 Ok((_, warn)) => warn,
                 Err(err) => {

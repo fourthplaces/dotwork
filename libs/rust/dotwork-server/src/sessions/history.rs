@@ -493,20 +493,24 @@ impl SessionStore {
                 s.beat_disk_baselines
                     .insert(base_beat.clone(), inherited_baselines);
             }
-            if let Err(err) = self.persist_live_draft_store_full(s) {
-                s.draft_disk_baselines = prev_baselines;
-                s.beat_disk_baselines = prev_beat_baselines;
-                s.draft_pending_deletes = prev_pending_deletes;
-                s.draft_requested_scopes = prev_scopes;
-                let _ = s.workspace.history_mut().delete_take(ref_key);
-                return Err(format!("Failed to persist take creation to disk: {err}"));
-            }
+            let persistence_warning = match self.persist_live_draft_store_full(s) {
+                Ok(warn) => warn,
+                Err(err) => {
+                    s.draft_disk_baselines = prev_baselines;
+                    s.beat_disk_baselines = prev_beat_baselines;
+                    s.draft_pending_deletes = prev_pending_deletes;
+                    s.draft_requested_scopes = prev_scopes;
+                    let _ = s.workspace.history_mut().delete_take(ref_key);
+                    return Err(format!("Failed to persist take creation to disk: {err}"));
+                }
+            };
             let refs = s.workspace.history().refs().clone();
             let active_takes = summarize_active_takes(s.workspace.history());
             let out = json!({
                 "refName": ref_key,
                 "beatId": base_beat,
                 "refs": refs,
+                "persistenceWarning": persistence_warning,
             });
             let ev_payload = json!({
                 "refs": refs,
@@ -687,10 +691,12 @@ impl SessionStore {
             s.workspace.history_mut().maybe_auto_compact();
             let refs = s.workspace.history().refs().clone();
             let active_takes = summarize_active_takes(s.workspace.history());
+            let effective_tree_sha =
+                super::live_draft::effective_ref_revision_hash(s, ref_key, &outcome.tree_sha256);
             let out = json!({
                 "refName": ref_key,
                 "beatId": outcome.beat_id,
-                "treeSha256": outcome.tree_sha256,
+                "treeSha256": effective_tree_sha,
                 "changedPaths": outcome.changed_paths,
                 "mutated": outcome.mutated,
                 "persistenceWarning": persistence_warning,
@@ -701,12 +707,12 @@ impl SessionStore {
                 "latestRef": ref_key,
                 "latestLabel": label,
             });
-            // P1-10: Also emit `live_draft_updated` so `LiveOverlayController` and `LiveDesignBarApp`
-            // immediately invalidate when a generic Take commit mutates the active Live Bar Take!
+            // P1-10 + P1.14: Also emit `live_draft_updated` with the canonical effective revision
+            // hash so `LiveOverlayController` and `LiveDesignBarApp` stay in lockstep!
             let live_draft_payload = json!({
                 "refName": ref_key,
                 "beatId": outcome.beat_id,
-                "treeSha256": outcome.tree_sha256,
+                "treeSha256": effective_tree_sha,
                 "changedPaths": outcome.changed_paths,
                 "label": label,
             });
@@ -1203,7 +1209,7 @@ impl SessionStore {
             } else {
                 Vec::new()
             };
-            let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
+            let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let res = match apply_prepared_commit(s.workspace.history_mut(), prepared, author, label) {
                 Ok(out) => out,
@@ -1292,7 +1298,7 @@ impl SessionStore {
                         &empty_explicit_deletes,
                         verified_main_prior_fps.as_ref(),
                         cas_commit_marker,
-                        &pre_mutation_beat_id,
+                        &pre_mutation_tree_sha,
                     ) {
                         Ok(pair) => pair,
                         Err(err) => {
@@ -1386,11 +1392,13 @@ impl SessionStore {
                 s.workspace.history_mut().maybe_auto_compact();
             }
 
+            let effective_res_tree_sha =
+                super::live_draft::effective_ref_revision_hash(s, tgt, &res.tree_sha256);
             let live_draft_payload = if tgt != crate::history_engine::MAIN_REF && res.mutated {
                 Some(json!({
                     "refName": tgt,
                     "beatId": res.beat_id,
-                    "treeSha256": res.tree_sha256,
+                    "treeSha256": effective_res_tree_sha,
                     "changedPaths": res.changed_paths,
                     "label": label,
                 }))
@@ -1401,7 +1409,7 @@ impl SessionStore {
                 "targetRef": tgt,
                 "rev": res.rev,
                 "beatId": res.beat_id,
-                "treeSha256": res.tree_sha256,
+                "treeSha256": effective_res_tree_sha,
                 "changedPaths": res.changed_paths,
                 "diskWrittenPaths": disk_written_paths,
                 "mutated": res.mutated,

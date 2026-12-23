@@ -40,9 +40,27 @@ pub struct LoadedHistoryWithMeta {
 /// Serializes generation check + journal/head publication across both threads (in-process) and
 /// separate OS processes (via OS-backed exclusive `File::lock()`, automatically released by the
 /// kernel on crash with zero age-based reclamation race).
+///
+/// P1.9: Carries the canonical protected directory identity so locked persistence APIs fail closed
+/// if a caller passes a lock acquired for a different directory.
 pub struct PersistDirLock {
+    canon_dir: PathBuf,
     _inproc: std::sync::MutexGuard<'static, ()>,
     _lock_file: fs::File,
+}
+
+impl PersistDirLock {
+    fn assert_matches(&self, dir: &Path) -> Result<(), String> {
+        let target = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if self.canon_dir != target {
+            return Err(format!(
+                "PersistDirLock mismatch: lock protects `{}` but write targeted `{}`.",
+                self.canon_dir.display(),
+                target.display()
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn inproc_dir_mutex(dir: &Path) -> &'static Mutex<()> {
@@ -58,10 +76,11 @@ fn inproc_dir_mutex(dir: &Path) -> &'static Mutex<()> {
 pub fn acquire_persist_lock(dir: &Path) -> Result<PersistDirLock, String> {
     create_dir_all_durable(dir)
         .map_err(|e| format!("create persist dir {}: {e}", dir.display()))?;
-    let inproc = inproc_dir_mutex(dir)
+    let canon_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let inproc = inproc_dir_mutex(&canon_dir)
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let lock_path = dir.join(".dotwork-persist.lock");
+    let lock_path = canon_dir.join(".dotwork-persist.lock");
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -72,6 +91,7 @@ pub fn acquire_persist_lock(dir: &Path) -> Result<PersistDirLock, String> {
     file.lock()
         .map_err(|e| format!("acquire OS exclusive lock {}: {e}", lock_path.display()))?;
     Ok(PersistDirLock {
+        canon_dir,
         _inproc: inproc,
         _lock_file: file,
     })
@@ -467,55 +487,95 @@ impl GraphHistoryStore {
         self.save_to_dir_with_meta_and_tx_locked(dir, &lock, draft_meta, committed_tx_id)
     }
 
-    pub fn save_to_dir_with_meta_and_tx_locked(
+    /// P1.1 + P1.2: Shared object verification & directory durability barrier used by BOTH full
+    /// and incremental CAS publication so every tree and blob that `load_from_dir_with_meta`
+    /// requires is verified/healed on disk AND both `blobs/` and `trees/` directories are
+    /// unconditionally fsynced before `head.json` can advance (closing retry durability windows).
+    fn ensure_cas_objects_verified(
         &self,
-        dir: &Path,
-        _lock: &PersistDirLock,
-        draft_meta: Option<&PersistedDraftMeta>,
-        committed_tx_id: Option<&str>,
-    ) -> Result<(u64, Option<String>), String> {
-        ensure_no_conflicting_pending_disk_tx(dir, committed_tx_id)?;
-        let blobs_dir = dir.join("blobs");
-        let trees_dir = dir.join("trees");
-        create_dir_all_durable(&blobs_dir).map_err(|e| format!("create blobs dir: {e}"))?;
-        create_dir_all_durable(&trees_dir).map_err(|e| format!("create trees dir: {e}"))?;
+        blobs_dir: &Path,
+        trees_dir: &Path,
+        include_unreferenced_pool: bool,
+    ) -> Result<(), String> {
+        create_dir_all_durable(blobs_dir).map_err(|e| format!("create blobs dir: {e}"))?;
+        create_dir_all_durable(trees_dir).map_err(|e| format!("create trees dir: {e}"))?;
 
-        for sha in self.blobs.all_hashes() {
-            ensure_cas_blob_verified(&blobs_dir, &sha, &self.blobs, "store blob")?;
-        }
-        // P0.2: Verify every blob referenced by any live/retained tree exists AND matches its
-        // SHA-256 on disk before installing `head.json` (heal from verified BlobStore or fail closed)!
-        for (tree_sha, tree) in &self.trees {
-            for (doc_path, doc) in &tree.docs {
-                ensure_cas_blob_verified(
-                    &blobs_dir,
-                    &doc.sha256,
-                    &self.blobs,
-                    &format!("tree `{tree_sha}` doc `{doc_path}`"),
-                )?;
+        let mut verified_blobs: BTreeSet<String> = BTreeSet::new();
+        let mut verified_trees: BTreeSet<String> = BTreeSet::new();
+        let mut check_blob = |sha: &str, context: &str| -> Result<(), String> {
+            if verified_blobs.insert(sha.to_string()) {
+                ensure_cas_blob_verified(blobs_dir, sha, &self.blobs, context)?;
             }
+            Ok(())
+        };
+
+        if include_unreferenced_pool {
+            for sha in self.blobs.all_hashes() {
+                check_blob(&sha, "store blob")?;
+            }
+        }
+
+        // Verify the exact closure `load_from_dir_with_meta` requires: live tree, every journaled
+        // beat's tree (and every doc blob inside each tree), and every beat's surface snapshots.
+        let mut required_tree_shas: Vec<&str> = Vec::with_capacity(self.beats.len() + 1);
+        required_tree_shas.push(&self.live_tree_sha256);
+        for beat in &self.beats {
+            required_tree_shas.push(&beat.tree_sha256);
+        }
+        if include_unreferenced_pool {
+            for sha in self.trees.keys() {
+                required_tree_shas.push(sha.as_str());
+            }
+        }
+        for tree_sha in required_tree_shas {
+            if !verified_trees.insert(tree_sha.to_string()) {
+                continue;
+            }
+            let tree = self.trees.get(tree_sha).ok_or_else(|| {
+                format!("CAS integrity error: required tree `{tree_sha}` missing from store.")
+            })?;
+            for (doc_path, doc) in &tree.docs {
+                check_blob(&doc.sha256, &format!("tree `{tree_sha}` doc `{doc_path}`"))?;
+            }
+            ensure_cas_tree_verified(trees_dir, tree_sha, tree.as_ref())?;
         }
         for beat in &self.beats {
             for snap in &beat.surface_snaps {
-                ensure_cas_blob_verified(
-                    &blobs_dir,
+                check_blob(
                     &snap.png_sha256,
-                    &self.blobs,
                     &format!("beat `{}` surface snap png", beat.id),
                 )?;
                 if let Some(ref rects_sha) = snap.rects_sha256 {
-                    ensure_cas_blob_verified(
-                        &blobs_dir,
+                    check_blob(
                         rects_sha,
-                        &self.blobs,
                         &format!("beat `{}` surface snap rects", beat.id),
                     )?;
                 }
             }
         }
-        for (sha, tree) in &self.trees {
-            ensure_cas_tree_verified(&trees_dir, sha, tree.as_ref())?;
-        }
+
+        // P1.2: Always fsync both object directories even when pre-existing object bytes already
+        // matched on disk, so a retry after an earlier object-directory fsync failure still
+        // establishes namespace durability before `head.json` is installed!
+        sync_dir(blobs_dir)
+            .map_err(|e| format!("fsync CAS blobs directory {}: {e}", blobs_dir.display()))?;
+        sync_dir(trees_dir)
+            .map_err(|e| format!("fsync CAS trees directory {}: {e}", trees_dir.display()))?;
+        Ok(())
+    }
+
+    pub fn save_to_dir_with_meta_and_tx_locked(
+        &self,
+        dir: &Path,
+        lock: &PersistDirLock,
+        draft_meta: Option<&PersistedDraftMeta>,
+        committed_tx_id: Option<&str>,
+    ) -> Result<(u64, Option<String>), String> {
+        lock.assert_matches(dir)?;
+        ensure_no_conflicting_pending_disk_tx(dir, committed_tx_id)?;
+        let blobs_dir = dir.join("blobs");
+        let trees_dir = dir.join("trees");
+        self.ensure_cas_objects_verified(&blobs_dir, &trees_dir, true)?;
         let mut journal = String::new();
         for beat in &self.beats {
             let line = serde_json::to_string(beat)
@@ -613,6 +673,7 @@ impl GraphHistoryStore {
         draft_meta: Option<&PersistedDraftMeta>,
     ) -> Result<(u64, Option<String>), String> {
         use std::io::Write as _;
+        lock.assert_matches(dir)?;
         ensure_no_conflicting_pending_disk_tx(dir, None)?;
         let blobs_dir = dir.join("blobs");
         let trees_dir = dir.join("trees");
@@ -686,44 +747,7 @@ impl GraphHistoryStore {
         if needs_full_sync {
             return self.save_to_dir_with_meta_and_tx_locked(dir, lock, draft_meta, None);
         }
-        let mut required_trees: Vec<&str> = vec![&latest.tree_sha256, &self.live_tree_sha256];
-        for beat_id in self.refs.values() {
-            if let Some(b) = self.get_beat(beat_id) {
-                if !required_trees.contains(&b.tree_sha256.as_str()) {
-                    required_trees.push(&b.tree_sha256);
-                }
-            }
-        }
-        for tree_sha in required_trees {
-            let tree = self.trees.get(tree_sha).ok_or_else(|| {
-                format!("CAS integrity error: required tree `{tree_sha}` missing from store.")
-            })?;
-            for (doc_path, doc) in &tree.docs {
-                ensure_cas_blob_verified(
-                    &blobs_dir,
-                    &doc.sha256,
-                    &self.blobs,
-                    &format!("tree `{tree_sha}` doc `{doc_path}`"),
-                )?;
-            }
-            ensure_cas_tree_verified(&trees_dir, tree_sha, tree.as_ref())?;
-        }
-        for snap in &latest.surface_snaps {
-            ensure_cas_blob_verified(
-                &blobs_dir,
-                &snap.png_sha256,
-                &self.blobs,
-                &format!("beat `{}` surface snap png", latest.id),
-            )?;
-            if let Some(ref rects_sha) = snap.rects_sha256 {
-                ensure_cas_blob_verified(
-                    &blobs_dir,
-                    rects_sha,
-                    &self.blobs,
-                    &format!("beat `{}` surface snap rects", latest.id),
-                )?;
-            }
-        }
+        self.ensure_cas_objects_verified(&blobs_dir, &trees_dir, false)?;
         let mut line = serde_json::to_string(latest)
             .map_err(|e| format!("serialize beat {}: {e}", latest.id))?;
         line.push('\n');

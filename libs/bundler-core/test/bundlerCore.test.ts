@@ -456,12 +456,90 @@ test('M23 (P1.8): overlay compilePc fences cache storage by returned (refName, t
     });
     await ctrl.refreshManifest();
     const first = await ctrl.compilePc('button.pc');
-    assert.equal(first.treeSha256, 'tree-B');
-    // Because `first` returned `tree-B` instead of captured `tree-A`, `tree-A`'s cache slot MUST
-    // NOT be poisoned by `tree-B`, so a second compile for `tree-A` re-fetches!
+    // P1.11: When the daemon returns `tree-B` while the manifest expects `tree-A`, `compilePc`
+    // must NOT poison `tree-A`'s cache slot AND must NOT return mismatched `tree-B` bytes — it
+    // refreshes the manifest and retries once against the fresh revision, returning `tree-A`!
+    assert.equal(compileCalls, 2, 'P1.11: mismatched returned treeSha256 must retry against current revision');
+    assert.equal(first.ok, true);
+    assert.equal(first.treeSha256, 'tree-A');
     const second = await ctrl.compilePc('button.pc');
-    assert.equal(compileCalls, 2, 'P1.8: mismatched returned treeSha256 must not poison tree-A cache slot');
+    assert.equal(compileCalls, 2, 'P1.11: matched retry result is cached cleanly under tree-A');
     assert.equal(second.treeSha256, 'tree-A');
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('M24 P1.11 + P1.7: compilePc fails closed on persistent revision mismatch and syncDiskPcFile surfaces HTTP errors', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-overlay-m24-'));
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async (input: string | URL) => {
+      const url = String(input);
+      if (url.includes('/draft/manifest')) {
+        return new Response(
+          JSON.stringify({
+            sessionId: 's-m24',
+            refName: 'take/active',
+            hasDraft: true,
+            unsavedBeats: 1,
+            mainBeatId: 'b-0',
+            mainTreeSha256: 'main-0',
+            draftBeatId: 'b-1',
+            draftTreeSha256: 'tree-A',
+            changedPaths: [],
+            pcFiles: ['button.pc'],
+            designerReady: true,
+            designerProvider: 'mock',
+            designerModel: 'mock',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/draft/compile-pc')) {
+        // Always return fallback `main` when `take/active@tree-A` was requested!
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            pcPath: 'button.pc',
+            refName: 'main',
+            treeSha256: 'main-0',
+            tsx: 'export const v = "wrong-main";',
+            css: '.btn { color: gray; }',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/draft/sync-disk')) {
+        return new Response(JSON.stringify({ error: 'Active FieldLock on pc/button.pc' }), {
+          status: 409,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      refName: 'take/active',
+      daemon: {
+        endpoint: 'http://127.0.0.1:1',
+        sessionId: 's-m24',
+        projectRoot: tmp,
+        repoRoot: tmp,
+        spawned: false,
+        async close() {},
+      },
+    });
+    await ctrl.refreshManifest();
+    const res = await ctrl.compilePc('button.pc');
+    assert.equal(res.ok, false, 'P1.11: persistent ref/tree mismatch must fail closed instead of serving wrong bytes');
+    assert.match(res.error ?? '', /Revision changed during compile/);
+
+    const syncRes = await ctrl.syncDiskPcFile('button.pc');
+    assert.equal(syncRes.supported, true);
+    assert.equal(syncRes.ingested, false);
+    assert.match(syncRes.error ?? '', /Active FieldLock/);
   } finally {
     globalThis.fetch = origFetch;
     fs.rmSync(tmp, { recursive: true, force: true });

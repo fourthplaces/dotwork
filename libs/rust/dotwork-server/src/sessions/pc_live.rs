@@ -425,7 +425,7 @@ impl SessionStore {
         if abs_path.extension().and_then(OsStr::to_str) != Some("pc") {
             return false;
         }
-        let abs_canon = std::fs::canonicalize(abs_path).unwrap_or_else(|_| abs_path.to_path_buf());
+        let abs_canon = Self::canonical_or_absolute(abs_path);
         for target in targets {
             let Ok(rel_os) = abs_canon.strip_prefix(&target.canonical_root_dir) else {
                 continue;
@@ -453,11 +453,11 @@ impl SessionStore {
         &self,
         abs_path: &Path,
         targets: &[WatchedPcTarget],
-    ) -> bool {
+    ) -> Result<bool, String> {
         if abs_path.extension().and_then(OsStr::to_str) != Some("pc") {
-            return false;
+            return Ok(false);
         }
-        let abs_canon = std::fs::canonicalize(abs_path).unwrap_or_else(|_| abs_path.to_path_buf());
+        let abs_canon = Self::canonical_or_absolute(abs_path);
         let mut matched = false;
         let mut cached_content: Option<String> = None;
         for target in targets {
@@ -478,21 +478,28 @@ impl SessionStore {
             }
             matched = true;
             if cached_content.is_none() {
-                cached_content = std::fs::read_to_string(abs_path).ok();
+                let text = std::fs::read_to_string(abs_path).map_err(|e| {
+                    format!(
+                        "Failed to read external .pc file {}: {e}",
+                        abs_path.display()
+                    )
+                })?;
+                cached_content = Some(text);
             }
             if let Some(ref content) = cached_content {
-                let _ = self.ingest_external_pc_change(&target.session_id, &rel, content);
+                self.ingest_external_pc_change(&target.session_id, &rel, content)?;
             }
         }
-        matched
+        Ok(matched)
     }
 
     /// Route an absolute disk `.pc` path through [`Self::ingest_external_pc_change`] for every
-    /// active session that owns it. Returns `true` if at least one session matched (so legacy raw
-    /// disk reload paths can skip `.pc` files already governed by `SessionStore`).
-    pub fn ingest_external_pc_path(&self, abs_path: &Path) -> bool {
+    /// active session that owns it. Returns `Ok(true)` if at least one session matched (so legacy
+    /// raw disk reload paths can skip `.pc` files already governed by `SessionStore`), and
+    /// propagates read or workspace ingestion errors instead of silently suppressing them (P1.7)!
+    pub fn ingest_external_pc_path(&self, abs_path: &Path) -> Result<bool, String> {
         if abs_path.extension().and_then(OsStr::to_str) != Some("pc") {
-            return false;
+            return Ok(false);
         }
         let targets = self.watched_pc_targets();
         self.ingest_external_pc_path_with_targets(abs_path, &targets)

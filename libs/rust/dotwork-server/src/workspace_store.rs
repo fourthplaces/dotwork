@@ -183,10 +183,12 @@ impl BlobStore {
     }
 
     fn write_spilled(&self, sha256: &str, bytes: &[u8]) -> bool {
+        use std::io::Write as _;
+        static SPILL_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let target = self.cas_path_for(sha256);
         // P1.10: NEVER trust a pre-existing spill-cache file without verifying its SHA-256 hash!
         // If a local spill file was truncated or corrupted, atomically overwrite it with the
-        // authoritative verified bytes!
+        // authoritative verified bytes using a unique, exclusively created temp file!
         if target.is_file() {
             if let Ok(existing) = std::fs::read(&target) {
                 if sha256_hex(&existing) == sha256 {
@@ -200,8 +202,17 @@ impl BlobStore {
         if std::fs::create_dir_all(parent).is_err() {
             return false;
         }
-        let tmp = parent.join(format!(".{sha256}.{}.tmp", std::process::id()));
-        if std::fs::write(&tmp, bytes).is_err() {
+        let seq = SPILL_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = parent.join(format!(".{sha256}.{}.{seq}.tmp", std::process::id()));
+        let write_res = (|| -> std::io::Result<()> {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            f.write_all(bytes)?;
+            f.sync_all()
+        })();
+        if write_res.is_err() {
             let _ = std::fs::remove_file(&tmp);
             return false;
         }

@@ -548,16 +548,10 @@ pub(super) fn commit_validated_state_ops(
                 .iter()
                 .map(|clean| format!("pc/{clean}"))
                 .collect();
-            let pre_fps: std::collections::BTreeMap<String, String> = {
-                let lv = s.workspace.history().live_view();
-                pc_ws_paths
-                    .iter()
-                    .filter_map(|p| {
-                        lv.read_bytes(p)
-                            .map(|b| (p.clone(), super::sha256_hex(b.as_ref())))
-                    })
-                    .collect()
-            };
+            let pre_fps: std::collections::BTreeMap<String, String> = pc_ws_paths
+                .iter()
+                .filter_map(|p| s.observed_pc_disk_fp(p).map(|fp| (p.clone(), fp)))
+                .collect();
             Some(super::live_draft::verify_disk_matches_snapshot_fps(
                 s,
                 &pc_ws_paths,
@@ -575,7 +569,7 @@ pub(super) fn commit_validated_state_ops(
         staged_pc_entries.as_deref(),
     ));
     let prev_undo = s.workspace.history().undo_snapshot();
-    let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
+    let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
     s.workspace.history_mut().begin_deferred_compaction();
     let commit = match s.workspace.commit(tx) {
         Ok(c) => c,
@@ -604,7 +598,7 @@ pub(super) fn commit_validated_state_ops(
             &staged_pc_removed,
             allowed_roots,
             verified_prior_fps.as_ref(),
-            &pre_mutation_beat_id,
+            &pre_mutation_tree_sha,
         ) {
             Ok((_, warn)) => {
                 durability_warning = warn;

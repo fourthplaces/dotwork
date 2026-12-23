@@ -204,6 +204,173 @@ pub(crate) fn collect_meta_changed_field_paths(
     out
 }
 
+/// P1.5: Three-way merge `ProjectMetaState` (`lca`, `head`, `take`) across top-level scalar fields,
+/// `pc_entries`, and per-design `params`, `roles`, `scene`, and `active_trigger` so diverged
+/// FullGraph merges and persisted Take hydration preserve non-conflicting Take metadata edits and
+/// surface genuine 3-way metadata collisions as [`CompositionConflict`]s!
+pub(crate) fn three_way_merge_project_meta(
+    lca: &ProjectMetaState,
+    head: &ProjectMetaState,
+    take: &ProjectMetaState,
+    beat_id: &str,
+    lca_id: &str,
+) -> (ProjectMetaState, Vec<CompositionConflict>) {
+    let mut merged = head.clone();
+    let mut conflicts: Vec<CompositionConflict> = Vec::new();
+    let mut push_conflict = |path: String| {
+        conflicts.push(CompositionConflict {
+            pick_a_index: 0,
+            pick_b_index: 0,
+            path: path.clone(),
+            reason: format!(
+                "3-way metadata conflict on `{path}`: both `main` and beat `{beat_id}` modified it since LCA `{lca_id}`."
+            ),
+        });
+    };
+
+    macro_rules! merge_scalar {
+        ($field:ident, $label:expr) => {
+            if take.$field != lca.$field {
+                if head.$field == lca.$field || head.$field == take.$field {
+                    merged.$field = take.$field.clone();
+                } else {
+                    push_conflict($label.to_string());
+                }
+            }
+        };
+    }
+    merge_scalar!(engine, "design/meta/engine");
+    merge_scalar!(render_module_id, "design/meta/renderModuleId");
+    merge_scalar!(active_design_id, "design/meta/activeDesignId");
+    merge_scalar!(last_style_id, "design/meta/lastStyleId");
+    if take.pc_entries != lca.pc_entries && head.pc_entries == lca.pc_entries {
+        merged.pc_entries = take.pc_entries.clone();
+    }
+
+    let mut all_design_ids: BTreeSet<&str> = BTreeSet::new();
+    for k in lca.design_states.keys() {
+        all_design_ids.insert(k.as_str());
+    }
+    for k in head.design_states.keys() {
+        all_design_ids.insert(k.as_str());
+    }
+    for k in take.design_states.keys() {
+        all_design_ids.insert(k.as_str());
+    }
+    for design_id in all_design_ids {
+        let l_ds = lca.design_states.get(design_id);
+        let h_ds = head.design_states.get(design_id);
+        let t_ds = take.design_states.get(design_id);
+        if t_ds == l_ds {
+            continue;
+        }
+        if h_ds == l_ds || h_ds == t_ds {
+            match t_ds {
+                Some(ds) => {
+                    merged.design_states.insert(design_id.to_string(), ds.clone());
+                }
+                None => {
+                    merged.design_states.remove(design_id);
+                }
+            }
+            continue;
+        }
+        let (Some(h_ds), Some(t_ds)) = (h_ds, t_ds) else {
+            push_conflict(format!("design/{design_id}"));
+            continue;
+        };
+        let empty = crate::workspace_store::DesignMetaState::default();
+        let l_ref = l_ds.unwrap_or(&empty);
+        let mut out_ds = h_ds.clone();
+
+        // Params
+        let mut param_keys: BTreeSet<&str> = BTreeSet::new();
+        for k in l_ref.params.keys() {
+            param_keys.insert(k.as_str());
+        }
+        for k in h_ds.params.keys() {
+            param_keys.insert(k.as_str());
+        }
+        for k in t_ds.params.keys() {
+            param_keys.insert(k.as_str());
+        }
+        for k in param_keys {
+            let lv = l_ref.params.get(k);
+            let hv = h_ds.params.get(k);
+            let tv = t_ds.params.get(k);
+            if tv == lv {
+                continue;
+            }
+            if hv == lv || hv == tv {
+                match tv {
+                    Some(v) => {
+                        out_ds.params.insert(k.to_string(), v.clone());
+                    }
+                    None => {
+                        out_ds.params.remove(k);
+                    }
+                }
+            } else {
+                push_conflict(format!("design/{design_id}/param/{k}"));
+            }
+        }
+
+        // Roles
+        let mut role_keys: BTreeSet<&str> = BTreeSet::new();
+        for k in l_ref.roles.keys() {
+            role_keys.insert(k.as_str());
+        }
+        for k in h_ds.roles.keys() {
+            role_keys.insert(k.as_str());
+        }
+        for k in t_ds.roles.keys() {
+            role_keys.insert(k.as_str());
+        }
+        for k in role_keys {
+            let lv = l_ref.roles.get(k);
+            let hv = h_ds.roles.get(k);
+            let tv = t_ds.roles.get(k);
+            if tv == lv {
+                continue;
+            }
+            if hv == lv || hv == tv {
+                match tv {
+                    Some(v) => {
+                        out_ds.roles.insert(k.to_string(), v.clone());
+                    }
+                    None => {
+                        out_ds.roles.remove(k);
+                    }
+                }
+            } else {
+                push_conflict(format!("design/{design_id}/role/{k}"));
+            }
+        }
+
+        // Scene & active_trigger
+        if t_ds.scene != l_ref.scene {
+            if h_ds.scene == l_ref.scene || h_ds.scene == t_ds.scene {
+                out_ds.scene = t_ds.scene.clone();
+            } else {
+                push_conflict(format!("design/{design_id}/scene"));
+            }
+        }
+        if t_ds.active_trigger != l_ref.active_trigger {
+            if h_ds.active_trigger == l_ref.active_trigger
+                || h_ds.active_trigger == t_ds.active_trigger
+            {
+                out_ds.active_trigger = t_ds.active_trigger.clone();
+            } else {
+                push_conflict(format!("design/{design_id}/trigger"));
+            }
+        }
+
+        merged.design_states.insert(design_id.to_string(), out_ds);
+    }
+
+    (merged, conflicts)
+}
+
 pub(crate) fn find_locked_path_conflicts(
     changed_ws_paths: &[String],
     locks: &[FieldPath],
@@ -314,9 +481,7 @@ fn prepare_commit_mechanical(
                     Some((lca, t))
                 });
 
-            let is_diverged_merge = lca_info.is_some();
-
-            if let Some((lca_id, lca_tree)) = lca_info {
+            let candidate_meta = if let Some((lca_id, lca_tree)) = lca_info {
                 let mut all_paths: BTreeSet<&str> = BTreeSet::new();
                 for p in lca_tree.docs.keys() {
                     all_paths.insert(p.as_str());
@@ -479,6 +644,15 @@ fn prepare_commit_mechanical(
                         });
                     }
                 }
+                let (merged_meta, meta_conflicts) = three_way_merge_project_meta(
+                    &lca_tree.meta,
+                    &head_tree.meta,
+                    &past_tree.meta,
+                    beat_id,
+                    &lca_id,
+                );
+                conflicts.extend(meta_conflicts);
+                Some(merged_meta)
             } else {
                 for (path, past_doc) in &past_tree.docs {
                     let head_doc = head_tree.docs.get(path);
@@ -539,7 +713,8 @@ fn prepare_commit_mechanical(
                         changed.insert(path.clone());
                     }
                 }
-            }
+                Some(past_tree.meta.clone())
+            };
 
             let changed_paths: Vec<String> = changed.into_iter().collect();
             let (affected_components, blast_radius) = compute_ops_blast_radius(store, &ops);
@@ -564,11 +739,7 @@ fn prepare_commit_mechanical(
                 base_rev: store.rev(),
                 compatibility,
                 candidate_ops: ops,
-                candidate_meta: if is_diverged_merge {
-                    Some(head_tree.meta.clone())
-                } else {
-                    Some(past_tree.meta.clone())
-                },
+                candidate_meta,
                 affected_files: changed_paths.clone(),
                 changed_paths,
                 affected_components,

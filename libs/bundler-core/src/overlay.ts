@@ -236,7 +236,9 @@ export class DraftOverlayController {
    * immediately (~1ms) instead of waiting for the background polling watcher.
    * Returns `true` when the server supports `/draft/sync-disk`, `false` on older servers (404).
    */
-  async syncDiskPcFile(pcRel: string): Promise<{ supported: boolean; ingested: boolean }> {
+  async syncDiskPcFile(
+    pcRel: string,
+  ): Promise<{ supported: boolean; ingested: boolean; error?: string }> {
     const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/sync-disk`;
     try {
       const res = await fetch(url, {
@@ -248,14 +250,27 @@ export class DraftOverlayController {
         return { supported: false, ingested: false };
       }
       if (!res.ok) {
-        return { supported: true, ingested: false };
+        let errText = `HTTP ${res.status}`;
+        try {
+          const body = (await res.json()) as { error?: string };
+          if (typeof body?.error === 'string' && body.error.trim().length > 0) {
+            errText = body.error.trim();
+          }
+        } catch {
+          // Non-JSON error body
+        }
+        return { supported: true, ingested: false, error: errText };
       }
       const data = (await res.json()) as { ingested?: boolean };
       this.compileCache.clear();
       await this.refreshManifest().catch(() => {});
       return { supported: true, ingested: Boolean(data.ingested) };
-    } catch {
-      return { supported: false, ingested: false };
+    } catch (err) {
+      return {
+        supported: false,
+        ingested: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
   }
 
@@ -340,6 +355,29 @@ export class DraftOverlayController {
     if (!this.manifest) {
       await this.refreshManifest();
     }
+    const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/compile-pc`;
+    const fetchCompiled = async (targetRef: string): Promise<CompiledPcModule> => {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify({
+          pcPath: pcRel,
+          refName: targetRef,
+          cssImportPath,
+          emitDevProvenance,
+          tokenPrefix: this.tokenPrefix,
+        }),
+      });
+      return (await res.json()) as CompiledPcModule;
+    };
+    const storeCache = (compiled: CompiledPcModule, key: string) => {
+      if (this.compileCache.size > 256) {
+        const firstKey = this.compileCache.keys().next().value;
+        if (firstKey !== undefined) this.compileCache.delete(firstKey);
+      }
+      this.compileCache.set(key, compiled);
+    };
+
     const refName = refNameOverride?.trim() || this.effectiveRefName();
     const treeSha = refNameOverride?.trim() ? `override:${refName}` : this.effectiveTreeSha();
     const cacheKey = `${pcRel}|${refName}|${treeSha}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
@@ -348,35 +386,50 @@ export class DraftOverlayController {
       if (hit) return hit;
     }
 
-    const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/compile-pc`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: this.headers(),
-      body: JSON.stringify({
-        pcPath: pcRel,
-        refName,
-        cssImportPath,
-        emitDevProvenance,
-        tokenPrefix: this.tokenPrefix,
-      }),
-    });
-    const compiled = (await res.json()) as CompiledPcModule;
-    // P1.8: Verify the daemon's returned `(refName, treeSha256)` matches the captured cache key
-    // identity before storing under `cacheKey` (never poisoning the cache with a newer/older tree
-    // when an overlapping revision changed mid-flight!).
+    const compiled = await fetchCompiled(refName);
+    // P1.8 + P1.11: Verify the daemon's returned `(refName, treeSha256)` matches BOTH the cache
+    // slot AND the caller's intended revision! If the active revision shifted mid-flight, refresh
+    // the manifest and retry once against the fresh revision — NEVER return mismatched bytes!
     if (compiled.ok && compiled.refName && compiled.treeSha256) {
       const refMatches = compiled.refName === refName;
       const treeMatches =
         Boolean(refNameOverride?.trim()) || !treeSha || compiled.treeSha256 === treeSha;
-      const effectiveKey =
-        refMatches && treeMatches
-          ? cacheKey
-          : `${pcRel}|${compiled.refName}|${compiled.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
-      if (this.compileCache.size > 256) {
-        const firstKey = this.compileCache.keys().next().value;
-        if (firstKey !== undefined) this.compileCache.delete(firstKey);
+      const returnedKey = `${pcRel}|${compiled.refName}|${compiled.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
+      storeCache(compiled, refMatches && treeMatches ? cacheKey : returnedKey);
+      if (refMatches && treeMatches) {
+        return compiled;
       }
-      this.compileCache.set(effectiveKey, compiled);
+      if (!refNameOverride?.trim()) {
+        await this.refreshManifest().catch(() => {});
+        const freshRef = this.effectiveRefName();
+        const freshTree = this.effectiveTreeSha();
+        if (compiled.refName === freshRef && (!freshTree || compiled.treeSha256 === freshTree)) {
+          return compiled;
+        }
+        const retry = await fetchCompiled(freshRef);
+        if (retry.ok && retry.refName && retry.treeSha256) {
+          const retryKey = `${pcRel}|${retry.refName}|${retry.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
+          storeCache(retry, retryKey);
+          if (retry.refName === freshRef && (!freshTree || retry.treeSha256 === freshTree)) {
+            return retry;
+          }
+          return {
+            ok: false,
+            pcPath: pcRel,
+            refName: retry.refName,
+            treeSha256: retry.treeSha256,
+            error: `Revision changed during compile (expected ${freshRef}@${freshTree}, got ${retry.refName}@${retry.treeSha256})`,
+          };
+        }
+        return retry;
+      }
+      return {
+        ok: false,
+        pcPath: pcRel,
+        refName: compiled.refName,
+        treeSha256: compiled.treeSha256,
+        error: `Requested ref ${refName} unavailable (daemon fell back to ${compiled.refName})`,
+      };
     }
     return compiled;
   }

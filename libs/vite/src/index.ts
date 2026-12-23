@@ -690,13 +690,21 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
   };
 
   let hmrGeneration = 0;
+  let hmrDraining = false;
+  let hmrDrainPromise: Promise<void> | null = null;
+  let pendingHmr: {
+    server: ViteDevServerLike;
+    ev: OverlayUpdateEvent;
+    changedPaths: Set<string>;
+    generation: number;
+  } | null = null;
 
   const pushSurgicalHmr = async (
     server: ViteDevServerLike,
     ev: OverlayUpdateEvent,
     myGen: number,
-  ): Promise<void> => {
-    if (!overlay || myGen !== hmrGeneration) return;
+  ): Promise<boolean> => {
+    if (!overlay || myGen !== hmrGeneration) return false;
     const timestamp = Date.now();
     const updates: Array<{
       type: 'js-update' | 'css-update';
@@ -787,8 +795,9 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       if (jsMods.length > 0 && prevJs) {
         try {
           const recompiled = await overlay.compilePc(rel, prevJs.cssImportPath, true);
-          // P1.8: Abort stale HMR completion if a newer overlay update superseded this generation!
-          if (myGen !== hmrGeneration) return;
+          // P1.8 + P1.12: Abort stale HMR completion so the coalescing queue merges our paths into
+          // the newer generation instead of emitting stale WS frames or dropping disjoint files!
+          if (myGen !== hmrGeneration) return false;
           if (recompiled.ok) {
             const nextCode = prevJs.isDirectPc
               ? (recompiled.js ?? recompiled.tsx ?? '')
@@ -798,7 +807,7 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
             }
           }
         } catch {
-          if (myGen !== hmrGeneration) return;
+          if (myGen !== hmrGeneration) return false;
           jsChanged = true;
         }
       }
@@ -834,8 +843,8 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       }
     }
 
-    // P1.8: Final generation fence before emitting Vite WS updates or `dotwork:hmr-settled`!
-    if (myGen !== hmrGeneration) return;
+    // P1.8 + P1.12: Final generation fence before emitting Vite WS updates or `dotwork:hmr-settled`!
+    if (myGen !== hmrGeneration) return false;
     if (needFullReload) {
       server.ws.send({ type: 'full-reload', path: '*' });
     } else if (updates.length > 0) {
@@ -853,6 +862,62 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
         generation: myGen,
       },
     });
+    return true;
+  };
+
+  // P1.12: Coalescing single-flight HMR queue — overlapping notifications union their
+  // `changedPaths` so disjoint file updates (e.g. `header.pc` + `footer.pc`) are NEVER dropped
+  // while superseded older generations NEVER emit stale WS frames!
+  const enqueueSurgicalHmr = (
+    server: ViteDevServerLike,
+    ev: OverlayUpdateEvent,
+  ): Promise<void> => {
+    const gen = ++hmrGeneration;
+    if (pendingHmr) {
+      for (const p of ev.changedPaths) {
+        pendingHmr.changedPaths.add(p);
+      }
+      pendingHmr.server = server;
+      pendingHmr.ev = {
+        ...ev,
+        changedPaths: Array.from(pendingHmr.changedPaths),
+      };
+      pendingHmr.generation = gen;
+    } else {
+      const paths = new Set(ev.changedPaths);
+      pendingHmr = {
+        server,
+        ev: { ...ev, changedPaths: Array.from(paths) },
+        changedPaths: paths,
+        generation: gen,
+      };
+    }
+    if (hmrDraining) {
+      return hmrDrainPromise ?? Promise.resolve();
+    }
+    hmrDraining = true;
+    hmrDrainPromise = (async () => {
+      try {
+        while (pendingHmr) {
+          const batch = pendingHmr;
+          pendingHmr = null;
+          const completed = await pushSurgicalHmr(batch.server, batch.ev, batch.generation);
+          const nextPending = pendingHmr as typeof batch | null;
+          if (!completed && nextPending) {
+            for (const p of batch.changedPaths) {
+              nextPending.changedPaths.add(p);
+            }
+            nextPending.ev = {
+              ...nextPending.ev,
+              changedPaths: Array.from(nextPending.changedPaths),
+            };
+          }
+        }
+      } finally {
+        hmrDraining = false;
+      }
+    })();
+    return hmrDrainPromise;
   };
 
   return {
@@ -869,8 +934,7 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       const ctrl = await ensureOverlay();
       server.watcher?.add?.(ctrl.pcDir);
       const unsub = ctrl.onUpdate((ev) => {
-        const gen = ++hmrGeneration;
-        void pushSurgicalHmr(server, ev, gen);
+        void enqueueSurgicalHmr(server, ev);
       });
 
       server.httpServer?.once('close', () => {
@@ -1140,18 +1204,23 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       if (!sync.supported) {
         return [];
       }
+      if (sync.error) {
+        // P1.7: Never treat a failed daemon disk sync as a clean no-op serving stale workspace bytes!
+        console.warn(`[dotwork-vite] Failed to sync disk edit for ${target.pcRel}: ${sync.error}`);
+        ctx.server.ws.send({
+          type: 'custom',
+          event: 'dotwork:sync-error',
+          data: { pcPath: target.pcRel, error: sync.error },
+        });
+        return [];
+      }
       if (!sync.ingested) {
-        const gen = ++hmrGeneration;
-        await pushSurgicalHmr(
-          ctx.server,
-          {
-            kind: 'draft_updated',
-            treeSha256: activeOverlay.effectiveTreeSha(),
-            mode: activeOverlay.getMode(),
-            changedPaths: [`pc/${target.pcRel}`],
-          },
-          gen,
-        );
+        await enqueueSurgicalHmr(ctx.server, {
+          kind: 'draft_updated',
+          treeSha256: activeOverlay.effectiveTreeSha(),
+          mode: activeOverlay.getMode(),
+          changedPaths: [`pc/${target.pcRel}`],
+        });
       }
       return [];
     },

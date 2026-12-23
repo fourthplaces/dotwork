@@ -918,6 +918,25 @@ fn pending_deletes_for_picks(
 /// Canonical review identity hash for a Draft Take: equals the raw tree SHA-256 when there are
 /// no out-of-graph rehydrated pending deletions, and folds sorted pending deletion paths in
 /// identically across Prepare and Keep whenever pending deletions exist!
+/// P1.14: Single canonical effective revision hash for any ref across manifest, source-map,
+/// compile-pc, and `live_draft_updated` events (incorporates pending host deletions for non-`main`
+/// refs so flight CSS, Vite HMR, overlay cache, and Live Bar always compare the exact same hash).
+pub(super) fn effective_ref_revision_hash(
+    s: &super::Session,
+    ref_name: &str,
+    raw_tree_sha: &str,
+) -> String {
+    if ref_name == MAIN_REF {
+        return raw_tree_sha.to_string();
+    }
+    let pending_dels: Vec<String> = s
+        .draft_pending_deletes
+        .get(ref_name)
+        .map(|set| set.iter().cloned().collect())
+        .unwrap_or_default();
+    compute_review_draft_hash(raw_tree_sha, &pending_dels)
+}
+
 fn compute_review_draft_hash(tree_sha: &str, pending_deletes: &[String]) -> String {
     if pending_deletes.is_empty() {
         return tree_sha.to_string();
@@ -1225,7 +1244,7 @@ pub(super) fn prepare_companion_disk_ops(
     removed_pc: &[String],
     pre_existing_companions: Option<&BTreeSet<PathBuf>>,
     allowed_roots: &[PathBuf],
-    pre_mutation_beat_id: &str,
+    pre_mutation_tree_sha: &str,
 ) -> Result<
     (
         Vec<super::DiskBatchOp>,
@@ -1252,10 +1271,10 @@ pub(super) fn prepare_companion_disk_ops(
                 .any(|r| canon.starts_with(&SessionStore::canonical_or_absolute(r)))
     };
     // Build prospective view containing the exact `.pc` sources being written/removed in this batch!
-    // P1.2: Project `pre_mutation_beat_id` (captured BEFORE `apply_prepared_commit` /
+    // P1.4: Project immutable `pre_mutation_tree_sha` (captured BEFORE `apply_prepared_commit` /
     // `workspace.commit` / `undo`) so unscanned companion fallback compiles the TRUE pre-mutation
-    // `.pc` source rather than the already-mutated workspace!
-    let pre_mutation_view = s.workspace.history().project_beat(pre_mutation_beat_id);
+    // `.pc` source even when `record_history = false` updates a beat's `tree_sha256` in place!
+    let pre_mutation_view = s.workspace.history().project_tree(pre_mutation_tree_sha);
     let mut prospective_view = s.workspace.history().live_view();
     for (rel, text) in written_pc {
         prospective_view = prospective_view.with_text_overlay(&format!("pc/{rel}"), text)?;
@@ -1636,7 +1655,7 @@ pub(super) fn flush_main_commit_to_disk_two_phase(
     explicit_deletes: &BTreeSet<String>,
     expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
     cas_commit: Option<super::DiskTxCasCommitMarker>,
-    pre_mutation_beat_id: &str,
+    pre_mutation_tree_sha: &str,
 ) -> Result<(PreparedMainDiskCommit, super::PreparedDiskTxCommit), String> {
     let mut written_pc: Vec<(String, String)> = Vec::new();
     let mut removed_pc: Vec<String> = Vec::new();
@@ -1686,7 +1705,7 @@ pub(super) fn flush_main_commit_to_disk_two_phase(
             &removed_pc,
             pre_existing_companions,
             allowed_roots,
-            pre_mutation_beat_id,
+            pre_mutation_tree_sha,
         )?;
         batch_ops.extend(companion_ops);
         (rem_comp, res_comp, comp_fps)
@@ -2036,7 +2055,10 @@ impl SessionStore {
                 .and_then(|lca| persisted.project_beat(&lca))
                 .unwrap_or_else(|| persisted.live_view());
             let persisted_diff = diff_tree_paths(&persisted_base_view, &persisted_draft_view);
-            if persisted_diff.is_empty() {
+            let persisted_base_meta = &persisted_base_view.tree_snapshot().meta;
+            let persisted_draft_meta = &persisted_draft_view.tree_snapshot().meta;
+            let meta_changed = persisted_base_meta != persisted_draft_meta;
+            if persisted_diff.is_empty() && !meta_changed {
                 // Preserve empty named Takes across restarts too (e.g. created via `dotwork_take create`).
                 s.workspace
                     .history_mut()
@@ -2108,7 +2130,7 @@ impl SessionStore {
                     }
                 }
             }
-            if ops.is_empty() {
+            if ops.is_empty() && !meta_changed {
                 s.workspace
                     .history_mut()
                     .create_take(&take_ref, None)
@@ -2122,6 +2144,16 @@ impl SessionStore {
                 .map_err(|e| format!("Failed to restore take `{take_ref}`: {e}"))?;
             let mut tx = WorkspaceTransaction::new("live-bar", "user", "Restored unsaved draft");
             tx.ops = ops;
+            if meta_changed {
+                let (merged_meta, _) = crate::history_engine::compose::three_way_merge_project_meta(
+                    persisted_base_meta,
+                    s.workspace.meta(),
+                    persisted_draft_meta,
+                    &persisted_draft_beat,
+                    persisted.live_beat_id(),
+                );
+                tx.next_meta = Some(merged_meta);
+            }
             let commit_out = s
                 .workspace
                 .history_mut()
@@ -2302,16 +2334,7 @@ impl SessionStore {
                 None => (MAIN_REF.to_string(), h.live_view()),
             },
         };
-        let pending_dels: Vec<String> = if effective_ref == MAIN_REF {
-            Vec::new()
-        } else {
-            s.draft_pending_deletes
-                .get(&effective_ref)
-                .map(|set| set.iter().cloned().collect())
-                .unwrap_or_default()
-        };
-        let tree_sha =
-            compute_review_draft_hash(&view.tree_snapshot().compute_hash(), &pending_dels);
+        let tree_sha = effective_ref_revision_hash(s, &effective_ref, &view.tree_snapshot().compute_hash());
         let source_map = build_source_map_for_view(&view);
         Ok(json!({
             "refName": effective_ref,
@@ -2347,7 +2370,8 @@ impl SessionStore {
                 None => (MAIN_REF.to_string(), h.live_view()),
             },
         };
-        let tree_sha = view.tree_snapshot().compute_hash();
+        let tree_sha =
+            effective_ref_revision_hash(s, &effective_ref, &view.tree_snapshot().compute_hash());
 
         match compile_pc_from_view(
             &view,
@@ -2721,11 +2745,13 @@ impl SessionStore {
             // heavy blast-radius gallery projection runs strictly on demand during `draft/prepare`
             // (when clicking `Save (N)`).
             let _ = requested_scope;
+            let effective_tree_sha =
+                effective_ref_revision_hash(s, &ref_key, &outcome.tree_sha256);
             let resp = json!({
                 "ok": true,
                 "refName": ref_key,
                 "beatId": outcome.beat_id,
-                "treeSha256": outcome.tree_sha256,
+                "treeSha256": effective_tree_sha,
                 "unsavedBeats": unsaved_beats,
                 "changedPaths": changed_paths,
                 "liveCssPatch": live_css_patch,
@@ -2734,7 +2760,7 @@ impl SessionStore {
             let ev = json!({
                 "refName": ref_key,
                 "beatId": outcome.beat_id,
-                "treeSha256": outcome.tree_sha256,
+                "treeSha256": effective_tree_sha,
                 "unsavedBeats": unsaved_beats,
                 "changedPaths": changed_paths,
                 "liveCssPatch": live_css_patch,
@@ -3489,7 +3515,7 @@ impl SessionStore {
             let prev_beat_baselines = s.beat_disk_baselines.clone();
             let prev_pending_deletes = s.draft_pending_deletes.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
-            let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
+            let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let res = match maybe_prepared {
                 Some(mut prepared) => {
@@ -3760,7 +3786,7 @@ impl SessionStore {
                         Some(&expected_prior_fps)
                     },
                     cas_commit_marker,
-                    &pre_mutation_beat_id,
+                    &pre_mutation_tree_sha,
                 ) {
                     Ok(pair) => pair,
                     Err(err) => {

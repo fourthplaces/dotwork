@@ -566,13 +566,13 @@ impl SessionStore {
                     m
                 });
                 let allowed = self.allowed_roots();
-                let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
+                let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
                 match s.persist_pc_changes_to_disk_checked(
                     &[(clean.to_string(), normalized_text.clone())],
                     &[],
                     &allowed,
                     expected_disk_fps.as_ref(),
-                    &pre_mutation_beat_id,
+                    &pre_mutation_tree_sha,
                 ) {
                     Ok((_, warn)) => {
                         durability_warning = warn;
@@ -613,14 +613,16 @@ impl SessionStore {
                 }
             } else {
                 // External disk edit caught up cleanly: clear pending self-echo frontier and
-                // reset pinned disk baseline so later edits do not merge against an old burst.
+                // record the ACTUAL observed disk bytes (`content`) — NOT unpublished in-memory
+                // `normalized_text` — so subsequent Studio freshness checks compare against what
+                // truly resides on disk (P1.8)!
                 s.recent_studio_pc_hashes.remove(clean);
                 s.last_flushed_disk_pc.insert(
                     clean.to_string(),
                     DiskFlushedSnapshot {
                         rev,
-                        sha256: sha256_hex(normalized_text.as_bytes()),
-                        source: normalized_text,
+                        sha256: sha256_hex(content.as_bytes()),
+                        source: content.to_string(),
                         flushed_at_ms: 0,
                         prev_source: None,
                     },

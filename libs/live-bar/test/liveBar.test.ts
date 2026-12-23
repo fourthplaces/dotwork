@@ -889,6 +889,8 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
       return true;
     },
     open() {},
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
     location: { assign() {} },
   };
 
@@ -905,11 +907,23 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
       this.detail = init?.detail;
     }
   };
+  // P2.5: Use a real deferred `requestAnimationFrame` queue so tests exercise deferred
+  // settlement and render timing rather than synchronous inline execution!
+  const pendingRafs = new Map<number, FrameRequestCallback>();
+  let nextRafId = 1;
+  const flushRafs = () => {
+    const batch = Array.from(pendingRafs.values());
+    pendingRafs.clear();
+    for (const cb of batch) cb(0);
+  };
   globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-    cb(0);
-    return 1;
+    const id = nextRafId++;
+    pendingRafs.set(id, cb);
+    return id;
   }) as typeof requestAnimationFrame;
-  globalThis.cancelAnimationFrame = () => {};
+  globalThis.cancelAnimationFrame = (id: number) => {
+    pendingRafs.delete(id);
+  };
 
   const fetchedSourceMapUrls: string[] = [];
   let currentCfg = {
@@ -935,6 +949,20 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
   const delayedDiscardGate = new Promise<void>((r) => {
     releaseDelayedDiscard = r;
   });
+  let delayNextSourceMap = false;
+  let releaseDelayedSourceMap!: () => void;
+  const delayedSourceMapGate = new Promise<void>((r) => {
+    releaseDelayedSourceMap = r;
+  });
+  let prepareCallCount = 0;
+  let releaseFirstPrepare!: () => void;
+  const firstPrepareGate = new Promise<void>((r) => {
+    releaseFirstPrepare = r;
+  });
+  let releaseSecondSave!: () => void;
+  const secondSaveGate = new Promise<void>((r) => {
+    releaseSecondSave = r;
+  });
 
   globalThis.fetch = (async (input: string | URL) => {
     const url = String(input);
@@ -946,11 +974,66 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
     }
     if (url.includes('/draft/source-map')) {
       fetchedSourceMapUrls.push(url);
+      if (delayNextSourceMap) {
+        delayNextSourceMap = false;
+        await delayedSourceMapGate;
+        return new Response(
+          JSON.stringify({
+            refName: 'take/empty',
+            treeSha256: 'tree-stale-sm',
+            sourceMap: { byPcId: { stale: { file: 'stale.pc' } } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      const smRef = currentCfg.manifest.hasDraft ? currentCfg.refName : 'main';
+      const smTree = currentCfg.manifest.hasDraft
+        ? currentCfg.manifest.draftTreeSha256
+        : currentCfg.manifest.mainTreeSha256;
       return new Response(
         JSON.stringify({
-          refName: 'main',
-          treeSha256: currentCfg.manifest.mainTreeSha256,
+          refName: smRef,
+          treeSha256: smTree ?? 'tree-unexpected',
           sourceMap: { byPcId: {} },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url.includes('/draft/prepare')) {
+      prepareCallCount += 1;
+      if (prepareCallCount === 1) {
+        // First Save preparation hangs and eventually throws/fails AFTER a newer session switch!
+        await firstPrepareGate;
+        throw new Error('Stale Keep prepare network error');
+      }
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          refName: currentCfg.refName,
+          beatId: currentCfg.manifest.draftBeatId,
+          draftTreeSha256: currentCfg.manifest.draftTreeSha256,
+          mainTreeSha256: currentCfg.manifest.mainTreeSha256,
+          compatibility: 'clean',
+          changedPaths: ['pc/button.pc'],
+          affectedComponentCount: 1,
+          gateVerdict: { status: 'autoPass', reason: 'single component' },
+          impactGallery: [],
+          lockedConflicts: [],
+          compositionConflicts: [],
+          missingDependencyPaths: [],
+          diagnostics: [],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url.includes('/draft/save')) {
+      await secondSaveGate;
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          saved: true,
+          diskWrittenPaths: ['pc/button.pc'],
+          regenerationWarnings: [],
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
@@ -983,6 +1066,7 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
     const { mountLiveDesignBarApp } = await import('../src/LiveDesignBarApp.ts');
     const mounted = mountLiveDesignBarApp(rootEl as unknown as HTMLElement, hostEl as unknown as HTMLElement);
     await new Promise((r) => setTimeout(r, 20));
+    flushRafs();
 
     // 1. P1.7: When `hasDraft === false` in draft mode, the mounted bar MUST fetch `ref=main`
     //    (matching `smEffectiveRef`) instead of the empty `take/empty` ref!
@@ -991,8 +1075,9 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
       `P1.7: empty draft must request ref=main source-map, got: ${JSON.stringify(fetchedSourceMapUrls)}`,
     );
 
-    // 2. P1.8: Apply active flight CSS for `tree-B` via SSE, then dispatch a delayed
-    //    `dotwork:hmr-settled` for `tree-A` (`generation: 1`) -> `tree-B`'s flight CSS MUST remain!
+    // 2. P1.8 + P2.4: Apply active flight CSS for `tree-B` via SSE, then dispatch BOTH a delayed
+    //    `tree-A` settlement AND an empty-tree settlement -> `tree-B`'s flight CSS MUST remain
+    //    after flushing deferred rAF callbacks!
     assert.ok(lastSse, 'SSE listener must be attached');
     lastSse.emitMessage(
       JSON.stringify({
@@ -1004,34 +1089,42 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
         },
       }),
     );
-    const styleNodeBefore = headEl.querySelector('style');
-    assert.ok(styleNodeBefore, 'flight CSS style node must be installed for tree-B');
+    assert.ok(headEl.querySelector('style'), 'flight CSS style node must be installed for tree-B');
     fakeWin.dispatchEvent(
       new CustomEvent('dotwork:hmr-settled', {
         detail: { kind: 'draft_updated', treeSha256: 'tree-A', generation: 1 },
       }),
     );
+    flushRafs();
     assert.ok(
       headEl.querySelector('style'),
       'P1.8: delayed HMR settlement for tree-A must NOT clear active flight CSS for tree-B!',
     );
-    // Settling matching `tree-B` (`generation: 2`) clears flight CSS cleanly!
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-settled', {
+        detail: { kind: 'draft_updated', treeSha256: '' },
+      }),
+    );
+    flushRafs();
+    assert.ok(
+      headEl.querySelector('style'),
+      'P2.4: missing-tree HMR settlement must NOT clear active flight CSS for tree-B!',
+    );
+    // Settling matching `tree-B` (`generation: 2`) clears flight CSS cleanly once rAF flushes!
     fakeWin.dispatchEvent(
       new CustomEvent('dotwork:hmr-settled', {
         detail: { kind: 'draft_updated', treeSha256: 'tree-B', generation: 2 },
       }),
     );
+    assert.ok(headEl.querySelector('style'), 'P2.5: rAF is genuinely deferred until flushed');
+    flushRafs();
     assert.equal(
       headEl.querySelector('style'),
       null,
-      'P1.8: matching tree-B settlement clears flight CSS',
+      'P1.8: matching tree-B settlement clears flight CSS after rAF flush',
     );
 
-    // 3. P2.3: Arm the bar, click Revert while a draft is active, switch sessions mid-flight,
-    //    then resolve the stale Revert failure -> MUST NOT show a stale error toast on the new session!
-    const openBtn = rootEl.querySelector('[aria-label="Open Dotwork Live Design"]');
-    assert.ok(openBtn, 'Open button must exist');
-    openBtn.click();
+    // 3. P2.3 + P2.5: Overlapping config/source-map responses AND missing expected tree rejection.
     currentCfg = {
       ...currentCfg,
       manifest: {
@@ -1039,15 +1132,61 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
         hasDraft: true,
         unsavedBeats: 1,
         draftBeatId: 'b-draft-1',
-        draftTreeSha256: 'tree-draft-1',
+        draftTreeSha256: 'tree-stale-sm',
+      },
+    };
+    delayNextSourceMap = true;
+    fakeWin.dispatchEvent(new CustomEvent('dotwork:hmr-settled', { detail: { kind: 'draft_updated' } }));
+    await new Promise((r) => setTimeout(r, 15));
+    // Advance config to a newer tree BEFORE the delayed source-map resolves!
+    currentCfg = {
+      ...currentCfg,
+      manifest: {
+        ...currentCfg.manifest,
+        draftTreeSha256: 'tree-fresh-sm',
       },
     };
     fakeWin.dispatchEvent(new CustomEvent('dotwork:hmr-settled', { detail: { kind: 'draft_updated' } }));
+    await new Promise((r) => setTimeout(r, 15));
+    releaseDelayedSourceMap();
+    await new Promise((r) => setTimeout(r, 15));
+    flushRafs();
+
+    // 4. P1.13 + P2.5: Arm the bar and initiate REAL Save (`Keep` button click), overlap a
+    //    session switch + newer Save while the first Keep prepare fails -> stale prepare MUST NOT
+    //    show an error toast AND MUST NOT clear the newer Save's busy `saving` state!
+    const dumpText = (n: MiniNode): string =>
+      (n.nodeType === 3 ? n.textContent : '') + n.childNodes.map(dumpText).join('');
+
+    const openBtn = rootEl.querySelector('[aria-label="Open Dotwork Live Design"]');
+    assert.ok(openBtn, 'Open button must exist');
+    openBtn.click();
     await new Promise((r) => setTimeout(r, 20));
+    flushRafs();
+
+    const findSaveBtn = () => {
+      const collect = (n: MiniNode): MiniElement[] => {
+        const out: MiniElement[] = n instanceof MiniElement ? [n] : [];
+        for (const c of n.childNodes) out.push(...collect(c));
+        return out;
+      };
+      return collect(rootEl).find(
+        (el) =>
+          el.getAttribute('title') === 'Apply changes to disk' ||
+          (el.tagName.toUpperCase() === 'BUTTON' && dumpText(el).includes('Keep')),
+      );
+    };
+
+    const saveBtn1 = findSaveBtn();
+    assert.ok(saveBtn1, 'P2.5: Save button must exist on mounted armed bar with active draft');
+    saveBtn1.click();
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Switch session while first Save prepare is in-flight, trigger Revert -> stale Save prepare
+    // fails -> MUST NOT render stale Keep prepare error toast!
     const revertBtn = rootEl.querySelector('[aria-label="Revert changes"]');
     assert.ok(revertBtn, 'Revert button must exist on mounted armed bar');
     revertBtn.click();
-    // Switch to session `sess-2` BEFORE the stale Revert resolves!
     currentCfg = {
       ...currentCfg,
       sessionId: 'sess-2',
@@ -1055,15 +1194,45 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
     };
     fakeWin.dispatchEvent(new CustomEvent('dotwork:hmr-settled', { detail: { kind: 'draft_updated' } }));
     await new Promise((r) => setTimeout(r, 20));
+    releaseFirstPrepare();
     releaseDelayedDiscard();
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 25));
+    flushRafs();
 
-    const dumpText = (n: MiniNode): string =>
-      (n.nodeType === 3 ? n.textContent : '') + n.childNodes.map(dumpText).join('');
+    assert.equal(
+      dumpText(rootEl).includes('Stale Keep prepare network error'),
+      false,
+      'P1.13: stale handleKeepDraft prepare error must NOT show toast after newer interaction/session switch!',
+    );
     assert.equal(
       dumpText(rootEl).includes('Stale session discard error'),
       false,
       'P2.3: stale Revert failure after session switch must NOT render error toast on new session!',
+    );
+
+    // 5. P1.13 + P2.5: Start a real auto-commit Save (`prepare -> keep`), keep it busy while
+    //    clicking Save again is blocked (`saving === true`), then finish Keep -> busy clears and
+    //    "Saved 1 file" toast renders!
+    const saveBtn2 = findSaveBtn();
+    assert.ok(saveBtn2, 'Save button must remain available on sess-2');
+    saveBtn2.click();
+    await new Promise((r) => setTimeout(r, 25));
+    flushRafs();
+    assert.ok(
+      dumpText(rootEl).includes('Applying…'),
+      `P2.5: mounted bar must enter Applying… busy state during real Save commit, got: ${dumpText(rootEl)}`,
+    );
+    releaseSecondSave();
+    await new Promise((r) => setTimeout(r, 30));
+    flushRafs();
+    assert.ok(
+      dumpText(rootEl).includes('Saved 1 file'),
+      `P2.5: real Save completion must show Saved toast, got: ${dumpText(rootEl)}`,
+    );
+    assert.equal(
+      dumpText(rootEl).includes('Applying…'),
+      false,
+      'P2.5: busy state must clear after real Save completes',
     );
 
     mounted.destroy();

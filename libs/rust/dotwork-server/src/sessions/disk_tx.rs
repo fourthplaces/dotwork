@@ -1,0 +1,1297 @@
+//! Single authoritative two-phase disk publication & crash-recovery journal for `dotwork-server`.
+//!
+//! Owns:
+//! - Cross-session & cross-process sorted canonical [`PhysicalDestLocks`] (shared by BOTH forward
+//!   publication AND crash recovery so separately anchored sessions never race on the same file).
+//! - Conflict-aware, permission-preserving [`apply_disk_batch_atomic_two_phase`] + [`PreparedDiskTxCommit`].
+//! - Crash recovery [`recover_pending_disk_tx_if_present`] with CAS dir-fsync retry, unconditional
+//!   destination parent-directory fsync (even on retried `Skip` entries), and fail-closed metadata checks.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Barrier, Mutex, OnceLock};
+
+use serde::{Deserialize, Serialize};
+
+use crate::dotproj::sha256_hex;
+
+use super::SessionStore;
+
+/// One file operation inside an all-or-nothing transactional disk batch.
+pub(crate) enum DiskBatchOp {
+    Write { dst: PathBuf, bytes: Vec<u8> },
+    Remove { dst: PathBuf },
+}
+
+#[cfg(unix)]
+fn fsync_dir_checked(dir: &Path) -> Result<(), String> {
+    let f = std::fs::File::open(dir)
+        .map_err(|e| format!("open dir {} for fsync: {e}", dir.display()))?;
+    f.sync_all()
+        .map_err(|e| format!("fsync dir {}: {e}", dir.display()))
+}
+
+#[cfg(not(unix))]
+fn fsync_dir_checked(_dir: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// P1.3: Fail-closed parent-directory fsync (NEVER collapses metadata errors via `.is_dir()`!).
+/// Skips ONLY when the directory is proven absent (`ErrorKind::NotFound`).
+fn fsync_parent_dir_fail_closed(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => fsync_dir_checked(dir),
+        Ok(_) => Err(format!(
+            "cannot fsync parent {}: path is not a directory",
+            dir.display()
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("stat parent dir {} for fsync: {e}", dir.display())),
+    }
+}
+
+fn write_file_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_file_synced_with_mode(path, bytes, None)
+}
+
+fn write_file_synced_with_mode(
+    path: &Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    f.write_all(bytes)?;
+    #[cfg(unix)]
+    if let Some(m) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(m))?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    f.sync_all()
+}
+
+/// Cross-session & cross-process exclusive locks keyed by canonical physical destination path
+/// (acquired strictly in ascending lexicographic order AFTER any `PersistDirLock`), used by BOTH
+/// forward publication AND crash recovery (P0.1 + P0.3) so overlapping single-file and directory
+/// Dotwork sessions NEVER concurrently mutate or roll back the same physical file!
+pub(crate) struct PhysicalDestLocks {
+    _guards: Vec<(std::sync::MutexGuard<'static, ()>, std::fs::File)>,
+}
+
+fn inproc_dest_mutex(canon: &Path) -> &'static Mutex<()> {
+    static DEST_LOCKS: OnceLock<Mutex<HashMap<PathBuf, &'static Mutex<()>>>> = OnceLock::new();
+    let map = DEST_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .entry(canon.to_path_buf())
+        .or_insert_with(|| Box::leak(Box::new(Mutex::new(()))))
+}
+
+fn physical_dest_lock_dir() -> PathBuf {
+    let base = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join(".dotwork").join("dest-locks")
+}
+
+fn acquire_physical_dest_locks(
+    sorted_canon_dsts: &BTreeSet<PathBuf>,
+) -> Result<PhysicalDestLocks, String> {
+    if sorted_canon_dsts.is_empty() {
+        return Ok(PhysicalDestLocks { _guards: Vec::new() });
+    }
+    let lock_dir = physical_dest_lock_dir();
+    std::fs::create_dir_all(&lock_dir)
+        .map_err(|e| format!("create destination lock dir {}: {e}", lock_dir.display()))?;
+    let mut guards = Vec::with_capacity(sorted_canon_dsts.len());
+    for canon in sorted_canon_dsts {
+        let inproc = inproc_dest_mutex(canon)
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let key_hash = sha256_hex(canon.to_string_lossy().as_bytes());
+        let lock_path = lock_dir.join(format!("dest-{key_hash}.lock"));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| format!("open destination lock {}: {e}", lock_path.display()))?;
+        file.lock()
+            .map_err(|e| format!("acquire OS destination lock {}: {e}", lock_path.display()))?;
+        guards.push((inproc, file));
+    }
+    maybe_trigger_test_dest_lock_barrier();
+    Ok(PhysicalDestLocks { _guards: guards })
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskTxManifestEntry {
+    idx: usize,
+    dst: String,
+    prior_kind: String, // "file" | "missing"
+    prior_file: Option<String>,
+    #[serde(default)]
+    prior_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prior_mode: Option<u32>,
+    #[serde(default)]
+    op_kind: String, // "write" | "remove"
+    #[serde(default)]
+    expected_after_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DiskTxCasCommitMarker {
+    pub cas_dir: String,
+    pub target_generation: u64,
+    pub tx_id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskTxManifest {
+    version: u32,
+    entries: Vec<DiskTxManifestEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cas_commit: Option<DiskTxCasCommitMarker>,
+}
+
+/// Atomically clear the durable commit-authority marker (`pending.json`) FIRST.
+/// Once `pending.json` is unlinked, the disk batch IS committed in-process:
+/// - Calls `fsync_dir_checked(tx_dir)` unconditionally (P1.3: never bypassing via `.is_dir()`!).
+/// - If `fsync_dir_checked(tx_dir)` succeeds, cleans up `pending-priors/` and fsyncs `tx_dir` again.
+/// - If `fsync_dir_checked(tx_dir)` fails, RETAINS `pending-priors/` (fencing subsequent CAS
+///   writers until recovery confirms durability — P1.10) and returns `Ok(Some(warning))`!
+fn finalize_disk_tx_commit(tx_dir: &Path) -> Result<Option<String>, String> {
+    let pending = tx_dir.join("pending.json");
+    match std::fs::symlink_metadata(&pending) {
+        Ok(m) if m.is_file() => {
+            std::fs::remove_file(&pending)
+                .map_err(|e| format!("remove disk-tx pending.json {}: {e}", pending.display()))?;
+        }
+        Ok(_) => {
+            return Err(format!(
+                "unexpected non-regular file at disk-tx pending.json {}",
+                pending.display()
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "stat disk-tx pending.json {}: {e}",
+                pending.display()
+            ));
+        }
+    }
+    // P1.3: Always execute the mandatory `tx_dir` fsync unconditionally (never skipping on
+    // metadata errors via `if tx_dir.is_dir()`!).
+    let dir_sync_res = maybe_inject_test_journal_dir_sync_fault()
+        .and_then(|_| fsync_dir_checked(tx_dir));
+    if let Err(err) = dir_sync_res {
+        return Ok(Some(format!(
+            "Disk batch committed, but fsync of {} failed (recovery priors retained): {err}",
+            tx_dir.display()
+        )));
+    }
+    let priors_dir = tx_dir.join("pending-priors");
+    match std::fs::symlink_metadata(&priors_dir) {
+        Ok(_) => {
+            let _ = std::fs::remove_dir_all(&priors_dir);
+            let _ = fsync_dir_checked(tx_dir);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => {}
+    }
+    Ok(None)
+}
+
+fn cleanup_disk_tx_dir(tx_dir: &Path) -> Result<(), String> {
+    let _ = finalize_disk_tx_commit(tx_dir)?;
+    Ok(())
+}
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Conflict-aware crash recovery for an unfinished `disk-tx/pending.json` (or retained
+/// `pending-priors/` after an unconfirmed unlink dir-fsync) left behind by a prior crash:
+/// 1. Fail closed on metadata errors (never collapsing errors into `NotFound`).
+/// 2. If `pending.json` is absent (`NotFound`) but `pending-priors/` remains, retry
+///    `fsync_dir_checked(tx_dir)?`, remove `pending-priors/`, and sync `tx_dir` again.
+/// 3. For 2PC CAS commits (`manifest.cas_commit`): check exact durable `tx_id` match AND retry
+///    `sync_dir_checked(&cas_dir)?` BEFORE removing `pending.json`.
+/// 4. P0.1: Acquire sorted [`PhysicalDestLocks`] across ALL manifest destinations BEFORE reading
+///    target file states or running rollback, holding them through parent fsync & journal cleanup!
+/// 5. P0.2: Synchronize EVERY manifest destination's parent directory (including `Skip` entries!)
+///    BEFORE clearing the journal so retried recovery never discards unconfirmed directory durability.
+pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, String> {
+    let pending_path = tx_dir.join("pending.json");
+    match std::fs::symlink_metadata(&pending_path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {
+            return Err(format!(
+                "Crash recovery refused: unexpected non-regular file at {}.",
+                pending_path.display()
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let priors_dir = tx_dir.join("pending-priors");
+            match std::fs::symlink_metadata(&priors_dir) {
+                Err(pe) if pe.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Ok(_) => {
+                    maybe_inject_test_journal_dir_sync_fault()?;
+                    fsync_dir_checked(tx_dir)?;
+                    std::fs::remove_dir_all(&priors_dir).map_err(|re| {
+                        format!("remove retained disk-tx priors {}: {re}", priors_dir.display())
+                    })?;
+                    let _ = fsync_dir_checked(tx_dir);
+                    return Ok(true);
+                }
+                Err(pe) => {
+                    return Err(format!(
+                        "Crash recovery refused: cannot inspect disk-tx priors {}: {pe}",
+                        priors_dir.display()
+                    ));
+                }
+            }
+        }
+        Err(e) => {
+            return Err(format!(
+                "Crash recovery refused: cannot inspect {}: {e}",
+                pending_path.display()
+            ));
+        }
+    }
+    let raw = std::fs::read(&pending_path)
+        .map_err(|e| format!("read pending disk-tx {}: {e}", pending_path.display()))?;
+    let manifest: DiskTxManifest = serde_json::from_slice(&raw)
+        .map_err(|e| format!("parse pending disk-tx {}: {e}", pending_path.display()))?;
+    if manifest.version != 2 {
+        return Err(format!(
+            "Unsupported disk-tx manifest version {} in {} (expected 2).",
+            manifest.version,
+            pending_path.display()
+        ));
+    }
+    if let Some(ref marker) = manifest.cas_commit {
+        let cas_dir = PathBuf::from(&marker.cas_dir);
+        let commit_info = crate::history_engine::persist::read_head_commit_info_strict(&cas_dir)?;
+        if let Some((cas_gen, head_tx_id, committed_tx_ids)) = commit_info {
+            let tx_recorded = !marker.tx_id.is_empty()
+                && (head_tx_id.as_deref() == Some(marker.tx_id.as_str())
+                    || committed_tx_ids.iter().any(|id| id == &marker.tx_id));
+            if cas_gen >= marker.target_generation && tx_recorded {
+                crate::history_engine::persist::sync_dir_checked(&cas_dir)?;
+                if let Some(warn) = finalize_disk_tx_commit(tx_dir)? {
+                    return Err(format!(
+                        "Crash recovery finalized CAS head sync, but disk-tx journal directory fsync failed: {warn}"
+                    ));
+                }
+                return Ok(true);
+            }
+        }
+    }
+
+    // P0.1: Pre-validate unique indices/destinations AND acquire sorted cross-session
+    // `PhysicalDestLocks` BEFORE reading ANY destination file state or modifying disk!
+    let mut conflicts: Vec<String> = Vec::new();
+    let mut seen_indices: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_dsts: BTreeSet<PathBuf> = BTreeSet::new();
+    for entry in &manifest.entries {
+        if !seen_indices.insert(entry.idx) {
+            conflicts.push(format!("duplicate manifest entry idx `{}`", entry.idx));
+            continue;
+        }
+        let canon_dst = SessionStore::canonical_or_absolute(Path::new(&entry.dst));
+        if !seen_dsts.insert(canon_dst.clone()) {
+            conflicts.push(format!(
+                "duplicate canonical recovery destination `{}`",
+                canon_dst.display()
+            ));
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(format!(
+            "Crash recovery conflict in {} (refusing to use malformed manifest): {}",
+            tx_dir.display(),
+            conflicts.join("; ")
+        ));
+    }
+    let _dest_locks = acquire_physical_dest_locks(&seen_dsts)?;
+
+    enum RecoveryAction {
+        Skip,
+        RollbackToMissing,
+        RollbackToFile(Vec<u8>),
+    }
+    let mut plan: Vec<(&DiskTxManifestEntry, RecoveryAction)> =
+        Vec::with_capacity(manifest.entries.len());
+    for entry in &manifest.entries {
+        let dst = PathBuf::from(&entry.dst);
+        match entry.op_kind.as_str() {
+            "write" => match entry.expected_after_sha256.as_deref() {
+                Some(sha) if is_valid_sha256_hex(sha) => {}
+                _ => {
+                    conflicts.push(format!(
+                        "{}: write entry has missing or malformed expectedAfterSha256 in manifest",
+                        dst.display()
+                    ));
+                    continue;
+                }
+            },
+            "remove" => {
+                if entry.expected_after_sha256.is_some() {
+                    conflicts.push(format!(
+                        "{}: remove entry unexpectedly specifies expectedAfterSha256",
+                        dst.display()
+                    ));
+                    continue;
+                }
+            }
+            other => {
+                conflicts.push(format!("{}: invalid opKind `{other}`", dst.display()));
+                continue;
+            }
+        }
+        let verified_prior: Option<Vec<u8>> = match entry.prior_kind.as_str() {
+            "missing" => {
+                if entry.prior_file.is_some() || entry.prior_sha256.is_some() {
+                    conflicts.push(format!(
+                        "{}: missing priorKind unexpectedly specifies priorFile/priorSha256",
+                        dst.display()
+                    ));
+                    continue;
+                }
+                None
+            }
+            "file" => {
+                let Some(ref rel_prior) = entry.prior_file else {
+                    conflicts.push(format!("{}: missing priorFile in manifest", dst.display()));
+                    continue;
+                };
+                let Some(ref expected_prior_sha) = entry.prior_sha256 else {
+                    conflicts.push(format!("{}: missing priorSha256 in manifest", dst.display()));
+                    continue;
+                };
+                if !is_valid_sha256_hex(expected_prior_sha) {
+                    conflicts.push(format!(
+                        "{}: malformed priorSha256 in manifest",
+                        dst.display()
+                    ));
+                    continue;
+                }
+                let prior_path = tx_dir.join("pending-priors").join(rel_prior);
+                match std::fs::read(&prior_path) {
+                    Ok(orig_bytes) => {
+                        let actual_prior_sha = sha256_hex(&orig_bytes);
+                        if actual_prior_sha != *expected_prior_sha {
+                            conflicts.push(format!(
+                                "Corrupt recovery prior {} for {} (expected {}, found {})",
+                                prior_path.display(),
+                                dst.display(),
+                                expected_prior_sha.chars().take(12).collect::<String>(),
+                                actual_prior_sha.chars().take(12).collect::<String>()
+                            ));
+                            continue;
+                        }
+                        Some(orig_bytes)
+                    }
+                    Err(e) => {
+                        conflicts.push(format!(
+                            "Missing or unreadable recovery prior {} for {}: {e}",
+                            prior_path.display(),
+                            dst.display()
+                        ));
+                        continue;
+                    }
+                }
+            }
+            other => {
+                conflicts.push(format!("{}: unknown priorKind `{other}`", dst.display()));
+                continue;
+            }
+        };
+
+        let actual_sha = match std::fs::metadata(&dst) {
+            Ok(meta) if meta.is_file() => {
+                let bytes = std::fs::read(&dst)
+                    .map_err(|e| format!("read recovery target {}: {e}", dst.display()))?;
+                Some(sha256_hex(&bytes))
+            }
+            Ok(_) => {
+                conflicts.push(format!("{}: non-regular file now exists at target", dst.display()));
+                continue;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("stat recovery target {}: {e}", dst.display())),
+        };
+        let matches_prior = match entry.prior_kind.as_str() {
+            "missing" => actual_sha.is_none(),
+            "file" => actual_sha.as_deref() == entry.prior_sha256.as_deref(),
+            _ => false,
+        };
+        if matches_prior {
+            plan.push((entry, RecoveryAction::Skip));
+            continue;
+        }
+        let matches_after = match entry.op_kind.as_str() {
+            "remove" => actual_sha.is_none(),
+            "write" => actual_sha == entry.expected_after_sha256,
+            _ => false,
+        };
+        if matches_after {
+            match verified_prior {
+                None => plan.push((entry, RecoveryAction::RollbackToMissing)),
+                Some(orig_bytes) => plan.push((entry, RecoveryAction::RollbackToFile(orig_bytes))),
+            }
+        } else {
+            conflicts.push(format!(
+                "{} changed on disk after interrupted batch (found {}, neither prior nor expected batch output)",
+                dst.display(),
+                actual_sha
+                    .as_deref()
+                    .map(|s| s.chars().take(12).collect::<String>())
+                    .unwrap_or_else(|| "missing".to_string())
+            ));
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(format!(
+            "Crash recovery conflict in {} (refusing to overwrite post-crash disk changes or use corrupt priors): {}",
+            tx_dir.display(),
+            conflicts.join("; ")
+        ));
+    }
+
+    let pid = std::process::id();
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    // P0.2: Collect EVERY manifest entry's parent directory (including `Skip` entries!) so a
+    // retried recovery after an earlier post-rename parent-fsync failure STILL confirms every
+    // destination parent directory's durability BEFORE clearing `pending.json`!
+    let mut touched_parents: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut errors: Vec<String> = Vec::new();
+    for (entry, action) in plan.into_iter().rev() {
+        let dst = PathBuf::from(&entry.dst);
+        if let Some(parent) = dst.parent() {
+            touched_parents.insert(parent.to_path_buf());
+        }
+        match action {
+            RecoveryAction::Skip => continue,
+            RecoveryAction::RollbackToMissing => {
+                if dst.exists() {
+                    if let Err(e) = std::fs::remove_file(&dst) {
+                        errors.push(format!("remove {}: {e}", dst.display()));
+                    }
+                }
+            }
+            RecoveryAction::RollbackToFile(orig_bytes) => {
+                if let Some(parent) = dst.parent() {
+                    if let Err(e) = crate::history_engine::persist::create_dir_all_durable(parent) {
+                        errors.push(format!("create_dir_all_durable {}: {e}", parent.display()));
+                        continue;
+                    }
+                }
+                let fname = dst.file_name().and_then(OsStr::to_str).unwrap_or("file");
+                let rb_tmp = dst
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(format!(".{fname}.dotwork-recover-{pid}-{nonce}-{}.tmp", entry.idx));
+                if let Err(e) =
+                    write_file_synced_with_mode(&rb_tmp, &orig_bytes, entry.prior_mode)
+                {
+                    let _ = std::fs::remove_file(&rb_tmp);
+                    errors.push(format!("write recovery temp {}: {e}", rb_tmp.display()));
+                    continue;
+                }
+                if let Err(e) = std::fs::rename(&rb_tmp, &dst) {
+                    let _ = std::fs::remove_file(&rb_tmp);
+                    errors.push(format!(
+                        "rename recovery {} -> {}: {e}",
+                        rb_tmp.display(),
+                        dst.display()
+                    ));
+                }
+            }
+        }
+    }
+    if let Err(e) = maybe_inject_test_recovery_parent_sync_fault() {
+        errors.push(e);
+    }
+    for parent in &touched_parents {
+        if let Err(e) = fsync_parent_dir_fail_closed(parent) {
+            errors.push(e);
+        }
+    }
+    if !errors.is_empty() {
+        return Err(format!(
+            "Incomplete crash recovery for {}: {}",
+            tx_dir.display(),
+            errors.join("; ")
+        ));
+    }
+    if let Some(warn) = finalize_disk_tx_commit(tx_dir)? {
+        return Err(format!(
+            "Crash recovery rolled back disk, but disk-tx journal directory fsync failed: {warn}"
+        ));
+    }
+    Ok(true)
+}
+
+/// Thread-local deterministic fault-injection actions for testing 2PC rollback, CAS-transition
+/// crash safety, directory-fsync durability, recovery retry, and barrier-synchronized destination locks.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub enum TestDiskBatchFault {
+    FailAfterDiskOp(usize),
+    SimulateCrashAfterFirstOp,
+    FailBeforeCasRename,
+    FailCasDirSync,
+    FailPendingUnlinkAfterCas,
+    FailJournalDirSync,
+    FailRecoveryParentDirSync,
+    BarrierAfterDestLock(Arc<Barrier>),
+    ExternalEditBeforeRollback {
+        after_op: usize,
+        target: PathBuf,
+        bytes: Vec<u8>,
+    },
+}
+
+std::thread_local! {
+    static TEST_DISK_BATCH_FAULT: std::cell::RefCell<Option<TestDiskBatchFault>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// RAII guard that installs a thread-local fault for the current test scope and clears it on drop
+/// (even if the test panics), preventing cross-thread or cross-test contamination.
+#[doc(hidden)]
+pub struct TestDiskBatchFaultGuard;
+
+impl Drop for TestDiskBatchFaultGuard {
+    fn drop(&mut self) {
+        TEST_DISK_BATCH_FAULT.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+    }
+}
+
+#[doc(hidden)]
+pub fn __test_install_disk_batch_fault(fault: TestDiskBatchFault) -> TestDiskBatchFaultGuard {
+    TEST_DISK_BATCH_FAULT.with(|cell| {
+        *cell.borrow_mut() = Some(fault);
+    });
+    TestDiskBatchFaultGuard
+}
+
+pub(crate) fn maybe_inject_test_cas_pre_rename_fault() -> Result<(), String> {
+    TEST_DISK_BATCH_FAULT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if matches!(&*slot, Some(TestDiskBatchFault::FailBeforeCasRename)) {
+            *slot = None;
+            return Err("Injected test failure before CAS head rename".to_string());
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn maybe_inject_test_cas_dir_sync_fault() -> Result<(), String> {
+    TEST_DISK_BATCH_FAULT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if matches!(&*slot, Some(TestDiskBatchFault::FailCasDirSync)) {
+            *slot = None;
+            return Err("Injected test failure on CAS directory fsync".to_string());
+        }
+        Ok(())
+    })
+}
+
+fn maybe_inject_test_journal_dir_sync_fault() -> Result<(), String> {
+    TEST_DISK_BATCH_FAULT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if matches!(&*slot, Some(TestDiskBatchFault::FailJournalDirSync)) {
+            *slot = None;
+            return Err("Injected test failure on disk-tx journal directory fsync".to_string());
+        }
+        Ok(())
+    })
+}
+
+fn maybe_inject_test_recovery_parent_sync_fault() -> Result<(), String> {
+    TEST_DISK_BATCH_FAULT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if matches!(&*slot, Some(TestDiskBatchFault::FailRecoveryParentDirSync)) {
+            *slot = None;
+            return Err("Injected test failure on recovery destination parent fsync".to_string());
+        }
+        Ok(())
+    })
+}
+
+fn maybe_trigger_test_dest_lock_barrier() {
+    let barrier = TEST_DISK_BATCH_FAULT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(TestDiskBatchFault::BarrierAfterDestLock(b)) = slot.as_ref() {
+            let cloned = b.clone();
+            *slot = None;
+            Some(cloned)
+        } else {
+            None
+        }
+    });
+    if let Some(b) = barrier {
+        b.wait();
+    }
+}
+
+fn maybe_inject_test_pending_unlink_fault() -> Result<(), String> {
+    TEST_DISK_BATCH_FAULT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if matches!(&*slot, Some(TestDiskBatchFault::FailPendingUnlinkAfterCas)) {
+            *slot = None;
+            return Err("Injected test failure unlinking pending.json after CAS commit".to_string());
+        }
+        Ok(())
+    })
+}
+
+enum DiskBatchPriorState {
+    Missing,
+    File(Vec<u8>),
+}
+
+struct AppliedOpRecord {
+    dst: PathBuf,
+    prior: DiskBatchPriorState,
+    prior_mode: Option<u32>,
+    op_kind: &'static str,
+    expected_after_sha256: Option<String>,
+}
+
+/// Live 2PC disk-batch commit handle returned by [`apply_disk_batch_atomic_two_phase`]:
+/// holds canonical physical destination locks (`_dest_locks`) across BOTH disk staging and
+/// CAS head installation while `tx_dir/pending.json` remains on disk until either:
+/// - [`PreparedDiskTxCommit::finalize_after_cas_commit`] (IRREVERSIBLE — NEVER rolls back!), OR
+/// - [`PreparedDiskTxCommit::rollback`] (pre-CAS failure: conflict-aware restores before-images).
+pub(crate) struct PreparedDiskTxCommit {
+    tx_dir: Option<PathBuf>,
+    records: Vec<AppliedOpRecord>,
+    touched_parents: BTreeSet<PathBuf>,
+    applied_count: usize,
+    pid: u32,
+    nonce: u128,
+    _dest_locks: PhysicalDestLocks,
+}
+
+impl PreparedDiskTxCommit {
+    /// Finalize a standalone disk-only batch (no paired CAS commit): if unlinking `pending.json`
+    /// fails while `pending.json` is still on disk, performs conflict-aware rollback.
+    pub(crate) fn finalize_disk_only(self) -> Result<Option<String>, String> {
+        let Some(ref dir) = self.tx_dir else {
+            return Ok(None);
+        };
+        match finalize_disk_tx_commit(dir) {
+            Ok(warn) => Ok(warn),
+            Err(err) => self.rollback(err),
+        }
+    }
+
+    /// Irreversible post-CAS finalizer! Once CAS `head.json` has been installed, cleanup MUST
+    /// NEVER roll back already-committed disk files.
+    pub(crate) fn finalize_after_cas_commit(self, cas_dir_synced: bool) -> Option<String> {
+        let Some(ref dir) = self.tx_dir else {
+            return None;
+        };
+        if !cas_dir_synced {
+            return Some(format!(
+                "CAS head directory fsync unconfirmed; retained disk-tx journal at {} until recovery confirms durability.",
+                dir.display()
+            ));
+        }
+        if let Err(err) = maybe_inject_test_pending_unlink_fault() {
+            return Some(format!(
+                "Disk + CAS committed, but clearing disk-tx pending.json failed (disk NOT rolled back; recovery will finalize): {err}"
+            ));
+        }
+        match finalize_disk_tx_commit(dir) {
+            Ok(warn) => warn,
+            Err(err) => Some(format!(
+                "Disk + CAS committed, but clearing disk-tx pending.json failed (disk NOT rolled back; recovery will finalize): {err}"
+            )),
+        }
+    }
+
+    pub(crate) fn rollback(self, err: String) -> Result<Option<String>, String> {
+        rollback_applied_disk_batch(
+            &self.records,
+            &self.touched_parents,
+            self.tx_dir.as_deref(),
+            self.applied_count,
+            self.pid,
+            self.nonce,
+            err,
+        )
+    }
+}
+
+fn make_disk_batch_tmp(dst: &Path, pid: u32, nonce: u128, idx: usize) -> Result<PathBuf, String> {
+    let parent = dst
+        .parent()
+        .ok_or_else(|| format!("invalid target path without parent: {}", dst.display()))?;
+    let fname = dst
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| format!("invalid target filename: {}", dst.display()))?;
+    Ok(parent.join(format!(".{fname}.dotwork-tmp-{pid}-{nonce}-{idx}")))
+}
+
+/// Conflict-aware runtime rollback: inspects EVERY applied destination BEFORE restoring any file.
+/// If an external editor modified an already-applied destination after rename, aborts rollback,
+/// retains `pending.json`, and preserves the external editor's file!
+fn rollback_applied_disk_batch(
+    records: &[AppliedOpRecord],
+    touched_parents: &BTreeSet<PathBuf>,
+    tx_dir: Option<&Path>,
+    applied_count: usize,
+    pid: u32,
+    nonce: u128,
+    err: String,
+) -> Result<Option<String>, String> {
+    let mut conflicts: Vec<String> = Vec::new();
+    let mut safe_indices: Vec<usize> = Vec::with_capacity(applied_count);
+    for ridx in (0..applied_count).rev() {
+        let rec = &records[ridx];
+        let cur_state = match std::fs::metadata(&rec.dst) {
+            Ok(meta) if meta.is_file() => match std::fs::read(&rec.dst) {
+                Ok(bytes) => Ok(Some(sha256_hex(&bytes))),
+                Err(e) => Err(format!("read {} during rollback check: {e}", rec.dst.display())),
+            },
+            Ok(_) => Err(format!(
+                "{} is no longer a regular file during rollback check",
+                rec.dst.display()
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("stat {} during rollback check: {e}", rec.dst.display())),
+        };
+        let cur_sha = match cur_state {
+            Ok(s) => s,
+            Err(e) => {
+                conflicts.push(e);
+                continue;
+            }
+        };
+        let prior_sha = match &rec.prior {
+            DiskBatchPriorState::Missing => None,
+            DiskBatchPriorState::File(orig) => Some(sha256_hex(orig)),
+        };
+        if cur_sha == prior_sha {
+            continue;
+        }
+        let matches_after = match rec.op_kind {
+            "write" => cur_sha.is_some() && cur_sha == rec.expected_after_sha256,
+            "remove" => cur_sha.is_none(),
+            _ => false,
+        };
+        if matches_after {
+            safe_indices.push(ridx);
+        } else {
+            conflicts.push(format!(
+                "{} was modified externally after publication started (preserving external edit)",
+                rec.dst.display()
+            ));
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(format!(
+            "{err} (runtime rollback aborted due to conflict: {}; recovery journal retained)",
+            conflicts.join("; ")
+        ));
+    }
+
+    let mut rollback_errors: Vec<String> = Vec::new();
+    for ridx in safe_indices {
+        let rec = &records[ridx];
+        match &rec.prior {
+            DiskBatchPriorState::Missing => {
+                if rec.dst.exists() {
+                    if let Err(e) = std::fs::remove_file(&rec.dst) {
+                        rollback_errors.push(format!("remove {}: {e}", rec.dst.display()));
+                    }
+                }
+            }
+            DiskBatchPriorState::File(orig_bytes) => {
+                match make_disk_batch_tmp(&rec.dst, pid, nonce, 100_000 + ridx) {
+                    Ok(rb_tmp) => {
+                        if let Err(e) =
+                            write_file_synced_with_mode(&rb_tmp, orig_bytes, rec.prior_mode)
+                        {
+                            let _ = std::fs::remove_file(&rb_tmp);
+                            rollback_errors
+                                .push(format!("write rollback temp {}: {e}", rb_tmp.display()));
+                        } else if let Err(e) = std::fs::rename(&rb_tmp, &rec.dst) {
+                            let _ = std::fs::remove_file(&rb_tmp);
+                            rollback_errors.push(format!(
+                                "rename rollback {} -> {}: {e}",
+                                rb_tmp.display(),
+                                rec.dst.display()
+                            ));
+                        }
+                    }
+                    Err(e) => rollback_errors.push(e),
+                }
+            }
+        }
+    }
+    for parent in touched_parents {
+        if let Err(e) = fsync_parent_dir_fail_closed(parent) {
+            rollback_errors.push(e);
+        }
+    }
+    if rollback_errors.is_empty() {
+        if let Some(dir) = tx_dir {
+            let _ = cleanup_disk_tx_dir(dir);
+        }
+        return Err(err);
+    }
+    Err(format!(
+        "{err} (rollback also encountered errors: {}; recovery journal retained)",
+        rollback_errors.join("; ")
+    ))
+}
+
+/// Apply a multi-file disk batch through Phase 1 (sorted physical destination locking, complete
+/// prior fingerprint verification, before-image + CAS 2PC journal, immediate re-verification,
+/// permission-preserving rename/remove, and fail-closed parent fsync).
+pub(crate) fn apply_disk_batch_atomic_two_phase(
+    ops: &[DiskBatchOp],
+    tx_dir: Option<&Path>,
+    expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
+    cas_commit: Option<DiskTxCasCommitMarker>,
+) -> Result<PreparedDiskTxCommit, String> {
+    let pid = std::process::id();
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    if ops.is_empty() {
+        return Ok(PreparedDiskTxCommit {
+            tx_dir: None,
+            records: Vec::new(),
+            touched_parents: BTreeSet::new(),
+            applied_count: 0,
+            pid,
+            nonce,
+            _dest_locks: PhysicalDestLocks { _guards: Vec::new() },
+        });
+    }
+    let mut seen_dsts: BTreeSet<PathBuf> = BTreeSet::new();
+    for op in ops {
+        let dst = match op {
+            DiskBatchOp::Write { dst, .. } | DiskBatchOp::Remove { dst } => dst,
+        };
+        let canon = SessionStore::canonical_or_absolute(dst);
+        if !seen_dsts.insert(canon.clone()) {
+            return Err(format!(
+                "Refusing disk batch with duplicate physical destination `{}`.",
+                canon.display()
+            ));
+        }
+    }
+    let dest_locks = acquire_physical_dest_locks(&seen_dsts)?;
+    if let Some(dir) = tx_dir {
+        let pending_p = dir.join("pending.json");
+        match std::fs::symlink_metadata(&pending_p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(format!(
+                    "Pending disk-transaction recovery journal exists at {}; reopen or recover the workspace before publishing a new batch.",
+                    dir.display()
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Cannot inspect disk-transaction journal at {}: {e}",
+                    pending_p.display()
+                ));
+            }
+        }
+        let priors_p = dir.join("pending-priors");
+        match std::fs::symlink_metadata(&priors_p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(format!(
+                    "Unconfirmed disk-transaction cleanup (pending-priors retained) exists at {}; recover the workspace before publishing a new batch.",
+                    dir.display()
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Cannot inspect disk-transaction priors at {}: {e}",
+                    priors_p.display()
+                ));
+            }
+        }
+    }
+    let cleanup_tmps = |tmps: &[Option<PathBuf>]| {
+        for t in tmps.iter().flatten() {
+            let _ = std::fs::remove_file(t);
+        }
+    };
+
+    let mut records: Vec<AppliedOpRecord> = Vec::with_capacity(ops.len());
+    let mut prior_fps: Vec<String> = Vec::with_capacity(ops.len());
+    let mut staged_tmps: Vec<Option<PathBuf>> = Vec::with_capacity(ops.len());
+    let mut touched_parents: BTreeSet<PathBuf> = BTreeSet::new();
+
+    for (idx, op) in ops.iter().enumerate() {
+        let dst = match op {
+            DiskBatchOp::Write { dst, .. } | DiskBatchOp::Remove { dst } => dst,
+        };
+        if let Some(parent) = dst.parent() {
+            touched_parents.insert(parent.to_path_buf());
+        }
+        let (prior, prior_mode) = match std::fs::metadata(dst) {
+            Ok(meta) if meta.is_file() => match std::fs::read(dst) {
+                Ok(bytes) => {
+                    #[cfg(unix)]
+                    let mode = {
+                        use std::os::unix::fs::PermissionsExt;
+                        Some(meta.permissions().mode())
+                    };
+                    #[cfg(not(unix))]
+                    let mode = None;
+                    (DiskBatchPriorState::File(bytes), mode)
+                }
+                Err(e) => {
+                    cleanup_tmps(&staged_tmps);
+                    return Err(format!("read prior {}: {e}", dst.display()));
+                }
+            },
+            Ok(_) => {
+                cleanup_tmps(&staged_tmps);
+                return Err(format!("target path is not a regular file: {}", dst.display()));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                (DiskBatchPriorState::Missing, None)
+            }
+            Err(e) => {
+                cleanup_tmps(&staged_tmps);
+                return Err(format!("stat prior {}: {e}", dst.display()));
+            }
+        };
+        let actual_fp = match &prior {
+            DiskBatchPriorState::File(bytes) => sha256_hex(bytes),
+            DiskBatchPriorState::Missing => "__MISSING__".to_string(),
+        };
+        if let Some(exp_map) = expected_prior_fps {
+            let canon_dst = SessionStore::canonical_or_absolute(dst);
+            let Some(expected_fp) = exp_map.get(&canon_dst) else {
+                cleanup_tmps(&staged_tmps);
+                return Err(format!(
+                    "Optimistic concurrency error: missing expected prior disk fingerprint for `{}`.",
+                    dst.display()
+                ));
+            };
+            if actual_fp != *expected_fp {
+                cleanup_tmps(&staged_tmps);
+                return Err(format!(
+                    "Optimistic concurrency conflict: `{}` changed on disk before publication (expected {}, found {}).",
+                    dst.display(),
+                    expected_fp.chars().take(12).collect::<String>(),
+                    actual_fp.chars().take(12).collect::<String>()
+                ));
+            }
+        }
+        let (op_kind, expected_after_sha256) = match op {
+            DiskBatchOp::Write { bytes, .. } => ("write", Some(sha256_hex(bytes))),
+            DiskBatchOp::Remove { .. } => ("remove", None),
+        };
+        records.push(AppliedOpRecord {
+            dst: dst.clone(),
+            prior,
+            prior_mode,
+            op_kind,
+            expected_after_sha256,
+        });
+        prior_fps.push(actual_fp);
+
+        match op {
+            DiskBatchOp::Write { dst, bytes } => {
+                if let Some(parent) = dst.parent() {
+                    if let Err(e) = crate::history_engine::persist::create_dir_all_durable(parent) {
+                        cleanup_tmps(&staged_tmps);
+                        return Err(format!("create_dir_all_durable {}: {e}", parent.display()));
+                    }
+                }
+                let tmp = match make_disk_batch_tmp(dst, pid, nonce, idx) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        cleanup_tmps(&staged_tmps);
+                        return Err(e);
+                    }
+                };
+                if let Err(e) = write_file_synced_with_mode(&tmp, bytes, prior_mode) {
+                    let _ = std::fs::remove_file(&tmp);
+                    cleanup_tmps(&staged_tmps);
+                    return Err(format!("write temp file {}: {e}", tmp.display()));
+                }
+                staged_tmps.push(Some(tmp));
+            }
+            DiskBatchOp::Remove { .. } => {
+                staged_tmps.push(None);
+            }
+        }
+    }
+
+    if let Some(dir) = tx_dir {
+        let priors_dir = dir.join("pending-priors");
+        if let Err(e) = crate::history_engine::persist::create_dir_all_durable(&priors_dir) {
+            cleanup_tmps(&staged_tmps);
+            return Err(format!("create disk-tx priors dir {}: {e}", priors_dir.display()));
+        }
+        let mut entries = Vec::with_capacity(records.len());
+        for (idx, rec) in records.iter().enumerate() {
+            match &rec.prior {
+                DiskBatchPriorState::Missing => entries.push(DiskTxManifestEntry {
+                    idx,
+                    dst: rec.dst.to_string_lossy().to_string(),
+                    prior_kind: "missing".to_string(),
+                    prior_file: None,
+                    prior_sha256: None,
+                    prior_mode: None,
+                    op_kind: rec.op_kind.to_string(),
+                    expected_after_sha256: rec.expected_after_sha256.clone(),
+                }),
+                DiskBatchPriorState::File(orig_bytes) => {
+                    let rel_file = format!("op-{idx}.bin");
+                    let prior_path = priors_dir.join(&rel_file);
+                    if let Err(e) = write_file_synced(&prior_path, orig_bytes) {
+                        cleanup_tmps(&staged_tmps);
+                        let _ = cleanup_disk_tx_dir(dir);
+                        return Err(format!("write disk-tx prior {}: {e}", prior_path.display()));
+                    }
+                    entries.push(DiskTxManifestEntry {
+                        idx,
+                        dst: rec.dst.to_string_lossy().to_string(),
+                        prior_kind: "file".to_string(),
+                        prior_file: Some(rel_file),
+                        prior_sha256: Some(sha256_hex(orig_bytes)),
+                        prior_mode: rec.prior_mode,
+                        op_kind: rec.op_kind.to_string(),
+                        expected_after_sha256: rec.expected_after_sha256.clone(),
+                    });
+                }
+            }
+        }
+        if let Err(e) = fsync_dir_checked(&priors_dir) {
+            cleanup_tmps(&staged_tmps);
+            let _ = cleanup_disk_tx_dir(dir);
+            return Err(e);
+        }
+        let manifest = DiskTxManifest {
+            version: 2,
+            entries,
+            cas_commit,
+        };
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| format!("serialize disk-tx manifest: {e}"))?;
+        let pending_tmp = dir.join(format!(".pending-{pid}-{nonce}.tmp"));
+        if let Err(e) = write_file_synced(&pending_tmp, &manifest_bytes) {
+            let _ = std::fs::remove_file(&pending_tmp);
+            cleanup_tmps(&staged_tmps);
+            let _ = cleanup_disk_tx_dir(dir);
+            return Err(format!("write disk-tx manifest {}: {e}", pending_tmp.display()));
+        }
+        let pending_path = dir.join("pending.json");
+        if let Err(e) = std::fs::rename(&pending_tmp, &pending_path) {
+            let _ = std::fs::remove_file(&pending_tmp);
+            cleanup_tmps(&staged_tmps);
+            let _ = cleanup_disk_tx_dir(dir);
+            return Err(format!("commit disk-tx manifest {}: {e}", pending_path.display()));
+        }
+        if let Err(e) = fsync_dir_checked(dir) {
+            cleanup_tmps(&staged_tmps);
+            let _ = cleanup_disk_tx_dir(dir);
+            return Err(e);
+        }
+    }
+
+    let mut applied_count: usize = 0;
+    for (idx, op) in ops.iter().enumerate() {
+        let dst = match op {
+            DiskBatchOp::Write { dst, .. } | DiskBatchOp::Remove { dst } => dst,
+        };
+        if expected_prior_fps.is_some() {
+            let current_fp = match std::fs::metadata(dst) {
+                Ok(meta) if meta.is_file() => match std::fs::read(dst) {
+                    Ok(bytes) => Ok(sha256_hex(&bytes)),
+                    Err(e) => Err(format!("re-read prior {}: {e}", dst.display())),
+                },
+                Ok(_) => Err(format!("target path is not a regular file: {}", dst.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok("__MISSING__".to_string()),
+                Err(e) => Err(format!("re-stat prior {}: {e}", dst.display())),
+            };
+            match current_fp {
+                Ok(fp) if fp == prior_fps[idx] => {}
+                Ok(fp) => {
+                    cleanup_tmps(&staged_tmps[idx..]);
+                    let err = format!(
+                        "Optimistic concurrency conflict: `{}` changed externally during publication (expected {}, found {}).",
+                        dst.display(),
+                        prior_fps[idx].chars().take(12).collect::<String>(),
+                        fp.chars().take(12).collect::<String>()
+                    );
+                    rollback_applied_disk_batch(
+                        &records,
+                        &touched_parents,
+                        tx_dir,
+                        applied_count,
+                        pid,
+                        nonce,
+                        err,
+                    )?;
+                    unreachable!();
+                }
+                Err(err) => {
+                    cleanup_tmps(&staged_tmps[idx..]);
+                    rollback_applied_disk_batch(
+                        &records,
+                        &touched_parents,
+                        tx_dir,
+                        applied_count,
+                        pid,
+                        nonce,
+                        err,
+                    )?;
+                    unreachable!();
+                }
+            }
+        }
+        let injected_err: Option<String> = TEST_DISK_BATCH_FAULT.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            match slot.as_ref() {
+                Some(TestDiskBatchFault::FailAfterDiskOp(target)) if *target == applied_count => {
+                    *slot = None;
+                    Some(format!("Injected test failure after op #{applied_count}"))
+                }
+                Some(TestDiskBatchFault::ExternalEditBeforeRollback {
+                    after_op,
+                    target,
+                    bytes,
+                }) if *after_op == applied_count => {
+                    let _ = std::fs::write(target, bytes);
+                    *slot = None;
+                    Some(format!(
+                        "Injected test failure with external post-rename edit after op #{applied_count}"
+                    ))
+                }
+                _ => None,
+            }
+        });
+        if let Some(err) = injected_err {
+            cleanup_tmps(&staged_tmps[idx..]);
+            rollback_applied_disk_batch(
+                &records,
+                &touched_parents,
+                tx_dir,
+                applied_count,
+                pid,
+                nonce,
+                err,
+            )?;
+            unreachable!();
+        }
+        let step_res = match op {
+            DiskBatchOp::Write { dst, .. } => {
+                let tmp = staged_tmps[idx].as_ref().expect("staged temp file");
+                std::fs::rename(tmp, dst)
+                    .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), dst.display()))
+            }
+            DiskBatchOp::Remove { dst } => {
+                if dst.exists() {
+                    std::fs::remove_file(dst)
+                        .map_err(|e| format!("remove_file {}: {e}", dst.display()))
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        if let Err(err) = step_res {
+            cleanup_tmps(&staged_tmps[idx..]);
+            rollback_applied_disk_batch(
+                &records,
+                &touched_parents,
+                tx_dir,
+                applied_count,
+                pid,
+                nonce,
+                err,
+            )?;
+            unreachable!();
+        }
+        applied_count += 1;
+        if applied_count == 1
+            && TEST_DISK_BATCH_FAULT.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                if matches!(&*slot, Some(TestDiskBatchFault::SimulateCrashAfterFirstOp)) {
+                    *slot = None;
+                    true
+                } else {
+                    false
+                }
+            })
+        {
+            cleanup_tmps(&staged_tmps[(idx + 1)..]);
+            return Err("Simulated process crash after first disk op (journal retained)".to_string());
+        }
+    }
+
+    for parent in &touched_parents {
+        if let Err(err) = fsync_parent_dir_fail_closed(parent) {
+            rollback_applied_disk_batch(
+                &records,
+                &touched_parents,
+                tx_dir,
+                applied_count,
+                pid,
+                nonce,
+                err,
+            )?;
+            unreachable!();
+        }
+    }
+    Ok(PreparedDiskTxCommit {
+        tx_dir: tx_dir.map(Path::to_path_buf),
+        records,
+        touched_parents,
+        applied_count,
+        pid,
+        nonce,
+        _dest_locks: dest_locks,
+    })
+}
+
+/// Apply a standalone multi-file disk batch with complete prior fingerprint verification,
+/// durable recovery journal, and immediate disk-only finalization.
+pub(crate) fn apply_disk_batch_atomic_with_journal_checked(
+    ops: &[DiskBatchOp],
+    tx_dir: Option<&Path>,
+    expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
+) -> Result<Option<String>, String> {
+    let guard = apply_disk_batch_atomic_two_phase(ops, tx_dir, expected_prior_fps, None)?;
+    guard.finalize_disk_only()
+}

@@ -1478,19 +1478,15 @@ impl SessionStore {
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
             let prev_live_beat_id = s.workspace.history().live_beat_id().to_string();
-            let pre_fps: BTreeMap<String, String> = {
-                let lv = s.workspace.history().live_view();
-                lv.tree_snapshot()
-                    .docs
-                    .keys()
-                    .filter_map(|p| {
-                        lv.read_bytes(p)
-                            .map(|b| (p.clone(), super::sha256_hex(b.as_ref())))
-                    })
-                    .collect()
-            };
+            let pre_fps: BTreeMap<String, String> = s
+                .workspace
+                .history()
+                .live_docs()
+                .keys()
+                .filter_map(|p| s.observed_pc_disk_fp(p).map(|fp| (p.clone(), fp)))
+                .collect();
             let prev_meta = s.workspace.meta().clone();
-            let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
+            let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
             let mut events = Vec::new();
             let mut durability_warnings: Vec<String> = Vec::new();
             let cp = if let Some(res) = s.workspace.undo() {
@@ -1555,7 +1551,7 @@ impl SessionStore {
                     &nav_changed_paths,
                     &allowed_roots,
                     verified_fps.as_ref(),
-                    &pre_mutation_beat_id,
+                    &pre_mutation_tree_sha,
                 ) {
                     Ok((_, warn)) => {
                         if let Some(w) = warn {
@@ -1652,19 +1648,15 @@ impl SessionStore {
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
             let prev_live_beat_id = s.workspace.history().live_beat_id().to_string();
-            let pre_fps: BTreeMap<String, String> = {
-                let lv = s.workspace.history().live_view();
-                lv.tree_snapshot()
-                    .docs
-                    .keys()
-                    .filter_map(|p| {
-                        lv.read_bytes(p)
-                            .map(|b| (p.clone(), super::sha256_hex(b.as_ref())))
-                    })
-                    .collect()
-            };
+            let pre_fps: BTreeMap<String, String> = s
+                .workspace
+                .history()
+                .live_docs()
+                .keys()
+                .filter_map(|p| s.observed_pc_disk_fp(p).map(|fp| (p.clone(), fp)))
+                .collect();
             let prev_meta = s.workspace.meta().clone();
-            let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
+            let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
             let mut events = Vec::new();
             let mut durability_warnings: Vec<String> = Vec::new();
             let cp = if let Some(res) = s.workspace.redo() {
@@ -1729,7 +1721,7 @@ impl SessionStore {
                     &nav_changed_paths,
                     &allowed_roots,
                     verified_fps.as_ref(),
-                    &pre_mutation_beat_id,
+                    &pre_mutation_tree_sha,
                 ) {
                     Ok((_, warn)) => {
                         if let Some(w) = warn {
@@ -1843,19 +1835,15 @@ impl SessionStore {
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
             let prev_live_beat_id = s.workspace.history().live_beat_id().to_string();
-            let pre_fps: BTreeMap<String, String> = {
-                let lv = s.workspace.history().live_view();
-                lv.tree_snapshot()
-                    .docs
-                    .keys()
-                    .filter_map(|p| {
-                        lv.read_bytes(p)
-                            .map(|b| (p.clone(), super::sha256_hex(b.as_ref())))
-                    })
-                    .collect()
-            };
+            let pre_fps: BTreeMap<String, String> = s
+                .workspace
+                .history()
+                .live_docs()
+                .keys()
+                .filter_map(|p| s.observed_pc_disk_fp(p).map(|fp| (p.clone(), fp)))
+                .collect();
             let prev_meta = s.workspace.meta().clone();
-            let pre_mutation_beat_id = s.workspace.history().live_beat_id().to_string();
+            let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
             let res = s
                 .workspace
                 .restore(checkpoint_id, cursor)
@@ -1922,7 +1910,7 @@ impl SessionStore {
                 &nav_changed_paths,
                 &allowed_roots,
                 verified_fps.as_ref(),
-                &pre_mutation_beat_id,
+                &pre_mutation_tree_sha,
             ) {
                 Ok((_, warn)) => {
                     if let Some(w) = warn {

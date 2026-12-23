@@ -624,7 +624,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(watcher.poll(&store), 0);
-        assert!(!store.ingest_external_pc_path(&sibling_pc));
+        assert!(!store.ingest_external_pc_path(&sibling_pc).unwrap());
 
         std::fs::write(
             &main_pc,
@@ -632,7 +632,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(watcher.poll(&store), 1);
-        assert!(store.ingest_external_pc_path(&main_pc));
+        assert!(store.ingest_external_pc_path(&main_pc).unwrap());
     }
 
     #[test]
