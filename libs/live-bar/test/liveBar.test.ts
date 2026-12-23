@@ -206,7 +206,9 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       status: 200,
       async json() {
         return {
+          refName: 'take/live-bar/default',
           draftTreeSha256: 'sha256_no_beat',
+          mainTreeSha256: 'sha256_main_1',
           compatibility: 'clean',
           gateVerdict: { status: 'autoPass' },
         };
@@ -216,14 +218,16 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
     'take/live-bar/default',
   );
   assert.equal(missingBeat.ok, false);
+  assert.match(missingBeat.error ?? '', /beatId/i);
 
-  // Missing `draftTreeSha256` or `mainTreeSha256` MUST fail closed!
+  // Missing `draftTreeSha256` or `mainTreeSha256` MUST fail closed independently!
   const missingTreeSha = await prepareLiveDraftSave(
     async () => ({
       ok: true,
       status: 200,
       async json() {
         return {
+          refName: 'take/live-bar/default',
           beatId: 'b-14',
           mainTreeSha256: 'sha256_main_1',
           compatibility: 'clean',
@@ -235,6 +239,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
     'take/live-bar/default',
   );
   assert.equal(missingTreeSha.ok, false);
+  assert.match(missingTreeSha.error ?? '', /draftTreeSha256/i);
 
   const missingMainTreeSha = await prepareLiveDraftSave(
     async () => ({
@@ -242,6 +247,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       status: 200,
       async json() {
         return {
+          refName: 'take/live-bar/default',
           beatId: 'b-14',
           draftTreeSha256: 'sha256_draft_1',
           compatibility: 'clean',
@@ -253,6 +259,7 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
     'take/live-bar/default',
   );
   assert.equal(missingMainTreeSha.ok, false);
+  assert.match(missingMainTreeSha.error ?? '', /mainTreeSha256/i);
 
   // `prepareLiveDraftSave` forwards explicit strategy (detach/fork/upstream) for re-prepare!
   let capturedPrepareBody: Record<string, unknown> = {};

@@ -199,7 +199,20 @@ pub(super) async fn post_history_element_beats(
     ) else {
         return err_json(StatusCode::BAD_REQUEST, "Missing `file` or `elementId`.");
     };
-    let ref_name = val.get("refName").and_then(Value::as_str);
+    let ref_name: Option<&str> = match val.get("refName") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return err_json(
+                    StatusCode::BAD_REQUEST,
+                    "`refName` must not be empty or whitespace.",
+                );
+            }
+            Some(trimmed)
+        }
+        Some(_) => return err_json(StatusCode::BAD_REQUEST, "`refName` must be a string."),
+    };
     match store.history_element_beats_on_ref(&id, file, element_id, ref_name) {
         Ok(beat_ids) => ok_json(json!({ "ok": true, "beatIds": beat_ids })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),

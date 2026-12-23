@@ -1305,7 +1305,15 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       // 3. Virtual Draft Take overlay for hand-written host files (zero disk write until Save!).
       const overlaidWsPath = activeOverlay.resolveOverlaidHostPath(id);
       if (overlaidWsPath) {
-        return activeOverlay.readOverlaidFileText(overlaidWsPath);
+        const overlaid = await activeOverlay.readOverlaidFile(overlaidWsPath);
+        if (overlaid.kind === 'present') {
+          return overlaid.text;
+        }
+        if (overlaid.kind === 'removed') {
+          throw new Error(
+            `[dotwork] File "${overlaidWsPath}" was deleted in Draft Take "${activeOverlay.refName}".`,
+          );
+        }
       }
 
       return null;

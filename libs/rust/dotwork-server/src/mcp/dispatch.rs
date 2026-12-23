@@ -2164,11 +2164,13 @@ pub async fn dispatch_session_tool(
         }
         "dotwork_workspace_tx" => {
             let sid = str_arg("sessionId")?;
-            let tx = crate::workspace_store::parse_workspace_tx_from_json(
+            let mut tx = crate::workspace_store::parse_workspace_tx_from_json(
                 &args,
                 &mcp_client_name,
                 "ai",
             )?;
+            // Bind FieldLock ownership checks to the authenticated MCP principal actor ID!
+            tx.actor_id = Some(ctx.actor.id.clone());
             let tx_label = tx.label.clone();
             let (commit, report, snap) = store.apply_workspace_transaction(&sid, tx)?;
             if let Some(pc_file) = commit

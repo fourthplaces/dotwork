@@ -282,7 +282,7 @@ impl GraphHistoryStore {
         &self,
         dir: &Path,
         draft_meta: Option<&PersistedDraftMeta>,
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, Option<String>), String> {
         let blobs_dir = dir.join("blobs");
         let trees_dir = dir.join("trees");
         create_dir_all_durable(&blobs_dir).map_err(|e| format!("create blobs dir: {e}"))?;
@@ -352,7 +352,7 @@ impl GraphHistoryStore {
         if head_sync_warn.is_none() {
             prune_old_journals(dir, &journal_file);
         }
-        Ok(generation)
+        Ok((generation, head_sync_warn))
     }
 
     /// Incremental persistence: writes newly added blobs/trees for the latest beat and referenced
@@ -369,7 +369,7 @@ impl GraphHistoryStore {
         &self,
         dir: &Path,
         draft_meta: Option<&PersistedDraftMeta>,
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, Option<String>), String> {
         use std::io::Write as _;
         let blobs_dir = dir.join("blobs");
         let trees_dir = dir.join("trees");
@@ -382,7 +382,7 @@ impl GraphHistoryStore {
             Err(e) => return Err(format!("read {}: {e}", head_path.display())),
         };
         let Some(latest) = self.beats.last() else {
-            return read_head_generation_strict(dir).map(|g| g.unwrap_or(0));
+            return read_head_generation_strict(dir).map(|g| (g.unwrap_or(0), None));
         };
         #[derive(Deserialize)]
         struct PrevHeadCheck {
@@ -522,9 +522,9 @@ impl GraphHistoryStore {
             draft_meta,
         })
         .map_err(|e| format!("serialize head.json: {e}"))?;
-        let _head_sync_warn = write_head_atomic(&dir.join("head.json"), &head_json)
+        let head_sync_warn = write_head_atomic(&dir.join("head.json"), &head_json)
             .map_err(|e| format!("write head.json: {e}"))?;
-        Ok(next_gen)
+        Ok((next_gen, head_sync_warn))
     }
 
     pub fn load_from_dir(dir: &Path) -> Result<Self, String> {

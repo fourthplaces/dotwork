@@ -139,6 +139,8 @@ export class DraftOverlayController {
   private readonly projectRootCanon: string;
   private mode: OverlayViewMode = 'draft';
   private manifest: LiveDraftManifest | null = null;
+  private manifestReqSeq = 0;
+  private appliedManifestReqSeq = 0;
   private compileCache = new Map<string, CompiledPcModule>();
   private listeners = new Set<(ev: OverlayUpdateEvent) => void>();
   private sseAbort: AbortController | null = null;
@@ -208,14 +210,21 @@ export class DraftOverlayController {
   }
 
   async refreshManifest(): Promise<LiveDraftManifest> {
+    const seq = ++this.manifestReqSeq;
     const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/manifest?ref=${encodeURIComponent(this.refName)}`;
     const res = await fetch(url, { headers: this.headers() });
     if (!res.ok) {
       throw new Error(`Failed to fetch draft manifest (${res.status})`);
     }
     const next = (await res.json()) as LiveDraftManifest;
-    this.manifest = next;
-    return next;
+    // P2-5: Monotonic install guard — never let an older overlapping manifest response overwrite
+    // a newer ALREADY-APPLIED manifest, while still allowing an in-order response to install even
+    // if a second request is concurrently in flight!
+    if (seq >= this.appliedManifestReqSeq) {
+      this.appliedManifestReqSeq = seq;
+      this.manifest = next;
+    }
+    return this.manifest ?? next;
   }
 
   clearCache(): void {
@@ -262,6 +271,8 @@ export class DraftOverlayController {
       treeSha256: this.effectiveTreeSha(),
       mode: this.mode,
       changedPaths,
+      refName: this.refName,
+      sessionId: this.daemon.sessionId,
     };
     this.notify(ev);
     return ev;
@@ -360,12 +371,48 @@ export class DraftOverlayController {
     return compiled;
   }
 
-  async readOverlaidFileText(wsPath: string): Promise<string | null> {
+  /**
+   * Read a virtual host file from the active overlay with explicit deletion semantics (P2-7):
+   * - `{ kind: 'present', text }` when the overlay serves file text,
+   * - `{ kind: 'removed' }` when the active Draft Take explicitly deleted the host file (so
+   *   bundlers never silently fall back to reading the deleted disk file!),
+   * - `{ kind: 'unhandled' }` when the file is not overlaid.
+   */
+  async readOverlaidFile(
+    wsPath: string,
+  ): Promise<{ kind: 'present'; text: string } | { kind: 'removed' } | { kind: 'unhandled' }> {
+    const isStagedRemoval =
+      this.mode === 'draft' &&
+      Boolean(
+        this.manifest?.changedPaths?.some(
+          (c) => c.path === wsPath && c.changeKind === 'removed',
+        ),
+      );
+    if (isStagedRemoval) {
+      return { kind: 'removed' };
+    }
     const refName = this.effectiveRefName();
     const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/file?ref=${encodeURIComponent(refName)}&path=${encodeURIComponent(wsPath)}`;
     const res = await fetch(url, { headers: this.headers() });
-    if (!res.ok) return null;
-    return res.text();
+    if (res.ok) {
+      return { kind: 'present', text: await res.text() };
+    }
+    if (res.status === 404 && this.mode === 'draft') {
+      const stillRemoved = Boolean(
+        this.manifest?.changedPaths?.some(
+          (c) => c.path === wsPath && c.changeKind === 'removed',
+        ),
+      );
+      if (stillRemoved) {
+        return { kind: 'removed' };
+      }
+    }
+    return { kind: 'unhandled' };
+  }
+
+  async readOverlaidFileText(wsPath: string): Promise<string | null> {
+    const res = await this.readOverlaidFile(wsPath);
+    return res.kind === 'present' ? res.text : null;
   }
 
   /**
@@ -405,6 +452,8 @@ export class DraftOverlayController {
             treeSha256: nextTree,
             mode: this.mode,
             changedPaths: allPaths,
+            refName: this.refName,
+            sessionId: this.daemon.sessionId,
           });
         }
       };

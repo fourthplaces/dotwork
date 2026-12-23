@@ -303,3 +303,96 @@ test('M19 P1-10: DraftOverlayController filters foreign-Take SSE events and pres
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('M20 P2-5 & P2-7: refreshManifest ignores stale out-of-order responses and readOverlaidFile marks staged removals explicitly', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-m20-overlay-'));
+  const origFetch = globalThis.fetch;
+  try {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    let manifestCall = 0;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/draft/manifest')) {
+        manifestCall += 1;
+        const idx = manifestCall;
+        if (idx === 1) {
+          await firstGate;
+          return new Response(
+            JSON.stringify({
+              sessionId: 's-m20',
+              refName: 'take/active',
+              hasDraft: true,
+              unsavedBeats: 1,
+              mainBeatId: 'b-1',
+              mainTreeSha256: 'main-old',
+              draftBeatId: 'b-2',
+              draftTreeSha256: 'older-sha',
+              changedPaths: [],
+              pcFiles: [],
+              designerReady: true,
+              designerProvider: 'mock',
+              designerModel: 'mock',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            sessionId: 's-m20',
+            refName: 'take/active',
+            hasDraft: true,
+            unsavedBeats: 2,
+            mainBeatId: 'b-1',
+            mainTreeSha256: 'main-new',
+            draftBeatId: 'b-3',
+            draftTreeSha256: 'newer-sha',
+            changedPaths: [{ path: 'code/src/removed.ts', changeKind: 'removed', sha256: '' }],
+            pcFiles: [],
+            designerReady: true,
+            designerProvider: 'mock',
+            designerModel: 'mock',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      refName: 'take/active',
+      daemon: {
+        endpoint: 'http://127.0.0.1:1',
+        sessionId: 's-m20',
+        projectRoot: tmp,
+        repoRoot: tmp,
+        spawned: false,
+        async close() {},
+      },
+    });
+
+    const p1 = ctrl.refreshManifest();
+    const p2 = ctrl.refreshManifest();
+    await p2;
+    releaseFirst();
+    await p1;
+
+    assert.equal(
+      ctrl.getManifest()?.draftTreeSha256,
+      'newer-sha',
+      'P2-5: Older overlapping manifest response must NEVER overwrite newer manifest!',
+    );
+
+    const removedRes = await ctrl.readOverlaidFile('code/src/removed.ts');
+    assert.deepEqual(
+      removedRes,
+      { kind: 'removed' },
+      'P2-7: Staged host deletion must return explicit removed marker instead of null!',
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

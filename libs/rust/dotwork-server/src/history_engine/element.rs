@@ -208,11 +208,21 @@ pub fn filter_beats_for_element_on_ref(
     ref_name: Option<&str>,
 ) -> Result<Vec<ElementTimelineBeat>, String> {
     let head_norm = normalize_path(head_file);
-    let target_ref = ref_name.filter(|r| !r.is_empty()).unwrap_or(MAIN_REF);
-    let tip_beat_id = store
-        .resolve_ref(target_ref)
-        .unwrap_or_else(|| store.live_beat_id())
-        .to_string();
+    let target_ref = match ref_name {
+        None => MAIN_REF,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("`refName` must not be blank or whitespace.".to_string());
+            }
+            trimmed
+        }
+    };
+    let tip_beat_id = match store.resolve_ref(target_ref) {
+        Some(bid) => bid.to_string(),
+        None if target_ref == MAIN_REF => store.live_beat_id().to_string(),
+        None => return Err(format!("Unknown ref `{target_ref}`.")),
+    };
     let head_view = store
         .project_beat(&tip_beat_id)
         .unwrap_or_else(|| store.live_view());

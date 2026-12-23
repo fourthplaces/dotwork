@@ -2553,17 +2553,20 @@ impl Session {
     /// Returns the clean relative `.pc` paths actually persisted to disk, or an explicit error
     /// if any filesystem write/rename/delete fails. `last_flushed_disk_pc` is updated ONLY after
     /// the corresponding disk write succeeds.
-    pub(crate) fn persist_pc_changes_to_disk(
+    /// Persist `.pc` writes/removals (plus any paired `.pc.tsx`/`.pc.css` companions) through
+    /// ONE journaled, fingerprint-checked `apply_disk_batch_atomic_with_journal_checked` batch.
+    pub(crate) fn persist_pc_changes_to_disk_checked(
         &mut self,
         written: &[(String, String)],
         removed: &[String],
         allowed_roots: &[PathBuf],
-    ) -> Result<Vec<String>, String> {
+        expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
+    ) -> Result<(Vec<String>, Option<String>), String> {
         if written.is_empty() && removed.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         let Some(sp) = self.source_path.clone() else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         };
         let path_allowed = |p: &Path| {
             if allowed_roots.is_empty() {
@@ -2580,14 +2583,35 @@ impl Session {
                 sp.display()
             ));
         }
-        let (ops, persisted_written, persisted_removed, persisted_paths) =
+        let (mut ops, persisted_written, persisted_removed, persisted_paths) =
             self.prepare_pc_disk_ops(written, removed, allowed_roots)?;
+        let (companion_ops, removed_companions, restored_companions) =
+            live_draft::prepare_companion_disk_ops(self, written, removed, None, allowed_roots)?;
+        ops.extend(companion_ops);
         let tx_dir = self
             .draft_persist_anchor()
             .map(|root| live_draft::live_draft_persist_dir(root).join("disk-tx"));
-        apply_disk_batch_atomic_with_journal(&ops, tx_dir.as_deref())?;
+        let durability_warning = apply_disk_batch_atomic_with_journal_checked(
+            &ops,
+            tx_dir.as_deref(),
+            expected_prior_fps,
+        )?;
+        for (rel, ext) in removed_companions {
+            self.removed_pc_companions
+                .entry(rel)
+                .or_default()
+                .insert(ext);
+        }
+        for (rel, ext) in restored_companions {
+            if let Some(set) = self.removed_pc_companions.get_mut(&rel) {
+                set.remove(&ext);
+                if set.is_empty() {
+                    self.removed_pc_companions.remove(&rel);
+                }
+            }
+        }
         self.record_persisted_pc_flush(&persisted_written, &persisted_removed);
-        Ok(persisted_paths)
+        Ok((persisted_paths, durability_warning))
     }
 
     /// True when this session is backed by a packed archive (path-backed `.dotproj`/`.dotwork` or
@@ -2853,13 +2877,14 @@ impl Session {
     /// `.pc.tsx`/`.pc.css` companion regeneration and removal), keeping `pc_rev_history`,
     /// `recent_studio_pc_hashes` (echo suppression), `last_flushed_disk_pc`, and
     /// `last_disk_flushed_non_pc` in sync with disk.
-    pub(crate) fn persist_changed_workspace_pc_to_disk(
+    pub(crate) fn persist_changed_workspace_pc_to_disk_checked(
         &mut self,
         changed_paths: &[String],
         allowed_roots: &[PathBuf],
-    ) -> Result<Vec<String>, String> {
+        expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
+    ) -> Result<(Vec<String>, Option<String>), String> {
         if self.is_archive_session() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         let mut written: Vec<(String, String)> = Vec::new();
         let mut removed: Vec<String> = Vec::new();
@@ -2920,7 +2945,7 @@ impl Session {
             }
         }
         if written.is_empty() && removed.is_empty() && non_pc_writes.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         let (mut batch_ops, persisted_written, persisted_removed, persisted_pc) =
             self.prepare_pc_disk_ops(&written, &removed, allowed_roots)?;
@@ -2941,7 +2966,11 @@ impl Session {
         let tx_dir = self
             .draft_persist_anchor()
             .map(|root| live_draft::live_draft_persist_dir(root).join("disk-tx"));
-        apply_disk_batch_atomic_with_journal(&batch_ops, tx_dir.as_deref())?;
+        let durability_warning = apply_disk_batch_atomic_with_journal_checked(
+            &batch_ops,
+            tx_dir.as_deref(),
+            expected_prior_fps,
+        )?;
         for (rel, ext) in removed_companions {
             self.removed_pc_companions
                 .entry(rel)
@@ -2976,7 +3005,7 @@ impl Session {
                 snap.flushed_at_ms = 0;
             }
         }
-        Ok(persisted_pc)
+        Ok((persisted_pc, durability_warning))
     }
 
     /// Evict abandoned live-streaming buffers past `STREAM_IDLE_TTL_MS` and drop `live_html_cache`
@@ -4064,17 +4093,6 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
     }
     finalize_disk_tx_commit(tx_dir)?;
     Ok(true)
-}
-
-/// Apply a multi-file disk batch with fsynced temp files, exclusive conflict-aware durable
-/// before-image recovery journal (`tx_dir/pending.json`), parent-directory fsyncs, and explicit
-/// rollback error reporting.
-pub(crate) fn apply_disk_batch_atomic_with_journal(
-    ops: &[DiskBatchOp],
-    tx_dir: Option<&Path>,
-) -> Result<(), String> {
-    let _ = apply_disk_batch_atomic_with_journal_checked(ops, tx_dir, None)?;
-    Ok(())
 }
 
 /// Apply a multi-file disk batch with optional expected prior disk fingerprint verification

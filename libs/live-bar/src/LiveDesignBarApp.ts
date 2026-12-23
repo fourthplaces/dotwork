@@ -90,6 +90,8 @@ interface LivePinRecord {
 interface PreparedSaveState {
   open: boolean;
   preparing: boolean;
+  sessionId: string;
+  refName: string;
   compatibility: 'clean' | 'needsDependencies' | 'blockedByLock' | 'hasConflicts' | 'hasDiagnostics';
   changedPaths: string[];
   affectedComponentCount: number;
@@ -856,6 +858,8 @@ export function mountLiveDesignBarApp(
           saveState.compatibility === 'needsDependencies' ||
           saveState.compatibility === 'hasDiagnostics';
         void commitSaveToDisk(
+          saveState.sessionId,
+          saveState.refName,
           saveState.strategy,
           saveState.scopeFile,
           saveState.scopeElementId,
@@ -1043,17 +1047,34 @@ export function mountLiveDesignBarApp(
     }
   }
 
+  let configReqSeq = 0;
+  let appliedConfigReqSeq = 0;
+  let appliedSourceMapReqSeq = 0;
+
   async function refreshConfig() {
+    const reqSeq = ++configReqSeq;
     try {
       const res = await fetch('/__dotwork/config', { cache: 'no-store' });
-      if (!res.ok || destroyed) return;
+      if (!res.ok || destroyed || reqSeq < appliedConfigReqSeq) return;
       const data = (await res.json()) as BarConfigResponse;
-      if (destroyed) return;
+      if (destroyed || reqSeq < appliedConfigReqSeq) return;
+      appliedConfigReqSeq = reqSeq;
       const prevSessionId = config?.sessionId;
+      const prevRefName = config?.refName;
       config = data;
       compareMode = data.mode;
+      // P1-10: Invalidate any open review modal if owning session or refName changed!
+      if (
+        saveState &&
+        (saveState.sessionId !== data.sessionId || saveState.refName !== data.refName)
+      ) {
+        strategyPrepareSeq += 1;
+        saveState = null;
+      }
       if (data.sessionId && data.sessionId !== prevSessionId) {
         connectSse(data.sessionId);
+      } else if (prevRefName && prevRefName !== data.refName) {
+        clearFlightCssPatch();
       }
       render();
       if (data.sessionId) {
@@ -1061,9 +1082,10 @@ export function mountLiveDesignBarApp(
           `/__dotwork/api/sessions/${encodeURIComponent(data.sessionId)}/draft/source-map?ref=${encodeURIComponent(data.mode === 'disk' ? 'main' : data.refName)}`,
           { cache: 'no-store' },
         );
-        if (smRes.ok && !destroyed) {
+        if (smRes.ok && !destroyed && reqSeq >= appliedSourceMapReqSeq) {
           const smData = (await smRes.json()) as { sourceMap?: PcSourceMap };
-          if (smData.sourceMap) {
+          if (smData.sourceMap && reqSeq >= appliedSourceMapReqSeq) {
+            appliedSourceMapReqSeq = reqSeq;
             sourceMap = smData.sourceMap;
           }
         }
@@ -1229,6 +1251,8 @@ export function mountLiveDesignBarApp(
             saveState = {
               open: true,
               preparing: false,
+              sessionId: pinSessionId,
+              refName: pinRefName,
               compatibility: prep.payload.compatibility ?? 'clean',
               changedPaths: prep.payload.changedPaths ?? [],
               affectedComponentCount:
@@ -1353,6 +1377,8 @@ export function mountLiveDesignBarApp(
         saveState = {
           open: true,
           preparing: false,
+          sessionId: keepSessionId,
+          refName: keepRefName,
           compatibility: prep.payload.compatibility ?? 'clean',
           changedPaths: prep.payload.changedPaths ?? [],
           affectedComponentCount:
@@ -1380,6 +1406,8 @@ export function mountLiveDesignBarApp(
       saving = false;
       render();
       await commitSaveToDisk(
+        keepSessionId,
+        keepRefName,
         { kind: 'upstream', includeSharedTokens: true },
         undefined,
         undefined,
@@ -1399,6 +1427,8 @@ export function mountLiveDesignBarApp(
   }
 
   async function commitSaveToDisk(
+    targetSessionId: string,
+    targetRefName: string,
     strategy?: ImpactGraftStrategy,
     scopeFile?: string,
     scopeElementId?: string,
@@ -1407,13 +1437,13 @@ export function mountLiveDesignBarApp(
     expectedMainTreeSha256?: string,
     allowWarnings = false,
   ) {
-    if (!config?.sessionId) return;
+    if (!targetSessionId) return;
     saving = true;
     render();
     try {
       const result = await commitLiveDraftSave(fetch, {
-        sessionId: config.sessionId,
-        refName: config.refName,
+        sessionId: targetSessionId,
+        refName: targetRefName,
         strategy,
         scopeFile,
         scopeElementId,
@@ -1426,11 +1456,13 @@ export function mountLiveDesignBarApp(
         showToast(result.error ?? 'Save failed', 'error');
         return;
       }
-      clearFlightCssPatch();
-      strategyPrepareSeq += 1;
-      saveState = null;
-      compareMode = 'draft';
-      await refreshConfig();
+      if (config?.sessionId === targetSessionId && config?.refName === targetRefName) {
+        clearFlightCssPatch();
+        strategyPrepareSeq += 1;
+        saveState = null;
+        compareMode = 'draft';
+        await refreshConfig();
+      }
       const count = result.diskWrittenPaths?.length ?? 0;
       const warnings = [
         ...(result.regenerationWarnings ?? []),
@@ -1756,8 +1788,8 @@ export function mountLiveDesignBarApp(
               ? ((parsed.payload as { refName?: string }).refName ?? '').trim()
               : '';
           const matchesActiveRef = !config?.refName || (evRef.length > 0 && evRef === config.refName);
+          if (!matchesActiveRef) return;
           if (
-            matchesActiveRef &&
             compareMode !== 'disk' &&
             parsed.payload?.liveCssPatch &&
             parsed.payload.treeSha256
@@ -1774,9 +1806,8 @@ export function mountLiveDesignBarApp(
               ? ((parsed.payload as { refName?: string }).refName ?? '').trim()
               : '';
           const matchesActiveRef = !config?.refName || (evRef.length > 0 && evRef === config.refName);
-          if (matchesActiveRef) {
-            clearFlightCssPatch();
-          }
+          if (!matchesActiveRef) return;
+          clearFlightCssPatch();
           void refreshConfig();
         } else if (
           parsed.eventType === 'room_message_appended' ||

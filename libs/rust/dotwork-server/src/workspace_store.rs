@@ -391,6 +391,9 @@ pub enum DocOp {
 #[derive(Debug, Clone)]
 pub struct WorkspaceTransaction {
     pub author: String,
+    /// Optional resolved collaborator/principal actor ID used for `FieldLock` ownership checks
+    /// (distinct from display `author` annotation).
+    pub actor_id: Option<String>,
     /// `"user"` or `"ai"` (for history attribution).
     pub by: String,
     pub label: String,
@@ -406,6 +409,7 @@ impl WorkspaceTransaction {
     pub fn new(author: impl Into<String>, by: impl Into<String>, label: impl Into<String>) -> Self {
         Self {
             author: author.into(),
+            actor_id: None,
             by: by.into(),
             label: label.into(),
             style_id: None,

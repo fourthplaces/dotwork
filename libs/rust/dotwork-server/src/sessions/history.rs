@@ -609,14 +609,18 @@ impl SessionStore {
                 }
             }
             let take_abort_snap = s.workspace.history().take_abort_snapshot(ref_key);
-            s.workspace.history_mut().begin_deferred_compaction();
             let prev_beat_baselines = s.beat_disk_baselines.clone();
+            let prev_pending_deletes = s.draft_pending_deletes.clone();
             super::live_draft::record_take_first_touch_baselines(s, ref_key, &touched_paths, None)?;
+            // P0-2: Reconcile `draft_pending_deletes` on generic Take writes so a subsequent
+            // PutText/PutBlob/PatchText/Move destination resolves any stale pending deletion!
+            super::live_draft::reconcile_take_pending_deletes_after_ops(s, ref_key, &tx.ops);
             let kind = if tx.by == "ai" {
                 BeatKind::AiTurn
             } else {
                 BeatKind::Edit
             };
+            s.workspace.history_mut().begin_deferred_compaction();
             let outcome = match s.workspace.history_mut().commit_tx_on(
                 ref_key,
                 tx,
@@ -630,6 +634,7 @@ impl SessionStore {
                 Err(err) => {
                     s.draft_disk_baselines = prev_baselines;
                     s.beat_disk_baselines = prev_beat_baselines;
+                    s.draft_pending_deletes = prev_pending_deletes;
                     s.workspace
                         .history_mut()
                         .rollback_failed_take_commit(take_abort_snap);
@@ -641,14 +646,18 @@ impl SessionStore {
                     s.beat_disk_baselines.insert(bid.clone(), map);
                 }
             }
-            if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
-                s.draft_disk_baselines = prev_baselines;
-                s.beat_disk_baselines = prev_beat_baselines;
-                s.workspace
-                    .history_mut()
-                    .rollback_failed_take_commit(take_abort_snap);
-                return Err(format!("Failed to persist take commit to disk: {err}"));
-            }
+            let persistence_warning = match self.persist_live_draft_store_if_disk_backed(s) {
+                Ok(warn) => warn,
+                Err(err) => {
+                    s.draft_disk_baselines = prev_baselines;
+                    s.beat_disk_baselines = prev_beat_baselines;
+                    s.draft_pending_deletes = prev_pending_deletes;
+                    s.workspace
+                        .history_mut()
+                        .rollback_failed_take_commit(take_abort_snap);
+                    return Err(format!("Failed to persist take commit to disk: {err}"));
+                }
+            };
             s.workspace.history_mut().maybe_auto_compact();
             let refs = s.workspace.history().refs().clone();
             let active_takes = summarize_active_takes(s.workspace.history());
@@ -658,6 +667,7 @@ impl SessionStore {
                 "treeSha256": outcome.tree_sha256,
                 "changedPaths": outcome.changed_paths,
                 "mutated": outcome.mutated,
+                "persistenceWarning": persistence_warning,
             });
             let ev_payload = json!({
                 "refs": refs,
@@ -949,23 +959,31 @@ impl SessionStore {
                 );
             }
             let allowed_roots = self.allowed_roots.read().clone().unwrap_or_default();
-            let (validated_non_pc_dsts, pre_existing_companions) = if tgt == MAIN_REF {
-                if !allow_disk_overwrite {
-                    super::live_draft::verify_history_apply_main_freshness(
+            let (verified_main_prior_fps, validated_non_pc_dsts, pre_existing_companions) =
+                if tgt == MAIN_REF {
+                    let verified_fps = if !allow_disk_overwrite {
+                        Some(super::live_draft::verify_history_apply_main_freshness(
+                            s,
+                            picks,
+                            &prepared.changed_paths,
+                        )?)
+                    } else {
+                        None
+                    };
+                    let (dsts, comps) = super::live_draft::prevalidate_main_disk_destinations(
                         s,
-                        picks,
                         &prepared.changed_paths,
+                        &allowed_roots,
+                        true,
                     )?;
-                }
-                super::live_draft::prevalidate_main_disk_destinations(
-                    s,
-                    &prepared.changed_paths,
-                    &allowed_roots,
-                    true,
-                )?
-            } else {
-                (std::collections::BTreeMap::new(), std::collections::BTreeSet::new())
-            };
+                    (verified_fps, dsts, comps)
+                } else {
+                    (
+                        None,
+                        std::collections::BTreeMap::new(),
+                        std::collections::BTreeSet::new(),
+                    )
+                };
 
             let prev_tgt_head = s.workspace.history().resolve_ref(tgt).map(str::to_string);
             let prev_rev = s.workspace.history().rev();
@@ -1142,6 +1160,12 @@ impl SessionStore {
             } else {
                 None
             };
+            let prev_pending_deletes = s.draft_pending_deletes.clone();
+            let candidate_ops_for_tombstones = if tgt != MAIN_REF {
+                prepared.candidate_ops.clone()
+            } else {
+                Vec::new()
+            };
             s.workspace.history_mut().begin_deferred_compaction();
             let res = match apply_prepared_commit(s.workspace.history_mut(), prepared, author, label) {
                 Ok(out) => out,
@@ -1153,8 +1177,15 @@ impl SessionStore {
             let mut events = Vec::new();
             let mut restored_payload = None;
             let mut disk_written_paths: Vec<String> = Vec::new();
+            let mut durability_warnings: Vec<String> = Vec::new();
 
             if tgt != MAIN_REF && res.mutated {
+                // P0-2: Resolve any stale `draft_pending_deletes` overwritten by Take composition!
+                super::live_draft::reconcile_take_pending_deletes_after_ops(
+                    s,
+                    tgt,
+                    &candidate_ops_for_tombstones,
+                );
                 let inherited = precomputed_inherited.unwrap_or_default();
                 if !inherited.is_empty() {
                     if let Some(ref bid) = res.beat_id {
@@ -1162,46 +1193,24 @@ impl SessionStore {
                     }
                     s.draft_disk_baselines.insert(tgt.to_string(), inherited);
                 }
-                if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
-                    s.draft_disk_baselines = prev_draft_baselines;
-                    s.beat_disk_baselines = prev_beat_baselines;
-                    if let Some(snap) = take_abort_snap {
-                        s.workspace.history_mut().rollback_failed_take_commit(snap);
+                match self.persist_live_draft_store_if_disk_backed(s) {
+                    Ok(warn) => {
+                        if let Some(w) = warn {
+                            durability_warnings.push(w);
+                        }
                     }
-                    return Err(format!("Failed to persist take composition to disk: {err}"));
+                    Err(err) => {
+                        s.draft_disk_baselines = prev_draft_baselines;
+                        s.beat_disk_baselines = prev_beat_baselines;
+                        s.draft_pending_deletes = prev_pending_deletes;
+                        if let Some(snap) = take_abort_snap {
+                            s.workspace.history_mut().rollback_failed_take_commit(snap);
+                        }
+                        return Err(format!("Failed to persist take composition to disk: {err}"));
+                    }
                 }
                 s.workspace.history_mut().maybe_auto_compact();
             } else if tgt == MAIN_REF && res.mutated {
-                let expected_prior_fps: Option<std::collections::BTreeMap<std::path::PathBuf, String>> =
-                    if allow_disk_overwrite {
-                        None
-                    } else {
-                        let mut map = std::collections::BTreeMap::new();
-                        for (ws_path, (dst, maybe_bytes)) in &prev_disk_images {
-                            let _ = ws_path;
-                            let fp = match maybe_bytes {
-                                Some(b) => super::sha256_hex(b),
-                                None => "__MISSING__".to_string(),
-                            };
-                            map.insert(SessionStore::canonical_or_absolute(dst), fp);
-                        }
-                        if let Some(pc_base) = s.pc_disk_base_dir() {
-                            for ws_path in &res.changed_paths {
-                                if let Some(rel) = ws_path.strip_prefix("pc/") {
-                                    let dst = pc_base.join(rel);
-                                    let fp = match std::fs::read(&dst) {
-                                        Ok(b) => super::sha256_hex(&b),
-                                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                                            "__MISSING__".to_string()
-                                        }
-                                        Err(_) => continue,
-                                    };
-                                    map.insert(SessionStore::canonical_or_absolute(&dst), fp);
-                                }
-                            }
-                        }
-                        Some(map)
-                    };
                 let empty_explicit_deletes = std::collections::BTreeSet::new();
                 match super::live_draft::flush_main_commit_to_disk(
                     s,
@@ -1211,9 +1220,10 @@ impl SessionStore {
                     true,
                     Some(&pre_existing_companions),
                     &empty_explicit_deletes,
-                    expected_prior_fps.as_ref(),
+                    verified_main_prior_fps.as_ref(),
                 ) {
-                    Ok((written_pc, _removed_pc, written_paths, written_non_pc, _regen_warnings)) => {
+                    Ok((written_pc, _removed_pc, written_paths, written_non_pc, flush_warnings)) => {
+                        durability_warnings.extend(flush_warnings);
                         let new_main_beat_id = s.workspace.history().live_beat_id().to_string();
                         super::live_draft::commit_post_publish_disk_images(
                             s,
@@ -1258,6 +1268,9 @@ impl SessionStore {
                     "renderModuleId": s.render_module_id,
                     "history": s.workspace.history_summaries(),
                 }));
+            } else {
+                // P2-1: Always clear deferred compaction even on no-op (`!res.mutated`) apply!
+                s.workspace.history_mut().maybe_auto_compact();
             }
 
             let out = json!({
@@ -1268,6 +1281,7 @@ impl SessionStore {
                 "changedPaths": res.changed_paths,
                 "diskWrittenPaths": disk_written_paths,
                 "mutated": res.mutated,
+                "durabilityWarnings": durability_warnings,
             });
             (s.rev, out, events, restored_payload, s.snapshot_json())
         };

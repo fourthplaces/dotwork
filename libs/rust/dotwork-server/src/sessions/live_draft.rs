@@ -774,7 +774,7 @@ pub(super) fn verify_history_apply_main_freshness(
     s: &super::Session,
     picks: &[DraftPick],
     changed_paths: &[String],
-) -> Result<(), String> {
+) -> Result<BTreeMap<PathBuf, String>, String> {
     let h = s.workspace.history();
     let main_view = h.live_view();
     let all_full_graph = picks
@@ -785,6 +785,7 @@ pub(super) fn verify_history_apply_main_freshness(
         .iter()
         .map(|p| (p.beat_id.clone(), resolve_beat_disk_baselines(s, &p.beat_id)))
         .collect();
+    let mut verified_fps: BTreeMap<PathBuf, String> = BTreeMap::new();
 
     for ws_path in changed_paths {
         let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? else {
@@ -871,8 +872,9 @@ pub(super) fn verify_history_apply_main_freshness(
                 }
             }
         }
+        verified_fps.insert(SessionStore::canonical_or_absolute(&dst), actual_fp);
     }
-    Ok(())
+    Ok(verified_fps)
 }
 
 /// Safe UTF-8 char-boundary hash prefix (never panics on non-ASCII persisted baseline strings).
@@ -915,15 +917,51 @@ fn compute_review_draft_hash(tree_sha: &str, pending_deletes: &[String]) -> Stri
     super::sha256_hex(material.as_bytes())
 }
 
+/// Single canonical owner for reconciling `draft_pending_deletes` after ANY Take write/compose
+/// (`live_draft_stage_files`, `history_commit_on_take`, `history_apply(take)`): any write, patch,
+/// or Move destination clears a stale pending deletion for that normalized path so a Take can
+/// NEVER simultaneously carry live content and an unresolved tombstone for the same path!
+pub(super) fn reconcile_take_pending_deletes_after_ops(
+    s: &mut super::Session,
+    ref_key: &str,
+    ops: &[DocOp],
+) {
+    let Some(del_set) = s.draft_pending_deletes.get_mut(ref_key) else {
+        return;
+    };
+    for op in ops {
+        match op {
+            DocOp::PutText { path, .. }
+            | DocOp::PutBlob { path, .. }
+            | DocOp::PatchText { path, .. } => {
+                if let Ok(norm) = crate::workspace_store::normalize_doc_path(path) {
+                    del_set.remove(&norm);
+                }
+            }
+            DocOp::Move { to, .. } => {
+                if let Ok(norm_to) = crate::workspace_store::normalize_doc_path(to) {
+                    del_set.remove(&norm_to);
+                }
+            }
+            DocOp::Delete { .. } => {}
+        }
+    }
+    if del_set.is_empty() {
+        s.draft_pending_deletes.remove(ref_key);
+    }
+}
+
 /// Verify that every disk-mapped path in `changed_paths` still matches what Dotwork last
 /// persisted to disk (for `pc/*`, `expected_fps`; for publishable non-`.pc` paths,
 /// `s.last_disk_flushed_non_pc` so memory-only edits like `write_code_file` never touch disk or
 /// falsely block Undo, while post-Keep IDE edits STILL fail closed!).
+/// Returns the exact canonical destination -> verified fingerprint map for checked publication!
 pub(super) fn verify_disk_matches_snapshot_fps(
     s: &super::Session,
     changed_paths: &[String],
     expected_fps: &BTreeMap<String, String>,
-) -> Result<(), String> {
+) -> Result<BTreeMap<PathBuf, String>, String> {
+    let mut verified_fps: BTreeMap<PathBuf, String> = BTreeMap::new();
     for ws_path in changed_paths {
         if !(ws_path.starts_with("pc/") || is_publishable_non_pc_path(ws_path)) {
             continue;
@@ -957,8 +995,9 @@ pub(super) fn verify_disk_matches_snapshot_fps(
                 short_hash_prefix(&actual_fp)
             ));
         }
+        verified_fps.insert(SessionStore::canonical_or_absolute(&dst), actual_fp);
     }
-    Ok(())
+    Ok(verified_fps)
 }
 
 /// Pure read-only capture of actual pre-publish disk bytes (`(dst, Some(bytes))` or `(dst, None)`
@@ -1630,21 +1669,21 @@ impl SessionStore {
     pub(super) fn persist_live_draft_store_if_disk_backed(
         &self,
         s: &mut super::Session,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let Some(root) = s.draft_persist_anchor().map(Path::to_path_buf) else {
-            return Ok(());
+            return Ok(None);
         };
         let dir = live_draft_persist_dir(&root);
         let _lock = crate::history_engine::persist::acquire_persist_lock(&dir)?;
         self.verify_persisted_generation_for_write(s, &dir)?;
         let draft_meta = Self::build_persisted_draft_meta(s);
-        let new_gen = if s.persisted_draft_needs_full_rewrite {
-            let g = s
+        let (new_gen, head_sync_warn) = if s.persisted_draft_needs_full_rewrite {
+            let res = s
                 .workspace
                 .history()
                 .save_to_dir_with_meta(&dir, Some(&draft_meta))?;
             s.persisted_draft_needs_full_rewrite = false;
-            g
+            res
         } else {
             s.workspace
                 .history()
@@ -1652,7 +1691,7 @@ impl SessionStore {
         };
         s.persisted_draft_generation = new_gen;
         s.persisted_draft_head_exists = true;
-        Ok(())
+        Ok(head_sync_warn)
     }
 
     fn persist_live_draft_store_full_with_held_lock(
@@ -1660,25 +1699,25 @@ impl SessionStore {
         s: &mut super::Session,
         dir: &Path,
         _lock: &crate::history_engine::persist::PersistDirLock,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         self.verify_persisted_generation_for_write(s, dir)?;
         let draft_meta = Self::build_persisted_draft_meta(s);
-        let new_gen = s
+        let (new_gen, head_sync_warn) = s
             .workspace
             .history()
             .save_to_dir_with_meta(dir, Some(&draft_meta))?;
         s.persisted_draft_needs_full_rewrite = false;
         s.persisted_draft_generation = new_gen;
         s.persisted_draft_head_exists = true;
-        Ok(())
+        Ok(head_sync_warn)
     }
 
     pub(super) fn persist_live_draft_store_full(
         &self,
         s: &mut super::Session,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let Some(root) = s.draft_persist_anchor().map(Path::to_path_buf) else {
-            return Ok(());
+            return Ok(None);
         };
         let dir = live_draft_persist_dir(&root);
         let lock = crate::history_engine::persist::acquire_persist_lock(&dir)?;
@@ -2332,7 +2371,6 @@ impl SessionStore {
             // Snapshot exact pre-mutation Take state + baselines + pending deletes + scopes so
             // any commit or CAS persistence failure rolls back cleanly with ZERO orphaned beats!
             let take_abort_snap = s.workspace.history().take_abort_snapshot(&ref_key);
-            s.workspace.history_mut().begin_deferred_compaction();
             let prev_baselines = s.draft_disk_baselines.clone();
             let prev_beat_baselines = s.beat_disk_baselines.clone();
             let prev_pending_deletes = s.draft_pending_deletes.clone();
@@ -2346,16 +2384,8 @@ impl SessionStore {
                 .chain(normalized_deletes.iter().cloned())
                 .collect();
             record_take_first_touch_baselines(s, &ref_key, &touched_paths, expected_disk_fps)?;
-            // If a later edit recreates a path that had a pending deletion, clear the stale
-            // pending-delete entry so it is treated as a normal staged write!
-            if let Some(del_set) = s.draft_pending_deletes.get_mut(&ref_key) {
-                for (ws_path, _) in &normalized_writes {
-                    del_set.remove(ws_path);
-                }
-                if del_set.is_empty() {
-                    s.draft_pending_deletes.remove(&ref_key);
-                }
-            }
+            // P0-2: Reconcile `draft_pending_deletes` via ONE canonical owner!
+            reconcile_take_pending_deletes_after_ops(s, &ref_key, &ops);
             if let Some(scope) = requested_scope {
                 s.draft_requested_scopes
                     .insert(ref_key.clone(), scope.clone());
@@ -2373,6 +2403,8 @@ impl SessionStore {
             }
 
             // 3. Commit atomically onto the Draft Take (NEVER touching `main` or disk!).
+            // Defer auto-compaction ONLY after fallible pre-checks have succeeded (P2-1).
+            s.workspace.history_mut().begin_deferred_compaction();
             let by = if author == "designer" || author == "ai" {
                 "ai"
             } else {
@@ -2501,13 +2533,20 @@ impl SessionStore {
         let h = s.workspace.history();
         // Always validate strategy shape FIRST (even on ancestor no-op Takes!).
         let picks = build_draft_picks(h, ref_key, strategy)?;
+        let all_ref_pending_deletes: Vec<String> = s
+            .draft_pending_deletes
+            .get(ref_key)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default();
         let pending_deletes = pending_deletes_for_picks(s, ref_key, &picks);
         let raw_draft_tree_sha = h
             .project_ref(ref_key)
             .map(|v| v.tree_snapshot().compute_hash());
+        // P1-5: Compute Take identity from the COMPLETE normalized intent (tree + all_ref_pending_deletes)
+        // regardless of publication scope so manifest, Prepare, and Keep ALWAYS agree on `draftTreeSha256`!
         let draft_tree_sha = raw_draft_tree_sha
             .as_deref()
-            .map(|sha| compute_review_draft_hash(sha, &pending_deletes));
+            .map(|sha| compute_review_draft_hash(sha, &all_ref_pending_deletes));
         let main_tree_sha = h.live_tree_sha256().to_string();
         let locked_paths: Vec<_> = s
             .reconciler
@@ -2859,7 +2898,7 @@ impl SessionStore {
                     .map(|v| {
                         compute_review_draft_hash(
                             &v.tree_snapshot().compute_hash(),
-                            &pending_deletes,
+                            &all_ref_pending_deletes,
                         )
                     });
                 if current_sha.as_deref() != Some(expected_sha) {
@@ -2918,8 +2957,10 @@ impl SessionStore {
                 }
                 let persistence_warning = if remaining_unsaved_paths.is_empty() {
                     if let Some((ref dir, ref lock)) = held_persist_lock {
-                        self.persist_live_draft_store_full_with_held_lock(s, dir, lock)
-                            .err()
+                        match self.persist_live_draft_store_full_with_held_lock(s, dir, lock) {
+                            Ok(warn) => warn,
+                            Err(err) => Some(err),
+                        }
                     } else {
                         None
                     }
@@ -3163,11 +3204,56 @@ impl SessionStore {
             let prev_undo = s.workspace.history().undo_snapshot();
             let prev_main_beat_id = s.workspace.history().live_beat_id().to_string();
             let prev_disk_images = capture_pre_publish_disk_images(s, &planned_changed_paths)?;
+            // Capture original Take authored paths BEFORE mutating `main` so a scoped Keep can
+            // construct a clean residual Take against the NEW `main` without pulling in unrelated
+            // main-only edits or resurrecting already-published files on restart! (P1-6)
+            let pre_keep_take_authored_paths: BTreeSet<String> = if !is_full_graph_save {
+                let h = s.workspace.history();
+                if let (Some(draft_beat), Some(draft_view)) =
+                    (h.resolve_ref(&ref_key), h.project_ref(&ref_key))
+                {
+                    let base_view = h
+                        .lca_beat(&prev_main_beat_id, draft_beat)
+                        .and_then(|lca| h.project_beat(&lca))
+                        .unwrap_or_else(|| h.live_view());
+                    diff_tree_paths(&base_view, &draft_view)
+                        .into_iter()
+                        .filter_map(|v| v.get("path").and_then(Value::as_str).map(str::to_string))
+                        .collect()
+                } else {
+                    BTreeSet::new()
+                }
+            } else {
+                BTreeSet::new()
+            };
             s.workspace.history_mut().begin_deferred_compaction();
             let res = match maybe_prepared {
-                Some(prepared) => {
-                    let mut outcome =
-                        apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
+                Some(mut prepared) => {
+                    // P1-1: Merge explicit pending deletions into `prepared.candidate_ops` BEFORE
+                    // `apply_prepared_commit` so a mixed forced Keep removes any memory-only
+                    // collaborator doc from `live_docs` inside the SAME beat!
+                    if !pending_deletes.is_empty() {
+                        let lv = s.workspace.history().live_view();
+                        for del_p in &pending_deletes {
+                            if lv.effective_doc_ref(del_p).is_some() {
+                                prepared.candidate_ops.push(DocOp::Delete {
+                                    path: del_p.clone(),
+                                });
+                            }
+                        }
+                    }
+                    let mut outcome = match apply_prepared_commit(
+                        s.workspace.history_mut(),
+                        prepared,
+                        author,
+                        label,
+                    ) {
+                        Ok(o) => o,
+                        Err(err) => {
+                            s.workspace.history_mut().maybe_auto_compact();
+                            return Err(err);
+                        }
+                    };
                     if !outcome.mutated && !pending_deletes.is_empty() {
                         outcome = s.workspace.history_mut().record_disk_delete_checkpoint(
                             author,
@@ -3253,11 +3339,48 @@ impl SessionStore {
                     s.draft_requested_scopes.remove(&ref_key);
                     let _ = s.workspace.history_mut().delete_take(&ref_key);
                 } else {
-                    if let Some(draft_view) = s.workspace.history().project_ref(&ref_key) {
-                        for item in diff_tree_paths(&s.workspace.history().live_view(), &draft_view)
-                        {
-                            if let Some(p) = item.get("path").and_then(Value::as_str) {
-                                remaining_unsaved_paths.push(p.to_string());
+                    // P1-6: Compute TRUE remaining Take-authored residuals (intersecting
+                    // `diff_tree_paths(new_main, old_draft)` with `pre_keep_take_authored_paths`)
+                    // and rebuild a clean residual Take based on NEW `main` so already-published
+                    // files NEVER resurrect on restart and unrelated `main`-only edits are NEVER
+                    // misclassified as Take edits!
+                    let mut residual_ops: Vec<DocOp> = Vec::new();
+                    if let Some(old_draft_view) = s.workspace.history().project_ref(&ref_key) {
+                        let new_main_view = s.workspace.history().live_view();
+                        for item in diff_tree_paths(&new_main_view, &old_draft_view) {
+                            let Some(p) = item.get("path").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            if !pre_keep_take_authored_paths.contains(p) {
+                                continue;
+                            }
+                            remaining_unsaved_paths.push(p.to_string());
+                            let kind = item
+                                .get("changeKind")
+                                .and_then(Value::as_str)
+                                .unwrap_or("modified");
+                            if kind == "removed" {
+                                residual_ops.push(DocOp::Delete {
+                                    path: p.to_string(),
+                                });
+                            } else if let Some(doc_ref) = old_draft_view.effective_doc_ref(p) {
+                                if doc_ref.kind == crate::workspace_store::DocKind::Text {
+                                    if let Some(text) = old_draft_view.read_text(p) {
+                                        residual_ops.push(DocOp::PutText {
+                                            path: p.to_string(),
+                                            content: text,
+                                            media_type: Some(doc_ref.media_type.clone()),
+                                            retention: Some(doc_ref.retention),
+                                        });
+                                    }
+                                } else if let Some(bytes) = old_draft_view.read_bytes(p) {
+                                    residual_ops.push(DocOp::PutBlob {
+                                        path: p.to_string(),
+                                        media_type: Some(doc_ref.media_type.clone()),
+                                        bytes: bytes.to_vec(),
+                                        retention: Some(doc_ref.retention),
+                                    });
+                                }
                             }
                         }
                     }
@@ -3290,24 +3413,44 @@ impl SessionStore {
                                 ref_map.insert(p.clone(), fp.clone());
                             }
                         }
+                        // Re-anchor the residual Take cleanly onto new `main`!
+                        let _ = s.workspace.history_mut().create_take(&ref_key, None);
+                        if !residual_ops.is_empty() {
+                            let mut residual_tx = WorkspaceTransaction::new(
+                                author,
+                                "user",
+                                "Residual unsaved edits after scoped Keep",
+                            );
+                            residual_tx.ops = residual_ops;
+                            let _ = s.workspace.history_mut().commit_tx_on(
+                                &ref_key,
+                                residual_tx,
+                                crate::history_engine::BeatKind::Edit,
+                                true,
+                                None,
+                                Vec::new(),
+                                None,
+                            );
+                        }
                         if let Some(tip_bid) =
                             s.workspace.history().resolve_ref(&ref_key).map(str::to_string)
                         {
-                            if let Some(beat_map) = s.beat_disk_baselines.get_mut(&tip_bid) {
-                                for (p, fp) in &refreshed_fps {
-                                    beat_map.insert(p.clone(), fp.clone());
-                                }
+                            if let Some(ref_map) = s.draft_disk_baselines.get(&ref_key).cloned() {
+                                s.beat_disk_baselines.insert(tip_bid, ref_map);
                             }
                         }
                     }
                 }
-                s.workspace.history_mut().maybe_auto_compact();
                 let persistence_warning = if let Some((ref dir, ref lock)) = held_persist_lock {
-                    self.persist_live_draft_store_full_with_held_lock(s, dir, lock)
-                        .err()
+                    match self.persist_live_draft_store_full_with_held_lock(s, dir, lock) {
+                        Ok(warn) => warn,
+                        Err(err) => Some(err),
+                    }
                 } else {
                     None
                 };
+                // Run deferred compaction ONLY AFTER both disk flush AND CAS head persistence finish!
+                s.workspace.history_mut().maybe_auto_compact();
 
                 let next_meta = s.workspace.meta().clone();
                 s.apply_meta(&next_meta);
@@ -3366,13 +3509,15 @@ impl SessionStore {
                         let _ = s.workspace.history_mut().delete_take(&ref_key);
                     }
                 }
-                s.workspace.history_mut().maybe_auto_compact();
                 let persistence_warning = if let Some((ref dir, ref lock)) = held_persist_lock {
-                    self.persist_live_draft_store_full_with_held_lock(s, dir, lock)
-                        .err()
+                    match self.persist_live_draft_store_full_with_held_lock(s, dir, lock) {
+                        Ok(warn) => warn,
+                        Err(err) => Some(err),
+                    }
                 } else {
                     None
                 };
+                s.workspace.history_mut().maybe_auto_compact();
                 let out = json!({
                     "ok": true,
                     "refName": ref_key,
@@ -3776,21 +3921,44 @@ impl SessionStore {
             .to_string();
         let next_content = if let Some(edits_arr) = ai_val.get("edits").and_then(Value::as_array) {
             if !edits_arr.is_empty() {
+                // P2-8: Validate and apply EVERY edit against a scratch document; reject the
+                // entire batch if ANY edit is malformed or fails to match (never claim full
+                // success on a partial edit application!).
                 let mut patched = file_content.clone();
-                let mut applied_any = false;
-                for ed in edits_arr {
-                    let Some(find) = ed.get("find").and_then(Value::as_str) else {
-                        continue;
+                for (idx, ed) in edits_arr.iter().enumerate() {
+                    let Some(find) = ed.get("find").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                        return Ok(json!({
+                            "ok": false,
+                            "mode": "error",
+                            "threadId": thread_id,
+                            "refName": ref_key,
+                            "reply": reply,
+                            "error": format!("Designer edit #{idx} is missing a non-empty `find` string."),
+                        }));
                     };
                     let Some(replace) = ed.get("replace").and_then(Value::as_str) else {
-                        continue;
+                        return Ok(json!({
+                            "ok": false,
+                            "mode": "error",
+                            "threadId": thread_id,
+                            "refName": ref_key,
+                            "reply": reply,
+                            "error": format!("Designer edit #{idx} is missing a `replace` string."),
+                        }));
                     };
-                    if !find.is_empty() && patched.contains(find) {
-                        patched = patched.replacen(find, replace, 1);
-                        applied_any = true;
+                    if !patched.contains(find) {
+                        return Ok(json!({
+                            "ok": false,
+                            "mode": "error",
+                            "threadId": thread_id,
+                            "refName": ref_key,
+                            "reply": reply,
+                            "error": format!("Designer edit #{idx} did not match current file content."),
+                        }));
                     }
+                    patched = patched.replacen(find, replace, 1);
                 }
-                applied_any.then_some(patched)
+                Some(patched)
             } else {
                 None
             }

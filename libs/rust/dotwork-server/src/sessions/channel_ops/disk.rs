@@ -524,11 +524,28 @@ impl SessionStore {
                 while hist.len() > 16 {
                     hist.pop_front();
                 }
+                let _held_persist_lock = if let Some(root) =
+                    s.draft_persist_anchor().map(std::path::Path::to_path_buf)
+                {
+                    let dir = super::super::live_draft::live_draft_persist_dir(&root);
+                    Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+                } else {
+                    None
+                };
+                let expected_disk_fps = s.pc_disk_base_dir().map(|base| {
+                    let mut m = std::collections::BTreeMap::new();
+                    m.insert(
+                        SessionStore::canonical_or_absolute(&base.join(clean)),
+                        sha256_hex(content.as_bytes()),
+                    );
+                    m
+                });
                 let allowed = self.allowed_roots();
-                if let Err(err) = s.persist_pc_changes_to_disk(
+                if let Err(err) = s.persist_pc_changes_to_disk_checked(
                     &[(clean.to_string(), normalized_text.clone())],
                     &[],
                     &allowed,
+                    expected_disk_fps.as_ref(),
                 ) {
                     if let Some(h) = s.recent_studio_pc_hashes.get_mut(clean) {
                         if h.back().is_some_and(|x| x == &merged_hash) {

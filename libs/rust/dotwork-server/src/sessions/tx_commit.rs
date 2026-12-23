@@ -526,6 +526,47 @@ pub(super) fn commit_validated_state_ops(
         }
     }
 
+    // P0-1: Route reconciled `.pc` commits through the SAME OS-locked, freshness-verified,
+    // prior-checked publication path as Keep and `/tx` so an uningested IDE disk edit can NEVER
+    // be silently overwritten by a Studio mutation!
+    let will_flush_pc = !is_external_fs
+        && !s.is_archive_session()
+        && (!written_pc_files.is_empty() || !staged_pc_removed.is_empty());
+    let _held_persist_lock = if will_flush_pc {
+        if let Some(root) = s.draft_persist_anchor().map(std::path::Path::to_path_buf) {
+            let dir = super::live_draft::live_draft_persist_dir(&root);
+            Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let verified_prior_fps: Option<std::collections::BTreeMap<std::path::PathBuf, String>> =
+        if will_flush_pc {
+            let pc_ws_paths: Vec<String> = touched_pc_paths
+                .iter()
+                .map(|clean| format!("pc/{clean}"))
+                .collect();
+            let pre_fps: std::collections::BTreeMap<String, String> = {
+                let lv = s.workspace.history().live_view();
+                pc_ws_paths
+                    .iter()
+                    .filter_map(|p| {
+                        lv.read_bytes(p)
+                            .map(|b| (p.clone(), super::sha256_hex(b.as_ref())))
+                    })
+                    .collect()
+            };
+            Some(super::live_draft::verify_disk_matches_snapshot_fps(
+                s,
+                &pc_ws_paths,
+                &pre_fps,
+            )?)
+        } else {
+            None
+        };
+
     // Single authoritative workspace commit & monotonic revision sync (`s.rev == workspace.rev()`).
     // If `s.workspace.commit(tx)` fails, none of `s.designs`, `s.pc_entries`, `s.roster`,
     // `s.reconciler`, or `s.room` have been mutated.
@@ -556,9 +597,12 @@ pub(super) fn commit_validated_state_ops(
             s.recent_studio_pc_hashes.remove(clean);
         }
     } else if !written_pc_files.is_empty() || !staged_pc_removed.is_empty() {
-        if let Err(err) =
-            s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed, allowed_roots)
-        {
+        if let Err(err) = s.persist_pc_changes_to_disk_checked(
+            &written_pc_files,
+            &staged_pc_removed,
+            allowed_roots,
+            verified_prior_fps.as_ref(),
+        ) {
             if s.workspace
                 .history_mut()
                 .rollback_failed_commit_with_undo(prev_rev, prev_undo)

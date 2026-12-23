@@ -4410,6 +4410,7 @@ public component HeroCard {
     //    (accidentally dropping Studio's `padding: 28px`). Safe 3-way merge MUST preserve BOTH
     //    `padding: 28px` and `"Updated By Agent"` AND write merged result back to disk!
     let v1_agent = v1.replace("\"Initial Title\"", "\"Updated By Agent\"");
+    std::fs::write(root.join("pc/app.pc"), &v1_agent).unwrap();
     let outcome = store
         .ingest_disk_pc_change(&ws_id, "app.pc", &v1_agent, false)
         .expect("ingest stale disk edit");

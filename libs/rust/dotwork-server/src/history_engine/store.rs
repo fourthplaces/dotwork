@@ -1287,8 +1287,13 @@ impl GraphHistoryStore {
                         retention: retention.unwrap_or_else(|| default_retention_for_path(&norm)),
                     };
                     if let Some(ref b) = before {
-                        if b.retention == RetentionPolicy::ImmutableSource && b.sha256 != after.sha256 {
-                            return Err(format!("Immutable source `{norm}` cannot be overwritten"));
+                        if b.retention == RetentionPolicy::ImmutableSource
+                            && (b.sha256 != after.sha256
+                                || after.retention != RetentionPolicy::ImmutableSource)
+                        {
+                            return Err(format!(
+                                "Immutable source `{norm}` cannot be overwritten or downgraded"
+                            ));
                         }
                     }
                     if before.as_ref() != Some(&after) {
@@ -1378,8 +1383,13 @@ impl GraphHistoryStore {
                         retention: retention.unwrap_or_else(|| default_retention_for_path(&norm)),
                     };
                     if let Some(ref b) = before {
-                        if b.retention == RetentionPolicy::ImmutableSource && b.sha256 != after.sha256 {
-                            return Err(format!("Immutable source `{norm}` cannot be overwritten"));
+                        if b.retention == RetentionPolicy::ImmutableSource
+                            && (b.sha256 != after.sha256
+                                || after.retention != RetentionPolicy::ImmutableSource)
+                        {
+                            return Err(format!(
+                                "Immutable source `{norm}` cannot be overwritten or downgraded"
+                            ));
                         }
                     }
                     if before.as_ref() != Some(&after) {
@@ -1413,12 +1423,22 @@ impl GraphHistoryStore {
                     if from_norm == to_norm {
                         continue;
                     }
-                    let doc = staged_docs
-                        .remove(&from_norm)
-                        .ok_or_else(|| format!("Document `{from_norm}` not found for Move"))?;
-                    if doc.retention == RetentionPolicy::ImmutableSource {
+                    let Some(src_doc) = staged_docs.get(&from_norm) else {
+                        return Err(format!("Document `{from_norm}` not found for Move"));
+                    };
+                    if src_doc.retention == RetentionPolicy::ImmutableSource {
                         return Err(format!("Immutable source `{from_norm}` cannot be moved"));
                     }
+                    if let Some(dst_doc) = staged_docs.get(&to_norm) {
+                        if dst_doc.retention == RetentionPolicy::ImmutableSource {
+                            return Err(format!(
+                                "Immutable source `{to_norm}` cannot be overwritten by Move"
+                            ));
+                        }
+                    }
+                    let doc = staged_docs
+                        .remove(&from_norm)
+                        .expect("verified source document present");
                     // If `to_norm` already existed, record its overwrite cleanly before moving
                     if let Some(overwritten) = staged_docs.insert(to_norm.clone(), doc.clone()) {
                         recorded_ops.push(HistoryOp::Delete {
@@ -2098,18 +2118,40 @@ impl GraphHistoryStore {
     }
 
     /// Prune oldest unprotected beats (NEVER deleting bookmarked, commented, Initial, ExternalJump,
-    /// active Take refs, or Live HEAD beats) and run mark-and-sweep GC over `trees` and `blobs`.
+    /// active Take refs, active Take fork-point LCAs, or Live HEAD beats) and run mark-and-sweep GC
+    /// over `trees` and `blobs`. Re-links surviving beats to their nearest surviving ancestor.
     pub fn compact(&mut self, max_unprotected_beats: usize) -> CompactionReport {
-        let ref_tips: BTreeSet<&str> = self.refs.values().map(String::as_str).collect();
+        let ref_tips: Vec<String> = self.refs.values().cloned().collect();
+        let ref_tip_set: BTreeSet<&str> = ref_tips.iter().map(String::as_str).collect();
+        let mut lca_protected: BTreeSet<String> = BTreeSet::new();
+        for tip in &ref_tips {
+            if let Some(lca) = self.lca_beat(&self.live_beat_id, tip) {
+                lca_protected.insert(lca);
+            }
+        }
+        for i in 0..ref_tips.len() {
+            for j in (i + 1)..ref_tips.len() {
+                if let Some(lca) = self.lca_beat(&ref_tips[i], &ref_tips[j]) {
+                    lca_protected.insert(lca);
+                }
+            }
+        }
         let protected_ids: BTreeSet<String> = self
             .beats
             .iter()
             .filter(|b| {
                 b.is_protected()
                     || b.id == self.live_beat_id
-                    || ref_tips.contains(b.id.as_str())
+                    || ref_tip_set.contains(b.id.as_str())
+                    || lca_protected.contains(&b.id)
             })
             .map(|b| b.id.clone())
+            .collect();
+
+        let pre_parents: HashMap<String, Option<String>> = self
+            .beats
+            .iter()
+            .map(|b| (b.id.clone(), b.parent_id.clone()))
             .collect();
 
         let unprotected_indices: Vec<usize> = self
@@ -2138,13 +2180,29 @@ impl GraphHistoryStore {
                 kept_beats.push(b);
             }
         }
-        // Re-link any surviving beat whose immediate parent was compacted away to its nearest surviving ancestor
+        // Re-link any surviving beat whose immediate parent was compacted away to its NEAREST
+        // surviving ancestor along the original parent chain (preserving merge-base semantics!).
         let kept_id_set: BTreeSet<String> = kept_beats.iter().map(|b| b.id.clone()).collect();
         let fallback_root_id = kept_beats.first().map(|r| r.id.clone());
+        let max_hops = pre_parents.len() + 2;
         for b in &mut kept_beats {
             if let Some(ref pid) = b.parent_id {
                 if !kept_id_set.contains(pid) {
-                    b.parent_id = fallback_root_id.clone();
+                    let mut cur = pre_parents.get(pid).cloned().flatten();
+                    let mut hops = 0usize;
+                    let mut resolved = None;
+                    while let Some(anc) = cur {
+                        hops += 1;
+                        if hops > max_hops {
+                            break;
+                        }
+                        if kept_id_set.contains(&anc) && anc != b.id {
+                            resolved = Some(anc);
+                            break;
+                        }
+                        cur = pre_parents.get(&anc).cloned().flatten();
+                    }
+                    b.parent_id = resolved.or_else(|| fallback_root_id.clone());
                 }
             }
         }

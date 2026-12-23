@@ -114,10 +114,32 @@ impl SessionStore {
                 );
             }
             tx.next_meta = Some(s.capture_meta());
-            let commit = s.workspace.commit(tx)?;
+            let prev_rev = s.workspace.history().rev();
+            let prev_undo = s.workspace.history().undo_snapshot();
+            s.workspace.history_mut().begin_deferred_compaction();
+            let commit = match s.workspace.commit(tx) {
+                Ok(c) => c,
+                Err(err) => {
+                    s.workspace.history_mut().maybe_auto_compact();
+                    return Err(err);
+                }
+            };
+            if let Err(err) = s.persist_changed_workspace_pc_to_disk_checked(
+                &commit.changed_paths,
+                &allowed_roots,
+                None,
+            ) {
+                let _ = s
+                    .workspace
+                    .history_mut()
+                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                let next_meta = s.workspace.meta().clone();
+                s.apply_meta(&next_meta);
+                s.rev = prev_rev;
+                return Err(format!("Attachment ingest failed to persist `.pc` files: {err}"));
+            }
             s.workspace.history_mut().maybe_auto_compact();
             s.rev = commit.rev;
-            s.persist_changed_workspace_pc_to_disk(&commit.changed_paths, &allowed_roots)?;
 
             let suggestions = ingest::suggest_styles_for_sources(&s.sources);
 
@@ -283,13 +305,15 @@ impl SessionStore {
         let (commit, report, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            // Enforce active reconciler FieldLock(s) BEFORE mutating history (exempting locks
-            // explicitly owned by `tx.author`)!
+            // Enforce active reconciler FieldLock(s) BEFORE mutating history using resolved actor
+            // identity (`actor_id` when supplied by authenticated MCP/HTTP principal, falling back
+            // to `tx.author` only for internal callers)!
+            let lock_actor = tx.actor_id.as_deref().unwrap_or(tx.author.as_str());
             let active_foreign_locks: Vec<_> = s
                 .reconciler
                 .active_locks()
                 .into_iter()
-                .filter(|l| l.owner.as_deref() != Some(tx.author.as_str()))
+                .filter(|l| l.owner.as_deref() != Some(lock_actor))
                 .map(|l| l.path)
                 .collect();
             let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
@@ -421,7 +445,7 @@ impl SessionStore {
             } else {
                 None
             };
-            if !tx_pc_paths.is_empty() && !s.is_archive_session() {
+            let verified_prior_fps = if !tx_pc_paths.is_empty() && !s.is_archive_session() {
                 let pre_fps: BTreeMap<String, String> = {
                     let lv = s.workspace.history().live_view();
                     tx_pc_paths
@@ -432,14 +456,18 @@ impl SessionStore {
                         })
                         .collect()
                 };
-                super::live_draft::verify_disk_matches_snapshot_fps(s, &tx_pc_paths, &pre_fps)?;
+                let fps =
+                    super::live_draft::verify_disk_matches_snapshot_fps(s, &tx_pc_paths, &pre_fps)?;
                 let _ = super::live_draft::prevalidate_main_disk_destinations(
                     s,
                     &tx_pc_paths,
                     &allowed_roots,
                     true,
                 )?;
-            }
+                Some(fps)
+            } else {
+                None
+            };
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
             s.workspace.history_mut().begin_deferred_compaction();
@@ -458,9 +486,11 @@ impl SessionStore {
                     .cloned()
                     .collect();
                 if !pc_only_paths.is_empty() {
-                    if let Err(err) =
-                        s.persist_changed_workspace_pc_to_disk(&pc_only_paths, &allowed_roots)
-                    {
+                    if let Err(err) = s.persist_changed_workspace_pc_to_disk_checked(
+                        &pc_only_paths,
+                        &allowed_roots,
+                        verified_prior_fps.as_ref(),
+                    ) {
                         let _ = s
                             .workspace
                             .history_mut()
@@ -757,10 +787,32 @@ impl SessionStore {
             }
 
             tx.next_meta = Some(s.capture_meta());
-            let commit = s.workspace.commit(tx)?;
+            let prev_rev = s.workspace.history().rev();
+            let prev_undo = s.workspace.history().undo_snapshot();
+            s.workspace.history_mut().begin_deferred_compaction();
+            let commit = match s.workspace.commit(tx) {
+                Ok(c) => c,
+                Err(err) => {
+                    s.workspace.history_mut().maybe_auto_compact();
+                    return Err(err);
+                }
+            };
+            if let Err(err) = s.persist_changed_workspace_pc_to_disk_checked(
+                &commit.changed_paths,
+                &self.allowed_roots(),
+                None,
+            ) {
+                let _ = s
+                    .workspace
+                    .history_mut()
+                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                let next_meta = s.workspace.meta().clone();
+                s.apply_meta(&next_meta);
+                s.rev = prev_rev;
+                return Err(format!("Synthesis failed to persist `.pc` files: {err}"));
+            }
             s.workspace.history_mut().maybe_auto_compact();
             s.rev = commit.rev;
-            s.persist_changed_workspace_pc_to_disk(&commit.changed_paths, &self.allowed_roots())?;
             let report = s.run_reactors(
                 &self.reactors,
                 &commit.changed_paths,

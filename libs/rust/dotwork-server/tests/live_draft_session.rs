@@ -7035,3 +7035,470 @@ async fn m19_cross_pick_lca_isolation_scoped_pending_deletes_memory_conflict_loc
 
     let _ = fs::remove_dir_all(&vite_dir);
 }
+
+#[tokio::test]
+async fn m20_reconciled_pc_freshness_generic_take_tombstone_mixed_forced_delete_compaction_lca_residual_rebase_field_lock_and_immutable_move() {
+    let _env_guard = HISTORY_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let vite_dir = std::env::temp_dir().join(format!("dotwork-m20-{nonce}"));
+    let hist_dir = vite_dir.join(".dotwork-history");
+    std::env::set_var("DOTWORK_HISTORY_DIR", &hist_dir);
+    fs::create_dir_all(vite_dir.join("pc")).unwrap();
+    fs::create_dir_all(vite_dir.join("src")).unwrap();
+
+    let card_v0 = "public component Card {\n  render div {\n    text \"Card V0\"\n  }\n}\n";
+    let card_v1 = "public component Card {\n  render div {\n    text \"Card V1\"\n  }\n}\n";
+    let card_ide = "public component Card {\n  render div {\n    text \"IDE_UNINGESTED\"\n  }\n}\n";
+    let other_v0 = "public component Other {\n  render div {\n    text \"Other V0\"\n  }\n}\n";
+    let other_v1 = "public component Other {\n  render div {\n    text \"Other V1\"\n  }\n}\n";
+    let old1_src = "export const old1 = 'ORIG1';\n";
+    let old1_replacement = "export const old1 = 'REPLACED_BY_TAKE_COMMIT';\n";
+    let old2_src = "export const old2 = 'ORIG2';\n";
+
+    let card_path = vite_dir.join("pc/card.pc");
+    let other_path = vite_dir.join("pc/other.pc");
+    let old1_path = vite_dir.join("src/old1.ts");
+    let old2_path = vite_dir.join("src/old2.ts");
+    fs::write(&card_path, card_v0).unwrap();
+    fs::write(&other_path, other_v0).unwrap();
+
+    // 1. Seed published host files old1.ts & old2.ts, stage deletions on 2 Takes before restart.
+    let store1 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid1, _, _) = store1
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 1");
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/seed_hosts"),
+            vec![
+                ("code/src/old1.ts".to_string(), old1_src.to_string()),
+                ("code/src/old2.ts".to_string(), old2_src.to_string()),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Seed host files",
+            None,
+        )
+        .expect("stage seed_hosts");
+    store1
+        .live_draft_save_checked(
+            &sid1,
+            Some("take/seed_hosts"),
+            None,
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Keep seed_hosts",
+        )
+        .expect("keep seed_hosts");
+
+    // Take 1: deletion-only of old1.ts (will be overridden via generic `history_commit_on_take` after restart!)
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/del_then_put"),
+            Vec::new(),
+            vec!["code/src/old1.ts".to_string()],
+            "live-bar",
+            "Stage delete old1",
+            None,
+        )
+        .expect("stage del_then_put");
+    // Take 2: mixed Take (pc/other.pc edit + delete old2.ts) for P1-1 & P1-5!
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/mixed_forced"),
+            vec![("pc/other.pc".to_string(), other_v1.to_string())],
+            vec!["code/src/old2.ts".to_string()],
+            "live-bar",
+            "Stage mixed edit + delete old2",
+            None,
+        )
+        .expect("stage mixed_forced");
+    drop(store1);
+
+    // 2. Reopen session after restart -> test P0-1, P0-2, P1-1, P1-5, P1-6, P1-7, P1-8, P2-3!
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 2");
+
+    // P0-1: Reconciled `.pc` edit MUST fail closed if IDE wrote newer uningested content on disk!
+    fs::write(&card_path, card_ide).unwrap();
+    let actor = dotwork_server::Actor::new(
+        "human:craig",
+        dotwork_server::ParticipantKind::Human,
+        "Craig",
+    );
+    let p0_err = store2
+        .reconcile_batch(
+            &sid2,
+            actor.clone(),
+            "Studio overwrite attempt",
+            None,
+            vec![dotwork_server::StateOp::PcReplace {
+                path: "card.pc".to_string(),
+                content: card_v1.to_string(),
+            }],
+            dotwork_server::ConflictPolicy::LastWriteWins,
+        )
+        .err()
+        .expect("P0-1: reconciled .pc edit must fail closed over uningested IDE disk edit!");
+    assert!(
+        p0_err.contains("Optimistic concurrency conflict"),
+        "got: {p0_err}"
+    );
+    assert_eq!(
+        fs::read_to_string(&card_path).unwrap(),
+        card_ide,
+        "P0-1: IDE disk edit must be preserved untouched!"
+    );
+    // Restore card.pc to card_v0 so subsequent checks start clean.
+    fs::write(&card_path, card_v0).unwrap();
+
+    // P0-2: Generic `history_commit_on_take` writing replacement bytes to `code/src/old1.ts` on
+    // `take/del_then_put` MUST clear its pending deletion so Keep writes replacement bytes!
+    let mut take_put_tx = dotwork_server::workspace_store::WorkspaceTransaction::new(
+        "mcp-agent",
+        "ai",
+        "Replace old1.ts on Take",
+    );
+    take_put_tx.ops.push(dotwork_server::workspace_store::DocOp::PutText {
+        path: "code/src/old1.ts".to_string(),
+        content: old1_replacement.to_string(),
+        media_type: Some("text/typescript".to_string()),
+        retention: None,
+    });
+    store2
+        .history_commit_on_take(&sid2, "take/del_then_put", take_put_tx, None)
+        .expect("commit replacement onto del_then_put");
+    store2
+        .live_draft_save_checked(
+            &sid2,
+            Some("take/del_then_put"),
+            None,
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Keep replacement old1",
+        )
+        .expect("keep del_then_put");
+    assert_eq!(
+        fs::read_to_string(&old1_path).unwrap(),
+        old1_replacement,
+        "P0-2: Replacement Take write MUST win over earlier restarted deletion!"
+    );
+
+    // P1-5: Scoped Prepare `draftTreeSha256` MUST match Manifest `draftTreeSha256` on mixed Take!
+    let sm_other = store2
+        .live_draft_source_map(&sid2, Some("take/mixed_forced"))
+        .expect("sm other");
+    let other_elem_id = sm_other["sourceMap"]["nodes"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(k, v)| {
+            k.starts_with("other.pc#")
+                && v.get("component").and_then(|s| s.as_str()) == Some("Other")
+                && v.get("kind").and_then(|s| s.as_str()) == Some("element")
+        })
+        .map(|(k, _)| k.split('#').nth(1).unwrap().to_string())
+        .expect("Other elem id");
+    let scoped_other = dotwork_server::sessions::LiveDraftStrategyInput {
+        kind: "upstream".to_string(),
+        file: Some("other.pc".to_string()),
+        element_id: Some(other_elem_id.clone()),
+        preserve_head_props: None,
+        component_name: None,
+        include_shared_tokens: Some(false),
+    };
+    let manifest_mixed = store2
+        .live_draft_manifest(&sid2, Some("take/mixed_forced"))
+        .expect("manifest mixed");
+    let scoped_prep = store2
+        .live_draft_prepare(&sid2, Some("take/mixed_forced"), Some(&scoped_other), None)
+        .expect("scoped prepare mixed");
+    assert_eq!(
+        manifest_mixed["draftTreeSha256"], scoped_prep["draftTreeSha256"],
+        "P1-5: Manifest and scoped Prepare must expose the exact same canonical draftTreeSha256!"
+    );
+
+    // P1-1: Mixed forced Keep (pc/other.pc edit + pending delete old2.ts) with memory-only
+    // collaborator edit on old2.ts MUST delete old2.ts from BOTH disk AND live_docs!
+    store2
+        .write_code_file(&sid2, "code/src/old2.ts", "export const memOnly = 2;\n")
+        .expect("mem-only write old2");
+    store2
+        .live_draft_save_checked(
+            &sid2,
+            Some("take/mixed_forced"),
+            None,
+            false,
+            true,
+            false,
+            None,
+            "user",
+            "Force keep mixed_forced",
+        )
+        .expect("force keep mixed_forced");
+    assert!(!old2_path.exists(), "P1-1: old2.ts must be deleted from disk");
+    assert!(
+        store2.read_workspace_doc(&sid2, "code/src/old2.ts").unwrap().is_none(),
+        "P1-1: Mixed forced Keep must remove memory-only doc from live_docs!"
+    );
+    assert_eq!(fs::read_to_string(&other_path).unwrap(), other_v1);
+
+    // P1-7: Real FieldLock test with resolved actor_id (forged author cannot bypass Alice's lock!)
+    let card_lock_path = dotwork_server::reconciler::FieldPath::parse("pc/card.pc");
+    store2
+        .set_field_lock(
+            &sid2,
+            card_lock_path.clone(),
+            Some("actor:alice".to_string()),
+            true,
+        )
+        .expect("set FieldLock for actor:alice");
+    let mut forged_tx = dotwork_server::workspace_store::WorkspaceTransaction::new(
+        "actor:alice", // forged display author!
+        "ai",
+        "Attempt lock bypass",
+    );
+    forged_tx.actor_id = Some("actor:bob".to_string());
+    forged_tx.ops.push(dotwork_server::workspace_store::DocOp::PutText {
+        path: "pc/card.pc".to_string(),
+        content: card_v1.to_string(),
+        media_type: Some("text/x-paperclip".to_string()),
+        retention: None,
+    });
+    let lock_err = store2
+        .apply_workspace_transaction(&sid2, forged_tx)
+        .expect_err("P1-7: Foreign actor_id with forged author must be blocked by FieldLock!");
+    assert!(lock_err.contains("FieldLock"), "got: {lock_err}");
+    store2
+        .set_field_lock(&sid2, card_lock_path, None, false)
+        .expect("clear FieldLock");
+
+    // P1-8: Move MUST NOT overwrite an existing ImmutableSource document!
+    let mut tx_seed_imm = dotwork_server::workspace_store::WorkspaceTransaction::new(
+        "user",
+        "user",
+        "Seed immutable source and temp asset",
+    );
+    tx_seed_imm.ops.push(dotwork_server::workspace_store::DocOp::PutBlob {
+        path: "sources/ref.png".to_string(),
+        bytes: b"IMMUTABLE_BYTES".to_vec(),
+        media_type: Some("image/png".to_string()),
+        retention: Some(dotwork_server::workspace_store::RetentionPolicy::ImmutableSource),
+    });
+    tx_seed_imm.ops.push(dotwork_server::workspace_store::DocOp::PutBlob {
+        path: "assets/tmp.png".to_string(),
+        bytes: b"REPLACEMENT_BYTES".to_vec(),
+        media_type: Some("image/png".to_string()),
+        retention: Some(dotwork_server::workspace_store::RetentionPolicy::Versioned),
+    });
+    store2
+        .apply_workspace_transaction(&sid2, tx_seed_imm)
+        .expect("seed immutable source");
+    let mut tx_move_over_imm = dotwork_server::workspace_store::WorkspaceTransaction::new(
+        "user",
+        "user",
+        "Illegal move over immutable source",
+    );
+    tx_move_over_imm.ops.push(dotwork_server::workspace_store::DocOp::Move {
+        from: "assets/tmp.png".to_string(),
+        to: "sources/ref.png".to_string(),
+    });
+    let move_imm_err = store2
+        .apply_workspace_transaction(&sid2, tx_move_over_imm)
+        .expect_err("P1-8: Move overwriting ImmutableSource must fail closed!");
+    assert!(move_imm_err.contains("Immutable source"), "got: {move_imm_err}");
+
+    // P2-3: Element history rejects unknown explicit refName instead of falling back to main!
+    let bad_el_ref = store2
+        .history_element_beats_on_ref(&sid2, "other.pc", &other_elem_id, Some("take/does_not_exist"))
+        .expect_err("P2-3: Unknown explicit refName in element history must fail closed!");
+    assert!(bad_el_ref.contains("Unknown ref"), "got: {bad_el_ref}");
+
+    // P1-6: Scoped Keep builds a true residual Take against new `main` so restarting NEVER
+    // resurrects already-published `pc/other.pc`!
+    let other_v2 = other_v0.replace("Other V0", "Other V2_SCOPED");
+    let card_v2 = card_v0.replace("Card V0", "Card V2_RESIDUAL");
+    store2
+        .live_draft_stage_files(
+            &sid2,
+            Some("take/scoped_res"),
+            vec![
+                ("pc/other.pc".to_string(), other_v2.clone()),
+                ("pc/card.pc".to_string(), card_v2.clone()),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Edit both other.pc and card.pc",
+            None,
+        )
+        .expect("stage scoped_res");
+    let scoped_keep_out = store2
+        .live_draft_save_checked(
+            &sid2,
+            Some("take/scoped_res"),
+            Some(&scoped_other),
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Scoped keep only other.pc",
+        )
+        .expect("scoped keep other.pc");
+    assert_eq!(
+        scoped_keep_out["remainingUnsavedPaths"],
+        serde_json::json!(["pc/card.pc"]),
+        "P1-6: Only card.pc should remain unsaved"
+    );
+    drop(store2);
+
+    // Collaborator edits already-published `pc/other.pc` on disk before restart!
+    let other_v3_ide = other_v0.replace("Other V0", "Other V3_AFTER_SCOPED_KEEP");
+    fs::write(&other_path, &other_v3_ide).unwrap();
+    let store3 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid3, _, _) = store3
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 3 after scoped keep");
+    let res_manifest = store3
+        .live_draft_manifest(&sid3, Some("take/scoped_res"))
+        .expect("manifest scoped_res after restart");
+    let res_paths: Vec<&str> = res_manifest["changedPaths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x["path"].as_str())
+        .collect();
+    assert_eq!(
+        res_paths,
+        vec!["pc/card.pc"],
+        "P1-6: Restarted residual Take must ONLY contain pc/card.pc (never resurrect pc/other.pc!): {res_manifest}"
+    );
+    store3
+        .live_draft_save_checked(
+            &sid3,
+            Some("take/scoped_res"),
+            None,
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Keep residual card.pc after restart",
+        )
+        .expect("keep residual card.pc after restart");
+    assert_eq!(
+        fs::read_to_string(&other_path).unwrap(),
+        other_v3_ide,
+        "P1-6: Residual Keep must preserve newer IDE edit on already-published other.pc!"
+    );
+    assert_eq!(fs::read_to_string(&card_path).unwrap(), card_v2);
+    drop(store3);
+
+    // P1-4: Compaction (> 640 beats) MUST preserve an active Take's fork-point LCA so 3-way
+    // composition NEVER reintroduces reverted X1!
+    {
+        use dotwork_server::history_engine::{
+            prepare_composition, BeatKind, CommitScope, DraftPick, GraphHistoryStore, MAIN_REF,
+        };
+        use dotwork_server::workspace_store::{DocOp, ProjectMetaState, WorkspaceTransaction};
+
+        let mut gh = GraphHistoryStore::new(ProjectMetaState::default());
+        let make_tx = |path: &str, content: &str, label: &str| {
+            let mut tx = WorkspaceTransaction::new("user", "user", label);
+            tx.ops.push(DocOp::PutText {
+                path: path.to_string(),
+                content: content.to_string(),
+                media_type: Some("text/x-paperclip".to_string()),
+                retention: None,
+            });
+            tx
+        };
+        let x0 = "public component X {\n  render div { text \"X0\" }\n}\n";
+        let x1 = "public component X {\n  render div { text \"X1\" }\n}\n";
+        let y0 = "public component Y {\n  render div { text \"Y0\" }\n}\n";
+        let y1 = "public component Y {\n  render div { text \"Y1_TAKE\" }\n}\n";
+        gh.commit_tx(make_tx("pc/x.pc", x0, "X0"), BeatKind::Edit, true, None).unwrap();
+        gh.commit_tx(make_tx("pc/y.pc", y0, "Y0"), BeatKind::Edit, true, None).unwrap();
+        // Main advances X0 -> X1; Take forks HERE (at X1!) and edits ONLY Y -> Y1.
+        gh.commit_tx(make_tx("pc/x.pc", x1, "X1"), BeatKind::Edit, true, None).unwrap();
+        let fork_beat = gh.live_beat_id().to_string();
+        gh.create_take("take/survives_compact", None).unwrap();
+        gh.commit_tx_on(
+            "take/survives_compact",
+            make_tx("pc/y.pc", y1, "Take edits Y"),
+            BeatKind::Edit,
+            true,
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        // Main returns X1 -> X0, then makes 650 unrelated edits triggering compaction!
+        gh.commit_tx(make_tx("pc/x.pc", x0, "Revert X to X0"), BeatKind::Edit, true, None).unwrap();
+        for i in 0..650usize {
+            let z = format!("public component Z {{\n  render div {{ text \"Z{i}\" }}\n}}\n");
+            gh.commit_tx(make_tx("pc/z.pc", &z, "Unrelated Z"), BeatKind::Edit, true, None)
+                .unwrap();
+        }
+        let take_tip = gh.resolve_ref("take/survives_compact").unwrap().to_string();
+        assert_eq!(
+            gh.lca_beat(gh.live_beat_id(), &take_tip).as_deref(),
+            Some(fork_beat.as_str()),
+            "P1-4: Compaction MUST preserve active Take's exact fork-point LCA!"
+        );
+        let prep = prepare_composition(
+            &gh,
+            MAIN_REF,
+            &[DraftPick {
+                beat_id: take_tip,
+                scope: CommitScope::FullGraph,
+            }],
+            &[],
+            None,
+        )
+        .expect("prepare_composition after compaction");
+        assert_eq!(
+            prep.changed_paths,
+            vec!["pc/y.pc".to_string()],
+            "P1-4: Post-compaction composition must ONLY touch pc/y.pc (NEVER reintroduce X1!): {:?}",
+            prep.changed_paths
+        );
+    }
+
+    let _ = fs::remove_dir_all(&vite_dir);
+}

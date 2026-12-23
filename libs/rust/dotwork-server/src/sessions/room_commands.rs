@@ -1493,27 +1493,34 @@ impl SessionStore {
             let cp = if let Some(res) = s.workspace.undo() {
                 let nav_changed_paths =
                     s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
-                if !s.is_archive_session() {
-                    if let Err(err) = super::live_draft::verify_disk_matches_snapshot_fps(
+                let verified_fps = if !s.is_archive_session() {
+                    match super::live_draft::verify_disk_matches_snapshot_fps(
                         s,
                         &nav_changed_paths,
                         &pre_fps,
                     ) {
-                        let _ = s
-                            .workspace
-                            .history_mut()
-                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                        let next_meta = s.workspace.meta().clone();
-                        s.apply_meta(&next_meta);
-                        s.rev = prev_rev;
-                        return Err(format!("Undo blocked by newer disk edits: {err}"));
+                        Ok(fps) => Some(fps),
+                        Err(err) => {
+                            let _ = s
+                                .workspace
+                                .history_mut()
+                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                            let next_meta = s.workspace.meta().clone();
+                            s.apply_meta(&next_meta);
+                            s.rev = prev_rev;
+                            return Err(format!("Undo blocked by newer disk edits: {err}"));
+                        }
                     }
-                }
+                } else {
+                    None
+                };
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
-                if let Err(err) =
-                    s.persist_changed_workspace_pc_to_disk(&nav_changed_paths, &allowed_roots)
-                {
+                if let Err(err) = s.persist_changed_workspace_pc_to_disk_checked(
+                    &nav_changed_paths,
+                    &allowed_roots,
+                    verified_fps.as_ref(),
+                ) {
                     let _ = s
                         .workspace
                         .history_mut()
@@ -1610,27 +1617,34 @@ impl SessionStore {
             let cp = if let Some(res) = s.workspace.redo() {
                 let nav_changed_paths =
                     s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
-                if !s.is_archive_session() {
-                    if let Err(err) = super::live_draft::verify_disk_matches_snapshot_fps(
+                let verified_fps = if !s.is_archive_session() {
+                    match super::live_draft::verify_disk_matches_snapshot_fps(
                         s,
                         &nav_changed_paths,
                         &pre_fps,
                     ) {
-                        let _ = s
-                            .workspace
-                            .history_mut()
-                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                        let next_meta = s.workspace.meta().clone();
-                        s.apply_meta(&next_meta);
-                        s.rev = prev_rev;
-                        return Err(format!("Redo blocked by newer disk edits: {err}"));
+                        Ok(fps) => Some(fps),
+                        Err(err) => {
+                            let _ = s
+                                .workspace
+                                .history_mut()
+                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                            let next_meta = s.workspace.meta().clone();
+                            s.apply_meta(&next_meta);
+                            s.rev = prev_rev;
+                            return Err(format!("Redo blocked by newer disk edits: {err}"));
+                        }
                     }
-                }
+                } else {
+                    None
+                };
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
-                if let Err(err) =
-                    s.persist_changed_workspace_pc_to_disk(&nav_changed_paths, &allowed_roots)
-                {
+                if let Err(err) = s.persist_changed_workspace_pc_to_disk_checked(
+                    &nav_changed_paths,
+                    &allowed_roots,
+                    verified_fps.as_ref(),
+                ) {
                     let _ = s
                         .workspace
                         .history_mut()
@@ -1746,27 +1760,34 @@ impl SessionStore {
                 .ok_or_else(|| "Requested history checkpoint not found.".to_string())?;
             let nav_changed_paths =
                 s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
-            if !s.is_archive_session() {
-                if let Err(err) = super::live_draft::verify_disk_matches_snapshot_fps(
+            let verified_fps = if !s.is_archive_session() {
+                match super::live_draft::verify_disk_matches_snapshot_fps(
                     s,
                     &nav_changed_paths,
                     &pre_fps,
                 ) {
-                    let _ = s
-                        .workspace
-                        .history_mut()
-                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                    let next_meta = s.workspace.meta().clone();
-                    s.apply_meta(&next_meta);
-                    s.rev = prev_rev;
-                    return Err(format!("Restore blocked by newer disk edits: {err}"));
+                    Ok(fps) => Some(fps),
+                    Err(err) => {
+                        let _ = s
+                            .workspace
+                            .history_mut()
+                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                        let next_meta = s.workspace.meta().clone();
+                        s.apply_meta(&next_meta);
+                        s.rev = prev_rev;
+                        return Err(format!("Restore blocked by newer disk edits: {err}"));
+                    }
                 }
-            }
+            } else {
+                None
+            };
             s.apply_meta(&res.meta);
             s.rev = res.rev;
-            if let Err(err) =
-                s.persist_changed_workspace_pc_to_disk(&nav_changed_paths, &allowed_roots)
-            {
+            if let Err(err) = s.persist_changed_workspace_pc_to_disk_checked(
+                &nav_changed_paths,
+                &allowed_roots,
+                verified_fps.as_ref(),
+            ) {
                 let _ = s
                     .workspace
                     .history_mut()
