@@ -134,11 +134,30 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 /// the deepest pre-existing ancestor down through `dir` so newly created directory entries survive
 /// power loss!
 ///
-/// P1-3: Uses fail-closed `symlink_metadata` (never collapsing metadata errors via `.exists()` /
-/// `.is_dir()`), and tracks durably confirmed directories ONLY AFTER `sync_dir` succeeds so retries
-/// after an earlier ancestor sync failure STILL fsync every unconfirmed ancestor!
+/// P1-3 + P1-7: Uses fail-closed `symlink_metadata`, keys durably confirmed directories by real
+/// filesystem identity (`(dev, ino)` on Unix, never bare pathname alone so recreated directories
+/// are never falsely cached as synced!), and walks upward without an arbitrary depth cap until
+/// reaching a confirmed ancestor or filesystem root!
 pub(crate) fn create_dir_all_durable(dir: &Path) -> std::io::Result<()> {
-    static CONFIRMED_SYNCED_DIRS: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> =
+    #[cfg(unix)]
+    type DirIdentity = (u64, u64);
+    #[cfg(not(unix))]
+    type DirIdentity = PathBuf;
+
+    let dir_identity = |p: &Path| -> std::io::Result<DirIdentity> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = fs::metadata(p)?;
+            Ok((meta.dev(), meta.ino()))
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(p.to_path_buf())
+        }
+    };
+
+    static CONFIRMED_SYNCED_DIRS: OnceLock<Mutex<std::collections::HashSet<DirIdentity>>> =
         OnceLock::new();
     let confirmed =
         CONFIRMED_SYNCED_DIRS.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
@@ -174,35 +193,32 @@ pub(crate) fn create_dir_all_durable(dir: &Path) -> std::io::Result<()> {
         fs::create_dir_all(dir)?;
     }
 
-    // Collect every unconfirmed directory from `dir` upward up to the first confirmed ancestor
-    // (or `existing_anchor` + its parent), then sync strictly top-down and record each ONLY AFTER
-    // `sync_dir` succeeds!
+    // Collect EVERY unconfirmed directory from `dir` upward until hitting a confirmed directory
+    // identity (`(dev, ino)`) or the filesystem root (NO arbitrary depth cap!), then sync strictly
+    // top-down and record each identity ONLY AFTER `sync_dir` succeeds!
     let canon_leaf = fs::canonicalize(dir)?;
-    let mut to_sync: Vec<PathBuf> = Vec::new();
+    let mut to_sync: Vec<(PathBuf, DirIdentity)> = Vec::new();
     {
         let guard = confirmed.lock().unwrap_or_else(|p| p.into_inner());
         let mut walk: Option<&Path> = Some(&canon_leaf);
-        let max_ancestors = missing.len().saturating_add(4);
-        let mut steps = 0usize;
         while let Some(p) = walk {
-            if guard.contains(p) {
+            let ident = dir_identity(p)?;
+            if guard.contains(&ident) {
                 break;
             }
-            to_sync.push(p.to_path_buf());
-            steps += 1;
-            if steps > max_ancestors {
-                break;
-            }
-            walk = p.parent().filter(|parent| !parent.as_os_str().is_empty() && *parent != p);
+            to_sync.push((p.to_path_buf(), ident));
+            walk = p
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty() && *parent != p);
         }
     }
-    for d in to_sync.into_iter().rev() {
+    for (d, ident) in to_sync.into_iter().rev() {
         sync_dir(&d)?;
         let mut guard = confirmed.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.len() > 2048 {
+        if guard.len() > 4096 {
             guard.clear();
         }
-        guard.insert(d);
+        guard.insert(ident);
     }
     Ok(())
 }

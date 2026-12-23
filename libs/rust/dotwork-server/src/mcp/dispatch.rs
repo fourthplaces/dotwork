@@ -1128,14 +1128,14 @@ pub async fn dispatch_session_tool(
                 })
                 .collect();
 
-            let author = mcp_client_name.clone();
             let (sid, _, _) = run_blocking_store_op(|| {
                 store.open_session(OpenSessionInput {
                     title: Some(title),
                     ..Default::default()
                 })
             })?;
-            let (added, suggestions, mut snap) = store.ingest_attachments(&sid, inputs, &author)?;
+            let (added, suggestions, mut snap) =
+                store.ingest_attachments(&sid, inputs, &mcp_agent_id)?;
             let listing = store.list_sources(&sid)?;
             let mut derived_pngs = Vec::new();
             for item in &added {
@@ -1152,7 +1152,7 @@ pub async fn dispatch_session_tool(
             let mut synth_summary = None;
             if let Some(ref style) = style_id {
                 let (synth, new_snap) = store
-                    .synthesize_style_with_options(&sid, style, &mcp_client_name, None)
+                    .synthesize_style_with_options(&sid, style, &mcp_agent_id, None)
                     .await?;
                 synth_summary = Some(synth.summary);
                 snap = new_snap;
@@ -1215,7 +1215,7 @@ pub async fn dispatch_session_tool(
                 note,
             };
             let (added, suggestions, snap) =
-                store.ingest_attachments(&sid, vec![input], &mcp_client_name)?;
+                store.ingest_attachments(&sid, vec![input], &mcp_agent_id)?;
             Ok(ToolReply::json(&json!({
                 "ok": true,
                 "sessionId": sid,
@@ -1871,7 +1871,7 @@ pub async fn dispatch_session_tool(
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
             let (synth, snap) = store
-                .synthesize_style_with_options(&sid, &style_id, &mcp_client_name, art_direction)
+                .synthesize_style_with_options(&sid, &style_id, &mcp_agent_id, art_direction)
                 .await?;
             let mut reply = ToolReply::json(&json!({
                 "ok": true,

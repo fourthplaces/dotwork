@@ -692,19 +692,23 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
   let hmrGeneration = 0;
   let hmrDraining = false;
   let hmrDrainPromise: Promise<void> | null = null;
-  let pendingHmr: {
+  type PendingHmrBatch = {
     server: ViteDevServerLike;
     ev: OverlayUpdateEvent;
     changedPaths: Set<string>;
     generation: number;
-  } | null = null;
+  };
+  const pendingHmrByRef = new Map<string, PendingHmrBatch>();
+  const latestGenByRef = new Map<string, number>();
 
   const pushSurgicalHmr = async (
     server: ViteDevServerLike,
     ev: OverlayUpdateEvent,
     myGen: number,
+    refBucket: string,
   ): Promise<boolean> => {
-    if (!overlay || myGen !== hmrGeneration) return false;
+    if (!overlay || myGen !== (latestGenByRef.get(refBucket) ?? hmrGeneration)) return false;
+    const isOverrideRefEvent = Boolean(ev.refName && ev.refName !== overlay.refName);
     const timestamp = Date.now();
     const updates: Array<{
       type: 'js-update' | 'css-update';
@@ -771,21 +775,54 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     const allAffectedPcRels = expandTransitivePcDependents(changedPcRels);
 
     for (const rel of allAffectedPcRels) {
-      // P1-18: Check EVERY configured `pcDir` so multi-dir workspaces invalidate and compare
-      // modules in secondary directories without collapsing onto `pcDirs[0]`!
+      // M26 (`P1-13`, `P1-15`): Resolve canonical abs paths for `rel` and scope invalidation
+      // strictly to matching `?take=` modules on override-ref events (never touching default-ref
+      // modules!) or non-override modules on default-ref events.
       const candidatePcAbs = overlay.resolvePcAbsPaths(rel);
       const targetPcDirs = overlay.pcDirs;
       for (let dirIdx = 0; dirIdx < candidatePcAbs.length; dirIdx++) {
         const pcAbs = candidatePcAbs[dirIdx]!;
         const pcBaseDir = targetPcDirs[dirIdx] ?? overlay.pcDir;
-        const matchedMods = collectModulesForAbsPaths(server, [
-          pcAbs,
-          `${pcAbs}.tsx`,
-          `${pcAbs}.css`,
-          `${pcAbs}${VIRTUAL_PC_CSS_SUFFIX}`,
-        ]);
-        const directCssById = server.moduleGraph.getModuleById(`${pcAbs}${VIRTUAL_PC_CSS_SUFFIX}`);
-        if (directCssById) matchedMods.add(directCssById);
+        const matchedMods = new Set<ViteModuleNodeLike>();
+        if (isOverrideRefEvent && ev.refName) {
+          const wantedTake = ev.refName;
+          const targetBaseSet = new Set([
+            pcAbs,
+            `${pcAbs}.tsx`,
+            `${pcAbs}.css`,
+            realpathSafe(pcAbs),
+            `${realpathSafe(pcAbs)}.tsx`,
+            `${realpathSafe(pcAbs)}.css`,
+          ]);
+          for (const mod of server.moduleGraph.idToModuleMap?.values() ?? []) {
+            const rawId = mod.id ?? '';
+            const [cleanModId, rawQuery = ''] = rawId.split('?');
+            if (!cleanModId || !rawQuery) continue;
+            if (!targetBaseSet.has(cleanModId) && !targetBaseSet.has(realpathSafe(cleanModId))) {
+              continue;
+            }
+            const modTake = new URLSearchParams(rawQuery).get('take')?.trim();
+            if (modTake === wantedTake) {
+              matchedMods.add(mod);
+            }
+          }
+        } else {
+          const rawMatched = collectModulesForAbsPaths(server, [
+            pcAbs,
+            `${pcAbs}.tsx`,
+            `${pcAbs}.css`,
+            `${pcAbs}${VIRTUAL_PC_CSS_SUFFIX}`,
+          ]);
+          const directCssById = server.moduleGraph.getModuleById(`${pcAbs}${VIRTUAL_PC_CSS_SUFFIX}`);
+          if (directCssById) rawMatched.add(directCssById);
+          for (const mod of rawMatched) {
+            const rawQuery = (mod.id ?? '').split('?')[1] ?? '';
+            const modTake = rawQuery ? new URLSearchParams(rawQuery).get('take')?.trim() : '';
+            if (!modTake || modTake === overlay.refName) {
+              matchedMods.add(mod);
+            }
+          }
+        }
         if (matchedMods.size === 0) continue;
 
         const cssMods: ViteModuleNodeLike[] = [];
@@ -798,13 +835,15 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
         // Style-only fast path: if compiled JS/TSX is byte-identical, hot-swap CSS modules only
         // for zero-reload CSS HMR even when the host does not use React Fast Refresh.
         let jsChanged = true;
-        const prevJs = lastServedJs.get(`${pcBaseDir}|${rel}`) ?? lastServedJs.get(rel);
+        const prevJs = !isOverrideRefEvent
+          ? (lastServedJs.get(`${pcBaseDir}|${rel}`) ?? lastServedJs.get(rel))
+          : undefined;
         if (jsMods.length > 0 && prevJs) {
           try {
             const recompiled = await overlay.compilePc(rel, prevJs.cssImportPath, true);
             // P1.8 + P1.12: Abort stale HMR completion so the coalescing queue merges our paths into
             // the newer generation instead of emitting stale WS frames or dropping disjoint files!
-            if (myGen !== hmrGeneration) return false;
+            if (myGen !== (latestGenByRef.get(refBucket) ?? hmrGeneration)) return false;
             if (recompiled.ok) {
               const nextCode = prevJs.isDirectPc
                 ? (recompiled.js ?? recompiled.tsx ?? '')
@@ -814,7 +853,7 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
               }
             }
           } catch {
-            if (myGen !== hmrGeneration) return false;
+            if (myGen !== (latestGenByRef.get(refBucket) ?? hmrGeneration)) return false;
             jsChanged = true;
           }
         }
@@ -834,71 +873,78 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       }
     }
 
-    for (const wsPath of changedHostPaths) {
-      const stripped = wsPath.startsWith('code/') ? wsPath.slice(5) : wsPath;
-      // P1-11: Include BOTH canonical `<project>/code/<rel>` (`wsPath`) AND stripped paths so
-      // canonical `project.json` projects invalidate their real Vite module graph entries!
-      const hostMods = collectModulesForAbsPaths(server, [
-        path.join(overlay.daemon.projectRoot, wsPath),
-        path.join(overlay.daemon.projectRoot, stripped),
-        path.join(path.dirname(overlay.daemon.projectRoot), stripped),
-        path.join(rootDir, stripped),
-      ]);
-      for (const m of hostMods) {
-        if (propagateHmr(m, new Set())) {
-          needFullReload = true;
+    if (!isOverrideRefEvent) {
+      for (const wsPath of changedHostPaths) {
+        const stripped = wsPath.startsWith('code/') ? wsPath.slice(5) : wsPath;
+        // P1-11: Include BOTH canonical `<project>/code/<rel>` (`wsPath`) AND stripped paths so
+        // canonical `project.json` projects invalidate their real Vite module graph entries!
+        const hostMods = collectModulesForAbsPaths(server, [
+          path.join(overlay.daemon.projectRoot, wsPath),
+          path.join(overlay.daemon.projectRoot, stripped),
+          path.join(path.dirname(overlay.daemon.projectRoot), stripped),
+          path.join(rootDir, stripped),
+        ]);
+        for (const m of hostMods) {
+          if (propagateHmr(m, new Set())) {
+            needFullReload = true;
+          }
         }
       }
     }
 
     // P1.8 + P1.12: Final generation fence before emitting Vite WS updates or `dotwork:hmr-settled`!
-    if (myGen !== hmrGeneration) return false;
+    if (myGen !== (latestGenByRef.get(refBucket) ?? hmrGeneration)) return false;
     if (needFullReload) {
       server.ws.send({ type: 'full-reload', path: '*' });
     } else if (updates.length > 0) {
       server.ws.send({ type: 'update', updates });
     }
-    server.ws.send({
-      type: 'custom',
-      event: 'dotwork:hmr-settled',
-      data: {
-        kind: ev.kind,
-        treeSha256: ev.treeSha256,
-        mode: ev.mode,
-        changedPaths: ev.changedPaths,
-        liveCssPatch: ev.liveCssPatch,
-        generation: myGen,
-      },
-    });
+    if (!isOverrideRefEvent) {
+      server.ws.send({
+        type: 'custom',
+        event: 'dotwork:hmr-settled',
+        data: {
+          kind: ev.kind,
+          treeSha256: ev.treeSha256,
+          mode: ev.mode,
+          changedPaths: ev.changedPaths,
+          liveCssPatch: ev.liveCssPatch,
+          generation: myGen,
+        },
+      });
+    }
     return true;
   };
 
-  // P1.12: Coalescing single-flight HMR queue — overlapping notifications union their
-  // `changedPaths` so disjoint file updates (e.g. `header.pc` + `footer.pc`) are NEVER dropped
-  // while superseded older generations NEVER emit stale WS frames!
+  // P1.12 + M26 (`P1-15`): Per-ref coalescing single-flight HMR queue — overlapping notifications
+  // on the same ref union their `changedPaths` while override-ref (`?take=B`) notifications stay
+  // isolated from the default ref!
   const enqueueSurgicalHmr = (
     server: ViteDevServerLike,
     ev: OverlayUpdateEvent,
   ): Promise<void> => {
+    const refBucket = ev.refName ?? overlay?.refName ?? 'default';
     const gen = ++hmrGeneration;
-    if (pendingHmr) {
+    latestGenByRef.set(refBucket, gen);
+    const existing = pendingHmrByRef.get(refBucket);
+    if (existing) {
       for (const p of ev.changedPaths) {
-        pendingHmr.changedPaths.add(p);
+        existing.changedPaths.add(p);
       }
-      pendingHmr.server = server;
-      pendingHmr.ev = {
+      existing.server = server;
+      existing.ev = {
         ...ev,
-        changedPaths: Array.from(pendingHmr.changedPaths),
+        changedPaths: Array.from(existing.changedPaths),
       };
-      pendingHmr.generation = gen;
+      existing.generation = gen;
     } else {
       const paths = new Set(ev.changedPaths);
-      pendingHmr = {
+      pendingHmrByRef.set(refBucket, {
         server,
         ev: { ...ev, changedPaths: Array.from(paths) },
         changedPaths: paths,
         generation: gen,
-      };
+      });
     }
     if (hmrDraining) {
       return hmrDrainPromise ?? Promise.resolve();
@@ -906,11 +952,20 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     hmrDraining = true;
     hmrDrainPromise = (async () => {
       try {
-        while (pendingHmr) {
-          const batch = pendingHmr;
-          pendingHmr = null;
-          const completed = await pushSurgicalHmr(batch.server, batch.ev, batch.generation);
-          const nextPending = pendingHmr as typeof batch | null;
+        while (pendingHmrByRef.size > 0) {
+          const nextEntry = pendingHmrByRef.entries().next().value as
+            | [string, PendingHmrBatch]
+            | undefined;
+          if (!nextEntry) break;
+          const [bucket, batch] = nextEntry;
+          pendingHmrByRef.delete(bucket);
+          const completed = await pushSurgicalHmr(
+            batch.server,
+            batch.ev,
+            batch.generation,
+            bucket,
+          );
+          const nextPending = pendingHmrByRef.get(bucket);
           if (!completed && nextPending) {
             for (const p of batch.changedPaths) {
               nextPending.changedPaths.add(p);
@@ -1212,9 +1267,8 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       // Suppress Vite's premature reload before dotwork-serve has ingested the disk edit.
       activeOverlay.clearCache();
       const sync = await activeOverlay.syncDiskPcFile(target.pcRel);
-      if (!sync.supported) {
-        return [];
-      }
+      // M26 (`P1-17`): Check `sync.error` BEFORE `!sync.supported` so network failures emit
+      // `dotwork:sync-error` instead of returning silently!
       if (sync.error) {
         // P1.7: Never treat a failed daemon disk sync as a clean no-op serving stale workspace bytes!
         console.warn(`[dotwork-vite] Failed to sync disk edit for ${target.pcRel}: ${sync.error}`);
@@ -1223,6 +1277,9 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
           event: 'dotwork:sync-error',
           data: { pcPath: target.pcRel, error: sync.error },
         });
+        return [];
+      }
+      if (!sync.supported) {
         return [];
       }
       if (!sync.ingested) {
@@ -1420,6 +1477,11 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
           throw new Error(
             `[dotwork] File "${overlaidWsPath}" was deleted in Draft Take "${activeOverlay.refName}".`,
           );
+        }
+        if (overlaid.kind === 'error') {
+          // M26 (`P1-14`): Fail closed on overlay read/revision failure instead of silently falling
+          // through to disk bytes!
+          throw new Error(`[dotwork] ${overlaid.error}`);
         }
       }
 

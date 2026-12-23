@@ -793,10 +793,16 @@ impl SessionStore {
             Vec::new()
         };
 
-        let target_raw_tree_sha = h
-            .resolve_ref(tgt)
-            .and_then(|bid| h.get_beat(bid))
-            .map(|b| b.tree_sha256.clone());
+        // M26 (`P1-9`): For `main`, ALWAYS compute the raw target hash from `live_tree_sha256()`
+        // (not the historical beat's `tree_sha256`), because post-Undo `main` preserves
+        // `ImmutableSource` overlays absent from the older beat!
+        let target_raw_tree_sha = if tgt == MAIN_REF {
+            Some(h.live_tree_sha256().to_string())
+        } else {
+            h.resolve_ref(tgt)
+                .and_then(|bid| h.get_beat(bid))
+                .map(|b| b.tree_sha256.clone())
+        };
         let target_effective_tree_sha = target_raw_tree_sha
             .as_deref()
             .map(|raw| super::live_draft::effective_ref_revision_hash(s, tgt, raw));
@@ -807,7 +813,7 @@ impl SessionStore {
         for pick in picks {
             if let Some(beat) = h.get_beat(&pick.beat_id) {
                 pick_raw_trees.insert(pick.beat_id.clone(), beat.tree_sha256.clone());
-                let eff = effective_hash_for_pick_beat(s, &pick.beat_id, &beat.tree_sha256);
+                let eff = effective_hash_for_pick(s, pick, &beat.tree_sha256)?;
                 pick_trees.insert(pick.beat_id.clone(), eff);
             }
         }
@@ -922,12 +928,16 @@ impl SessionStore {
 
             if let Some(raw_tgt_tree) = expected_target_tree_sha256 {
                 let want = raw_tgt_tree.trim();
-                let current_raw = s
-                    .workspace
-                    .history()
-                    .resolve_ref(tgt)
-                    .and_then(|bid| s.workspace.history().get_beat(bid))
-                    .map(|b| b.tree_sha256.as_str());
+                // M26 (`P1-9`): Match `history_prepare` by reading `live_tree_sha256()` for `main`.
+                let current_raw = if tgt == MAIN_REF {
+                    Some(s.workspace.history().live_tree_sha256())
+                } else {
+                    s.workspace
+                        .history()
+                        .resolve_ref(tgt)
+                        .and_then(|bid| s.workspace.history().get_beat(bid))
+                        .map(|b| b.tree_sha256.as_str())
+                };
                 let current_effective = current_raw
                     .map(|raw| super::live_draft::effective_ref_revision_hash(s, tgt, raw));
                 if current_effective.as_deref() != Some(want) {
@@ -950,11 +960,10 @@ impl SessionStore {
                         ));
                     };
                     let want = want_raw.trim();
-                    let actual_eff = s
-                        .workspace
-                        .history()
-                        .get_beat(&pick.beat_id)
-                        .map(|b| effective_hash_for_pick_beat(s, &pick.beat_id, &b.tree_sha256));
+                    let actual_eff = match s.workspace.history().get_beat(&pick.beat_id) {
+                        Some(b) => Some(effective_hash_for_pick(s, pick, &b.tree_sha256)?),
+                        None => None,
+                    };
                     if actual_eff.as_deref() != Some(want) {
                         let want_short: String = want.chars().take(12).collect();
                         let act_short: String = actual_eff
@@ -1050,11 +1059,7 @@ impl SessionStore {
             let prev_main_beat_id = s.workspace.history().live_beat_id().to_string();
             let prev_draft_baselines = s.draft_disk_baselines.clone();
             let prev_beat_baselines = s.beat_disk_baselines.clone();
-            let prev_disk_images = if tgt == MAIN_REF {
-                super::live_draft::capture_pre_publish_disk_images(s, &prepared.changed_paths)?
-            } else {
-                std::collections::BTreeMap::new()
-            };
+            // P0-2: Derive Undo before-images from locked `disk_guard.verified_priors()` below!
             // Pre-compute target & pick baselines AND validate mixed-origin same-file provenance
             // against the virtual candidate BEFORE `apply_prepared_commit` mutates the graph, so
             // any rejected composition leaves `beats`, `beat_index`, `next_seq`, `refs`, and
@@ -1352,6 +1357,8 @@ impl SessionStore {
                 } else {
                     None
                 };
+                // P0-2: Extract locked before-images captured UNDER `PhysicalDestLocks`!
+                let locked_verified_priors = disk_guard.verified_priors();
                 let disk_finalize_warn = if held_persist_lock.is_some() {
                     disk_guard.finalize_after_cas_commit(cas_warn.is_none())
                 } else {
@@ -1368,6 +1375,19 @@ impl SessionStore {
                 }
                 let (written_pc, _removed_pc, written_paths, written_non_pc) =
                     prepared_disk_commit.commit_session_trackers(s);
+                let mut prev_disk_images: std::collections::BTreeMap<
+                    String,
+                    (std::path::PathBuf, Option<Vec<u8>>),
+                > = std::collections::BTreeMap::new();
+                for (ws_path, dst, _) in &written_non_pc {
+                    let canon_dst = SessionStore::canonical_or_absolute(dst);
+                    if let Some(prior_opt) = locked_verified_priors
+                        .get(&canon_dst)
+                        .or_else(|| locked_verified_priors.get(dst))
+                    {
+                        prev_disk_images.insert(ws_path.clone(), (canon_dst, prior_opt.clone()));
+                    }
+                }
                 let new_main_beat_id = s.workspace.history().live_beat_id().to_string();
                 super::live_draft::commit_post_publish_disk_images(
                     s,
@@ -1826,35 +1846,70 @@ pub(crate) fn attach_view_companions_and_assets(
     }
 }
 
-/// Resolve the canonical effective revision hash for a pick beat (`P1-13`): if `beat_id` is the
-/// current tip of one or more non-`main` Take refs with pending disk deletions, fold those pending
-/// deletions into the effective revision hash so generic `history_prepare` / `history_apply` guards
-/// stay strictly consistent with Take commit & manifest effective hashes!
-fn effective_hash_for_pick_beat(s: &super::Session, beat_id: &str, raw_tree_sha: &str) -> String {
+/// Resolve the canonical effective revision hash for a [`DraftPick`] (`P1-10`):
+/// - When `pick.source_ref` is specified, fold ONLY that Take ref's pending deletions (verifying
+///   the ref still points to `pick.beat_id`!).
+/// - When `pick.source_ref` is omitted (beat-only pick), never silently union pending deletions
+///   across unrelated Take refs sharing `beat_id`: accept when all matching non-`main` refs agree
+///   on the exact same pending-delete set, and fail closed with a clear ambiguity error otherwise.
+fn effective_hash_for_pick(
+    s: &super::Session,
+    pick: &DraftPick,
+    raw_tree_sha: &str,
+) -> Result<String, String> {
+    if let Some(src_ref) = pick.source_ref.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        let resolved = s.workspace.history().resolve_ref(src_ref);
+        if resolved != Some(pick.beat_id.as_str()) {
+            return Err(format!(
+                "Pick `sourceRef` `{src_ref}` no longer points to beat `{}`.",
+                pick.beat_id
+            ));
+        }
+        return Ok(super::live_draft::effective_ref_revision_hash(
+            s,
+            src_ref,
+            raw_tree_sha,
+        ));
+    }
     let mut matching_refs: Vec<&str> = s
         .workspace
         .history()
         .refs()
         .iter()
-        .filter(|(name, bid)| name.as_str() != MAIN_REF && bid.as_str() == beat_id)
+        .filter(|(name, bid)| name.as_str() != MAIN_REF && bid.as_str() == pick.beat_id.as_str())
         .map(|(name, _)| name.as_str())
         .collect();
     matching_refs.sort_unstable();
-    let mut pending_union: Vec<String> = Vec::new();
-    for ref_name in matching_refs {
-        if let Some(set) = s.draft_pending_deletes.get(ref_name) {
-            for p in set {
-                if !pending_union.contains(p) {
-                    pending_union.push(p.clone());
-                }
-            }
+    let mut distinct_pending: Vec<Vec<String>> = Vec::new();
+    for ref_name in &matching_refs {
+        let mut pending: Vec<String> = s
+            .draft_pending_deletes
+            .get(*ref_name)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default();
+        pending.sort();
+        if !distinct_pending.contains(&pending) {
+            distinct_pending.push(pending);
         }
     }
-    if pending_union.is_empty() {
-        raw_tree_sha.to_string()
-    } else {
-        pending_union.sort();
-        super::live_draft::compute_review_draft_hash(raw_tree_sha, &pending_union)
+    match distinct_pending.len() {
+        0 => Ok(raw_tree_sha.to_string()),
+        1 => {
+            let pending = &distinct_pending[0];
+            if pending.is_empty() {
+                Ok(raw_tree_sha.to_string())
+            } else {
+                Ok(super::live_draft::compute_review_draft_hash(
+                    raw_tree_sha,
+                    pending,
+                ))
+            }
+        }
+        _ => Err(format!(
+            "Ambiguous beat-only pick `{}` shared by multiple Take refs ({}) with distinct pending deletions; pass explicit `sourceRef`.",
+            pick.beat_id,
+            matching_refs.join(", ")
+        )),
     }
 }
 

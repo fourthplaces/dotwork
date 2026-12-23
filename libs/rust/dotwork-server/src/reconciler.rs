@@ -541,6 +541,7 @@ impl SessionReconciler {
 
     /// Replace all locks owned by `owner` under `prefix` (e.g. syncing `StudioFocus.locked_params`
     /// into the unified lock table cleanly without duplicating a second lock store).
+    /// M26 (`P0-4`): Never overwrite or steal a conflicting lock already owned by another actor.
     pub fn sync_owner_locks_under(
         &mut self,
         owner: &str,
@@ -551,8 +552,28 @@ impl SessionReconciler {
             !(lock.owner.as_deref() == Some(owner) && prefix.is_prefix_of(&lock.path))
         });
         for p in next_paths {
-            self.set_lock(p, Some(owner.to_string()));
+            let blocked_by_foreign = self.locks.values().any(|existing| {
+                existing.path.conflicts_with(&p) && existing.owner.as_deref() != Some(owner)
+            });
+            if !blocked_by_foreign {
+                self.set_lock(p, Some(owner.to_string()));
+            }
         }
+    }
+
+    /// Clear every [`FieldLock`] currently owned by `owner` (e.g. when an ephemeral `ws:human-N`
+    /// connection disconnects — `P1-5`), returning the cleared paths for event broadcast.
+    pub fn clear_locks_for_owner(&mut self, owner: &str) -> Vec<FieldPath> {
+        let mut cleared = Vec::new();
+        self.locks.retain(|_, lock| {
+            if lock.owner.as_deref() == Some(owner) {
+                cleared.push(lock.path.clone());
+                false
+            } else {
+                true
+            }
+        });
+        cleared
     }
 
     pub fn active_locks(&self) -> Vec<FieldLock> {

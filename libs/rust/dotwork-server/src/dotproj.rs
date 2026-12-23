@@ -185,6 +185,10 @@ pub struct DotprojManifest {
     /// Optional multi-target emit profiles shared with `dotwork.toml`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<paperclip::TargetEmitConfig>,
+    /// M26 (`P0-8`): Persisted per-design parameter/role/scene/trigger metadata for directory
+    /// projects so metadata-only Keeps survive reopen across sessions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub design_states: BTreeMap<String, crate::workspace_store::DesignMetaState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -363,6 +367,7 @@ impl DotprojArchive {
                 global_styles: Vec::new(),
                 assets: None,
                 targets: Vec::new(),
+                design_states: BTreeMap::new(),
                 created_at: None,
                 updated_at: None,
             },

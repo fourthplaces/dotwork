@@ -745,6 +745,7 @@ test('M24 P1.12 + P1.7: overlapping disjoint HMR updates coalesce both files and
     }
     if (url.includes('/events')) {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      res.write(': connected\n\n');
       sseChunks.push((chunk) => res.write(chunk));
       return;
     }
@@ -931,10 +932,10 @@ test('M25 P1-15 + P1-18: load() fails closed on compile failure and multi-dir pc
     '[paperclip]\ndirs = ["src/designA", "src/designB"]\n',
     'utf8',
   );
-  const aAbs = path.join(dirA, 'a.pc');
+  const aAbs = path.join(dirA, 'widget.pc');
   const bAbs = path.join(dirB, 'widget.pc');
-  fs.writeFileSync(aAbs, 'target html\npublic component A { render div { text "a" } }\n', 'utf8');
-  fs.writeFileSync(bAbs, 'target html\npublic component Widget { render div { text "w1" } }\n', 'utf8');
+  fs.writeFileSync(aAbs, 'target html\npublic component WidgetA { render div { text "a1" } }\n', 'utf8');
+  fs.writeFileSync(bAbs, 'target html\npublic component WidgetB { render div { text "w1" } }\n', 'utf8');
 
   let currentTree = 'tree-1';
   let failNextCompile = false;
@@ -953,6 +954,7 @@ test('M25 P1-15 + P1-18: load() fails closed on compile failure and multi-dir pc
     }
     if (url.includes('/events')) {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      res.write(': connected\n\n');
       sseChunks.push((chunk) => res.write(chunk));
       return;
     }
@@ -968,8 +970,8 @@ test('M25 P1-15 + P1-18: load() fails closed on compile failure and multi-dir pc
           mainTreeSha256: 'main-0',
           draftBeatId: 'b-1',
           draftTreeSha256: currentTree,
-          changedPaths: [{ path: 'pc/widget.pc', changeKind: 'modified' }],
-          pcFiles: ['a.pc', 'widget.pc'],
+          changedPaths: [{ path: 'pc/src/designB/widget.pc', changeKind: 'modified' }],
+          pcFiles: ['src/designA/widget.pc', 'src/designB/widget.pc'],
           designerReady: true,
           designerProvider: 'mock',
           designerModel: 'mock',
@@ -1020,6 +1022,14 @@ test('M25 P1-15 + P1-18: load() fails closed on compile failure and multi-dir pc
       liveBar: false,
       stage: false,
     });
+    const widgetAJs = {
+      id: aAbs,
+      file: aAbs,
+      url: '/src/designA/widget.pc',
+      type: 'js' as const,
+      isSelfAccepting: true,
+      importers: new Set<never>(),
+    };
     const widgetJs = {
       id: bAbs,
       file: bAbs,
@@ -1043,11 +1053,16 @@ test('M25 P1-15 + P1-18: load() fails closed on compile failure and multi-dir pc
       middlewares: { use: () => {} },
       moduleGraph: {
         idToModuleMap: new Map([
+          [widgetAJs.id, widgetAJs],
           [widgetJs.id, widgetJs],
           [widgetCss.id, widgetCss],
         ]),
-        getModuleById: (id: string) => [widgetJs, widgetCss].find((m) => m.id === id),
-        getModulesByFile: (f: string) => (f === bAbs ? new Set([widgetJs, widgetCss]) : undefined),
+        getModuleById: (id: string) => [widgetAJs, widgetJs, widgetCss].find((m) => m.id === id),
+        getModulesByFile: (f: string) => {
+          if (f === aAbs) return new Set([widgetAJs]);
+          if (f === bAbs) return new Set([widgetJs, widgetCss]);
+          return undefined;
+        },
         invalidateModule: () => {},
       },
       ws: { send: (payload: Record<string, unknown>) => wsSent.push(payload) },
@@ -1061,19 +1076,26 @@ test('M25 P1-15 + P1-18: load() fails closed on compile failure and multi-dir pc
     await new Promise((r) => setTimeout(r, 40));
 
     currentTree = 'tree-2';
+    const wsBefore = wsSent.length;
     sseChunks[0](
       `data: ${JSON.stringify({
         eventType: 'live_draft_updated',
-        payload: { refName: 'take/live-bar/default', treeSha256: 'tree-2', changedPaths: ['pc/widget.pc'] },
+        payload: { refName: 'take/live-bar/default', treeSha256: 'tree-2', changedPaths: ['pc/src/designB/widget.pc'] },
       })}\n\n`,
     );
     await new Promise((r) => setTimeout(r, 80));
     const updateUrls = wsSent
+      .slice(wsBefore)
       .filter((e) => e.type === 'update')
       .flatMap((f) => ((f.updates as Array<{ path: string }>) ?? []).map((u) => u.path));
     assert.ok(
       updateUrls.some((u) => u.includes('/src/designB/widget.pc')),
-      `P1-18: multi-dir HMR must invalidate secondary pcDir module, got: ${JSON.stringify(updateUrls)}`,
+      `P1-13: multi-dir HMR must invalidate secondary pcDir module, got: ${JSON.stringify(updateUrls)}`,
+    );
+    assert.equal(
+      updateUrls.some((u) => u.includes('/src/designA/widget.pc')),
+      false,
+      `P1-13: sibling dir same-named widget.pc must NOT collide or invalidate, got: ${JSON.stringify(updateUrls)}`,
     );
 
     currentTree = 'tree-3';
@@ -1082,6 +1104,202 @@ test('M25 P1-15 + P1-18: load() fails closed on compile failure and multi-dir pc
       () => Promise.resolve(plugin.load?.(`${bAbs}?take=missing-ref`)),
       /Dotwork compile failed/,
       'P1-15: load() must fail closed when compilePc fails',
+    );
+  } finally {
+    httpCloseEmitter.emit('close');
+    sseServer.closeAllConnections?.();
+    await new Promise<void>((resolve) => sseServer.close(() => resolve()));
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('M26 P1-14 + P1-15 + P1-17: host overlay 500 fails closed, ?take=B invalidates cleanly on SSE, and network sync error emits dotwork:sync-error', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-m26-vite-'));
+  const pcDir = path.join(work, 'pc');
+  const srcDir = path.join(work, 'src');
+  fs.mkdirSync(pcDir, { recursive: true });
+  fs.mkdirSync(srcDir, { recursive: true });
+  const cardAbs = path.join(pcDir, 'card.pc');
+  const appAbs = path.join(srcDir, 'App.tsx');
+  fs.writeFileSync(cardAbs, 'target html\npublic component Card { render div { text "c" } }\n', 'utf8');
+  fs.writeFileSync(appAbs, 'export const app = "disk";\n', 'utf8');
+
+  let sseReadyResolve!: () => void;
+  const sseReady = new Promise<void>((r) => {
+    sseReadyResolve = r;
+  });
+  let altUpdateResolve!: () => void;
+  const altUpdatePromise = new Promise<void>((r) => {
+    altUpdateResolve = r;
+  });
+  let pushSse!: (chunk: string) => void;
+  let dropSyncConnection = false;
+
+  const sseServer = http.createServer((req, res) => {
+    const url = req.url ?? '';
+    if (url.includes('/api/dotwork/health')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (url.endsWith('/api/dotwork/sessions') && req.method === 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ sessionId: 's-m26-vite' }));
+      return;
+    }
+    if (url.includes('/events')) {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      pushSse = (chunk) => res.write(chunk);
+      sseReadyResolve();
+      return;
+    }
+    if (url.includes('/draft/manifest')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          sessionId: 's-m26-vite',
+          refName: 'take/live-bar/default',
+          hasDraft: true,
+          unsavedBeats: 1,
+          mainBeatId: 'b-0',
+          mainTreeSha256: 'main-0',
+          draftBeatId: 'b-1',
+          draftTreeSha256: 'tree-1',
+          changedPaths: [{ path: 'code/src/App.tsx', changeKind: 'modified' }],
+          pcFiles: ['card.pc'],
+          designerReady: true,
+          designerProvider: 'mock',
+          designerModel: 'mock',
+        }),
+      );
+      return;
+    }
+    if (url.includes('/draft/file')) {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Injected overlay 500' }));
+      return;
+    }
+    if (url.includes('/draft/compile-pc')) {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(Buffer.from(c)));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as {
+          pcPath?: string;
+          refName?: string;
+        };
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            pcPath: body.pcPath,
+            refName: body.refName ?? 'take/live-bar/default',
+            treeSha256: body.refName === 'take/alt' ? 'alt-tree-1' : 'tree-1',
+            js: `export const ref = "${body.refName}";`,
+            tsx: `export const ref = "${body.refName}";`,
+            css: `.c { color: red; }`,
+          }),
+        );
+      });
+      return;
+    }
+    if (url.includes('/draft/sync-disk') && dropSyncConnection) {
+      req.socket.destroy();
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((resolve) => sseServer.listen(0, '127.0.0.1', resolve));
+  const ssePort = (sseServer.address() as { port: number }).port;
+
+  const wsSent: Array<Record<string, unknown>> = [];
+  const httpCloseEmitter = new EventEmitter();
+  try {
+    const plugin = dotworkServe({
+      endpoint: `http://127.0.0.1:${ssePort}`,
+      sessionId: 's-m26-vite',
+      projectRoot: work,
+      liveBar: false,
+      stage: false,
+    });
+    const defaultMod = {
+      id: cardAbs,
+      file: cardAbs,
+      url: '/pc/card.pc',
+      type: 'js' as const,
+      isSelfAccepting: true,
+      importers: new Set<never>(),
+    };
+    const altMod = {
+      id: `${cardAbs}?take=take%2Falt`,
+      file: cardAbs,
+      url: '/pc/card.pc?take=take%2Falt',
+      type: 'js' as const,
+      isSelfAccepting: true,
+      importers: new Set<never>(),
+    };
+    const mockServer = {
+      config: { root: work },
+      httpServer: httpCloseEmitter,
+      middlewares: { use: () => {} },
+      moduleGraph: {
+        idToModuleMap: new Map([
+          [defaultMod.id, defaultMod],
+          [altMod.id, altMod],
+        ]),
+        getModuleById: (id: string) => [defaultMod, altMod].find((m) => m.id === id),
+        getModulesByFile: (f: string) => (f === cardAbs ? new Set([defaultMod, altMod]) : undefined),
+        invalidateModule: () => {},
+      },
+      ws: {
+        send: (payload: Record<string, unknown>) => {
+          wsSent.push(payload);
+          if (
+            payload.type === 'update' &&
+            ((payload.updates as Array<{ path: string }>) ?? []).some((u) =>
+              u.path.includes('take%2Falt'),
+            )
+          ) {
+            altUpdateResolve();
+          }
+        },
+      },
+    };
+
+    await plugin.configureServer?.(mockServer as never);
+    await sseReady;
+
+    // P1-14: Overlaid host file returning HTTP 500 MUST throw fail-closed (never fall through to disk!)
+    await assert.rejects(
+      () => Promise.resolve(plugin.load?.(appAbs)),
+      /HTTP 500/,
+      'P1-14: load() must fail closed on overlaid host file 500',
+    );
+
+    // P1-15: Load `?take=take/alt`, emit SSE update for `take/alt`, verify ONLY `?take=take/alt` invalidates!
+    const altCode = await plugin.load?.(`${cardAbs}?take=${encodeURIComponent('take/alt')}`);
+    assert.ok(typeof altCode === 'string' && altCode.includes('take/alt'));
+    pushSse(
+      `data: ${JSON.stringify({
+        eventType: 'live_draft_updated',
+        payload: { refName: 'take/alt', treeSha256: 'alt-tree-2', changedPaths: ['pc/card.pc'] },
+      })}\n\n`,
+    );
+    await altUpdatePromise;
+    const altUrls = wsSent
+      .filter((e) => e.type === 'update')
+      .flatMap((f) => ((f.updates as Array<{ path: string }>) ?? []).map((u) => u.path));
+    assert.ok(altUrls.includes('/pc/card.pc?take=take%2Falt'), 'P1-15: ?take=alt module must invalidate');
+    assert.equal(altUrls.includes('/pc/card.pc'), false, 'P1-15: default module must NOT invalidate for take/alt');
+
+    // P1-17: Network drop during `syncDiskPcFile` (supported: false, error: ...) MUST still emit dotwork:sync-error!
+    dropSyncConnection = true;
+    await plugin.handleHotUpdate?.({ file: cardAbs, server: mockServer } as never);
+    const syncErrors = wsSent.filter((e) => e.type === 'custom' && e.event === 'dotwork:sync-error');
+    assert.equal(
+      syncErrors.length,
+      1,
+      `P1-17: network failure in handleHotUpdate must emit dotwork:sync-error, got: ${JSON.stringify(wsSent)}`,
     );
   } finally {
     httpCloseEmitter.emit('close');

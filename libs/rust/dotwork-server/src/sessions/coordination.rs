@@ -358,9 +358,36 @@ impl SessionStore {
         owner: Option<String>,
         locked: bool,
     ) -> Result<(u64, Value), String> {
+        self.set_field_lock_checked(session_id, path, owner, None, locked)
+    }
+
+    /// Atomically verify foreign-lock ownership and set or clear a hard [`FieldLock`] inside ONE
+    /// `write_session` critical section (`P1-4`, eliminating check-then-act TOCTOU races).
+    pub fn set_field_lock_checked(
+        &self,
+        session_id: &str,
+        path: FieldPath,
+        owner: Option<String>,
+        enforcing_actor: Option<&str>,
+        locked: bool,
+    ) -> Result<(u64, Value), String> {
         let (rev, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            if let Some(tid) = enforcing_actor.map(str::trim).filter(|id| !id.is_empty()) {
+                for existing in s.reconciler.active_locks() {
+                    if existing.path.conflicts_with(&path)
+                        && existing.owner.as_deref() != Some(tid)
+                    {
+                        let existing_owner = existing.owner.as_deref().unwrap_or("system");
+                        return Err(format!(
+                            "FieldLock on \"{}\" is owned by \"{existing_owner}\" (cannot be {} by \"{tid}\").",
+                            existing.path.display(),
+                            if locked { "overwritten" } else { "cleared" }
+                        ));
+                    }
+                }
+            }
             if locked {
                 s.reconciler.set_lock(path.clone(), owner.clone());
             } else {
@@ -375,6 +402,27 @@ impl SessionStore {
             json!({ "path": path.display(), "owner": owner, "locked": locked }),
         );
         Ok((rev, snap))
+    }
+
+    /// Release all [`FieldLock`]s owned by `owner` (used on ephemeral `ws:human-N` disconnect — `P1-5`).
+    pub fn clear_locks_for_owner(&self, session_id: &str, owner: &str) {
+        let cleared = {
+            let Ok(mut guard) = self.write_session(session_id) else {
+                return;
+            };
+            let s = &mut *guard;
+            let paths = s.reconciler.clear_locks_for_owner(owner);
+            (s.rev, paths)
+        };
+        let (rev, paths) = cleared;
+        for path in paths {
+            self.emit(
+                session_id,
+                "lock_changed",
+                rev,
+                json!({ "path": path.display(), "owner": owner, "locked": false }),
+            );
+        }
     }
 
     /// Per-actor Undo: reverses ONLY `actor`'s most recent non-undone transaction via its exact

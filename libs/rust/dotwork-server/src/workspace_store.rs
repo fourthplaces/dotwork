@@ -464,6 +464,10 @@ pub struct WorkspaceTransaction {
     pub next_meta: Option<ProjectMetaState>,
     /// Whether to record a new undoable delta entry (default `true`).
     pub record_history: bool,
+    /// Privileged attachment-replacement flag (`P0-9`): clears existing `sources/*` and
+    /// `preview.png` inside `commit_tx_on` BEFORE applying `ops`, emitting exact `HistoryOp::Delete`
+    /// records so DAG op replay matches `beat.tree_sha256` bit-for-bit.
+    pub replace_sources: bool,
 }
 
 impl WorkspaceTransaction {
@@ -477,6 +481,7 @@ impl WorkspaceTransaction {
             ops: Vec::new(),
             next_meta: None,
             record_history: true,
+            replace_sources: false,
         }
     }
 }

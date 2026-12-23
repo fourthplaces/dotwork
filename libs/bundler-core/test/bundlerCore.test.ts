@@ -191,7 +191,9 @@ test('DraftOverlayController reads custom [paperclip] dirs from dotwork.toml', (
       'utf8',
     );
     fs.writeFileSync(path.join(uiDir, 'card.pc'), 'target html\npublic component Card { render div {} }\n', 'utf8');
+    fs.writeFileSync(path.join(uiDir, 'widget.pc'), 'target html\npublic component WidgetA { render div {} }\n', 'utf8');
     fs.writeFileSync(path.join(sharedDir, 'theme.pc'), 'target html\ntoken accent #ff5500\n', 'utf8');
+    fs.writeFileSync(path.join(sharedDir, 'widget.pc'), 'target html\npublic component WidgetB { render div {} }\n', 'utf8');
 
     const ctrl = new DraftOverlayController({
       daemon: {
@@ -205,13 +207,23 @@ test('DraftOverlayController reads custom [paperclip] dirs from dotwork.toml', (
     });
 
     assert.equal(ctrl.pcDirs.length, 2);
+    // M26 (`P1-13`): Multi-dir workspaces use canonical project-relative `pcRel` matching the
+    // daemon so identically named files across sibling directories never collide.
     assert.deepEqual(ctrl.resolvePcTarget(path.join(uiDir, 'card.pc.tsx')), {
-      pcRel: 'card.pc',
+      pcRel: 'src/design/card.pc',
       kind: 'tsx',
     });
     assert.deepEqual(ctrl.resolvePcTarget(path.join(sharedDir, 'theme.pc.css')), {
-      pcRel: 'theme.pc',
+      pcRel: 'packages/tokens/theme.pc',
       kind: 'css',
+    });
+    assert.deepEqual(ctrl.resolvePcTarget(path.join(uiDir, 'widget.pc')), {
+      pcRel: 'src/design/widget.pc',
+      kind: 'tsx',
+    });
+    assert.deepEqual(ctrl.resolvePcTarget(path.join(sharedDir, 'widget.pc')), {
+      pcRel: 'packages/tokens/widget.pc',
+      kind: 'tsx',
     });
     assert.equal(ctrl.resolvePcTarget(path.join(tmp, 'outside/other.pc')), null);
   } finally {
@@ -679,6 +691,167 @@ test('M25 P1-15 + P1-16 + P2-4: compilePc retries on post-await staleness, fails
       seenEvents.some((e) => e.treeSha256 === 'tree-C'),
       `P1-16: first SSE connection must reconcile missed boot-window edit tree-C, got: ${JSON.stringify(seenEvents)}`,
     );
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('M26 P1-14 + P1-15 + P2-7: readOverlaidFile enforces revision headers & 5xx fail-closed, and watched ?take=B receives scoped SSE notifications', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-m26-overlay-'));
+  const origFetch = globalThis.fetch;
+  try {
+    let manifestTree = 'tree-1';
+    let fileCall = 0;
+    let sseController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let sseReadyResolve!: () => void;
+    const sseReady = new Promise<void>((r) => {
+      sseReadyResolve = r;
+    });
+    const encoder = new TextEncoder();
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/draft/manifest')) {
+        return new Response(
+          JSON.stringify({
+            sessionId: 's-m26',
+            refName: 'take/live-bar/default',
+            hasDraft: true,
+            unsavedBeats: 1,
+            mainBeatId: 'b-0',
+            mainTreeSha256: 'main-0',
+            draftBeatId: 'b-1',
+            draftTreeSha256: manifestTree,
+            changedPaths: [{ path: 'code/App.tsx', changeKind: 'modified' }],
+            pcFiles: ['card.pc'],
+            designerReady: true,
+            designerProvider: 'mock',
+            designerModel: 'mock',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/draft/compile-pc')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            pcPath: 'card.pc',
+            refName: 'take/alt',
+            treeSha256: 'alt-tree-1',
+            js: 'export const alt = 1;',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/draft/file')) {
+        fileCall += 1;
+        if (fileCall === 1) {
+          // Simulate drift: server already moved to `tree-2` while client thinks `tree-1`
+          manifestTree = 'tree-2';
+          return new Response('export const app = "v2";', {
+            status: 200,
+            headers: {
+              'content-type': 'text/plain',
+              'x-dotwork-ref': 'take/live-bar/default',
+              'x-dotwork-tree-sha256': 'tree-2',
+            },
+          });
+        }
+        if (fileCall === 2) {
+          return new Response('export const app = "v2";', {
+            status: 200,
+            headers: {
+              'content-type': 'text/plain',
+              'x-dotwork-ref': 'take/live-bar/default',
+              'x-dotwork-tree-sha256': 'tree-2',
+            },
+          });
+        }
+        if (fileCall === 3) {
+          return new Response(JSON.stringify({ error: 'internal error' }), { status: 500 });
+        }
+        return new Response('export const missingHeaders = 1;', { status: 200 });
+      }
+      if (url.includes('/events')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            sseController = controller;
+            sseReadyResolve();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      daemon: {
+        endpoint: 'http://127.0.0.1:1',
+        sessionId: 's-m26',
+        projectRoot: tmp,
+        spawned: false,
+        close: async () => {},
+      },
+      refName: 'take/live-bar/default',
+    });
+
+    await ctrl.refreshManifest();
+    assert.equal(ctrl.effectiveTreeSha(), 'tree-1');
+
+    // P1-14: drift triggers refresh+retry and returns fresh verified bytes
+    const drifted = await ctrl.readOverlaidFile('code/App.tsx');
+    assert.deepEqual(drifted, { kind: 'present', text: 'export const app = "v2";' });
+    assert.equal(ctrl.effectiveTreeSha(), 'tree-2');
+
+    // P1-14: HTTP 500 fails closed with `{ kind: 'error' }` (never `{ kind: 'unhandled' }`)
+    const serverErr = await ctrl.readOverlaidFile('code/App.tsx');
+    assert.equal(serverErr.kind, 'error');
+
+    // P1-14: Missing revision headers fail closed with `{ kind: 'error' }`
+    const noHeaders = await ctrl.readOverlaidFile('code/App.tsx');
+    assert.equal(noHeaders.kind, 'error');
+
+    // P1-15: Watching `?take=take/alt` via `compilePc(..., 'take/alt')` routes SSE events for
+    // `take/alt` to listeners without clobbering default manifest or mode, while `take/stranger`
+    // remains filtered out!
+    const altCompiled = await ctrl.compilePc('card.pc', undefined, true, 'take/alt');
+    assert.equal(altCompiled.ok, true);
+    await ctrl.setCompareMode('disk');
+
+    let altEventResolve!: (ev: { refName?: string; treeSha256: string }) => void;
+    const altEventPromise = new Promise<{ refName?: string; treeSha256: string }>((r) => {
+      altEventResolve = r;
+    });
+    const seenRefs: string[] = [];
+    ctrl.onUpdate((ev) => {
+      if (ev.refName) seenRefs.push(ev.refName);
+      if (ev.refName === 'take/alt') altEventResolve(ev);
+    });
+    ctrl.startEventStream();
+    await sseReady;
+
+    sseController!.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({ eventType: 'live_draft_updated', payload: { refName: 'take/stranger', treeSha256: 'stranger-1', changedPaths: ['pc/card.pc'] } })}\n\n`,
+      ),
+    );
+    sseController!.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({ eventType: 'live_draft_updated', payload: { refName: 'take/alt', treeSha256: 'alt-tree-2', changedPaths: ['pc/card.pc'] } })}\n\n`,
+      ),
+    );
+    const altEv = await altEventPromise;
+    ctrl.stopEventStream();
+
+    assert.equal(altEv.refName, 'take/alt');
+    assert.equal(altEv.treeSha256, 'alt-tree-2');
+    assert.equal(seenRefs.includes('take/stranger'), false, 'unwatched foreign Take must stay filtered');
+    assert.equal(ctrl.getMode(), 'disk', 'watched override Take event must NOT alter default compare mode');
+    assert.equal(ctrl.getManifest()?.draftTreeSha256, 'tree-2', 'watched override Take event must NOT clobber default manifest');
   } finally {
     globalThis.fetch = origFetch;
     fs.rmSync(tmp, { recursive: true, force: true });

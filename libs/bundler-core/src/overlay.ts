@@ -142,6 +142,7 @@ export class DraftOverlayController {
   private manifestReqSeq = 0;
   private appliedManifestReqSeq = 0;
   private compileCache = new Map<string, CompiledPcModule>();
+  private watchedOverrideRefs = new Set<string>();
   private listeners = new Set<(ev: OverlayUpdateEvent) => void>();
   private sseAbort: AbortController | null = null;
 
@@ -305,19 +306,23 @@ export class DraftOverlayController {
   }
 
   /**
-   * Resolve an absolute disk path inside the tracked Dotwork project into `{ pcRel, kind, pcDir }`
-   * so multi-dir bundlers know which configured `pcDir` owns the file (`P1-18`).
+   * Resolve an absolute disk path inside the tracked Dotwork project into `{ pcRel, kind, pcDir }`.
+   * M26 (`P1-13`): When `dotwork.toml` configures multiple `[paperclip] dirs`, use canonical
+   * project-relative `pcRel` (e.g. `src/designA/widget.pc` vs `src/designB/widget.pc`) matching
+   * `dotwork-server` so identically named `.pc` files in sibling directories never collide.
    */
   resolvePcTargetWithDir(
     absFilePath: string,
   ): { pcRel: string; kind: 'tsx' | 'css'; pcDir: string } | null {
     const clean = absFilePath.split('?')[0]!;
     const resolved = realpathSafe(clean);
+    const isMultiDir = this.pcDirs.length > 1;
     for (const pcBase of this.pcDirs) {
       if (!resolved.startsWith(pcBase + path.sep)) {
         continue;
       }
-      const rel = path.relative(pcBase, resolved).replace(/\\/g, '/');
+      const relBase = isMultiDir ? this.projectRootCanon : pcBase;
+      const rel = path.relative(relBase, resolved).replace(/\\/g, '/');
       if (rel.endsWith('.pc.tsx')) {
         return { pcRel: rel.slice(0, -4), kind: 'tsx', pcDir: pcBase };
       }
@@ -332,10 +337,13 @@ export class DraftOverlayController {
   }
 
   /**
-   * Return candidate absolute `.pc` paths across ALL configured `pcDirs` for a relative `.pc` path
-   * so multi-dir workspaces invalidate every matching Vite module (`P1-18`).
+   * Return canonical absolute `.pc` paths for a `pcRel` key (`P1-13`): project-root-relative for
+   * multi-dir workspaces, `pcDir`-relative for single-dir workspaces.
    */
   resolvePcAbsPaths(pcRel: string): string[] {
+    if (this.pcDirs.length > 1) {
+      return [path.join(this.projectRootCanon, pcRel)];
+    }
     return this.pcDirs.map((dir) => path.join(dir, pcRel));
   }
 
@@ -426,8 +434,16 @@ export class DraftOverlayController {
       this.compileCache.set(key, compiled);
     };
 
-    const refName = refNameOverride?.trim() || this.effectiveRefName();
-    const treeSha = refNameOverride?.trim() ? `override:${refName}` : this.effectiveTreeSha();
+    const trimmedOverride = refNameOverride?.trim() || undefined;
+    if (trimmedOverride && trimmedOverride !== this.refName) {
+      if (this.watchedOverrideRefs.size >= 32 && !this.watchedOverrideRefs.has(trimmedOverride)) {
+        const oldest = this.watchedOverrideRefs.values().next().value;
+        if (oldest !== undefined) this.watchedOverrideRefs.delete(oldest);
+      }
+      this.watchedOverrideRefs.add(trimmedOverride);
+    }
+    const refName = trimmedOverride || this.effectiveRefName();
+    const treeSha = trimmedOverride ? `override:${refName}` : this.effectiveTreeSha();
     const cacheKey = `${pcRel}|${refName}|${treeSha}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
     if (!refNameOverride) {
       const hit = this.compileCache.get(cacheKey);
@@ -517,42 +533,115 @@ export class DraftOverlayController {
   }
 
   /**
-   * Read a virtual host file from the active overlay with explicit deletion semantics (P2-7):
-   * - `{ kind: 'present', text }` when the overlay serves file text,
-   * - `{ kind: 'removed' }` when the active Draft Take explicitly deleted the host file (so
-   *   bundlers never silently fall back to reading the deleted disk file!),
-   * - `{ kind: 'unhandled' }` when the file is not overlaid.
+   * Read a virtual host file from the active overlay with explicit deletion + revision-identity
+   * verification (`P2-7`, `P1-14`):
+   * - `{ kind: 'present', text }` when the overlay serves file text matching live `(ref, treeSha)`,
+   * - `{ kind: 'removed' }` when the active Draft Take explicitly deleted the host file,
+   * - `{ kind: 'unhandled' }` when the file is genuinely absent (HTTP 404 and not a staged delete),
+   * - `{ kind: 'error', error }` on HTTP 5xx, network failure, missing revision headers, or
+   *   unresolvable revision drift (so bundlers fail closed instead of falling back to disk!).
    */
   async readOverlaidFile(
     wsPath: string,
-  ): Promise<{ kind: 'present'; text: string } | { kind: 'removed' } | { kind: 'unhandled' }> {
-    const isStagedRemoval =
-      this.mode === 'draft' &&
-      Boolean(
-        this.manifest?.changedPaths?.some(
-          (c) => c.path === wsPath && c.changeKind === 'removed',
-        ),
-      );
-    if (isStagedRemoval) {
-      return { kind: 'removed' };
-    }
-    const refName = this.effectiveRefName();
-    const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/file?ref=${encodeURIComponent(refName)}&path=${encodeURIComponent(wsPath)}`;
-    const res = await fetch(url, { headers: this.headers() });
-    if (res.ok) {
-      return { kind: 'present', text: await res.text() };
-    }
-    if (res.status === 404 && this.mode === 'draft') {
-      const stillRemoved = Boolean(
-        this.manifest?.changedPaths?.some(
-          (c) => c.path === wsPath && c.changeKind === 'removed',
-        ),
-      );
-      if (stillRemoved) {
+  ): Promise<
+    | { kind: 'present'; text: string }
+    | { kind: 'removed' }
+    | { kind: 'unhandled' }
+    | { kind: 'error'; error: string }
+  > {
+    const attemptRead = async (): Promise<
+      | { kind: 'present'; text: string; respRef: string; respTree: string }
+      | { kind: 'removed' }
+      | { kind: 'unhandled' }
+      | { kind: 'error'; error: string }
+    > => {
+      const isStagedRemoval =
+        this.mode === 'draft' &&
+        Boolean(
+          this.manifest?.changedPaths?.some(
+            (c) => c.path === wsPath && c.changeKind === 'removed',
+          ),
+        );
+      if (isStagedRemoval) {
         return { kind: 'removed' };
       }
+      const refName = this.effectiveRefName();
+      const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/file?ref=${encodeURIComponent(refName)}&path=${encodeURIComponent(wsPath)}`;
+      let res: Response;
+      try {
+        res = await fetch(url, { headers: this.headers() });
+      } catch (err) {
+        return {
+          kind: 'error',
+          error: `Network error reading overlaid file "${wsPath}": ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+      if (res.ok) {
+        const text = await res.text();
+        const respRef = res.headers.get('x-dotwork-ref')?.trim() ?? '';
+        const respTree = res.headers.get('x-dotwork-tree-sha256')?.trim() ?? '';
+        return { kind: 'present', text, respRef, respTree };
+      }
+      if (res.status === 404) {
+        if (this.mode === 'draft') {
+          const stillRemoved = Boolean(
+            this.manifest?.changedPaths?.some(
+              (c) => c.path === wsPath && c.changeKind === 'removed',
+            ),
+          );
+          if (stillRemoved) {
+            return { kind: 'removed' };
+          }
+        }
+        return { kind: 'unhandled' };
+      }
+      return {
+        kind: 'error',
+        error: `Daemon failed reading overlaid file "${wsPath}" (HTTP ${res.status})`,
+      };
+    };
+
+    const matchesLiveRevision = (respRef: string, respTree: string): boolean => {
+      if (!respRef || !respTree) return false;
+      const liveRef = this.effectiveRefName();
+      const liveTree = this.effectiveTreeSha();
+      return respRef === liveRef && (!liveTree || respTree === liveTree);
+    };
+
+    const first = await attemptRead();
+    if (first.kind !== 'present') {
+      return first;
     }
-    return { kind: 'unhandled' };
+    if (!first.respRef || !first.respTree) {
+      return {
+        kind: 'error',
+        error: `Daemon returned overlaid file "${wsPath}" without revision headers (x-dotwork-ref / x-dotwork-tree-sha256)`,
+      };
+    }
+    if (matchesLiveRevision(first.respRef, first.respTree)) {
+      return { kind: 'present', text: first.text };
+    }
+
+    // Revision drifted while in flight: refresh manifest once and retry cleanly.
+    try {
+      await this.refreshManifest();
+    } catch (err) {
+      return {
+        kind: 'error',
+        error: `Failed to refresh manifest after overlay drift for "${wsPath}": ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    const retry = await attemptRead();
+    if (retry.kind !== 'present') {
+      return retry;
+    }
+    if (matchesLiveRevision(retry.respRef, retry.respTree)) {
+      return { kind: 'present', text: retry.text };
+    }
+    return {
+      kind: 'error',
+      error: `Revision changed while reading overlaid file "${wsPath}" (expected ${this.effectiveRefName()}@${this.effectiveTreeSha()}, got ${retry.respRef}@${retry.respTree})`,
+    };
   }
 
   async readOverlaidFileText(wsPath: string): Promise<string | null> {
@@ -710,13 +799,9 @@ export class DraftOverlayController {
                 // into this overlay or alter explicit disk-compare mode!
                 const evRef =
                   typeof payload.refName === 'string' ? payload.refName.trim() : '';
-                if (!evRef || evRef !== this.refName) {
+                if (!evRef) {
                   continue;
                 }
-                const prevPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
-                this.compileCache.clear();
-                await this.refreshManifest().catch(() => {});
-                // Preserve explicit user compare mode (`this.mode`) until the user changes it!
                 const payloadPaths = Array.isArray(payload.changedPaths)
                   ? payload.changedPaths.map((x) =>
                       typeof x === 'string'
@@ -726,6 +811,44 @@ export class DraftOverlayController {
                           : '',
                     )
                   : [];
+                // M26 (`P1-15`): If an explicit `?take=B` module override is being watched on
+                // another Take ref, notify bundler listeners scoped strictly to `evRef` WITHOUT
+                // clearing default `this.manifest` or altering default `this.mode`!
+                if (evRef !== this.refName) {
+                  if (!this.watchedOverrideRefs.has(evRef)) {
+                    continue;
+                  }
+                  const overrideTree =
+                    typeof payload.treeSha256 === 'string' ? payload.treeSha256 : '';
+                  const overridePaths = Array.from(
+                    new Set(
+                      [
+                        ...payloadPaths,
+                        ...(this.manifest?.pcFiles ?? []).map((p) =>
+                          p.startsWith('pc/') ? p : `pc/${p}`,
+                        ),
+                      ].filter(Boolean),
+                    ),
+                  );
+                  this.notify({
+                    kind:
+                      evType === 'live_draft_saved'
+                        ? 'draft_saved'
+                        : evType === 'live_draft_discarded'
+                          ? 'draft_discarded'
+                          : 'draft_updated',
+                    treeSha256: overrideTree,
+                    mode: 'draft',
+                    changedPaths: overridePaths,
+                    refName: evRef,
+                    sessionId: this.daemon.sessionId,
+                  });
+                  continue;
+                }
+                const prevPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
+                this.compileCache.clear();
+                await this.refreshManifest().catch(() => {});
+                // Preserve explicit user compare mode (`this.mode`) until the user changes it!
                 const mergedPaths = Array.from(
                   new Set([
                     ...prevPaths,

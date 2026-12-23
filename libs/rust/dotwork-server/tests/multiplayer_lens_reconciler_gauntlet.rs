@@ -411,14 +411,16 @@ fn m13_multi_take_parallel_agents_compose_cleanly_even_within_same_component() {
                     path: "pc/screens.pc".into(),
                     include_dependencies: false,
                 },
-            },
+            source_ref: None,
+        },
             DraftPick {
                 beat_id: beat_c,
                 scope: CommitScope::View {
                     path: "pc/screens.pc".into(),
                     include_dependencies: false,
                 },
-            },
+            source_ref: None,
+        },
         ],
         &[],
         None,

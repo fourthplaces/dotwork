@@ -3724,7 +3724,8 @@ fn m11_history_apply_to_main_flushes_disk_inline_archive_refuses_and_first_histo
             &[dotwork_server::history_engine::DraftPick {
                 beat_id: apply_beat,
                 scope: dotwork_server::history_engine::CommitScope::FullGraph,
-            }],
+            source_ref: None,
+        }],
             "agent",
             "Apply take to main",
             false,
@@ -4023,7 +4024,8 @@ fn m12_history_apply_to_main_blocks_dirty_disk_edit_and_undo_restores_multifile(
             &[dotwork_server::history_engine::DraftPick {
                 beat_id: beat_before_keep,
                 scope: dotwork_server::history_engine::CommitScope::FullGraph,
-            }],
+            source_ref: None,
+        }],
             "studio",
             "Restore older beat",
             false,
@@ -4224,7 +4226,8 @@ async fn m12_history_pick_tree_guard_non_utf8_pc_malformed_target_ref_and_blob_h
     let pick_v2 = dotwork_server::history_engine::DraftPick {
         beat_id: beat_v2.clone(),
         scope: dotwork_server::history_engine::CommitScope::FullGraph,
-    };
+            source_ref: None,
+        };
     let prep = store1
         .history_prepare(&sid1, Some("main"), &[pick_v2.clone()], None, false)
         .expect("history_prepare");
@@ -4276,7 +4279,8 @@ async fn m12_history_pick_tree_guard_non_utf8_pc_malformed_target_ref_and_blob_h
             &[dotwork_server::history_engine::DraftPick {
                 beat_id: bad_beat,
                 scope: dotwork_server::history_engine::CommitScope::FullGraph,
-            }],
+            source_ref: None,
+        }],
             "agent",
             "Apply bad binary pc",
             true,
@@ -4356,7 +4360,8 @@ async fn m12_history_pick_tree_guard_non_utf8_pc_malformed_target_ref_and_blob_h
             &[dotwork_server::history_engine::DraftPick {
                 beat_id: reused_beat,
                 scope: dotwork_server::history_engine::CommitScope::FullGraph,
-            }],
+            source_ref: None,
+        }],
             "studio",
             "Stale pick after restart",
             false,
@@ -4427,7 +4432,8 @@ async fn m13_restarted_and_scoped_history_apply_inline_dir_archive_metadata_diff
             &[dotwork_server::history_engine::DraftPick {
                 beat_id: beat_meta_v1,
                 scope: dotwork_server::history_engine::CommitScope::FullGraph,
-            }],
+            source_ref: None,
+        }],
             "agent",
             "Land badge v1",
             false,
@@ -4480,7 +4486,8 @@ async fn m13_restarted_and_scoped_history_apply_inline_dir_archive_metadata_diff
             &[dotwork_server::history_engine::DraftPick {
                 beat_id: restarted_beat.clone(),
                 scope: dotwork_server::history_engine::CommitScope::FullGraph,
-            }],
+            source_ref: None,
+        }],
             "agent",
             "Apply restarted take",
             false,
@@ -4770,7 +4777,8 @@ fn m14_two_keeps_two_undos_memory_only_undo_advanced_restarted_beat_offstack_res
             &[dotwork_server::history_engine::DraftPick {
                 beat_id: beat_b,
                 scope: dotwork_server::history_engine::CommitScope::FullGraph,
-            }],
+            source_ref: None,
+        }],
             "agent",
             "Apply former beat B",
             false,
@@ -5080,7 +5088,8 @@ async fn m15_memory_only_existing_host_ide_v5_override_delete_redo_companions_fo
                     path: "pc/button.pc".to_string(),
                     include_dependencies: false,
                 },
-            }],
+            source_ref: None,
+        }],
             "agent",
             "Apply only button.pc from B onto A",
             false,
@@ -5538,7 +5547,8 @@ public component CompB {
             &[dotwork_server::history_engine::DraftPick {
                 beat_id: raw_beat,
                 scope: dotwork_server::history_engine::CommitScope::FullGraph,
-            }],
+            source_ref: None,
+        }],
             "agent",
             "Apply raw README",
             false,
@@ -5570,7 +5580,8 @@ public component CompB {
             &[dotwork_server::history_engine::DraftPick {
                 beat_id: coll_beat,
                 scope: dotwork_server::history_engine::CommitScope::FullGraph,
-            }],
+            source_ref: None,
+        }],
             "agent",
             "Apply colliding companion",
             false,
@@ -5712,7 +5723,8 @@ public component CompB {
                         include_shared_tokens: false,
                     },
                 },
-            }],
+            source_ref: None,
+        }],
             "agent",
             "Graft CompB from V2 onto stale Take A",
             false,
@@ -6097,7 +6109,8 @@ public component CompB {
                             include_shared_tokens: false,
                         },
                     },
-                },
+            source_ref: None,
+        },
                 dotwork_server::history_engine::DraftPick {
                     beat_id: beat_b,
                     scope: dotwork_server::history_engine::CommitScope::Element {
@@ -6107,7 +6120,8 @@ public component CompB {
                             include_shared_tokens: false,
                         },
                     },
-                },
+            source_ref: None,
+        },
             ],
             "agent",
             "Combine A(V1) and B(V2) onto fresh Take C",
@@ -6452,7 +6466,8 @@ async fn m18_restarted_delete_after_main_advance_prepare_keep_undo_redo_precommi
                             include_shared_tokens: false,
                         },
                     },
-                },
+            source_ref: None,
+        },
                 dotwork_server::history_engine::DraftPick {
                     beat_id: beat_b,
                     scope: dotwork_server::history_engine::CommitScope::Element {
@@ -6462,7 +6477,8 @@ async fn m18_restarted_delete_after_main_advance_prepare_keep_undo_redo_precommi
                             include_shared_tokens: false,
                         },
                     },
-                },
+            source_ref: None,
+        },
             ],
             "agent",
             "Rejected mixed-origin composition",
@@ -6791,11 +6807,13 @@ async fn m19_cross_pick_lca_isolation_scoped_pending_deletes_memory_conflict_loc
     let pick_a = dotwork_server::history_engine::DraftPick {
         beat_id: beat_a.clone(),
         scope: dotwork_server::history_engine::CommitScope::FullGraph,
-    };
+            source_ref: None,
+        };
     let pick_b = dotwork_server::history_engine::DraftPick {
         beat_id: beat_b.clone(),
         scope: dotwork_server::history_engine::CommitScope::FullGraph,
-    };
+            source_ref: None,
+        };
     let beats_before_p0 = store2.history_beats(&sid2).unwrap()["beats"].as_array().unwrap().len();
     let (rev_before_p0, _) = store2.snapshot(&sid2).unwrap();
 
@@ -7504,7 +7522,8 @@ async fn m20_reconciled_pc_freshness_generic_take_tombstone_mixed_forced_delete_
             &[DraftPick {
                 beat_id: take_tip.clone(),
                 scope: CommitScope::FullGraph,
-            }],
+            source_ref: None,
+        }],
             &[],
             None,
         )
@@ -8237,7 +8256,8 @@ fn m22_cas_two_phase_faults_conflict_rollback_spilled_compose_replace_sources_an
             &[DraftPick {
                 beat_id: take_tip,
                 scope: CommitScope::FullGraph,
-            }],
+            source_ref: None,
+        }],
             &[],
             None,
         )
@@ -10084,7 +10104,8 @@ async fn m24_architectural_consolidation_invariants() {
                 &[DraftPick {
                     beat_id: take_beat_id,
                     scope: CommitScope::FullGraph,
-                }],
+            source_ref: None,
+        }],
                 "user",
                 "Merge meta take",
                 false,
@@ -10346,7 +10367,6 @@ async fn m24_architectural_consolidation_invariants() {
 
     let _ = fs::remove_dir_all(&base);
 }
-
 #[tokio::test]
 async fn m25_cross_anchor_identity_metadata_history_and_lock_invariants() {
     use dotwork_server::history_engine::{CommitScope, DraftPick, GraphHistoryStore};
@@ -10624,7 +10644,8 @@ async fn m25_cross_anchor_identity_metadata_history_and_lock_invariants() {
                 &[DraftPick {
                     beat_id: draft_beat,
                     scope: CommitScope::FullGraph,
-                }],
+            source_ref: None,
+        }],
                 "user",
                 "Apply hydrated metadata",
                 false,
@@ -11156,6 +11177,10 @@ async fn m25_cross_anchor_identity_metadata_history_and_lock_invariants() {
             .join("dest-locks")
             .join(format!("dest-{lock_key}.lock"));
         fs::create_dir_all(lock_file.parent().unwrap()).unwrap();
+        // Open session BEFORE Python acquires `flock` (since M26 `P1-2` makes `open_session`
+        // itself serialize on `PhysicalDestLocks` too!).
+        let store_xproc = make_store();
+        let sid_xproc = open_path(&store_xproc, &proj);
         let py_script = "import fcntl, sys\nf = open(sys.argv[1], 'a+')\nfcntl.flock(f.fileno(), fcntl.LOCK_EX)\nsys.stdout.write('LOCKED\\n')\nsys.stdout.flush()\nsys.stdin.read(1)\n";
         if let Ok(mut child) = Command::new("python3")
             .args(["-c", py_script, lock_file.to_str().unwrap()])
@@ -11169,8 +11194,6 @@ async fn m25_cross_anchor_identity_metadata_history_and_lock_invariants() {
             reader.read_line(&mut line).unwrap();
             assert_eq!(line.trim(), "LOCKED", "child OS process must hold flock");
 
-            let store_xproc = make_store();
-            let sid_xproc = open_path(&store_xproc, &proj);
             let done_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let done_c = done_flag.clone();
             let t_commit = std::thread::spawn(move || {
@@ -11204,6 +11227,773 @@ async fn m25_cross_anchor_identity_metadata_history_and_lock_invariants() {
             );
         }
     }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn m26_authority_consolidation_invariants() {
+    use dotwork_server::dotproj::PcEntrypoint;
+    use dotwork_server::history_engine::{
+        CommitScope, DraftPick, GraphHistoryStore,
+    };
+    use dotwork_server::ingest::AttachmentInput;
+    use dotwork_server::reconciler::FieldPath;
+    use dotwork_server::sessions::{
+        LiveDraftStrategyInput, OpenSessionInput, SessionStore,
+    };
+    use dotwork_server::workspace_store::{
+        DesignMetaState, DocOp, ProjectMetaState, RetentionPolicy, WorkspaceTransaction,
+    };
+    use dotwork_server::{AutoVisionProvider, LlmDesignerProvider};
+    use std::sync::Arc;
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("dotwork_m26_invariants_{ts}"));
+    let hist_dir = base.join("hist");
+    fs::create_dir_all(&hist_dir).unwrap();
+    let _hist_guard = lock_history_dir(&hist_dir);
+
+    let make_store = || {
+        let s = SessionStore::new(
+            LlmDesignerProvider::from_env(),
+            AutoVisionProvider::disabled(),
+            false,
+        );
+        s.set_allowed_roots(vec![base.clone()]);
+        s
+    };
+    let open_path = |store: &Arc<SessionStore>, p: &std::path::Path| -> String {
+        store
+            .open_session(OpenSessionInput {
+                source_path: Some(p.to_path_buf()),
+                ..Default::default()
+            })
+            .unwrap()
+            .0
+    };
+
+    // 1. P0-1: Leaf symlink destination is rejected fail-closed before mutating target!
+    #[cfg(unix)]
+    {
+        let sym_proj = base.join("sym-proj");
+        fs::create_dir_all(sym_proj.join("pc")).unwrap();
+        fs::create_dir_all(sym_proj.join("code")).unwrap();
+        fs::write(
+            sym_proj.join("project.json"),
+            r#"{ "format": "dotwork.project", "version": 1, "id": "sym-proj", "title": "Sym", "engine": "html", "designs": [] }"#,
+        )
+        .unwrap();
+        fs::write(
+            sym_proj.join("pc/app.pc"),
+            "target html\npublic component App { render div { text \"v1\" } }\n",
+        )
+        .unwrap();
+        let target_ts = sym_proj.join("code/real.ts");
+        let link_ts = sym_proj.join("code/current.ts");
+        fs::write(&target_ts, "export const v = 'original';\n").unwrap();
+
+        let store = make_store();
+        let sid = open_path(&store, &sym_proj);
+        // Create leaf symlink AFTER open to test `validate_mutation_dest_not_symlink` directly!
+        std::os::unix::fs::symlink(&target_ts, &link_ts).unwrap();
+        store
+            .live_draft_stage_files(
+                &sid,
+                None,
+                vec![("code/current.ts".to_string(), "export const v = 'mutated';\n".to_string())],
+                Vec::new(),
+                "human:designer",
+                "Try overwrite symlink",
+                None,
+            )
+            .unwrap();
+        let err = store
+            .live_draft_save_checked(
+                &sid,
+                None,
+                None,
+                false,
+                true,
+                false,
+                None,
+                "human:designer",
+                "Keep symlink",
+            )
+            .expect_err("P0-1: leaf symlink destination MUST fail closed!");
+        assert!(
+            err.contains("symlink"),
+            "P0-1: expected symlink rejection error, got: {err}"
+        );
+        assert!(
+            fs::symlink_metadata(&link_ts).unwrap().file_type().is_symlink(),
+            "P0-1: symlink must remain intact"
+        );
+        assert_eq!(
+            fs::read_to_string(&target_ts).unwrap(),
+            "export const v = 'original';\n",
+            "P0-1: symlink target must remain completely untouched"
+        );
+    }
+
+    // 2. P0-4 + P1-4 + P1-5: Presence/context sync cannot overwrite foreign FieldLocks,
+    //    atomic checked lock ops reject foreign callers, and clear_locks_for_owner releases
+    //    ephemeral WS locks cleanly!
+    {
+        let lock_proj = base.join("lock-proj");
+        fs::create_dir_all(lock_proj.join("pc")).unwrap();
+        fs::write(
+            lock_proj.join("pc/card.pc"),
+            "target html\npublic component Card { render div { text \"hi\" } }\n",
+        )
+        .unwrap();
+        let store = make_store();
+        let sid = open_path(&store, &lock_proj);
+
+        // ws:human-1 locks design/d1/param/accent
+        store
+            .dispatch_command_as_actor(
+                &sid,
+                "lock.set",
+                &serde_json::json!({ "path": "design/d1/param/accent" }),
+                "designer",
+                Some("ws:human-1"),
+                None,
+            )
+            .unwrap();
+
+        // ws:human-2 tries to spoof `participantId: "ws:human-1"` via `context.sync` with empty
+        // `lockedParams` -> MUST NOT clear ws:human-1's lock!
+        let _ = store
+            .dispatch_command_as_actor(
+                &sid,
+                "context.sync",
+                &serde_json::json!({
+                    "participantId": "ws:human-1",
+                    "focus": { "lockedParams": [] }
+                }),
+                "designer",
+                Some("ws:human-2"),
+                None,
+            )
+            .unwrap();
+        // Verify ws:human-2 still CANNOT clear ws:human-1's lock!
+        let clear_err = store
+            .dispatch_command_as_actor(
+                &sid,
+                "lock.clear",
+                &serde_json::json!({ "path": "design/d1/param/accent" }),
+                "designer",
+                Some("ws:human-2"),
+                None,
+            )
+            .expect_err("P0-4/P1-4: foreign actor must NOT clear ws:human-1 lock!");
+        assert!(
+            clear_err.contains("ws:human-1"),
+            "expected ws:human-1 owner error, got: {clear_err}"
+        );
+
+        // Ephemeral WS disconnect cleanup (`P1-5`): releases ws:human-1's lock so ws:human-2 can lock it!
+        store.clear_locks_for_owner(&sid, "ws:human-1");
+        store
+            .dispatch_command_as_actor(
+                &sid,
+                "lock.set",
+                &serde_json::json!({ "path": "design/d1/param/accent" }),
+                "designer",
+                Some("ws:human-2"),
+                None,
+            )
+            .expect("P1-5: after ws:human-1 disconnects and releases locks, ws:human-2 can lock it");
+    }
+
+    // 3. P0-5 + P0-6 + P0-7 + P0-8: Scoped no-op Keep preserves residual metadata; conflict
+    //    hydration preserves unrelated `main` fields; 3-way `pc_entries` merge; and metadata-only
+    //    Keep persists to `project.json` and survives reopen!
+    {
+        let meta_proj = base.join("m26-meta-proj");
+        fs::create_dir_all(meta_proj.join("pc")).unwrap();
+        fs::write(
+            meta_proj.join("project.json"),
+            r#"{ "format": "dotwork.project", "version": 1, "id": "m26-meta", "title": "M26 Meta", "engine": "html", "designs": [] }"#,
+        )
+        .unwrap();
+        let pc_v1_raw = "target html\npublic component Box {\n  render div root { text \"v1\" }\n}\n";
+        let pc_v1 = paperclip::serialize_document(
+            &paperclip::parse_document(pc_v1_raw, "box.pc").unwrap(),
+        );
+        fs::write(meta_proj.join("pc/box.pc"), &pc_v1).unwrap();
+
+        let store1 = make_store();
+        let sid1 = open_path(&store1, &meta_proj);
+        let ref_key = "take/live-bar/default";
+
+        // Seed common LCA metadata with `accent = blue` and `spacing = 8`
+        let mut lca_meta = ProjectMetaState::default();
+        lca_meta.active_design_id = "d-base".to_string();
+        let mut lca_ds = DesignMetaState::default();
+        lca_ds.params.insert("accent".into(), serde_json::json!("blue"));
+        lca_ds.params.insert("spacing".into(), serde_json::json!(8));
+        lca_meta.design_states.insert("d-base".into(), lca_ds.clone());
+        let mut init_tx = WorkspaceTransaction::new("human:designer", "user", "Seed LCA meta");
+        init_tx.next_meta = Some(lca_meta.clone());
+        store1.apply_workspace_transaction(&sid1, init_tx).unwrap();
+
+        // Create Take and edit ONLY `accent = red` + add a new `pc_entry` (`extra.pc`)
+        store1.history_create_take(&sid1, ref_key, None).unwrap();
+        let mut take_meta = lca_meta.clone();
+        take_meta.design_states.get_mut("d-base").unwrap().params.insert("accent".into(), serde_json::json!("red"));
+        take_meta.pc_entries.push(PcEntrypoint {
+            id: "extra".into(),
+            path: "extra.pc".into(),
+            target: "html".into(),
+            label: "Extra".into(),
+            active: false,
+        });
+        let mut t_tx = WorkspaceTransaction::new("human:designer", "user", "Take accent=red + extra.pc");
+        t_tx.next_meta = Some(take_meta);
+        store1.history_commit_on_take(&sid1, ref_key, t_tx, None).unwrap();
+
+        // P0-5: Scoped Keep that is a document no-op (`box.pc` unchanged on Take) MUST NOT delete
+        // the Take when residual metadata (`accent=red`) remains!
+        let sm = store1.live_draft_source_map(&sid1, Some(ref_key)).unwrap();
+        let box_elem_id = sm["sourceMap"]["nodes"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(k, v)| {
+                k.starts_with("box.pc#")
+                    && (v["tag"].as_str() == Some("div")
+                        || v["tagName"].as_str() == Some("div")
+                        || v["name"].as_str() == Some("root"))
+            })
+            .or_else(|| {
+                sm["sourceMap"]["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k.starts_with("box.pc#"))
+            })
+            .and_then(|(k, _)| k.split_once('#').map(|(_, id)| id.to_string()))
+            .expect("box.pc element id");
+        let noop_scoped = LiveDraftStrategyInput {
+            kind: "upstream".to_string(),
+            file: Some("box.pc".to_string()),
+            element_id: Some(box_elem_id),
+            preserve_head_props: None,
+            component_name: Some("Box".to_string()),
+            include_shared_tokens: Some(false),
+        };
+        let noop_res = store1
+            .live_draft_save_checked(
+                &sid1,
+                Some(ref_key),
+                Some(&noop_scoped),
+                false,
+                false,
+                false,
+                None,
+                "human:designer",
+                "Scoped no-op Keep",
+            )
+            .unwrap();
+        assert_eq!(noop_res["mutated"].as_bool(), Some(false));
+        let manifest_after_noop = store1.live_draft_manifest(&sid1, Some(ref_key)).unwrap();
+        assert_eq!(
+            manifest_after_noop["hasDraft"].as_bool(),
+            Some(true),
+            "P0-5: scoped no-op Keep MUST preserve metadata-only Take! got: {manifest_after_noop}"
+        );
+
+        // P0-6 + P0-7: Advance `main` with BOTH conflicting `accent = green`, unrelated `spacing = 16`,
+        // AND independent `pc_entry` (`main_only.pc`) -> restart & hydrate!
+        let mut main_meta = lca_meta.clone();
+        main_meta.design_states.get_mut("d-base").unwrap().params.insert("accent".into(), serde_json::json!("green"));
+        main_meta.design_states.get_mut("d-base").unwrap().params.insert("spacing".into(), serde_json::json!(16));
+        main_meta.pc_entries.push(PcEntrypoint {
+            id: "main_only".into(),
+            path: "main_only.pc".into(),
+            target: "html".into(),
+            label: "MainOnly".into(),
+            active: false,
+        });
+        let mut m_tx = WorkspaceTransaction::new("human:designer", "user", "Main spacing=16 + accent=green");
+        m_tx.next_meta = Some(main_meta);
+        store1.apply_workspace_transaction(&sid1, m_tx).unwrap();
+
+        let store2 = make_store();
+        let sid2 = open_path(&store2, &meta_proj);
+        // Hydrate Take via manifest, then FullGraph Keep -> BOTH `spacing=16` (from main!),
+        // `accent=red` (Take's conflicting edit!), `main_only.pc`, AND `extra.pc` must survive!
+        let hydrated_manifest = store2.live_draft_manifest(&sid2, Some(ref_key)).unwrap();
+        assert_eq!(hydrated_manifest["hasDraft"].as_bool(), Some(true));
+        let keep_out = store2
+            .live_draft_save_checked(
+                &sid2,
+                Some(ref_key),
+                None,
+                false,
+                false,
+                false,
+                None,
+                "human:designer",
+                "Keep hydrated metadata",
+            )
+            .unwrap();
+        assert_eq!(keep_out["mutated"].as_bool(), Some(true));
+
+        // P0-8: Reopen project from disk (`project.json`) -> persisted `activeDesignId` + `designStates`
+        // (`spacing=16`, `accent=red`) + BOTH merged `pcEntries` MUST survive reopen!
+        let disk_manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(meta_proj.join("project.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            disk_manifest["activeDesignId"].as_str(),
+            Some("d-base"),
+            "P0-8: project.json must persist activeDesignId: {disk_manifest}"
+        );
+        assert_eq!(
+            disk_manifest["designStates"]["d-base"]["params"]["accent"],
+            serde_json::json!("red"),
+            "P0-6 + P0-8: Take conflicting accent=red must persist to project.json: {disk_manifest}"
+        );
+        assert_eq!(
+            disk_manifest["designStates"]["d-base"]["params"]["spacing"],
+            serde_json::json!(16),
+            "P0-6 + P0-8: unrelated main spacing=16 must NOT be reverted during conflict hydration: {disk_manifest}"
+        );
+        let entry_paths: Vec<&str> = disk_manifest["pcEntries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["path"].as_str())
+            .collect();
+        assert!(
+            entry_paths.contains(&"main_only.pc") && entry_paths.contains(&"extra.pc"),
+            "P0-7: 3-way pc_entries merge must preserve BOTH main_only.pc and extra.pc: {entry_paths:?}"
+        );
+    }
+
+    // 4. P0-9: Attachment `replace=true` enforces `preview.png` FieldLock AND records exact
+    //    replayable `HistoryOp::Delete` entries matching `beat.tree_sha256`!
+    {
+        let src_proj = base.join("src-replace-proj");
+        fs::create_dir_all(src_proj.join("pc")).unwrap();
+        fs::write(
+            src_proj.join("pc/app.pc"),
+            "target html\npublic component App { render div { text \"s\" } }\n",
+        )
+        .unwrap();
+        let store = make_store();
+        let sid = open_path(&store, &src_proj);
+        // Tiny valid 1x1 PNG
+        let png_bytes: Vec<u8> = vec![
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d,
+            0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        store
+            .ingest_attachments_with_replace(
+                &sid,
+                vec![AttachmentInput {
+                    filename: "ref1.png".to_string(),
+                    bytes: Some(png_bytes.clone()),
+                    disk_path: None,
+                    media_type: Some("image/png".to_string()),
+                    role: None,
+                    note: None,
+                }],
+                "human:designer",
+                false,
+            )
+            .unwrap();
+
+        // Lock `preview.png` as another actor -> `replace=true` MUST be blocked BEFORE mutation!
+        store
+            .set_field_lock(
+                &sid,
+                FieldPath::workspace_file("preview.png"),
+                Some("ws:human-other".to_string()),
+                true,
+            )
+            .unwrap();
+        let locked_err = store
+            .ingest_attachments_with_replace(&sid, Vec::new(), "human:designer", true)
+            .expect_err("P0-9: FieldLock on preview.png MUST block attachment replace=true!");
+        assert!(
+            locked_err.contains("preview.png"),
+            "P0-9: expected preview.png lock error, got: {locked_err}"
+        );
+        store.clear_locks_for_owner(&sid, "ws:human-other");
+
+        // Unlock -> `replace=true` commits inside a beat with exact `HistoryOp::Delete` records!
+        store
+            .ingest_attachments_with_replace(
+                &sid,
+                vec![AttachmentInput {
+                    filename: "ref2.txt".to_string(),
+                    bytes: Some(b"new reference note".to_vec()),
+                    disk_path: None,
+                    media_type: Some("text/plain".to_string()),
+                    role: None,
+                    note: None,
+                }],
+                "human:designer",
+                true,
+            )
+            .unwrap();
+        // Verify replay consistency on the latest beat via history store!
+        let beats_json = store.history_beats(&sid).unwrap();
+        let latest_id = beats_json["liveBeatId"].as_str().unwrap().to_string();
+        let beats = beats_json["beats"].as_array().unwrap();
+        let latest_beat = beats.iter().find(|b| b["id"].as_str() == Some(&latest_id)).unwrap();
+        let ops = latest_beat["ops"].as_array().expect("beat ops array");
+        assert!(
+            ops.iter()
+                .any(|op| op["kind"].as_str() == Some("delete") && op["path"].as_str() == Some("preview.png")),
+            "P0-9: attachment replacement beat must explicitly record HistoryOp::Delete for preview.png: {latest_beat}"
+        );
+        assert!(
+            ops.iter().any(|op| {
+                op["kind"].as_str() == Some("delete")
+                    && op["path"].as_str().is_some_and(|p| p.starts_with("sources/"))
+            }),
+            "P0-9: attachment replacement beat must explicitly record HistoryOp::Delete for old sources/*: {latest_beat}"
+        );
+    }
+
+    // 5. P1-9 + P1-10: Post-Undo `ImmutableSource` `history_prepare("main")` matches `live_tree_sha256()`,
+    //    and ambiguous multi-ref beat-only pick fails closed unless `source_ref` is passed!
+    {
+        let hist_proj = base.join("m26-hist-proj");
+        fs::create_dir_all(hist_proj.join("pc")).unwrap();
+        fs::write(
+            hist_proj.join("pc/a.pc"),
+            "target html\npublic component A { render div { text \"v1\" } }\n",
+        )
+        .unwrap();
+        let store = make_store();
+        let sid = open_path(&store, &hist_proj);
+
+        // Edit pc/a.pc -> attach immutable source -> undo -> `main` live tree now carries
+        // `ImmutableSource` overlay absent from root beat `tree_sha256`!
+        let mut edit_tx = WorkspaceTransaction::new("human:designer", "user", "Edit A");
+        edit_tx.ops.push(DocOp::PutText {
+            path: "pc/a.pc".to_string(),
+            content: "target html\npublic component A { render div { text \"v2\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        store.apply_workspace_transaction(&sid, edit_tx).unwrap();
+        store
+            .ingest_attachments(
+                &sid,
+                vec![AttachmentInput {
+                    filename: "mood.txt".to_string(),
+                    bytes: Some(b"warm palette".to_vec()),
+                    disk_path: None,
+                    media_type: Some("text/plain".to_string()),
+                    role: None,
+                    note: None,
+                }],
+                "human:designer",
+            )
+            .unwrap();
+        store.undo(&sid).unwrap();
+
+        // Create a Take with an edit, prepare onto `main`, and apply with exact `targetTreeSha256`!
+        store.history_create_take(&sid, "take/p19", None).unwrap();
+        let mut take_tx = WorkspaceTransaction::new("human:designer", "user", "Take v3");
+        take_tx.ops.push(DocOp::PutText {
+            path: "pc/a.pc".to_string(),
+            content: "target html\npublic component A { render div { text \"v3\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let commit_out = store.history_commit_on_take(&sid, "take/p19", take_tx, None).unwrap();
+        let take_beat = commit_out["beatId"].as_str().unwrap().to_string();
+        let pick = DraftPick {
+            beat_id: take_beat.clone(),
+            scope: CommitScope::FullGraph,
+            source_ref: Some("take/p19".to_string()),
+        };
+        let prep = store.history_prepare(&sid, Some("main"), &[pick.clone()], None, false).unwrap();
+        let tgt_tree = prep["targetEffectiveTreeSha256"].as_str().unwrap().to_string();
+        let applied = store
+            .history_apply_with_guards(
+                &sid,
+                Some("main"),
+                &[pick],
+                "human:designer",
+                "Apply post-undo",
+                false,
+                false,
+                None,
+                Some(&tgt_tree),
+            )
+            .expect("P1-9: history_apply with prepare's targetEffectiveTreeSha256 must succeed post-Undo!");
+        assert_eq!(applied["outcome"]["mutated"].as_bool(), Some(true));
+
+        // P1-10: Two Take refs sharing the SAME beat with distinct pending deletes -> beat-only
+        // pick MUST fail closed with ambiguity error, while explicit `source_ref` succeeds!
+        let del_file = hist_proj.join("code/ephemeral.ts");
+        fs::create_dir_all(del_file.parent().unwrap()).unwrap();
+        fs::write(&del_file, "export const e = 1;\n").unwrap();
+        let store_amb = make_store();
+        let sid_amb = open_path(&store_amb, &hist_proj);
+        // Stage `code/ephemeral.ts` on `take/ref-a`, then delete it so `take/ref-a` carries a
+        // real pending disk deletion while forked `take/ref-b` on the exact same beat does not!
+        store_amb
+            .live_draft_stage_files(
+                &sid_amb,
+                Some("take/ref-a"),
+                vec![("code/ephemeral.ts".to_string(), "export const e = 1;\n".to_string())],
+                Vec::new(),
+                "human:designer",
+                "Track ephemeral on ref-a",
+                None,
+            )
+            .unwrap();
+        store_amb
+            .live_draft_stage_files(
+                &sid_amb,
+                Some("take/ref-a"),
+                Vec::new(),
+                vec!["code/ephemeral.ts".to_string()],
+                "human:designer",
+                "Delete ephemeral on ref-a",
+                None,
+            )
+            .unwrap();
+        // Reopen & hydrate: `take/ref-a` now sits on `b-1` (`main`) carrying its pending disk
+        // deletion, while a fresh `take/ref-b` created from `main` ALSO sits on `b-1` with NO
+        // pending deletions -> exact real-world `P1-10` ambiguity!
+        let store_amb2 = make_store();
+        let sid_amb2 = open_path(&store_amb2, &hist_proj);
+        let ref_a_manifest = store_amb2
+            .live_draft_manifest(&sid_amb2, Some("take/ref-a"))
+            .unwrap();
+        let shared_beat = ref_a_manifest["draftBeatId"].as_str().unwrap().to_string();
+        store_amb2
+            .history_create_take(&sid_amb2, "take/ref-b", None)
+            .unwrap();
+        let amb_err = store_amb2
+            .history_prepare(
+                &sid_amb2,
+                Some("main"),
+                &[DraftPick {
+                    beat_id: shared_beat.clone(),
+                    scope: CommitScope::FullGraph,
+                    source_ref: None,
+                }],
+                None,
+                false,
+            )
+            .expect_err("P1-10: ambiguous beat-only pick shared by distinct pending-delete refs MUST fail closed!");
+        assert!(
+            amb_err.contains("Ambiguous beat-only pick"),
+            "P1-10: expected ambiguity error, got: {amb_err}"
+        );
+        let explicit_prep = store_amb2
+            .history_prepare(
+                &sid_amb2,
+                Some("main"),
+                &[DraftPick {
+                    beat_id: shared_beat,
+                    scope: CommitScope::FullGraph,
+                    source_ref: Some("take/ref-a".to_string()),
+                }],
+                None,
+                false,
+            )
+            .expect("P1-10: explicit source_ref must disambiguate cleanly!");
+        assert!(explicit_prep["pickTrees"].is_object());
+    }
+
+    // 6. P1-1 + P1-11 + P1-12: Concurrent watcher + writer has ZERO deadlock; stale code watcher
+    //    snapshot is discarded; invalid external `.pc` records diagnostics cleanly!
+    {
+        let watch_proj = base.join("m26-watch-proj");
+        fs::create_dir_all(watch_proj.join("pc")).unwrap();
+        fs::create_dir_all(watch_proj.join("code")).unwrap();
+        fs::write(
+            watch_proj.join("project.json"),
+            r#"{ "format": "dotwork.project", "version": 1, "id": "m26-watch", "title": "Watch", "engine": "html", "designs": [] }"#,
+        )
+        .unwrap();
+        let w_pc = watch_proj.join("pc/w.pc");
+        let w_code = watch_proj.join("code/util.ts");
+        fs::write(&w_pc, "target html\npublic component W { render div { text \"w0\" } }\n").unwrap();
+        fs::write(&w_code, "export const u = 1;\n").unwrap();
+
+        let store = make_store();
+        let sid = open_path(&store, &watch_proj);
+
+        // P1-1: Concurrent watcher + writer stress across 12 iterations -> ZERO deadlock!
+        let s1 = store.clone();
+        let sid1 = sid.clone();
+        let w_pc_c = w_pc.clone();
+        let t_watch = std::thread::spawn(move || {
+            for _ in 0..12 {
+                if let Ok(text) = fs::read_to_string(&w_pc_c) {
+                    let _ = s1.ingest_external_pc_change(&sid1, "w.pc", &text);
+                }
+            }
+        });
+        for i in 1..=12 {
+            let mut tx = WorkspaceTransaction::new("human:designer", "user", format!("Write {i}"));
+            tx.ops.push(DocOp::PutText {
+                path: "pc/w.pc".to_string(),
+                content: format!(
+                    "target html\npublic component W {{ render div {{ text \"w{i}\" }} }}\n"
+                ),
+                media_type: None,
+                retention: Some(RetentionPolicy::Versioned),
+            });
+            let _ = store.apply_workspace_transaction(&sid, tx);
+        }
+        t_watch.join().unwrap();
+
+        // P1-11: Stale code watcher snapshot discarded cleanly when disk already moved ahead!
+        fs::write(&w_code, "export const u = 2;\n").unwrap();
+        let stale_code = store
+            .ingest_external_code_change(&sid, "code", "util.ts", "export const u = 999;\n")
+            .unwrap();
+        assert!(!stale_code, "P1-11: stale code watcher bytes must be discarded as Ok(false)");
+
+        // P1-12: Invalid `.pc` written to disk records parse diagnostics without failing watcher!
+        let broken_pc = "target html\npublic component Broken { render div { \n";
+        fs::write(&w_pc, broken_pc).unwrap();
+        let invalid_out = store
+            .ingest_external_pc_change(&sid, "w.pc", broken_pc)
+            .expect("P1-12: invalid external .pc must NOT error watcher")
+            .expect("P1-12: invalid external .pc must return observation outcome");
+        assert!(!invalid_out.hot_reloaded, "P1-12: invalid .pc must set hot_reloaded=false");
+        assert!(
+            !invalid_out.diagnostics.is_empty(),
+            "P1-12: invalid .pc must report parse diagnostics"
+        );
+        assert_eq!(
+            store.read_pc_file(&sid, "w.pc").unwrap().as_deref(),
+            Some(broken_pc),
+            "P1-12: workspace must reflect actual observed invalid .pc source"
+        );
+    }
+
+    // 7. P1-6: Legacy M24 `version: 2` crash manifest without `dest-*.owner.json` recovers cleanly!
+    {
+        let leg_proj = base.join("m26-legacy-v2");
+        fs::create_dir_all(leg_proj.join("pc")).unwrap();
+        let leg_pc = leg_proj.join("pc/card.pc");
+        let v1 = "target html\npublic component Card { render div { text \"v1\" } }\n";
+        let v2 = "target html\npublic component Card { render div { text \"v2\" } }\n";
+        fs::write(&leg_pc, v1).unwrap();
+
+        let dirs_before: std::collections::BTreeSet<std::path::PathBuf> = fs::read_dir(&hist_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        let store_seed = make_store();
+        let sid_seed = open_path(&store_seed, &leg_proj);
+        store_seed
+            .live_draft_stage_files(
+                &sid_seed,
+                None,
+                vec![("pc/card.pc".to_string(), v2.to_string())],
+                Vec::new(),
+                "human:designer",
+                "Seed persist dir",
+                None,
+            )
+            .unwrap();
+        let persist_parent = fs::read_dir(&hist_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| !dirs_before.contains(p))
+            .expect("legacy v2 persist dir must exist");
+        let tx_dir = persist_parent.join("live-draft").join("disk-tx");
+        let priors_dir = tx_dir.join("pending-priors");
+        fs::create_dir_all(&priors_dir).unwrap();
+        fs::write(priors_dir.join("prior-0.bin"), v1.as_bytes()).unwrap();
+        // Simulate partial write of v2 on disk WITHOUT any `dest-*.owner.json` (M24 v2 format!)
+        fs::write(&leg_pc, v2).unwrap();
+        let canon_leg_pc = fs::canonicalize(&leg_pc).unwrap();
+        let v1_sha = dotwork_server::dotproj::sha256_hex(v1.as_bytes());
+        let v2_sha = dotwork_server::dotproj::sha256_hex(v2.as_bytes());
+        let v2_manifest = serde_json::json!({
+            "version": 2,
+            "txId": "legacy-m24-tx",
+            "entries": [{
+                "idx": 0,
+                "dst": canon_leg_pc.to_string_lossy(),
+                "priorKind": "file",
+                "priorFile": "prior-0.bin",
+                "priorSha256": v1_sha,
+                "opKind": "write",
+                "expectedAfterSha256": v2_sha
+            }]
+        });
+        fs::write(
+            tx_dir.join("pending.json"),
+            serde_json::to_string(&v2_manifest).unwrap(),
+        )
+        .unwrap();
+
+        let store_rec = make_store();
+        let _ = open_path(&store_rec, &leg_proj);
+        assert_eq!(
+            fs::read_to_string(&leg_pc).unwrap(),
+            v1,
+            "P1-6: legacy M24 version:2 manifest without dest-*.owner.json MUST roll back cleanly to v1!"
+        );
+    }
+
+    // 8. P1-13: Multi-dir `dotwork.toml` (`dirs = ["src/designA", "src/designB"]`) loads TWO
+    //    same-named `widget.pc` files under canonical project-relative keys with zero collision!
+    {
+        let md_proj = base.join("m26-multidir");
+        fs::create_dir_all(md_proj.join("src/designA")).unwrap();
+        fs::create_dir_all(md_proj.join("src/designB")).unwrap();
+        fs::write(
+            md_proj.join("dotwork.toml"),
+            "[paperclip]\ndirs = [\"src/designA\", \"src/designB\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            md_proj.join("src/designA/widget.pc"),
+            "target html\npublic component WidgetA { render div { text \"from-A\" } }\n",
+        )
+        .unwrap();
+        fs::write(
+            md_proj.join("src/designB/widget.pc"),
+            "target html\npublic component WidgetB { render div { text \"from-B\" } }\n",
+        )
+        .unwrap();
+
+        let store = make_store();
+        let sid = open_path(&store, &md_proj);
+        let a_src = store
+            .read_pc_file(&sid, "src/designA/widget.pc")
+            .unwrap()
+            .expect("P1-13: src/designA/widget.pc must be loaded");
+        let b_src = store
+            .read_pc_file(&sid, "src/designB/widget.pc")
+            .unwrap()
+            .expect("P1-13: src/designB/widget.pc must be loaded");
+        assert!(a_src.contains("from-A"));
+        assert!(b_src.contains("from-B"));
+    }
+
+    // Keep unused import check clean
+    let _ = GraphHistoryStore::new(ProjectMetaState::default());
 
     let _ = fs::remove_dir_all(&base);
 }

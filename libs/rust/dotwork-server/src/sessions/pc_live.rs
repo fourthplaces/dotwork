@@ -245,13 +245,14 @@ impl SessionStore {
     /// Performs all filesystem `stat` calls OUTSIDE the `sessions` read lock and avoids cloning
     /// file contents when listing single-file session paths.
     pub fn watched_pc_targets(&self) -> Vec<WatchedPcTarget> {
-        let snapshots: Vec<(String, PathBuf, Option<String>, Vec<String>)> = self
+        let snapshots: Vec<(String, PathBuf, Option<PathBuf>, Option<String>, Vec<String>)> = self
             .sessions
             .all_entries()
             .into_iter()
             .filter_map(|(session_id, cell)| {
                 let s = cell.read();
                 let src_path = s.source_path.as_ref()?.clone();
+                let pc_root_dir = s.pc_root_dir.clone();
                 let active_rel = s
                     .pc_entries
                     .iter()
@@ -264,12 +265,12 @@ impl SessionStore {
                     .into_iter()
                     .filter_map(|e| e.path.strip_prefix("pc/").map(str::to_string))
                     .collect();
-                Some((session_id, src_path, active_rel, pc_paths))
+                Some((session_id, src_path, pc_root_dir, active_rel, pc_paths))
             })
             .collect();
 
         let mut out = Vec::new();
-        for (session_id, src_path, active_rel, pc_paths) in snapshots {
+        for (session_id, src_path, pc_root_dir, active_rel, pc_paths) in snapshots {
             let push_target = |out: &mut Vec<WatchedPcTarget>,
                                session_id: String,
                                root_dir: PathBuf,
@@ -310,8 +311,10 @@ impl SessionStore {
                     push_target(&mut out, session_id, root_dir, Some(pc_paths));
                 }
             } else if src_path.is_dir() {
-                let pc_sub = src_path.join("pc");
-                let root_dir = if pc_sub.is_dir() { pc_sub } else { src_path };
+                let root_dir = pc_root_dir.unwrap_or_else(|| {
+                    let pc_sub = src_path.join("pc");
+                    if pc_sub.is_dir() { pc_sub } else { src_path }
+                });
                 push_target(&mut out, session_id, root_dir, None);
             }
         }
@@ -376,8 +379,10 @@ impl SessionStore {
         out
     }
 
-    /// Ingest an external disk edit to `code/<rel_path>` or `engines/<rel_path>` with SHA-256
-    /// echo suppression, firing `CodeBundlerReactor` / `CustomEngineReactor` to keep bundles warm.
+    /// Ingest an external disk edit to `code/<rel_path>` or `engines/<rel_path>` with locked
+    /// disk revalidation (`P1-11`: `write_session -> PhysicalDestLocks` + `check_no_unresolved_dest_owner_locked`
+    /// + fresh disk byte re-read) and SHA-256 echo suppression, firing `CodeBundlerReactor` /
+    /// `CustomEngineReactor` to keep bundles warm.
     pub fn ingest_external_code_change(
         &self,
         session_id: &str,
@@ -390,11 +395,50 @@ impl SessionStore {
             "engines" => normalize_engine_path(rel_path)?,
             other => return Err(format!("Unsupported code watch namespace \"{other}\".")),
         };
+        if namespace == "engines" && clean.ends_with("schema.json") {
+            let _: paperclip::TargetSchema = serde_json::from_str(content)
+                .map_err(|e| format!("invalid TargetSchema JSON in engines/{clean}: {e}"))?;
+        }
         let full_key = format!("{namespace}/{clean}");
         let incoming_hash = crate::dotproj::sha256_hex(content.as_bytes());
-        {
-            let guard = self.read_session(session_id)?;
-            let s = &*guard;
+        let committed_events = {
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
+            let disk_abs: Option<PathBuf> = if s.is_archive_session() {
+                None
+            } else {
+                match namespace {
+                    "code" => s.code_root_dir.as_ref().map(|r| r.join(&clean)),
+                    "engines" => s.engines_root_dir.as_ref().map(|r| r.join(&clean)),
+                    _ => None,
+                }
+            };
+            let _held_dest_lock = if let Some(ref abs_path) = disk_abs {
+                let mut set = std::collections::BTreeSet::new();
+                let canon = Self::canonical_or_absolute(abs_path);
+                set.insert(canon.clone());
+                let lock = acquire_physical_dest_locks(&set)?;
+                check_no_unresolved_dest_owner_locked(&canon)?;
+                match std::fs::read(abs_path) {
+                    Ok(current_bytes) => {
+                        if crate::dotproj::sha256_hex(&current_bytes) != incoming_hash {
+                            return Ok(false);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(false);
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "Re-read disk {namespace} file {} during watcher admission: {e}",
+                            abs_path.display()
+                        ));
+                    }
+                }
+                Some(lock)
+            } else {
+                None
+            };
             if s.workspace
                 .read_text(&full_key)
                 .is_some_and(|existing| {
@@ -403,16 +447,42 @@ impl SessionStore {
             {
                 return Ok(false);
             }
+            let mut tx = WorkspaceTransaction::new(
+                "p:filesystem",
+                "user",
+                format!("Disk edit: {full_key}"),
+            );
+            tx.ops.push(DocOp::PutText {
+                path: full_key.clone(),
+                content: content.to_string(),
+                media_type: None,
+                retention: Some(RetentionPolicy::Versioned),
+            });
+            tx.next_meta = Some(s.capture_meta());
+            let commit = s.workspace.commit(tx)?;
+            s.rev = commit.rev;
+            let report = s.run_reactors(
+                &self.reactors,
+                &commit.changed_paths,
+                WorkspaceChangeReason::Commit,
+            );
+            (s.rev, report.events, s.snapshot_json())
+        };
+        let (rev, events, snap) = committed_events;
+        for ev in events {
+            self.emit(session_id, &ev.event_type, rev, ev.payload);
         }
-        match namespace {
-            "code" => {
-                let _ = self.write_code_file(session_id, &clean, content)?;
-            }
-            "engines" => {
-                let _ = self.write_engine_file(session_id, &clean, content)?;
-            }
-            _ => return Ok(false),
-        }
+        self.emit(
+            session_id,
+            "session_updated",
+            rev,
+            json!({
+                "origin": "tool:fs-watch",
+                "command": "code.disk_observe",
+                "path": full_key,
+                "snapshot": snap,
+            }),
+        );
         Ok(true)
     }
 
@@ -524,64 +594,73 @@ impl SessionStore {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
         }
         let incoming_hash = crate::dotproj::sha256_hex(content.as_bytes());
-        // P1-11: For disk-backed sessions, serialize watcher admission on the canonical physical
-        // destination lock and revalidate that disk STILL matches `content` BEFORE admitting it
-        // (preventing a stale watcher snapshot from overwriting a newer internal Studio publish!).
-        let disk_pc_abs: Option<PathBuf> = {
-            let guard = self.read_session(session_id)?;
-            if guard.is_archive_session() {
-                None
-            } else {
-                guard.pc_disk_base_dir().map(|base| base.join(clean))
-            }
-        };
-        let _held_dest_lock = if let Some(ref abs_path) = disk_pc_abs {
-            let mut set = std::collections::BTreeSet::new();
-            let canon = Self::canonical_or_absolute(abs_path);
-            set.insert(canon.clone());
-            let lock = acquire_physical_dest_locks(&set)?;
-            check_no_unresolved_dest_owner(&canon)?;
-            // Re-read current disk bytes under `PhysicalDestLocks`: if a newer internal publish or
-            // newer external edit already changed the file on disk, discard this stale observation!
-            match std::fs::read(abs_path) {
-                Ok(current_bytes) => {
-                    if crate::dotproj::sha256_hex(&current_bytes) != incoming_hash {
-                        return Ok(None);
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(None);
-                }
-                Err(e) => {
-                    return Err(format!(
-                        "Re-read disk .pc file {} during watcher admission: {e}",
-                        abs_path.display()
-                    ));
-                }
-            }
-            Some(lock)
-        } else {
-            None
-        };
-        let is_echo_or_stale = {
+        // M26 (`P1-1`): Always acquire `write_session` FIRST, then `PhysicalDestLocks` inside the
+        // session guard (single deadlock-free lock hierarchy `session -> persist_anchor ->
+        // PhysicalDestLocks` across all writers and watchers).
+        enum IngestResult {
+            Noop,
+            Valid {
+                write_out: WritePcOutcome,
+                disk_out: DiskIngestOutcome,
+                epoch_bumped: bool,
+                reactor_events: Vec<crate::workspace_reactors::ReactorEvent>,
+                durability_warning: Option<String>,
+                lock_override_warnings: Vec<String>,
+            },
+            Invalid {
+                write_out: WritePcOutcome,
+                rev: u64,
+                reactor_events: Vec<crate::workspace_reactors::ReactorEvent>,
+            },
+        }
+        let outcome = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            let disk_pc_abs: Option<PathBuf> = if s.is_archive_session() {
+                None
+            } else {
+                s.pc_disk_base_dir().map(|base| base.join(clean))
+            };
+            let _held_dest_lock = if let Some(ref abs_path) = disk_pc_abs {
+                let mut set = std::collections::BTreeSet::new();
+                let canon = Self::canonical_or_absolute(abs_path);
+                set.insert(canon.clone());
+                let lock = acquire_physical_dest_locks(&set)?;
+                check_no_unresolved_dest_owner_locked(&canon)?;
+                // Re-read current disk bytes under `PhysicalDestLocks`: if a newer internal publish
+                // or newer external edit already changed the file on disk, discard this stale
+                // observation.
+                match std::fs::read(abs_path) {
+                    Ok(current_bytes) => {
+                        if crate::dotproj::sha256_hex(&current_bytes) != incoming_hash {
+                            return Ok(None);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(None);
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "Re-read disk .pc file {} during watcher admission: {e}",
+                            abs_path.display()
+                        ));
+                    }
+                }
+                Some(lock)
+            } else {
+                None
+            };
             let matches_current = s
                 .workspace
                 .read_text(&format!("pc/{clean}"))
                 .is_some_and(|existing| {
                     crate::dotproj::sha256_hex(existing.as_bytes()) == incoming_hash
                 });
-            if matches_current {
-                // Disk caught up to Studio's current committed state: clear pending frontier so
-                // future legitimate external reverts (e.g. `git checkout` back to an older state)
-                // are never mistakenly treated as stale flushes.
+            let is_echo_or_stale = if matches_current {
                 s.recent_studio_pc_hashes.remove(clean);
                 true
             } else if let Some(hist) = s.recent_studio_pc_hashes.get_mut(clean) {
                 if let Some(pos) = hist.iter().position(|h| h == &incoming_hash) {
-                    // Disk reported an earlier in-flight Studio commit before catching up to head.
-                    // Drain up through `pos` so even older flushes cannot replay either.
                     hist.drain(..=pos);
                     if hist.is_empty() {
                         s.recent_studio_pc_hashes.remove(clean);
@@ -592,21 +671,21 @@ impl SessionStore {
                 }
             } else {
                 false
-            }
-        };
-        if is_echo_or_stale {
-            return Ok(None);
-        }
-        // Route valid external `.pc` edits through the unified `p:filesystem` Disk Participant
-        // (AST tree-diff lowering, duplicate-ID dedupe, epoch bump on gross rewrites, and live HMR
-        // reactor compilation). Fall back to legacy raw write ONLY when the file has a genuine
-        // Paperclip syntax error so parse diagnostics still surface cleanly — NEVER suppress disk
-        // flush, lock, or optimistic-concurrency errors from `ingest_disk_pc_change` (P1.5)!
-        if paperclip::parse_document(content, clean).is_ok() {
-            let disk_out = self.ingest_disk_pc_change(session_id, clean, content, false)?;
-            if let Some(s) = self.try_read_session(session_id) {
+            };
+            if is_echo_or_stale {
+                IngestResult::Noop
+            } else if paperclip::parse_document(content, clean).is_ok() {
+                let (
+                    disk_out,
+                    epoch_bumped,
+                    reactor_events,
+                    durability_warning,
+                    lock_override_warnings,
+                ) = self.ingest_disk_pc_change_with_base_in_session(
+                    s, clean, content, false, None,
+                )?;
                 let html_output = s.html_cache.get(clean).cloned();
-                return Ok(Some(WritePcOutcome {
+                let write_out = WritePcOutcome {
                     snapshot: s.snapshot_json(),
                     diagnostics: Vec::new(),
                     hot_reloaded: true,
@@ -615,20 +694,132 @@ impl SessionStore {
                     html_patches_by_canvas: BTreeMap::new(),
                     mounted_artifacts_updated: BTreeMap::new(),
                     nodes: None,
-                    refactor_suggestions: disk_out.refactor_suggestions,
-                }));
+                    refactor_suggestions: disk_out.refactor_suggestions.clone(),
+                };
+                IngestResult::Valid {
+                    write_out,
+                    disk_out,
+                    epoch_bumped,
+                    reactor_events,
+                    durability_warning,
+                    lock_override_warnings,
+                }
+            } else {
+                // M26 (`P1-12`): Non-strict external observation for syntax-invalid `.pc` disk
+                // edits so parse diagnostics are recorded immediately without failing the watcher
+                // or leaving stale valid `.pc` contents in memory.
+                let full = format!("pc/{clean}");
+                let parse_diag = paperclip::parse_document(content, clean)
+                    .err()
+                    .map(|e| paperclip::Diagnostic {
+                        severity: paperclip::DiagnosticSeverity::Error,
+                        altitude: paperclip::DiagnosticAltitude::default(),
+                        file: clean.to_string(),
+                        line: 1,
+                        col: 1,
+                        code: "pc.parse".to_string(),
+                        message: e.to_string(),
+                        hint: None,
+                        fix: None,
+                    });
+                let mut tx = WorkspaceTransaction::new(
+                    "p:filesystem",
+                    "user",
+                    format!("Disk edit (invalid .pc): {clean}"),
+                );
+                tx.ops = vec![DocOp::PutText {
+                    path: full.clone(),
+                    content: content.to_string(),
+                    media_type: None,
+                    retention: Some(RetentionPolicy::Versioned),
+                }];
+                tx.next_meta = Some(s.capture_meta());
+                let commit = s.workspace.commit(tx)?;
+                s.rev = commit.rev;
+                s.recent_studio_pc_hashes.remove(clean);
+                s.last_flushed_disk_pc.insert(
+                    clean.to_string(),
+                    DiskFlushedSnapshot {
+                        rev: s.rev,
+                        sha256: incoming_hash,
+                        source: content.to_string(),
+                        flushed_at_ms: 0,
+                        prev_source: None,
+                    },
+                );
+                let reactor_report = s.run_reactors(
+                    &self.reactors,
+                    &[full],
+                    WorkspaceChangeReason::Commit,
+                );
+                let mut diagnostics = reactor_report.pc_diagnostics;
+                if diagnostics.is_empty() {
+                    if let Some(d) = parse_diag {
+                        diagnostics.push(d);
+                    }
+                }
+                let html_output = s.html_cache.get(clean).cloned();
+                let write_out = WritePcOutcome {
+                    snapshot: s.snapshot_json(),
+                    diagnostics,
+                    hot_reloaded: false,
+                    html_output,
+                    html_patches: None,
+                    html_patches_by_canvas: BTreeMap::new(),
+                    mounted_artifacts_updated: BTreeMap::new(),
+                    nodes: None,
+                    refactor_suggestions: Vec::new(),
+                };
+                IngestResult::Invalid {
+                    write_out,
+                    rev: s.rev,
+                    reactor_events: reactor_report.events,
+                }
             }
-            return Ok(None);
+        };
+        match outcome {
+            IngestResult::Noop => Ok(None),
+            IngestResult::Valid {
+                write_out,
+                disk_out,
+                epoch_bumped,
+                reactor_events,
+                durability_warning,
+                lock_override_warnings,
+            } => {
+                self.emit_disk_pc_ingest_events(
+                    session_id,
+                    &disk_out,
+                    epoch_bumped,
+                    reactor_events,
+                    durability_warning,
+                    lock_override_warnings,
+                );
+                Ok(Some(write_out))
+            }
+            IngestResult::Invalid {
+                write_out,
+                rev,
+                reactor_events,
+            } => {
+                for ev in reactor_events {
+                    self.emit(session_id, &ev.event_type, rev, ev.payload);
+                }
+                self.emit(
+                    session_id,
+                    "session_updated",
+                    rev,
+                    json!({
+                        "origin": "tool:fs-watch",
+                        "command": "pc.disk_observe_invalid",
+                        "path": clean,
+                        "diagnostics": write_out.diagnostics,
+                        "snapshot": write_out.snapshot,
+                    }),
+                );
+                Ok(Some(write_out))
+            }
         }
-        let outcome = self.write_pc_file_reconciled(
-            session_id,
-            clean,
-            content,
-            Actor::from_origin("tool:fs-watch"),
-            None,
-            ConflictPolicy::LastWriteWins,
-        )?;
-        Ok(Some(outcome))
     }
 
     /// Apply a cross-file [`paperclip::GraphMutationOp`] atomically through the unified

@@ -1354,6 +1354,26 @@ impl GraphHistoryStore {
         let mut has_undoable_ops = false;
         let mut changed_paths_set: BTreeSet<String> = BTreeSet::new();
 
+        // M26 (`P0-9`): Privileged source replacement executes inside the beat transaction itself
+        // so every removed `sources/*` and `preview.png` produces an exact `HistoryOp::Delete`
+        // entry and `replay_ops_to_beat` matches `beat.tree_sha256` bit-for-bit.
+        if tx.replace_sources {
+            let to_clear: Vec<String> = staged_docs
+                .keys()
+                .filter(|k| k.starts_with("sources/") || k.as_str() == "preview.png")
+                .cloned()
+                .collect();
+            for key in to_clear {
+                if let Some(before) = staged_docs.remove(&key) {
+                    changed_paths_set.insert(key.clone());
+                    if before.retention != RetentionPolicy::ImmutableSource {
+                        has_undoable_ops = true;
+                    }
+                    recorded_ops.push(HistoryOp::Delete { path: key, before });
+                }
+            }
+        }
+
         for op in tx.ops {
             match op {
                 DocOp::PutText {
@@ -2484,17 +2504,29 @@ impl GraphHistoryStore {
                 }
             }
             if !dropped_edge_roots.is_empty() {
+                const MAX_COMPACTED_ANCESTOR_IDS: usize = 4096;
                 let (boundary, collapsed_ids, legacy_extra) =
                     absorb_dropped_subgraph(&dropped_edge_roots, &b.id);
                 let prev_legacy_only = b
                     .compacted_parent_hops
                     .saturating_sub(b.compacted_ancestors.len());
-                b.compacted_ancestors.extend(collapsed_ids);
+                let mut overflow_hops = 0usize;
+                for cid in collapsed_ids {
+                    if b.compacted_ancestors.contains(&cid) {
+                        continue;
+                    }
+                    if b.compacted_ancestors.len() < MAX_COMPACTED_ANCESTOR_IDS {
+                        b.compacted_ancestors.insert(cid);
+                    } else {
+                        overflow_hops = overflow_hops.saturating_add(1);
+                    }
+                }
                 b.compacted_parent_hops = b
                     .compacted_ancestors
                     .len()
                     .saturating_add(prev_legacy_only)
-                    .saturating_add(legacy_extra);
+                    .saturating_add(legacy_extra)
+                    .saturating_add(overflow_hops);
                 for anc in boundary {
                     if b.parent_id.as_deref() != Some(anc.as_str())
                         && !surviving_merge_parents.contains(&anc)

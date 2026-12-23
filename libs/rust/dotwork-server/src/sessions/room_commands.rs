@@ -879,15 +879,14 @@ impl SessionStore {
                             }
                         }
                         s.focus = focus.clone();
-                        let pid = params
-                            .get("participantId")
-                            .and_then(Value::as_str)
-                            .unwrap_or("human:designer")
-                            .to_string();
+                        // M26 (`P0-4`): Always bind lock synchronization & presence ownership to
+                        // the verified transport actor (`cmd_actor.id`), never untrusted JSON
+                        // `participantId`.
+                        let pid = cmd_actor.id.clone();
                         let pname = params
                             .get("participantName")
                             .and_then(Value::as_str)
-                            .unwrap_or("Designer")
+                            .unwrap_or(&cmd_actor.name)
                             .to_string();
                         let lock_paths: Vec<FieldPath> = focus
                             .locked_params
@@ -927,8 +926,15 @@ impl SessionStore {
                     return Ok((s.rev, s.snapshot_json()));
                 }
                 "presence.update" => {
-                    let presence: ParticipantPresence = serde_json::from_value(params.clone())
+                    let mut presence: ParticipantPresence = serde_json::from_value(params.clone())
                         .map_err(|e| format!("Invalid presence payload: {e}"))?;
+                    // M26 (`P0-4`): Bind presence lock ownership to the verified actor identity
+                    // (`cmd_actor.id`), never trusting caller-supplied `presence.id` to steal or
+                    // clear another participant's FieldLocks.
+                    let lock_owner = cmd_actor.id.clone();
+                    if transport_actor_id.is_some() {
+                        presence.id = lock_owner.clone();
+                    }
                     let now = now_epoch_ms();
                     if presence.kind == ParticipantKind::Human {
                         if let Some(ref focus) = presence.focus {
@@ -939,7 +945,7 @@ impl SessionStore {
                                 .map(|k| FieldPath::design_param(&s.active_design_id, k))
                                 .collect();
                             s.reconciler.sync_owner_locks_under(
-                                &presence.id,
+                                &lock_owner,
                                 &FieldPath::new(vec![
                                     "design".into(),
                                     s.active_design_id.clone(),
@@ -1283,22 +1289,25 @@ impl SessionStore {
                             }
                         };
                         let allowed_roots = self.allowed_roots();
-                        if let Err(err) = s.persist_changed_workspace_pc_to_disk_checked(
+                        let durability_warning = match s.persist_changed_workspace_pc_to_disk_checked(
                             &commit.changed_paths,
                             &allowed_roots,
                             verified_prior_fps.as_ref(),
                             &pre_mutation_tree_sha,
                         ) {
-                            let _ = s
-                                .workspace
-                                .history_mut()
-                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                            s.designs = prev_designs;
-                            s.staging = prev_staging;
-                            s.rev = prev_rev;
-                            s.maybe_auto_compact_and_prune();
-                            return Err(format!("Variation apply failed to persist `.pc` files: {err}"));
-                        }
+                            Ok((_, warn)) => warn,
+                            Err(err) => {
+                                let _ = s
+                                    .workspace
+                                    .history_mut()
+                                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                                s.designs = prev_designs;
+                                s.staging = prev_staging;
+                                s.rev = prev_rev;
+                                s.maybe_auto_compact_and_prune();
+                                return Err(format!("Variation apply failed to persist `.pc` files: {err}"));
+                            }
+                        };
                         s.maybe_auto_compact_and_prune();
                         s.staging.proposals.clear();
                         s.staging.previewing_id = None;
@@ -1309,9 +1318,22 @@ impl SessionStore {
                             WorkspaceChangeReason::Commit,
                         );
                         let rev = s.rev;
-                        let snap = s.snapshot_json();
+                        let mut snap = s.snapshot_json();
+                        if let (Some(warn), Some(obj)) =
+                            (durability_warning.as_ref(), snap.as_object_mut())
+                        {
+                            obj.insert("durabilityWarning".to_string(), json!(warn));
+                        }
                         let reactor_events = report.events;
                         drop(guard);
+                        if let Some(ref warn) = durability_warning {
+                            self.emit(
+                                session_id,
+                                "durability_warning",
+                                rev,
+                                json!({ "warning": warn, "command": command }),
+                            );
+                        }
                         for ev in reactor_events {
                             self.emit(session_id, &ev.event_type, rev, ev.payload);
                         }
@@ -1323,6 +1345,7 @@ impl SessionStore {
                                 "origin": origin,
                                 "command": command,
                                 "snapshot": snap,
+                                "durabilityWarning": durability_warning,
                             }),
                         );
                         return Ok((rev, snap));
@@ -1590,25 +1613,14 @@ impl SessionStore {
                     let actor = cmd_actor.clone();
                     let field_path = FieldPath::parse(raw_path);
                     let locked = command == "lock.set";
-                    if let Some(tid) = transport_actor_id.map(str::trim).filter(|s| !s.is_empty()) {
-                        for existing in s.reconciler.active_locks() {
-                            if existing.path.conflicts_with(&field_path)
-                                && existing.owner.as_deref() != Some(tid)
-                            {
-                                let owner = existing.owner.as_deref().unwrap_or("system");
-                                return Err(format!(
-                                    "FieldLock on \"{}\" is owned by \"{owner}\" (cannot be {} by \"{tid}\").",
-                                    existing.path.display(),
-                                    if locked { "overwritten" } else { "cleared" }
-                                ));
-                            }
-                        }
-                    }
                     drop(guard);
-                    return self.set_field_lock(
+                    // M26 (`P1-4`): Verify foreign-lock conflicts and mutate atomically inside one
+                    // `write_session` critical section.
+                    return self.set_field_lock_checked(
                         session_id,
                         field_path,
                         Some(actor.id),
+                        transport_actor_id,
                         locked,
                     );
                 }

@@ -1762,6 +1762,8 @@ impl SessionStore {
             None
         };
 
+        let mut persisted_design_states: BTreeMap<String, crate::workspace_store::DesignMetaState> =
+            BTreeMap::new();
         if let Some(proj) = loaded_proj {
             if input.title.is_none() {
                 title = proj.manifest.title.clone();
@@ -1797,12 +1799,21 @@ impl SessionStore {
             }
             for entry in &proj.manifest.designs {
                 if let Some(raw) = proj.design_bundles.get(&entry.id) {
-                    let design = design_from_dotwork_bytes(raw, Some(&entry.id), Some(&entry.name))?;
+                    let mut design =
+                        design_from_dotwork_bytes(raw, Some(&entry.id), Some(&entry.name))?;
+                    // M26 (`P0-8`): Restore persisted per-design metadata committed to `project.json`.
+                    if let Some(ds) = proj.manifest.design_states.get(&design.id) {
+                        design.params = ds.params.clone();
+                        design.roles = ds.roles.clone();
+                        design.scene = ds.scene.clone();
+                        design.active_trigger = ds.active_trigger.clone();
+                    }
                     designs.push(design);
                 }
             }
+            persisted_design_states.extend(proj.manifest.design_states);
             if let Some(active) = proj.manifest.active_design_id {
-                if designs.iter().any(|d| d.id == active) {
+                if designs.iter().any(|d| d.id == active) || designs.is_empty() {
                     active_design_id = active;
                 }
             }
@@ -2029,24 +2040,64 @@ impl SessionStore {
                     engine = Some("html".to_string());
                 }
                 let (_, dw_dir_cfg) = dotwork_env::load_confined_project_config(&canon_dir);
+                let configured_dirs: Vec<PathBuf> = dw_dir_cfg
+                    .paperclip
+                    .dirs
+                    .iter()
+                    .filter_map(|raw| {
+                        let clean = raw.trim().trim_start_matches("./").trim_end_matches('/');
+                        if clean.is_empty() || clean == "." {
+                            return Some(canon_dir.clone());
+                        }
+                        if has_parent_dir_component(Path::new(clean)) {
+                            return None;
+                        }
+                        Some(canon_dir.join(clean))
+                    })
+                    .collect();
+                // M26 (`P1-13`): Canonical PC identity shared with Vite/bundler-core:
+                // - Multi-dir `dotwork.toml` (`dirs.len() > 1`): `pc_root_dir = canon_dir` and
+                //   canonical project-relative keys `pc/<dir>/<rel>` so identically named files
+                //   across sibling dirs (`src/designA/widget.pc` vs `src/designB/widget.pc`) never
+                //   collide.
+                // - Single-dir custom `dirs = ["src/design"]`: `pc_root_dir = canon_dir/src/design`
+                //   with dir-relative keys.
+                // - Default (no `dirs`): `canon_dir/pc` with dir-relative keys.
+                let (scan_dirs, strip_base): (Vec<PathBuf>, PathBuf) = if configured_dirs.len() > 1 {
+                    pc_root_dir = Some(canon_dir.clone());
+                    (configured_dirs, canon_dir.clone())
+                } else if configured_dirs.len() == 1 {
+                    let only = configured_dirs[0].clone();
+                    if only != canon_dir.join("pc") {
+                        pc_root_dir = Some(only.clone());
+                    }
+                    (vec![only.clone()], only)
+                } else {
+                    let pc_sub = canon_dir.join("pc");
+                    (vec![pc_sub.clone()], pc_sub)
+                };
                 let configured_entries: Vec<String> = dw_dir_cfg
                     .paperclip
                     .entries
                     .iter()
                     .map(|e| {
-                        e.trim()
-                            .trim_start_matches("./")
-                            .trim_start_matches("pc/")
-                            .to_string()
+                        let trimmed = e.trim().trim_start_matches("./");
+                        if scan_dirs.len() > 1 {
+                            trimmed.to_string()
+                        } else {
+                            trimmed.trim_start_matches("pc/").to_string()
+                        }
                     })
                     .collect();
-                let pc_sub = canon_dir.join("pc");
-                let pc_sub_safe = std::fs::symlink_metadata(&pc_sub)
-                    .map(|m| !m.file_type().is_symlink() && m.is_dir())
-                    .unwrap_or(false);
-                if pc_sub_safe && self.check_path_allowed(&pc_sub).is_ok() {
-                    let mut pc_paths_found: Vec<PathBuf> = Vec::new();
-                    let mut stack = vec![pc_sub.clone()];
+                let mut pc_paths_found: Vec<PathBuf> = Vec::new();
+                for scan_root in &scan_dirs {
+                    let safe = std::fs::symlink_metadata(scan_root)
+                        .map(|m| !m.file_type().is_symlink() && m.is_dir())
+                        .unwrap_or(false);
+                    if !safe || self.check_path_allowed(scan_root).is_err() {
+                        continue;
+                    }
+                    let mut stack = vec![scan_root.clone()];
                     while let Some(dir) = stack.pop() {
                         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
                         for entry in rd.flatten() {
@@ -2062,9 +2113,12 @@ impl SessionStore {
                             }
                         }
                     }
-                    pc_paths_found.sort();
+                }
+                pc_paths_found.sort();
+                pc_paths_found.dedup();
+                if !pc_paths_found.is_empty() {
                     for p in pc_paths_found {
-                        if let (Ok(rel), Ok(text)) = (p.strip_prefix(&pc_sub), std::fs::read_to_string(&p)) {
+                        if let (Ok(rel), Ok(text)) = (p.strip_prefix(&strip_base), std::fs::read_to_string(&p)) {
                             let key = rel.to_string_lossy().replace('\\', "/");
                             let parsed = paperclip::parse_document(&text, &key).ok();
                             let target = parsed
@@ -2382,11 +2436,43 @@ impl SessionStore {
         session.last_git_head = read_git_head_for_path(
             session.source_path.as_deref().or(session.project_root.as_deref()),
         );
-        let initial_pc_files = session.workspace.text_map_under("pc/");
+        let mut initial_pc_files = session.workspace.text_map_under("pc/");
         if let Some(pc_base) = session.pc_disk_base_dir() {
+            // P1-2 + P1-3: Acquire sorted `PhysicalDestLocks` across all discovered `.pc` files
+            // during startup so cross-anchor writers cannot produce a mixed half-V1/half-V2 initial
+            // load, perform read-only unresolved-owner checks, and refresh any file that changed
+            // consistently under one locked read!
+            let mut startup_dsts: std::collections::BTreeSet<PathBuf> =
+                std::collections::BTreeSet::new();
+            let mut rel_to_canon: Vec<(String, PathBuf)> = Vec::new();
             for rel in initial_pc_files.keys() {
                 let canon_pc = Self::canonical_or_absolute(&pc_base.join(rel));
-                disk_tx::check_no_unresolved_dest_owner(&canon_pc)?;
+                startup_dsts.insert(canon_pc.clone());
+                rel_to_canon.push((rel.clone(), canon_pc));
+            }
+            let _startup_dest_locks = disk_tx::acquire_physical_dest_locks(&startup_dsts)?;
+            for (rel, canon_pc) in &rel_to_canon {
+                disk_tx::check_no_unresolved_dest_owner_readonly(canon_pc)?;
+                if let Ok(fresh_bytes) = std::fs::read(canon_pc) {
+                    if let Ok(fresh_text) = String::from_utf8(fresh_bytes) {
+                        if initial_pc_files.get(rel).map(String::as_str) != Some(fresh_text.as_str()) {
+                            let mut refresh_tx = WorkspaceTransaction::new(
+                                "system",
+                                "user",
+                                "Consistent startup snapshot",
+                            );
+                            refresh_tx.record_history = false;
+                            refresh_tx.ops.push(DocOp::PutText {
+                                path: format!("pc/{rel}"),
+                                content: fresh_text.clone(),
+                                media_type: Some("text/plain".to_string()),
+                                retention: Some(RetentionPolicy::Versioned),
+                            });
+                            let _ = session.workspace.commit(refresh_tx);
+                            initial_pc_files.insert(rel.clone(), fresh_text);
+                        }
+                    }
+                }
             }
         }
         for (rel, src) in initial_pc_files {
@@ -2407,7 +2493,10 @@ impl SessionStore {
         // session open so post-open external edits to companions (P0-3) or host files (P1-3) are
         // detected fail-closed instead of silently overwritten!
         session.seed_initial_disk_baselines();
-        let initial_meta = session.capture_meta();
+        let mut initial_meta = session.capture_meta();
+        for (did, ds) in persisted_design_states {
+            initial_meta.design_states.entry(did).or_insert(ds);
+        }
         session.workspace.set_meta_silent(initial_meta);
         // Register the session BEFORE spawning a managed web stage so Vite's `configureServer`
         // can attach directly to `DOTWORK_SESSION_ID` instead of opening a duplicate session!
@@ -4170,7 +4259,8 @@ pub use disk_tx::{
 };
 pub(crate) use disk_tx::{
     acquire_physical_dest_locks, apply_disk_batch_atomic_two_phase,
-    apply_disk_batch_atomic_with_journal_checked, check_no_unresolved_dest_owner,
-    maybe_inject_test_cas_dir_sync_fault, maybe_inject_test_cas_pre_rename_fault,
-    recover_pending_disk_tx_if_present, DiskBatchOp, DiskTxCasCommitMarker, PreparedDiskTxCommit,
+    apply_disk_batch_atomic_with_journal_checked, check_no_unresolved_dest_owner_locked,
+    maybe_inject_test_cas_dir_sync_fault,
+    maybe_inject_test_cas_pre_rename_fault, recover_pending_disk_tx_if_present, DiskBatchOp,
+    DiskTxCasCommitMarker, PreparedDiskTxCommit,
 };

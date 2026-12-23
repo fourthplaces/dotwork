@@ -1168,6 +1168,52 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
       'P1.8: matching tree-B settlement clears flight CSS after rAF flush',
     );
 
+    // M26 (`P1-16`, `P2-6`): Delayed SSE `live_draft_updated` arriving AFTER `tree-B` already
+    // settled MUST NOT leave stale flight CSS pinned on screen — both exact-settled `tree-B` AND
+    // coalesced older `tree-old` are rejected/dropped once authoritative config settles on `tree-B`!
+    currentCfg = {
+      ...currentCfg,
+      manifest: {
+        ...currentCfg.manifest,
+        hasDraft: true,
+        unsavedBeats: 1,
+        draftBeatId: 'b-draft-b',
+        draftTreeSha256: 'tree-B',
+      },
+    };
+    lastSse.emitMessage(
+      JSON.stringify({
+        eventType: 'live_draft_updated',
+        payload: {
+          refName: 'take/empty',
+          treeSha256: 'tree-B',
+          liveCssPatch: { 'hero.pc': '.stale-b { color: yellow; }' },
+        },
+      }),
+    );
+    assert.equal(
+      headEl.querySelector('style'),
+      null,
+      'M26 P1-16: delayed SSE for already-settled tree-B must be ignored immediately',
+    );
+    lastSse.emitMessage(
+      JSON.stringify({
+        eventType: 'live_draft_updated',
+        payload: {
+          refName: 'take/empty',
+          treeSha256: 'tree-older-coalesced',
+          liveCssPatch: { 'hero.pc': '.stale-old { color: purple; }' },
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    flushRafs();
+    assert.equal(
+      headEl.querySelector('style'),
+      null,
+      'M26 P1-16: delayed SSE for older coalesced tree must be dropped when authoritative refreshConfig settles on tree-B',
+    );
+
     // 3. P2.3 + P2.5: Overlapping config/source-map responses AND missing expected tree rejection.
     currentCfg = {
       ...currentCfg,

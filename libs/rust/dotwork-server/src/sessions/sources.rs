@@ -41,9 +41,10 @@ impl SessionStore {
             };
             let prev_sources = s.sources.clone();
             let prev_pc_entries = s.pc_entries.clone();
-            // P1-10: Capture ALL existing `sources/*` paths that `replace == true` would remove
-            // BEFORE clearing `s.workspace`, so active FieldLocks protect implicitly removed
-            // source documents too!
+            // P1-10 + M26 (`P0-9`): Capture ALL existing `sources/*` AND `preview.png` paths that
+            // `replace == true` would remove BEFORE mutating anything, so active FieldLocks protect
+            // both implicitly removed sources AND `preview.png`, and execute the clear inside the
+            // beat transaction via `tx.replace_sources = true` for exact `HistoryOp::Delete` replay!
             let implicitly_removed_source_paths: Vec<String> = if replace {
                 s.workspace
                     .history()
@@ -51,24 +52,15 @@ impl SessionStore {
                     .tree_snapshot()
                     .docs
                     .keys()
-                    .filter(|p| p.starts_with("sources/"))
+                    .filter(|p| p.starts_with("sources/") || p.as_str() == "preview.png")
                     .cloned()
                     .collect()
             } else {
                 Vec::new()
             };
-            // P0.6: When `replace == true`, snapshot the complete pre-clear history graph
-            // (O(1) Arc clones, zero byte copies!) BEFORE `clear_sources()` so ANY downstream
-            // error (freshness check, commit, or disk flush) restores existing immutable source
-            // documents 100% verbatim!
-            let prev_history_for_replace = if replace {
-                Some(s.workspace.history().clone())
-            } else {
-                None
-            };
+            let prev_history_for_replace: Option<crate::history_engine::GraphHistoryStore> = None;
             if replace {
                 s.sources.clear();
-                s.workspace.clear_sources();
             }
             let mut added = Vec::new();
             let mut tx = WorkspaceTransaction::new(author, "user", "Attach sources");
@@ -76,6 +68,8 @@ impl SessionStore {
             // artistic Undo cursor; `GraphHistoryStore::commit_tx` still converges `refs["main"]`
             // with `live_view()` (protecting Take LCAs) and we flush changed `.pc` files to disk.
             tx.record_history = false;
+            tx.replace_sources = replace;
+            let mut staged_preview_png = !replace && s.preview_png().is_some();
             for item in ingested {
                 if let Some(existing) = s.sources.iter().find(|e| e.sha256 == item.item.sha256) {
                     added.push(existing.clone());
@@ -89,8 +83,9 @@ impl SessionStore {
                         retention: Some(RetentionPolicy::ImmutableSource),
                     });
                 }
-                if s.preview_png().is_none() {
+                if !staged_preview_png {
                     if let Some(prev) = item.preview_png {
+                        staged_preview_png = true;
                         tx.ops.push(DocOp::PutBlob {
                             path: "preview.png".to_string(),
                             bytes: prev,
@@ -647,6 +642,27 @@ impl SessionStore {
                             s.rev = prev_rev;
                             return Err(format!("Workspace transaction failed to persist `.pc` files: {err}"));
                         }
+                    }
+                }
+                // M26 (`P0-8`): Persist committed metadata updates atomically to `project.json` on
+                // directory `.dotproj` projects so `main` metadata survives reopen across sessions.
+                match super::live_draft::flush_project_json_meta_if_changed(s, &allowed_roots) {
+                    Ok(warn) => {
+                        if durability_warning.is_none() {
+                            durability_warning = warn;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = s
+                            .workspace
+                            .history_mut()
+                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                        let next_meta = s.workspace.meta().clone();
+                        s.apply_meta(&next_meta);
+                        s.rev = prev_rev;
+                        return Err(format!(
+                            "Workspace transaction failed to persist project.json metadata: {err}"
+                        ));
                     }
                 }
             }

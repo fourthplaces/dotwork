@@ -311,6 +311,12 @@ pub(super) async fn drive_session_ws(
 
     store.live_bridge().detach_client(&session_id, &participant_id);
     store.remove_presence(&session_id, &participant_id);
+    // M26 (`P1-5`): Ephemeral per-connection `ws:human-N` actors cannot be reclaimed after
+    // disconnect, so release their FieldLocks on close while leaving verified proxy principal locks
+    // intact across reconnects.
+    if verified_proxy.is_none() {
+        store.clear_locks_for_owner(&session_id, &transport_actor_id);
+    }
 }
 
 pub(super) async fn bridge_ws(

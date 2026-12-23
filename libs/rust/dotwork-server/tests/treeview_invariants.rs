@@ -282,7 +282,8 @@ public component DropdownMenu {
             &[DraftPick {
                 beat_id: bad_beat,
                 scope: CommitScope::FullGraph,
-            }],
+            source_ref: None,
+        }],
             None,
             false,
         )
@@ -346,6 +347,7 @@ fn test_binary_asset_3way_conflict_detection_between_diverged_takes() {
         &[DraftPick {
             beat_id: take_out.beat_id.expect("take beat id"),
             scope: CommitScope::FullGraph,
+            source_ref: None,
         }],
         &[],
         None,

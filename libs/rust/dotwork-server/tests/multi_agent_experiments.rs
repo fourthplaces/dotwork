@@ -261,11 +261,13 @@ fn exp2_same_file_parallel_agents_ast_three_way_merge_and_symbol_conflicts() {
             DraftPick {
                 beat_id: b_a.clone(),
                 scope: CommitScope::FullGraph,
-            },
+            source_ref: None,
+        },
             DraftPick {
                 beat_id: b_b,
                 scope: CommitScope::FullGraph,
-            },
+            source_ref: None,
+        },
         ],
         &[],
         None,
@@ -314,11 +316,13 @@ fn exp2_same_file_parallel_agents_ast_three_way_merge_and_symbol_conflicts() {
             DraftPick {
                 beat_id: b_a,
                 scope: CommitScope::FullGraph,
-            },
+            source_ref: None,
+        },
             DraftPick {
                 beat_id: b_c,
                 scope: CommitScope::FullGraph,
-            },
+            source_ref: None,
+        },
         ],
         &[],
         None,
@@ -393,7 +397,8 @@ fn exp3_five_competitive_agents_same_button_upstream_plus_fork_remix() {
                     path: "button.pc".to_string(),
                     include_dependencies: false,
                 },
-            },
+            source_ref: None,
+        },
             DraftPick {
                 beat_id: beats[3].1.clone(), // ai/btn-neon -> Fork strictly on Checkout's buyBtn!
                 scope: CommitScope::Element {
@@ -403,7 +408,8 @@ fn exp3_five_competitive_agents_same_button_upstream_plus_fork_remix() {
                         component_name: Some("NeonCheckoutBtn".to_string()),
                     },
                 },
-            },
+            source_ref: None,
+        },
         ],
         &[],
         None,
@@ -710,7 +716,8 @@ fn exp5_200_waves_six_agent_convergence_chaos_fuzz() {
                 picks.push(DraftPick {
                     beat_id: bid,
                     scope: CommitScope::FullGraph,
-                });
+            source_ref: None,
+        });
             }
         }
 

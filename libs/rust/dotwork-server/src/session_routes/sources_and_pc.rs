@@ -1,5 +1,15 @@
 use super::*;
 
+/// M26 (`P0-3`): Single verified HTTP transport principal authority for legacy `/sources`, `/pc`,
+/// `/synthesize`, and `/draft` write endpoints. Never trust caller-supplied JSON `author`/`origin`
+/// as an authorization identity.
+fn verified_http_principal(headers: &HeaderMap) -> String {
+    crate::channel_routes::resolve_verified_proxy_principal(headers)
+        .map(|p| crate::channel_routes::dotwork_principal_id(&p.principal_id))
+        .filter(|pid| !pid.trim().is_empty())
+        .unwrap_or_else(|| "human:designer".to_string())
+}
+
 pub(super) async fn list_sources(State(store): State<Arc<SessionStore>>, Path(id): Path<String>) -> Response {
     match store.list_sources(&id) {
         Ok(listing) => ok_json(json!({
@@ -15,17 +25,14 @@ pub(super) async fn list_sources(State(store): State<Arc<SessionStore>>, Path(id
 pub(super) async fn ingest_sources(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let val: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
     };
-    let author = val
-        .get("author")
-        .and_then(Value::as_str)
-        .unwrap_or("designer")
-        .to_string();
+    let author = verified_http_principal(&headers);
     let replace = val
         .get("replace")
         .and_then(Value::as_bool)
@@ -154,6 +161,7 @@ pub(super) async fn get_source_file(
 pub(super) async fn synthesize_style(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let val: Value = match serde_json::from_slice(&body) {
@@ -163,11 +171,7 @@ pub(super) async fn synthesize_style(
     let Some(style_id) = val.get("styleId").and_then(Value::as_str).map(str::to_string) else {
         return err_json(StatusCode::BAD_REQUEST, "Missing \"styleId\" field.");
     };
-    let author = val
-        .get("author")
-        .and_then(Value::as_str)
-        .unwrap_or("designer")
-        .to_string();
+    let author = verified_http_principal(&headers);
     let art_direction = val
         .get("artDirection")
         .and_then(Value::as_str)
@@ -475,6 +479,7 @@ pub(super) async fn inspect_pc_style_mixin(
 pub(super) async fn override_pc_slot(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let val: Value = match serde_json::from_slice(&body) {
@@ -491,11 +496,8 @@ pub(super) async fn override_pc_slot(
         .get("entry")
         .or_else(|| val.get("path"))
         .and_then(Value::as_str);
-    let author = val
-        .get("author")
-        .and_then(Value::as_str)
-        .unwrap_or("designer");
-    match store.pc_override_slot_with_fallback(&id, entry, instance_id, slot_name, author) {
+    let author = verified_http_principal(&headers);
+    match store.pc_override_slot_with_fallback(&id, entry, instance_id, slot_name, &author) {
         Ok((rev, outcome, id_remap)) => ok_json(json!({
             "ok": true,
             "sessionId": id,
@@ -514,6 +516,7 @@ pub(super) async fn override_pc_slot(
 pub(super) async fn create_canvas_pc(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let val: Value = match serde_json::from_slice(&body) {
@@ -524,11 +527,8 @@ pub(super) async fn create_canvas_pc(
         return err_json(StatusCode::BAD_REQUEST, "Missing \"target\" field.");
     };
     let name = val.get("name").and_then(Value::as_str);
-    let author = val
-        .get("author")
-        .and_then(Value::as_str)
-        .unwrap_or("designer");
-    match store.create_canvas_pc(&id, target, name, author) {
+    let author = verified_http_principal(&headers);
+    match store.create_canvas_pc(&id, target, name, &author) {
         Ok((path, outcome)) => ok_json(json!({
             "ok": true,
             "sessionId": id,
@@ -564,6 +564,7 @@ pub(super) async fn read_pc_file(
 pub(super) async fn write_pc_file(
     State(store): State<Arc<SessionStore>>,
     Path((id, path)): Path<(String, String)>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let val: Value = match serde_json::from_slice(&body) {
@@ -573,11 +574,7 @@ pub(super) async fn write_pc_file(
     let Some(content) = val.get("content").and_then(Value::as_str).map(str::to_string) else {
         return err_json(StatusCode::BAD_REQUEST, "Missing \"content\" field.");
     };
-    let author = val
-        .get("author")
-        .and_then(Value::as_str)
-        .unwrap_or("designer")
-        .to_string();
+    let author = verified_http_principal(&headers);
     match store.write_pc_file(&id, &path, &content, &author) {
         Ok(outcome) => ok_json(json!({
             "ok": true,
@@ -791,8 +788,8 @@ pub(super) async fn get_live_draft_file(
         )
             .into_response();
     };
-    match store.live_draft_read_file(&id, path, ref_name) {
-        Ok(Some((bytes, media_type, sha256))) => {
+    match store.live_draft_read_file_with_revision(&id, path, ref_name) {
+        Ok(Some((bytes, media_type, sha256, resolved_ref, effective_tree_sha))) => {
             let mut resp = Response::new(axum::body::Body::from(bytes));
             *resp.status_mut() = StatusCode::OK;
             if let Ok(val) = HeaderValue::from_str(&media_type) {
@@ -801,6 +798,16 @@ pub(super) async fn get_live_draft_file(
             if let Ok(val) = HeaderValue::from_str(&sha256) {
                 resp.headers_mut()
                     .insert(header::HeaderName::from_static("x-dotwork-sha256"), val);
+            }
+            if let Ok(val) = HeaderValue::from_str(&resolved_ref) {
+                resp.headers_mut()
+                    .insert(header::HeaderName::from_static("x-dotwork-ref"), val);
+            }
+            if let Ok(val) = HeaderValue::from_str(&effective_tree_sha) {
+                resp.headers_mut().insert(
+                    header::HeaderName::from_static("x-dotwork-tree-sha256"),
+                    val,
+                );
             }
             resp.headers_mut().insert(
                 header::CACHE_CONTROL,
@@ -863,6 +870,7 @@ fn validate_optional_ref_name(
 pub(super) async fn post_live_draft_stage(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<LiveDraftStageRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ref_name = validate_optional_ref_name(body.ref_name.as_deref())?;
@@ -871,13 +879,15 @@ pub(super) async fn post_live_draft_stage(
         .into_iter()
         .map(|w| (w.path, w.content))
         .collect();
+    let author = verified_http_principal(&headers);
+    let _ = &body.author;
     store
         .live_draft_stage_files(
             &id,
             ref_name,
             writes,
             body.deletes,
-            body.author.as_deref().unwrap_or("live-bar"),
+            &author,
             body.label.as_deref().unwrap_or("Live draft edit"),
             body.requested_scope.as_ref(),
         )
@@ -958,9 +968,12 @@ pub(super) struct LiveDraftSaveRequest {
 pub(super) async fn post_live_draft_save(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<LiveDraftSaveRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ref_name = validate_optional_ref_name(body.ref_name.as_deref())?;
+    let author = verified_http_principal(&headers);
+    let _ = &body.author;
     store
         .live_draft_save_with_full_guards(
             &id,
@@ -972,7 +985,7 @@ pub(super) async fn post_live_draft_save(
             body.expected_beat_id.as_deref(),
             body.expected_tree_sha256.as_deref(),
             body.expected_main_tree_sha256.as_deref(),
-            body.author.as_deref().unwrap_or("live-bar"),
+            &author,
             body.label.as_deref().unwrap_or("Save live design bar draft"),
         )
         .map(Json)
@@ -1326,6 +1339,7 @@ pub(super) async fn serve_native_preview(
 pub(super) async fn stream_pc_chunk(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let val: Value = match serde_json::from_slice(&body) {
@@ -1340,8 +1354,8 @@ pub(super) async fn stream_pc_chunk(
         .and_then(Value::as_str)
         .unwrap_or("replace");
     let chunk = val.get("chunk").and_then(Value::as_str).unwrap_or("");
-    let author = val.get("author").and_then(Value::as_str).unwrap_or("stream");
-    match store.stream_pc_chunk(&id, path, mode, chunk, author) {
+    let author = verified_http_principal(&headers);
+    match store.stream_pc_chunk(&id, path, mode, chunk, &author) {
         Ok(result) => ok_json(result),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }

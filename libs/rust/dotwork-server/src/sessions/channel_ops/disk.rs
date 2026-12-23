@@ -370,12 +370,51 @@ impl SessionStore {
         if clean.is_empty() || has_parent_dir_component(Path::new(clean)) {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
         }
-        let now_ms = now_epoch_ms();
-        let disk_actor = Actor::new("p:filesystem", ParticipantKind::Tool, "Disk");
 
         let (outcome, epoch_bumped, reactor_events, durability_warning, lock_override_warnings) = {
             let mut guard = self.write_session(workspace_id)?;
-            let s = &mut *guard;
+            self.ingest_disk_pc_change_with_base_in_session(
+                &mut *guard,
+                clean,
+                content,
+                force_epoch_bump,
+                explicit_base_sha256,
+            )?
+        };
+        self.emit_disk_pc_ingest_events(
+            workspace_id,
+            &outcome,
+            epoch_bumped,
+            reactor_events,
+            durability_warning,
+            lock_override_warnings,
+        );
+        Ok(outcome)
+    }
+
+    /// Execute disk `.pc` ingestion while the caller ALREADY holds `write_session(workspace_id)`
+    /// (preventing lock-order inversion deadlocks when watcher admission holds `write_session ->
+    /// PhysicalDestLocks` — `P1-1`).
+    pub(crate) fn ingest_disk_pc_change_with_base_in_session(
+        &self,
+        s: &mut Session,
+        clean: &str,
+        content: &str,
+        force_epoch_bump: bool,
+        explicit_base_sha256: Option<&str>,
+    ) -> Result<
+        (
+            DiskIngestOutcome,
+            bool,
+            Vec<crate::workspace_reactors::ReactorEvent>,
+            Option<String>,
+            Vec<String>,
+        ),
+        String,
+    > {
+        let now_ms = now_epoch_ms();
+        let disk_actor = Actor::new("p:filesystem", ParticipantKind::Tool, "Disk");
+        {
             let full = format!("pc/{clean}");
             let old_src = s.workspace.read_text(&full);
             let mut new_doc = paperclip::parse_document(content, clean)
@@ -699,7 +738,7 @@ impl SessionStore {
             }
 
             let affected_files = compute_affected_pc_files(s, &[clean.to_string()]);
-            (
+            Ok((
                 DiskIngestOutcome {
                     epoch,
                     rev,
@@ -715,9 +754,19 @@ impl SessionStore {
                 reactor_report.events,
                 durability_warning,
                 lock_override_warnings,
-            )
-        };
+            ))
+        }
+    }
 
+    pub(crate) fn emit_disk_pc_ingest_events(
+        &self,
+        workspace_id: &str,
+        outcome: &DiskIngestOutcome,
+        epoch_bumped: bool,
+        reactor_events: Vec<crate::workspace_reactors::ReactorEvent>,
+        durability_warning: Option<String>,
+        lock_override_warnings: Vec<String>,
+    ) {
         if let Some(warn) = durability_warning {
             self.emit(
                 workspace_id,
@@ -783,7 +832,6 @@ impl SessionStore {
             }
             self.emit(workspace_id, "pc_updated", outcome.rev, payload);
         }
-        Ok(outcome)
     }
 
 }

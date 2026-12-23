@@ -1053,11 +1053,25 @@ export function mountLiveDesignBarApp(
   let appliedConfigReqSeq = 0;
   let appliedTreeSha: string | null = null;
   let activeFlightTreeSha: string | null = null;
+  let flightSetAtConfigSeq = 0;
   let activeSaveOpSeq = 0;
   let lastSettledHmrGen = 0;
+  const settledTreeShas = new Set<string>();
+
+  function recordSettledTreeSha(treeSha: string) {
+    if (!treeSha) return;
+    if (settledTreeShas.size >= 64 && !settledTreeShas.has(treeSha)) {
+      const oldest = settledTreeShas.values().next().value;
+      if (oldest !== undefined) settledTreeShas.delete(oldest);
+    }
+    settledTreeShas.add(treeSha);
+  }
 
   function setFlightCss(treeSha: string, patch: Record<string, string>) {
+    // M26 (`P1-16`): Reject delayed SSE flight CSS for revisions already settled via HMR!
+    if (settledTreeShas.has(treeSha)) return;
     activeFlightTreeSha = treeSha;
+    flightSetAtConfigSeq = configReqSeq;
     applyFlightCssPatch(treeSha, patch);
   }
 
@@ -1110,6 +1124,19 @@ export function mountLiveDesignBarApp(
       if (data.sessionId && data.sessionId !== prevSessionId) {
         connectSse(data.sessionId);
       } else if (prevRefName && prevRefName !== data.refName) {
+        dropFlightCss();
+      }
+      // M26 (`P1-16`): If an authoritative config fetch started strictly AFTER `setFlightCss`
+      // reports a different live `treeSha` (or disk/no-draft mode), any delayed older flight CSS
+      // patch is obsolete and MUST be dropped immediately!
+      if (
+        activeFlightTreeSha !== null &&
+        (data.mode === 'disk' ||
+          !data.manifest?.hasDraft ||
+          (reqSeq > flightSetAtConfigSeq &&
+            nextTreeSha.length > 0 &&
+            activeFlightTreeSha !== nextTreeSha))
+      ) {
         dropFlightCss();
       }
       render();
@@ -2058,11 +2085,16 @@ export function mountLiveDesignBarApp(
       lastSettledHmrGen = detail.generation;
     }
     const settledTree = typeof detail?.treeSha256 === 'string' ? detail.treeSha256 : '';
+    if (settledTree.length > 0) {
+      recordSettledTreeSha(settledTree);
+    }
     requestAnimationFrame(() => {
-      // P2.4: Never clear an active flight CSS patch when `settledTree` is missing/empty!
+      // P2.4 + M26 (`P1-16`): Clear flight CSS when settled tree matches active flight OR active
+      // flight was already superseded/settled, while never clearing on empty `settledTree`.
       if (
         activeFlightTreeSha === null ||
-        (settledTree.length > 0 && settledTree === activeFlightTreeSha)
+        (settledTree.length > 0 &&
+          (settledTree === activeFlightTreeSha || settledTreeShas.has(activeFlightTreeSha)))
       ) {
         dropFlightCss();
       }

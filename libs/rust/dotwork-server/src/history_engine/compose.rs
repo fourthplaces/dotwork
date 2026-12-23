@@ -49,6 +49,10 @@ pub enum CommitScope {
 pub struct DraftPick {
     pub beat_id: String,
     pub scope: CommitScope,
+    /// Optional explicit Take ref provenance (`P1-10`) used to disambiguate pending disk deletions
+    /// when multiple Take refs share the same `beat_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
 }
 
 /// Structured conflict reported when two picks inside [`prepare_composition`] overwrite
@@ -204,16 +208,21 @@ pub(crate) fn collect_meta_changed_field_paths(
     out
 }
 
-/// P1.5: Three-way merge `ProjectMetaState` (`lca`, `head`, `take`) across top-level scalar fields,
-/// `pc_entries`, and per-design `params`, `roles`, `scene`, and `active_trigger` so diverged
-/// FullGraph merges and persisted Take hydration preserve non-conflicting Take metadata edits and
-/// surface genuine 3-way metadata collisions as [`CompositionConflict`]s!
-pub(crate) fn three_way_merge_project_meta(
+/// P1.5 + M26 (`P0-6`, `P0-7`): Three-way merge `ProjectMetaState` (`lca`, `head`, `take`) across
+/// top-level scalar fields, `pc_entries` (keyed by stable `path`), and per-design `params`,
+/// `roles`, `scene`, and `active_trigger`.
+/// - When `prefer_take_on_conflict == false` (strict composition): reports every genuine 3-way
+///   collision as a [`CompositionConflict`] while keeping `head` for conflicting keys.
+/// - When `prefer_take_on_conflict == true` (Take hydration / scoped residual preservation): keeps
+///   ALL unrelated `head` (`main`) changes AND non-conflicting Take changes, taking the Take's
+///   authored value ONLY for the exact conflicting keys (never reverting unrelated `main` fields!).
+fn three_way_merge_project_meta_inner(
     lca: &ProjectMetaState,
     head: &ProjectMetaState,
     take: &ProjectMetaState,
     beat_id: &str,
     lca_id: &str,
+    prefer_take_on_conflict: bool,
 ) -> (ProjectMetaState, Vec<CompositionConflict>) {
     let mut merged = head.clone();
     let mut conflicts: Vec<CompositionConflict> = Vec::new();
@@ -235,6 +244,9 @@ pub(crate) fn three_way_merge_project_meta(
                     merged.$field = take.$field.clone();
                 } else {
                     push_conflict($label.to_string());
+                    if prefer_take_on_conflict {
+                        merged.$field = take.$field.clone();
+                    }
                 }
             }
         };
@@ -243,8 +255,69 @@ pub(crate) fn three_way_merge_project_meta(
     merge_scalar!(render_module_id, "design/meta/renderModuleId");
     merge_scalar!(active_design_id, "design/meta/activeDesignId");
     merge_scalar!(last_style_id, "design/meta/lastStyleId");
-    if take.pc_entries != lca.pc_entries && head.pc_entries == lca.pc_entries {
-        merged.pc_entries = take.pc_entries.clone();
+
+    // M26 (`P0-7`): Three-way merge `pc_entries` by stable `entry.path` so independent additions,
+    // deletions, and updates on `main` and Take compose cleanly and same-path collisions surface
+    // as explicit `CompositionConflict`s!
+    if take.pc_entries != lca.pc_entries {
+        if head.pc_entries == lca.pc_entries || head.pc_entries == take.pc_entries {
+            merged.pc_entries = take.pc_entries.clone();
+        } else {
+            let lca_by_path: BTreeMap<&str, &crate::dotproj::PcEntrypoint> = lca
+                .pc_entries
+                .iter()
+                .map(|e| (e.path.as_str(), e))
+                .collect();
+            let head_by_path: BTreeMap<&str, &crate::dotproj::PcEntrypoint> = head
+                .pc_entries
+                .iter()
+                .map(|e| (e.path.as_str(), e))
+                .collect();
+            let take_by_path: BTreeMap<&str, &crate::dotproj::PcEntrypoint> = take
+                .pc_entries
+                .iter()
+                .map(|e| (e.path.as_str(), e))
+                .collect();
+            let mut ordered_paths: Vec<&str> = Vec::new();
+            let mut seen_paths: BTreeSet<&str> = BTreeSet::new();
+            for e in &head.pc_entries {
+                if seen_paths.insert(e.path.as_str()) {
+                    ordered_paths.push(e.path.as_str());
+                }
+            }
+            for e in &take.pc_entries {
+                if seen_paths.insert(e.path.as_str()) {
+                    ordered_paths.push(e.path.as_str());
+                }
+            }
+            for e in &lca.pc_entries {
+                if seen_paths.insert(e.path.as_str()) {
+                    ordered_paths.push(e.path.as_str());
+                }
+            }
+            let mut merged_entries: Vec<crate::dotproj::PcEntrypoint> = Vec::new();
+            for p in ordered_paths {
+                let le = lca_by_path.get(p).copied();
+                let he = head_by_path.get(p).copied();
+                let te = take_by_path.get(p).copied();
+                if te == le {
+                    if let Some(e) = he {
+                        merged_entries.push(e.clone());
+                    }
+                } else if he == le || he == te {
+                    if let Some(e) = te {
+                        merged_entries.push(e.clone());
+                    }
+                } else {
+                    push_conflict(format!("design/meta/pcEntries/{p}"));
+                    let chosen = if prefer_take_on_conflict { te } else { he };
+                    if let Some(e) = chosen {
+                        merged_entries.push(e.clone());
+                    }
+                }
+            }
+            merged.pc_entries = merged_entries;
+        }
     }
 
     let mut all_design_ids: BTreeSet<&str> = BTreeSet::new();
@@ -277,6 +350,16 @@ pub(crate) fn three_way_merge_project_meta(
         }
         let (Some(h_ds), Some(t_ds)) = (h_ds, t_ds) else {
             push_conflict(format!("design/{design_id}"));
+            if prefer_take_on_conflict {
+                match t_ds {
+                    Some(ds) => {
+                        merged.design_states.insert(design_id.to_string(), ds.clone());
+                    }
+                    None => {
+                        merged.design_states.remove(design_id);
+                    }
+                }
+            }
             continue;
         };
         let empty = crate::workspace_store::DesignMetaState::default();
@@ -312,6 +395,16 @@ pub(crate) fn three_way_merge_project_meta(
                 }
             } else {
                 push_conflict(format!("design/{design_id}/param/{k}"));
+                if prefer_take_on_conflict {
+                    match tv {
+                        Some(v) => {
+                            out_ds.params.insert(k.to_string(), v.clone());
+                        }
+                        None => {
+                            out_ds.params.remove(k);
+                        }
+                    }
+                }
             }
         }
 
@@ -344,6 +437,16 @@ pub(crate) fn three_way_merge_project_meta(
                 }
             } else {
                 push_conflict(format!("design/{design_id}/role/{k}"));
+                if prefer_take_on_conflict {
+                    match tv {
+                        Some(v) => {
+                            out_ds.roles.insert(k.to_string(), v.clone());
+                        }
+                        None => {
+                            out_ds.roles.remove(k);
+                        }
+                    }
+                }
             }
         }
 
@@ -353,6 +456,9 @@ pub(crate) fn three_way_merge_project_meta(
                 out_ds.scene = t_ds.scene.clone();
             } else {
                 push_conflict(format!("design/{design_id}/scene"));
+                if prefer_take_on_conflict {
+                    out_ds.scene = t_ds.scene.clone();
+                }
             }
         }
         if t_ds.active_trigger != l_ref.active_trigger {
@@ -362,6 +468,9 @@ pub(crate) fn three_way_merge_project_meta(
                 out_ds.active_trigger = t_ds.active_trigger.clone();
             } else {
                 push_conflict(format!("design/{design_id}/trigger"));
+                if prefer_take_on_conflict {
+                    out_ds.active_trigger = t_ds.active_trigger.clone();
+                }
             }
         }
 
@@ -369,6 +478,30 @@ pub(crate) fn three_way_merge_project_meta(
     }
 
     (merged, conflicts)
+}
+
+pub(crate) fn three_way_merge_project_meta(
+    lca: &ProjectMetaState,
+    head: &ProjectMetaState,
+    take: &ProjectMetaState,
+    beat_id: &str,
+    lca_id: &str,
+) -> (ProjectMetaState, Vec<CompositionConflict>) {
+    three_way_merge_project_meta_inner(lca, head, take, beat_id, lca_id, false)
+}
+
+/// Per-key conflict-preserving 3-way metadata merge (`P0-6`): keeps all unrelated `main` (`head`)
+/// edits alongside non-conflicting Take edits, overriding ONLY the specific conflicting keys with
+/// the Take's authored value so Take hydration and scoped residual reconstruction never revert
+/// unrelated `main` metadata.
+pub(crate) fn three_way_merge_project_meta_preserving_take_conflicts(
+    lca: &ProjectMetaState,
+    head: &ProjectMetaState,
+    take: &ProjectMetaState,
+    beat_id: &str,
+    lca_id: &str,
+) -> ProjectMetaState {
+    three_way_merge_project_meta_inner(lca, head, take, beat_id, lca_id, true).0
 }
 
 pub(crate) fn find_locked_path_conflicts(

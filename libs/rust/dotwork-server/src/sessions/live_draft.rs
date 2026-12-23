@@ -299,6 +299,7 @@ fn build_draft_picks(
                         element_id: element_id.to_string(),
                         strategy: graft_strategy,
                     },
+                    source_ref: Some(ref_name.to_string()),
                 }]);
             }
             "upstream" => {
@@ -306,6 +307,7 @@ fn build_draft_picks(
                     return Ok(vec![DraftPick {
                         beat_id: draft_beat,
                         scope: CommitScope::FullGraph,
+                        source_ref: Some(ref_name.to_string()),
                     }]);
                 }
                 let file = strat
@@ -335,6 +337,7 @@ fn build_draft_picks(
                             include_shared_tokens: false,
                         },
                     },
+                    source_ref: Some(ref_name.to_string()),
                 }]);
             }
             other => {
@@ -348,6 +351,7 @@ fn build_draft_picks(
     Ok(vec![DraftPick {
         beat_id: draft_beat,
         scope: CommitScope::FullGraph,
+        source_ref: Some(ref_name.to_string()),
     }])
 }
 
@@ -1105,45 +1109,6 @@ pub(super) fn verify_disk_matches_snapshot_fps(
     Ok(verified_fps)
 }
 
-/// Pure read-only capture of actual pre-publish disk bytes (`(dst, Some(bytes))` or `(dst, None)`
-/// if absent) for every publishable non-`.pc` path in `changed_paths`. Never mutates `Session`,
-/// so a failed Keep or `history_apply(main)` leaves zero contaminated recovery state!
-pub(super) fn capture_pre_publish_disk_images(
-    s: &super::Session,
-    changed_paths: &[String],
-) -> Result<BTreeMap<String, (PathBuf, Option<Vec<u8>>)>, String> {
-    let mut captured = BTreeMap::new();
-    if s.is_archive_session() {
-        return Ok(captured);
-    }
-    for ws_path in changed_paths {
-        if !is_publishable_non_pc_path(ws_path) {
-            continue;
-        }
-        let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? else {
-            continue;
-        };
-        match std::fs::metadata(&dst) {
-            Ok(meta) if meta.is_file() => {
-                let bytes = std::fs::read(&dst)
-                    .map_err(|e| format!("read pre-publish disk image {}: {e}", dst.display()))?;
-                captured.insert(ws_path.clone(), (dst, Some(bytes)));
-            }
-            Ok(_) => {
-                // Non-regular target (e.g. directory collision): let `apply_disk_batch_atomic_with_journal`
-                // reject it cleanly and exercise full commit rollback.
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                captured.insert(ws_path.clone(), (dst, None));
-            }
-            Err(e) => {
-                return Err(format!("stat pre-publish disk image {}: {e}", dst.display()));
-            }
-        }
-    }
-    Ok(captured)
-}
-
 /// Commit per-beat published disk images ONLY AFTER `flush_main_commit_to_disk` has succeeded:
 /// - Always overwrites `prev_main_beat_id`'s entry with the exact `(dst, bytes)` observed
 ///   immediately before this publish (preserving both intervening IDE edits and
@@ -1674,6 +1639,126 @@ impl PreparedMainDiskCommit {
     }
 }
 
+/// M26 (`P0-5`, `P0-6`): Single shared helper computing residual Take metadata after a scoped
+/// Keep (used by BOTH mutating and no-op scoped Keep paths so metadata-only residuals are never
+/// dropped and unrelated `main` edits are never reverted!).
+fn compute_residual_take_meta(
+    pre_keep_lca_meta: Option<&crate::workspace_store::ProjectMetaState>,
+    pre_keep_draft_meta: Option<&crate::workspace_store::ProjectMetaState>,
+    new_main_meta: &crate::workspace_store::ProjectMetaState,
+    ref_key: &str,
+) -> Option<crate::workspace_store::ProjectMetaState> {
+    match (pre_keep_lca_meta, pre_keep_draft_meta) {
+        (Some(lca_m), Some(draft_m)) if lca_m != draft_m => {
+            let candidate =
+                crate::history_engine::compose::three_way_merge_project_meta_preserving_take_conflicts(
+                    lca_m,
+                    new_main_meta,
+                    draft_m,
+                    ref_key,
+                    MAIN_REF,
+                );
+            if &candidate != new_main_meta {
+                Some(candidate)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// M26 (`P0-8`): For directory `.dotproj` projects (`project.json` present), prepare an atomic
+/// `DiskBatchOp::Write` updating `project.json` (paired with its verified prior disk fingerprint)
+/// whenever committed session metadata semantically differs from disk so metadata-only Keeps and
+/// mixed Keeps survive reopen across sessions without churning `project.json` on pure `.pc` Keeps.
+fn prepare_project_json_meta_disk_op(
+    s: &super::Session,
+    allowed_roots: &[PathBuf],
+) -> Result<Option<(super::DiskBatchOp, PathBuf, String)>, String> {
+    if s.is_archive_session() {
+        return Ok(None);
+    }
+    let Some(sp) = s.source_path.as_deref() else {
+        return Ok(None);
+    };
+    if !sp.is_dir() {
+        return Ok(None);
+    }
+    let manifest_path = sp.join("project.json");
+    if !manifest_path.is_file() {
+        return Ok(None);
+    }
+    let canon_manifest = SessionStore::canonical_or_absolute(&manifest_path);
+    if !allowed_roots.is_empty()
+        && !allowed_roots
+            .iter()
+            .any(|r| canon_manifest.starts_with(&SessionStore::canonical_or_absolute(r)))
+    {
+        return Err(format!(
+            "Project manifest {} is outside allowed workspace roots.",
+            manifest_path.display()
+        ));
+    }
+    let existing_bytes = std::fs::read(&manifest_path)
+        .map_err(|e| format!("Failed to read {}: {e}", manifest_path.display()))?;
+    let existing_manifest: crate::dotproj::DotprojManifest = serde_json::from_slice(&existing_bytes)
+        .map_err(|e| format!("Invalid project.json {}: {e}", manifest_path.display()))?;
+    // Read authoritative committed metadata directly from the live workspace tree snapshot
+    // (already updated by `apply_prepared_commit` / `workspace.commit`, BEFORE `Session` mirror
+    // fields are synced post-disk-flush!).
+    let live_view = s.workspace.history().live_view();
+    let live_meta = &live_view.tree_snapshot().meta;
+    let mut next_manifest = existing_manifest.clone();
+    if live_meta.engine.is_some() {
+        next_manifest.engine = live_meta.engine.clone();
+    }
+    if live_meta.render_module_id.is_some() {
+        next_manifest.render_module_id = live_meta.render_module_id.clone();
+    }
+    if !live_meta.active_design_id.is_empty() {
+        next_manifest.active_design_id = Some(live_meta.active_design_id.clone());
+    }
+    if !live_meta.pc_entries.is_empty() {
+        next_manifest.pc_entries = live_meta.pc_entries.clone();
+    }
+    if !live_meta.design_states.is_empty() {
+        next_manifest.design_states = live_meta.design_states.clone();
+    }
+    if next_manifest == existing_manifest {
+        return Ok(None);
+    }
+    let next_bytes = serde_json::to_vec_pretty(&next_manifest)
+        .map_err(|e| format!("Serialize project.json metadata: {e}"))?;
+    let prior_fp = super::sha256_hex(&existing_bytes);
+    Ok(Some((
+        super::DiskBatchOp::Write {
+            dst: manifest_path,
+            bytes: next_bytes,
+        },
+        canon_manifest,
+        prior_fp,
+    )))
+}
+
+/// M26 (`P0-8`): Flush updated directory-project `project.json` metadata atomically (used by
+/// direct `apply_workspace_transaction` commits on directory projects).
+pub(super) fn flush_project_json_meta_if_changed(
+    s: &super::Session,
+    allowed_roots: &[PathBuf],
+) -> Result<Option<String>, String> {
+    let Some((op, canon_manifest, prior_fp)) = prepare_project_json_meta_disk_op(s, allowed_roots)?
+    else {
+        return Ok(None);
+    };
+    let mut expected = BTreeMap::new();
+    expected.insert(canon_manifest, prior_fp);
+    let tx_dir = s
+        .draft_persist_anchor()
+        .map(|root| live_draft_persist_dir(root).join("disk-tx"));
+    super::apply_disk_batch_atomic_with_journal_checked(&[op], tx_dir.as_deref(), Some(&expected))
+}
+
 /// Phase-1 two-store publication helper: executes complete fingerprint verification, journaled
 /// disk renames/removals, and parent-dir fsyncs while keeping `disk-tx/pending.json` (with
 /// optional `cas_commit` generation marker) intact so paired CAS head persistence can atomically
@@ -1754,10 +1839,25 @@ pub(super) fn flush_main_commit_to_disk_two_phase(
             None => batch_ops.push(super::DiskBatchOp::Remove { dst: dst.clone() }),
         }
     }
+    // M26 (`P0-8`): For directory `.dotproj` projects (`project.json` present), atomically include
+    // updated project metadata (`activeDesignId`, `engine`, `renderModuleId`, `pcEntries`,
+    // `designStates`) inside the EXACT SAME physical disk transaction so metadata-only Keeps and
+    // mixed Keeps survive reopen across sessions!
+    let mut proj_meta_prior_fp: Option<(PathBuf, String)> = None;
+    if let Some((proj_meta_op, canon_manifest, prior_fp)) =
+        prepare_project_json_meta_disk_op(s, allowed_roots)?
+    {
+        batch_ops.push(proj_meta_op);
+        proj_meta_prior_fp = Some((canon_manifest, prior_fp));
+    }
     let merged_expected_fps = expected_prior_fps.map(|base| {
         let mut m = base.clone();
         for (k, v) in &companion_expected_fps {
             m.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        if let Some((canon_manifest, prior_fp)) = &proj_meta_prior_fp {
+            m.entry(canon_manifest.clone())
+                .or_insert_with(|| prior_fp.clone());
         }
         m
     });
@@ -2182,22 +2282,18 @@ impl SessionStore {
             let mut tx = WorkspaceTransaction::new("live-bar", "user", "Restored unsaved draft");
             tx.ops = ops;
             if meta_changed {
-                let (merged_meta, meta_conflicts) =
-                    crate::history_engine::compose::three_way_merge_project_meta(
+                // M26 (`P0-6`): Per-key conflict-preserving 3-way metadata merge keeps ALL
+                // unrelated `main` edits alongside non-conflicting Take edits and overrides ONLY
+                // the exact conflicting keys with the Take's authored value!
+                let merged_meta =
+                    crate::history_engine::compose::three_way_merge_project_meta_preserving_take_conflicts(
                         persisted_base_meta,
                         &current_main_meta,
                         persisted_draft_meta,
                         &persisted_draft_beat,
                         persisted.live_beat_id(),
                     );
-                // P0-3: When both `main` and the persisted Take edited the same metadata key,
-                // NEVER silently overwrite the Take's authored value with `main`! Preserve
-                // `persisted_draft_meta` verbatim on the Take so unsaved metadata survives restart!
-                tx.next_meta = Some(if meta_conflicts.is_empty() {
-                    merged_meta
-                } else {
-                    persisted_draft_meta.clone()
-                });
+                tx.next_meta = Some(merged_meta);
             }
             let commit_out = tmp_history
                 .commit_tx_on(
@@ -2467,17 +2563,34 @@ impl SessionStore {
         raw_path: &str,
         ref_name: Option<&str>,
     ) -> Result<Option<(Vec<u8>, String, String)>, String> {
+        Ok(self
+            .live_draft_read_file_with_revision(session_id, raw_path, ref_name)?
+            .map(|(bytes, media_type, sha256, _, _)| (bytes, media_type, sha256)))
+    }
+
+    /// M26 (`P1-14`): Read an overlaid file together with the exact `(resolved_ref, effective_tree_sha256)`
+    /// snapshot identity so HTTP `/draft/file` clients can detect revision drift fail-closed.
+    pub fn live_draft_read_file_with_revision(
+        &self,
+        session_id: &str,
+        raw_path: &str,
+        ref_name: Option<&str>,
+    ) -> Result<Option<(Vec<u8>, String, String, String, String)>, String> {
         let ws_path = normalize_ws_path_for_draft(raw_path)?;
         self.ensure_persisted_drafts_hydrated_for_ref(session_id, ref_name)?;
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         let h = s.workspace.history();
-        let view = match ref_name.map(str::trim).filter(|r| !r.is_empty()) {
-            Some(MAIN_REF) => h.live_view(),
-            Some(other) => h.project_ref(other).unwrap_or_else(|| h.live_view()),
-            None => h
-                .project_ref(LIVE_BAR_DEFAULT_REF)
-                .unwrap_or_else(|| h.live_view()),
+        let (resolved_ref, view) = match ref_name.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(MAIN_REF) => (MAIN_REF.to_string(), h.live_view()),
+            Some(other) => match h.project_ref(other) {
+                Some(v) => (other.to_string(), v),
+                None => (MAIN_REF.to_string(), h.live_view()),
+            },
+            None => match h.project_ref(LIVE_BAR_DEFAULT_REF) {
+                Some(v) => (LIVE_BAR_DEFAULT_REF.to_string(), v),
+                None => (MAIN_REF.to_string(), h.live_view()),
+            },
         };
         let Some(doc_ref) = view.effective_doc_ref(&ws_path) else {
             return Ok(None);
@@ -2485,10 +2598,22 @@ impl SessionStore {
         let Some(bytes) = view.effective_blob(&doc_ref.sha256) else {
             return Ok(None);
         };
+        let raw_tree_sha = if resolved_ref == MAIN_REF {
+            h.live_tree_sha256().to_string()
+        } else {
+            h.resolve_ref(&resolved_ref)
+                .and_then(|bid| h.get_beat(bid))
+                .map(|b| b.tree_sha256.clone())
+                .unwrap_or_else(|| h.live_tree_sha256().to_string())
+        };
+        let effective_tree_sha =
+            effective_ref_revision_hash(s, &resolved_ref, &raw_tree_sha);
         Ok(Some((
             bytes.to_vec(),
             doc_ref.media_type.clone(),
             doc_ref.sha256.clone(),
+            resolved_ref,
+            effective_tree_sha,
         )))
     }
 
@@ -3548,7 +3673,6 @@ impl SessionStore {
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
             let prev_main_beat_id = s.workspace.history().live_beat_id().to_string();
-            let prev_disk_images = capture_pre_publish_disk_images(s, &planned_changed_paths)?;
             // Capture original Take authored paths AND metadata BEFORE mutating `main` so a scoped
             // Keep can construct a clean residual Take against the NEW `main` without pulling in
             // unrelated main-only edits, resurrecting already-published files, OR dropping residual
@@ -3736,34 +3860,15 @@ impl SessionStore {
                                 remaining_unsaved_paths.push(dp.clone());
                             }
                         }
-                        // P0-4: Preserve unpublished Take metadata changes on the residual Take
-                        // after a scoped Keep (even when no residual document paths remain!).
-                        let residual_meta: Option<crate::workspace_store::ProjectMetaState> =
-                            match (&pre_keep_lca_meta, &pre_keep_draft_meta) {
-                                (Some(lca_m), Some(draft_m)) if lca_m != draft_m => {
-                                    let new_main_view = s.workspace.history().live_view();
-                                    let new_main_meta = &new_main_view.tree_snapshot().meta;
-                                    let (merged, conflicts) =
-                                        crate::history_engine::compose::three_way_merge_project_meta(
-                                            lca_m,
-                                            new_main_meta,
-                                            draft_m,
-                                            &ref_key,
-                                            MAIN_REF,
-                                        );
-                                    let candidate = if conflicts.is_empty() {
-                                        merged
-                                    } else {
-                                        draft_m.clone()
-                                    };
-                                    if &candidate != new_main_meta {
-                                        Some(candidate)
-                                    } else {
-                                        None
-                                    }
-                                }
-                                _ => None,
-                            };
+                        // P0-4 + M26 (`P0-5`, `P0-6`): Compute residual Take metadata via ONE
+                        // per-key conflict-preserving 3-way merge helper shared across mutating
+                        // and no-op scoped Keeps.
+                        let residual_meta = compute_residual_take_meta(
+                            pre_keep_lca_meta.as_ref(),
+                            pre_keep_draft_meta.as_ref(),
+                            &s.workspace.history().live_view().tree_snapshot().meta,
+                            &ref_key,
+                        );
                         if remaining_unsaved_paths.is_empty() && residual_meta.is_none() {
                             s.draft_disk_baselines.remove(&ref_key);
                             s.draft_pending_deletes.remove(&ref_key);
@@ -3939,6 +4044,18 @@ impl SessionStore {
                     None
                 };
 
+                // M26 (`P0-2`): Derive pre-publish non-`.pc` disk images directly from the
+                // `PhysicalDestLocks`-verified before-images captured inside `disk_guard`, NEVER
+                // from an unlocked pre-lock read!
+                let verified_priors = disk_guard.verified_priors();
+                let mut prev_disk_images: BTreeMap<String, (PathBuf, Option<Vec<u8>>)> =
+                    BTreeMap::new();
+                for (ws_path, dst, _) in &prepared_disk_commit.non_pc_writes {
+                    let canon = SessionStore::canonical_or_absolute(dst);
+                    let prior = verified_priors.get(&canon).cloned().unwrap_or(None);
+                    prev_disk_images.insert(ws_path.clone(), (dst.clone(), prior));
+                }
+
                 // P0.1 + P1.1: CAS head is now installed (single irreversible commit point crossed!).
                 // NEVER roll back disk after CAS success! If CAS dir fsync failed (`cas_warn.is_some()`),
                 // retain `pending.json` + `pending-priors/`; otherwise unlink `pending.json` without
@@ -4042,7 +4159,16 @@ impl SessionStore {
                             remaining_unsaved_paths.push(dp.clone());
                         }
                     }
-                    if remaining_unsaved_paths.is_empty() {
+                    // M26 (`P0-5`): Check residual metadata via the SAME helper on the scoped
+                    // no-op branch so a scoped Keep that is a document no-op NEVER deletes a Take
+                    // carrying unpublished metadata edits!
+                    let residual_meta = compute_residual_take_meta(
+                        pre_keep_lca_meta.as_ref(),
+                        pre_keep_draft_meta.as_ref(),
+                        &s.workspace.history().live_view().tree_snapshot().meta,
+                        &ref_key,
+                    );
+                    if remaining_unsaved_paths.is_empty() && residual_meta.is_none() {
                         s.draft_disk_baselines.remove(&ref_key);
                         s.draft_pending_deletes.remove(&ref_key);
                         s.draft_requested_scopes.remove(&ref_key);
