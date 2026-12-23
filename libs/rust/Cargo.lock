@@ -2625,7 +2625,6 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "paperclip",
- "paperclip-html",
  "serde",
  "serde_json",
  "tokio",
@@ -2645,7 +2644,6 @@ name = "paperclip-native"
 version = "0.1.0"
 dependencies = [
  "paperclip",
- "paperclip-html",
  "serde_json",
 ]
 

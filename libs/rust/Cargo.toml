@@ -17,22 +17,12 @@ members = [
     # Stateless macOS compiler C ABI: dotwork-compiler + dotwork-runtime only (never linked on iOS).
     "dotwork-compiler-ffi",
     "dotwork-cli",
-    # 100% target-agnostic Paperclip (.pc) language frontend (AST, parser, semantic graph, schemas, engine protocol, live HMR).
-    "paperclip",
-    # First-party HTML/CSS/React target output & VDOM/CSSOM differ plugin for Paperclip.
-    "paperclip-html",
-    # First-party Native (SwiftUI & Jetpack Compose) codegen target for Paperclip's Portable Core.
-    "paperclip-native",
-    # Standalone Paperclip Mount (.pcm) compiler emitting React/Direct-DOM bindings + binding.evidence.v1.
-    "paperclip-mount",
     # Dotwork target adapter for Paperclip (`dotwork/skin` and `dotwork/brushwork`).
     "dotwork-paperclip",
     # Host project environment readiness, ecosystem drivers, and ManagedWebStage lifecycle.
     "dotwork-env",
     # Pure, zero-I/O canonical MCP tool definitions, profiles, and capability allowlists.
     "dotwork-mcp-schema",
-    # Paperclip (.pc) Language Server Protocol (LSP) server (`pc-lsp`) for IDE DX.
-    "paperclip-lsp",
     # Pure, zero-I/O portable designer interaction core (selection, scopes, gestures, cancellation).
     "dotwork-designer-core",
     # Lean WASM bindings over dotwork-designer-core (kept strictly separate from `dotwork-wasm` / `pkg-player`).
@@ -77,11 +67,11 @@ dotwork-designer-core = { path = "dotwork-designer-core" }
 dotwork-compiler = { path = "dotwork-compiler" }
 dotwork-headless-render = { path = "dotwork-headless-render", default-features = false }
 dotwork-player-ffi = { path = "dotwork-player-ffi" }
-paperclip = { path = "paperclip" }
-paperclip-html = { path = "paperclip-html" }
-paperclip-native = { path = "paperclip-native" }
-paperclip-mount = { path = "paperclip-mount" }
+paperclip = { path = "../../../paperclip-next/crates/paperclip" }
+paperclip-html = { path = "../../../paperclip-next/crates/paperclip-html" }
+paperclip-native = { path = "../../../paperclip-next/crates/paperclip-native" }
+paperclip-mount = { path = "../../../paperclip-next/crates/paperclip-mount" }
 dotwork-paperclip = { path = "dotwork-paperclip" }
 dotwork-env = { path = "dotwork-env" }
 dotwork-mcp-schema = { path = "dotwork-mcp-schema" }
-paperclip-lsp = { path = "paperclip-lsp" }
+paperclip-lsp = { path = "../../../paperclip-next/crates/paperclip-lsp" }

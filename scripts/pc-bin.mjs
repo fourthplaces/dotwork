@@ -28,18 +28,15 @@ export function resolvePrebuiltBin(repoRoot, binName) {
     const explicit = resolve(process.env.DOTWORK_BIN_DIR, fileName);
     if (existsSync(explicit)) return explicit;
   }
-  const releaseBin = resolve(repoRoot, 'libs/rust/target/release', fileName);
-  const debugBin = resolve(repoRoot, 'libs/rust/target/debug', fileName);
-  const hasRelease = existsSync(releaseBin);
-  const hasDebug = existsSync(debugBin);
-  if (hasRelease && hasDebug) {
-    const relMtime = statSync(releaseBin).mtimeMs;
-    const dbgMtime = statSync(debugBin).mtimeMs;
-    return dbgMtime > relMtime ? debugBin : releaseBin;
-  }
-  if (hasRelease) return releaseBin;
-  if (hasDebug) return debugBin;
-  return null;
+  const candidates = [
+    resolve(repoRoot, 'libs/rust/target/release', fileName),
+    resolve(repoRoot, 'libs/rust/target/debug', fileName),
+    resolve(repoRoot, '../paperclip-next/target/release', fileName),
+    resolve(repoRoot, '../paperclip-next/target/debug', fileName),
+  ].filter((p) => existsSync(p));
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  return candidates[0];
 }
 
 /**
@@ -127,7 +124,12 @@ export function buildBinCommand(repoRoot, binName, args) {
   if (prebuilt) {
     return { cmd: prebuilt, args };
   }
-  const manifest = resolve(repoRoot, 'libs/rust/Cargo.toml');
+  const isPaperclipBin = binName.startsWith('pc-');
+  const pcManifest = resolve(repoRoot, '../paperclip-next/Cargo.toml');
+  const manifest =
+    isPaperclipBin && existsSync(pcManifest)
+      ? pcManifest
+      : resolve(repoRoot, 'libs/rust/Cargo.toml');
   return {
     cmd: 'cargo',
     args: ['run', '--quiet', '--manifest-path', manifest, '--bin', binName, '--', ...args],
