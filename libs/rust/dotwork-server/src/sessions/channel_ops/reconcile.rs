@@ -524,7 +524,7 @@ impl SessionStore {
                 base_rev,
                 ops,
                 ConflictPolicy::RejectOnConflict,
-                false,
+                true,
             ) {
                 Ok(pair) => pair,
                 Err(conflicts) => {
@@ -582,7 +582,9 @@ impl SessionStore {
                             validate_pc_replace_syntax: false,
                             dedupe_element_names: false,
                             reattach_room_anchors: true,
-                            pc_paths_normalized: false,
+                            // M32 (`P0-01`): Channel Undo/Redo replays already-canonical inverse/
+                            // forward ops — NEVER re-parse them through client-input normalization!
+                            pc_paths_normalized: true,
                         },
                     )?;
                     let rev = committed.rev;

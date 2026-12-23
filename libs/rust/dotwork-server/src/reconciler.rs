@@ -116,8 +116,9 @@ impl FieldPath {
 
     pub fn pc_field(rel_path: &str, op: &paperclip::MutationOp) -> Self {
         let trimmed = rel_path.trim_start_matches('/');
-        let raw = trimmed.strip_prefix("pc/").unwrap_or(trimmed);
-        let clean = paperclip::semantic::normalize_path(raw);
+        // M32 (`P1-06`): `rel_path` is already PC-relative — do NOT strip `pc/` so nested
+        // `pc/card.pc` (workspace `pc/pc/card.pc`) stays strictly distinct from root `card.pc`!
+        let clean = paperclip::semantic::normalize_path(trimmed);
         let mut segs = vec!["pc".to_string(), clean];
         segs.extend(op.address_segments());
         Self::new(segs)
@@ -125,8 +126,10 @@ impl FieldPath {
 
     pub fn pc_file(rel_path: &str) -> Self {
         let trimmed = rel_path.trim_start_matches('/');
-        let raw = trimmed.strip_prefix("pc/").unwrap_or(trimmed);
-        let clean = paperclip::semantic::normalize_path(raw);
+        // M32 (`P1-06`): `rel_path` is already PC-relative — do NOT strip `pc/` so
+        // `FieldPath::from_workspace_path("pc/pc/card.pc")` and `FieldPath::parse("pc/pc/card.pc")`
+        // both map to `["pc", "pc/card.pc"]` without colliding with `["pc", "card.pc"]`!
+        let clean = paperclip::semantic::normalize_path(trimmed);
         Self::new(vec!["pc".to_string(), clean])
     }
 

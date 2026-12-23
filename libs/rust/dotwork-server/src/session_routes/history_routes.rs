@@ -477,10 +477,10 @@ pub(super) async fn post_history_apply(
             )
         }
     }
-    // M31 (`P1-08`): Strictly reject malformed non-array `pickGuards` instead of treating a
-    // wrong-type value as absent and silently disabling the requested review check!
+    // M31/M32 (`P1-08`, `P2-02`): Strictly reject malformed `pickGuards` (including explicit `null`
+    // and non-string `sourceRef` values) instead of silently weakening or disabling review guards!
     match val.get("pickGuards") {
-        None | Some(Value::Null) => {}
+        None => {}
         Some(Value::Array(arr)) => {
             has_expected_pick_trees = true;
             for item in arr {
@@ -500,12 +500,26 @@ pub(super) async fn post_history_apply(
                         "`pickGuards` entries require a string `effectiveTreeSha256`.",
                     );
                 };
-                let key = match item
-                    .get("sourceRef")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                let source_ref = match item.get("sourceRef") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) => {
+                        let trimmed = s.trim();
+                        if trimmed.is_empty() {
+                            return err_json(
+                                StatusCode::BAD_REQUEST,
+                                "`pickGuards[].sourceRef` must not be blank when provided.",
+                            );
+                        }
+                        Some(trimmed)
+                    }
+                    Some(_) => {
+                        return err_json(
+                            StatusCode::BAD_REQUEST,
+                            "`pickGuards[].sourceRef` must be a string when provided.",
+                        );
+                    }
+                };
+                let key = match source_ref {
                     Some(src_ref) => format!("{beat_id}@{src_ref}"),
                     None => beat_id.to_string(),
                 };

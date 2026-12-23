@@ -2175,9 +2175,10 @@ export function mountLiveDesignBarApp(
       }
       resetHmrSettlementScope(scopeKey, evEpoch);
     }
-    // P1.8 + M30/M31 (`P2-11`, `P2-03`): Once a versioned producer epoch has been established,
-    // require a valid finite monotonic `generation` AND enforce equal-generation payload
-    // idempotency (rejecting a duplicate generation carrying a conflicting `treeSha256`!).
+    // P1.8 + M30/M31/M32 (`P2-11`, `P2-03`, `P2-04`): Once a versioned producer epoch has been
+    // established, require a valid finite monotonic `generation` AND enforce strict equal-generation
+    // idempotency (rejecting ANY duplicate generation whose `treeSha256` differs from the accepted
+    // `lastSettledTreeSha`, including an empty-tree duplicate that would cancel pending CSS cleanup!).
     const settledTree = typeof detail?.treeSha256 === 'string' ? detail.treeSha256 : '';
     const producerIsVersioned = Boolean(authoritativeHmrEpoch || lastSettledEpoch || evEpoch);
     if (typeof detail?.generation === 'number' && Number.isFinite(detail.generation)) {
@@ -2185,7 +2186,6 @@ export function mountLiveDesignBarApp(
       if (
         detail.generation === lastSettledHmrGen &&
         lastSettledTreeSha.length > 0 &&
-        settledTree.length > 0 &&
         settledTree !== lastSettledTreeSha
       ) {
         return;

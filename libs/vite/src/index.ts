@@ -373,10 +373,10 @@ if (!window.__dwDevBridgeInstalled) {
       if (exp.type && u.type && exp.type !== u.type) return false;
       if (exp.path && u.path !== exp.path) return false;
       if (exp.acceptedPath && u.acceptedPath !== exp.acceptedPath) return false;
-      // M31 (P2-02): When monotonic timestamps are present on both sides, reject stale older
-      // vite:afterUpdate frames from before a queue overflow so an old update can NEVER satisfy
-      // a newer pending generation for the same module!
-      if (exp.timestamp !== null && u.timestamp !== null && u.timestamp < exp.timestamp) {
+      // M31/M32 (P2-02, P2-03): When monotonic timestamps are present on both sides, require EXACT
+      // timestamp correlation so neither a stale pre-overflow update NOR a newer out-of-order
+      // frame can falsely satisfy a different pending generation for the same module!
+      if (exp.timestamp !== null && u.timestamp !== null && u.timestamp !== exp.timestamp) {
         return false;
       }
       return Boolean(exp.path || exp.acceptedPath);

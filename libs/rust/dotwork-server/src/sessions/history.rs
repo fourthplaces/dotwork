@@ -780,7 +780,9 @@ impl SessionStore {
                 BeatKind::Edit
             };
             s.workspace.history_mut().begin_deferred_compaction();
-            let outcome = match s.workspace.history_mut().commit_tx_on(
+            let tx_author_copy = tx.author.clone();
+            let tx_label_copy = tx.label.clone();
+            let mut outcome = match s.workspace.history_mut().commit_tx_on(
                 ref_key,
                 tx,
                 kind,
@@ -799,10 +801,11 @@ impl SessionStore {
                     return Err(err);
                 }
             };
-            // M29 (`P0-05`) + M31 (`P1-02`): Clear ONLY hydrated metadata conflicts whose specific
-            // field paths were explicitly resolved by `tx.next_meta`, AND record the authoritative
-            // post-resolution conflict snapshot (including `vec![]` when all conflicts were cleared)
-            // on the newly created beat so ancestor walks can never resurrect resolved fields!
+            // M29 (`P0-05`) + M31/M32 (`P1-02`): Clear ONLY hydrated metadata conflicts whose
+            // specific field paths were explicitly resolved by `tx.next_meta`, AND record the
+            // authoritative post-resolution conflict snapshot (including `vec![]` when all conflicts
+            // were cleared) on a real beat — minting a dedicated resolution beat even when the user
+            // confirmed the Take's existing value (`outcome.beat_id == None`)!
             let mut recorded_resolution = false;
             if let Some(ref resolved_paths) = resolved_conflict_paths {
                 if !resolved_paths.is_empty() {
@@ -815,6 +818,23 @@ impl SessionStore {
                         if list.is_empty() {
                             s.draft_hydrated_meta_conflicts.remove(ref_key);
                         }
+                    }
+                }
+            }
+            if recorded_resolution && outcome.beat_id.is_none() {
+                match s.workspace.history_mut().record_metadata_resolution_beat_on(
+                    ref_key,
+                    &tx_author_copy,
+                    &tx_label_copy,
+                ) {
+                    Ok(res_out) => outcome = res_out,
+                    Err(err) => {
+                        s.restore_take_side_state(prev_side_state);
+                        s.draft_disk_baselines = prev_baselines;
+                        s.workspace
+                            .history_mut()
+                            .rollback_failed_take_commit(take_abort_snap);
+                        return Err(err);
                     }
                 }
             }
@@ -1658,6 +1678,7 @@ impl SessionStore {
                                 .workspace
                                 .history_mut()
                                 .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                            s.restore_session_meta_from_workspace();
                             s.maybe_auto_compact_and_prune();
                             return Err(err);
                         }
@@ -1681,6 +1702,7 @@ impl SessionStore {
                                 .workspace
                                 .history_mut()
                                 .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                            s.restore_session_meta_from_workspace();
                             s.maybe_auto_compact_and_prune();
                             return Err(rb_err);
                         }
@@ -1737,7 +1759,10 @@ impl SessionStore {
                 }
                 let next_meta = s.workspace.meta().clone();
                 s.apply_meta(&next_meta);
-                s.rev = res.rev;
+                // M32 (`P1-04`): Sync `s.rev` and reported response identity from actual post-sync
+                // `main` state in case disjoint cooperating-session metadata was merged!
+                s.rev = s.workspace.rev();
+                let final_beat_id = Some(s.workspace.history().live_beat_id().to_string());
                 let report = s.run_reactors(
                     &self.reactors,
                     &res.changed_paths,
@@ -1749,7 +1774,7 @@ impl SessionStore {
                     "cursor": s.workspace.history_cursor(),
                     "canUndo": s.workspace.can_undo(),
                     "canRedo": s.workspace.can_redo(),
-                    "beatId": res.beat_id,
+                    "beatId": final_beat_id,
                     "engine": s.engine,
                     "renderModuleId": s.render_module_id,
                     "history": s.workspace.history_summaries(),
@@ -1759,12 +1784,27 @@ impl SessionStore {
                 s.maybe_auto_compact_and_prune();
             }
 
+            let raw_res_tree_sha = if tgt == crate::history_engine::MAIN_REF && res.mutated {
+                s.workspace.history().live_tree_sha256().to_string()
+            } else {
+                res.tree_sha256.clone()
+            };
+            let final_res_rev = if tgt == crate::history_engine::MAIN_REF && res.mutated {
+                s.workspace.rev()
+            } else {
+                res.rev
+            };
+            let final_res_beat_id = if tgt == crate::history_engine::MAIN_REF && res.mutated {
+                Some(s.workspace.history().live_beat_id().to_string())
+            } else {
+                res.beat_id.clone()
+            };
             let effective_res_tree_sha =
-                super::live_draft::effective_ref_revision_hash(s, tgt, &res.tree_sha256);
+                super::live_draft::effective_ref_revision_hash(s, tgt, &raw_res_tree_sha);
             let live_draft_payload = if tgt != crate::history_engine::MAIN_REF && res.mutated {
                 Some(json!({
                     "refName": tgt,
-                    "beatId": res.beat_id,
+                    "beatId": final_res_beat_id,
                     "treeSha256": effective_res_tree_sha,
                     "changedPaths": res.changed_paths,
                     "label": label,
@@ -1774,11 +1814,11 @@ impl SessionStore {
             };
             let out = json!({
                 "targetRef": tgt,
-                "rev": res.rev,
-                "beatId": res.beat_id,
+                "rev": final_res_rev,
+                "beatId": final_res_beat_id,
                 "treeSha256": effective_res_tree_sha,
                 "effectiveTreeSha256": effective_res_tree_sha,
-                "rawTreeSha256": res.tree_sha256,
+                "rawTreeSha256": raw_res_tree_sha,
                 "changedPaths": res.changed_paths,
                 "diskWrittenPaths": disk_written_paths,
                 "mutated": res.mutated,

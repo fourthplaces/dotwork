@@ -100,11 +100,11 @@ pub struct PreparedCommit {
     /// Exact target `ProjectMetaState` captured at preparation time so `apply_prepared_commit`
     /// detects intervening metadata-only commits on `main` even when no doc ops overlapped (`P0-04`).
     pub base_meta: Option<ProjectMetaState>,
-    /// M31 (`P0-01`): Exact target-tree per-path preimage (`Option<blob_sha256>`) for every
-    /// document path touched by `candidate_ops` / `changed_paths`, so `apply_prepared_commit`
-    /// detects intervening Undo/Redo/Restore, branch switches, and compacted-history changes
-    /// directly against the live tree rather than relying on beat chronology!
-    pub base_doc_preimages: BTreeMap<String, Option<String>>,
+    /// M31/M32 (`P0-01`, `P1-01`): Exact target-tree per-path `DocRef` preimage (`kind`, `sha256`,
+    /// `media_type`, `bytes_len`, `retention`) for every document path touched by `candidate_ops` /
+    /// `changed_paths`, so `apply_prepared_commit` detects intervening Undo/Redo/Restore, branch
+    /// switches, same-byte metadata changes, and compacted-history drift directly against `live_docs`!
+    pub base_doc_preimages: BTreeMap<String, Option<crate::workspace_store::DocRef>>,
     pub merge_parents: Vec<String>,
     pub base_rev: u64,
     pub compatibility: CommitCompatibility,
@@ -1918,6 +1918,10 @@ pub fn prepare_composition(
     // Cross-boundary `.pc` ↔ `code/*` script coupling gate on the composed candidate `TreeView`!
     validate_cross_boundary_scripts(&scratch.live_view(), &mut diagnostics);
 
+    // M32 (`P2-01`): Reconcile accumulated `missing_deps` against the FINAL composed tree so a
+    // later pick explicitly supplying a dependency needed by an earlier View pick resolves cleanly!
+    missing_deps.retain(|dep| !scratch.live_docs().contains_key(dep));
+
     let has_errors = diagnostics
         .iter()
         .any(|d| d.severity == DiagnosticSeverity::Error);
@@ -2343,10 +2347,10 @@ pub fn apply_prepared_commit_with_policy(
             }
         }
         for p in &target_paths {
-            let current_sha = store.live_docs().get(*p).map(|d| d.sha256.as_str());
+            let current_doc = store.live_docs().get(*p);
             match prepared.base_doc_preimages.get(*p) {
-                Some(expected_sha) => {
-                    if current_sha != expected_sha.as_deref() {
+                Some(expected_doc) => {
+                    if current_doc != expected_doc.as_ref() {
                         return Err(format!(
                             "Conflict: `{p}` changed on `main` after prepare_commit (base_rev={}, current_rev={}). Re-run prepare_commit.",
                             prepared.base_rev,
@@ -2406,18 +2410,19 @@ pub fn apply_prepared_commit_with_policy(
     )
 }
 
-/// M31 (`P0-01`): Capture exact per-path preimage hashes (`Option<sha256>`) from `base_tree` for
-/// every document path touched by `ops` or `changed_paths`.
+/// M31/M32 (`P0-01`, `P1-01`): Capture exact per-path `DocRef` preimages (including `kind`,
+/// `sha256`, `media_type`, `bytes_len`, and `retention`) from `base_tree` for every document path
+/// touched by `ops` or `changed_paths`.
 fn capture_doc_preimages(
     base_tree: &TreeSnapshot,
     ops: &[DocOp],
     changed_paths: &[String],
-) -> BTreeMap<String, Option<String>> {
+) -> BTreeMap<String, Option<crate::workspace_store::DocRef>> {
     let mut preimages = BTreeMap::new();
     for p in changed_paths {
         preimages
             .entry(p.clone())
-            .or_insert_with(|| base_tree.docs.get(p).map(|d| d.sha256.clone()));
+            .or_insert_with(|| base_tree.docs.get(p).cloned());
     }
     for op in ops {
         match op {
@@ -2427,15 +2432,15 @@ fn capture_doc_preimages(
             | DocOp::Delete { path } => {
                 preimages
                     .entry(path.clone())
-                    .or_insert_with(|| base_tree.docs.get(path).map(|d| d.sha256.clone()));
+                    .or_insert_with(|| base_tree.docs.get(path).cloned());
             }
             DocOp::Move { from, to } => {
                 preimages
                     .entry(from.clone())
-                    .or_insert_with(|| base_tree.docs.get(from).map(|d| d.sha256.clone()));
+                    .or_insert_with(|| base_tree.docs.get(from).cloned());
                 preimages
                     .entry(to.clone())
-                    .or_insert_with(|| base_tree.docs.get(to).map(|d| d.sha256.clone()));
+                    .or_insert_with(|| base_tree.docs.get(to).cloned());
             }
         }
     }

@@ -1138,10 +1138,23 @@ impl SessionStore {
                     lock_override_warnings,
                 }
             } else {
-                // M26 (`P1-12`): Non-strict external observation for syntax-invalid `.pc` disk
-                // edits so parse diagnostics are recorded immediately without failing the watcher
-                // or leaving stale valid `.pc` contents in memory.
+                // M26 (`P1-12`) + M32 (`P1-07`): Non-strict external observation for syntax-invalid
+                // `.pc` disk edits, honoring active foreign hard locks AND channel leases uniformly!
                 let full = format!("pc/{clean}");
+                let target_fp = crate::reconciler::FieldPath::pc_file(clean);
+                let blockers: Vec<String> = s
+                    .reconciler
+                    .blocking_paths_for_actor(Some("p:filesystem"), now_epoch_ms())
+                    .into_iter()
+                    .filter(|bp| bp.conflicts_with(&target_fp))
+                    .map(|bp| bp.display())
+                    .collect();
+                if !blockers.is_empty() {
+                    return Err(format!(
+                        "External invalid-.pc observation of `{full}` blocked by active lock/lease ({}).",
+                        blockers.join(", ")
+                    ));
+                }
                 let parse_diag = paperclip::parse_document(content, clean)
                     .err()
                     .map(|e| paperclip::Diagnostic {
@@ -2969,6 +2982,20 @@ public component {comp_name} {{\n\
                         "Stream `{sid_key}` already has a commit in flight."
                     ));
                 }
+                // M32 (`P1-09`): Enforce slot-kind exclusion on commit admission too so a
+                // whole-file commit with a nonempty chunk can NEVER run on an active slice slot!
+                let has_incompatible_slice = s.streaming_pc_buffers.keys().any(|k| {
+                    matches!(
+                        k,
+                        super::StreamBufferKey::Slice { actor_id, stream_id, .. }
+                            if actor_id == &actor.id && stream_id == &sid_key
+                    )
+                });
+                if has_incompatible_slice {
+                    return Err(format!(
+                        "Stream `{sid_key}` is already active as a component-slice preview and cannot commit as a whole-file stream."
+                    ));
+                }
                 let buffered = s
                     .streaming_pc_buffers
                     .get(&buf_key)
@@ -3017,6 +3044,17 @@ public component {comp_name} {{\n\
                         s.committing_stream_slots.remove(&slot_key);
                         let g = s.stream_slot_gens.entry(slot_key.clone()).or_insert(0);
                         *g = g.saturating_add(1);
+                        // M32 (`P2-06`): Keep `stream_slot_gens` bounded across long sessions by
+                        // pruning completed idle slots once count exceeds 256.
+                        if s.stream_slot_gens.len() > 256 {
+                            let active_slots: std::collections::HashSet<(String, String)> = s
+                                .streaming_pc_buffers
+                                .keys()
+                                .map(|k| (k.actor_id().to_string(), k.stream_id().to_string()))
+                                .chain(s.committing_stream_slots.iter().cloned())
+                                .collect();
+                            s.stream_slot_gens.retain(|k, _| active_slots.contains(k));
+                        }
                         if s.streaming_pc_buffers.is_empty() {
                             s.live_html_cache = None;
                         }
@@ -3251,6 +3289,14 @@ public component {comp_name} {{\n\
         let maybe_emit = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            // M32 (`P1-10`): Do not falsely acknowledge cancellation while a commit on this slot
+            // is already in flight and may still publish!
+            let abort_slot_key = (actor_id.to_string(), sid_key.to_string());
+            if s.committing_stream_slots.contains(&abort_slot_key) {
+                return Err(format!(
+                    "Stream `{sid_key}` already has a commit in flight and cannot be aborted."
+                ));
+            }
             let matching_keys: Vec<super::StreamBufferKey> = s
                 .streaming_pc_buffers
                 .keys()

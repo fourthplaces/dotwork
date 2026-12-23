@@ -991,35 +991,99 @@ impl GraphHistoryStore {
         &self.live_meta
     }
 
-    /// M31 (`P0-05`): Synchronize the live in-memory metadata projection (preserving `last_style_id`
-    /// if desired by the caller) after a clean disjoint 3-way merge into `project.json`, so
-    /// subsequent local metadata edits see the merged disk state as their authoritative preimage
-    /// and never diverge from `observed_project_manifest`.
+    /// M31/M32 (`P0-05`, `P1-03`): Synchronize the live in-memory metadata projection after a
+    /// clean disjoint 3-way merge into `project.json`. Respects the full `can_mutate_beat_in_place`
+    /// invariant (never rewriting bookmarked/protected beats, Take-shared beats, or beats with
+    /// children!): when in-place mutation is forbidden, commits a clean forward metadata-sync beat
+    /// so `refs["main"]` and `live_tree_sha256` remain strictly consistent while protected history
+    /// stays immutable!
     pub fn sync_live_meta_projection(&mut self, merged: ProjectMetaState) {
         if self.live_meta == merged {
             return;
         }
-        self.live_meta = merged.clone();
-        let snap = TreeSnapshot {
-            docs: self.live_docs.clone(),
-            meta: merged.clone(),
-        };
-        let new_sha = snap.compute_hash();
-        self.trees.insert(new_sha.clone(), Arc::new(snap));
-        self.live_tree_sha256 = new_sha.clone();
-        // Update the current live beat in-place ONLY if no non-main Take ref points to it!
-        let shared_with_take = self
-            .refs
-            .iter()
-            .any(|(r, bid)| r.as_str() != MAIN_REF && bid == &self.live_beat_id);
-        if !shared_with_take {
+        if self.can_mutate_beat_in_place(&self.live_beat_id) {
+            self.live_meta = merged.clone();
+            let snap = TreeSnapshot {
+                docs: self.live_docs.clone(),
+                meta: merged.clone(),
+            };
+            let new_sha = snap.compute_hash();
+            self.trees.insert(new_sha.clone(), Arc::new(snap));
+            self.live_tree_sha256 = new_sha.clone();
             if let Some(&idx) = self.beat_index.get(&self.live_beat_id) {
                 if let Some(beat) = self.beats.get_mut(idx) {
                     beat.tree_sha256 = new_sha;
                     beat.meta_after = merged;
                 }
             }
+        } else {
+            let mut tx = WorkspaceTransaction::new(
+                "dotwork",
+                "user",
+                "Sync merged project.json metadata",
+            );
+            tx.next_meta = Some(merged);
+            let _ = self.commit_tx(tx, BeatKind::Edit, true, None);
         }
+    }
+
+    /// M32 (`P1-02`): Record a durable zero-diff metadata-resolution beat on Take `ref_name`
+    /// when a user explicitly confirms an existing Take metadata value to resolve a hydration
+    /// conflict, giving the resolution tombstone its own immutable beat identity without
+    /// mutating any older or sibling-shared beat!
+    pub fn record_metadata_resolution_beat_on(
+        &mut self,
+        ref_name: &str,
+        author: &str,
+        label: &str,
+    ) -> Result<HistoryCommitOutcome, String> {
+        let tip_id = self
+            .resolve_ref(ref_name)
+            .ok_or_else(|| format!("Unknown Take ref `{ref_name}`"))?
+            .to_string();
+        let tip_beat = self
+            .get_beat(&tip_id)
+            .ok_or_else(|| format!("Missing beat `{tip_id}` for `{ref_name}`"))?
+            .clone();
+        self.rev += 1;
+        self.next_seq += 1;
+        let beat_id = format!("b-{}", self.next_seq);
+        let beat = HistoryBeat {
+            id: beat_id.clone(),
+            parent_id: Some(tip_id),
+            merge_parents: Vec::new(),
+            external_ref: None,
+            rev: self.rev,
+            at_ms: now_epoch_ms(),
+            author: author.to_string(),
+            by: "user".to_string(),
+            kind: BeatKind::Edit,
+            label: label.to_string(),
+            style_id: None,
+            bookmarked: false,
+            bookmark_note: None,
+            notes: Vec::new(),
+            render_ok: tip_beat.render_ok,
+            ops: Vec::new(),
+            meta_before: tip_beat.meta_after.clone(),
+            meta_after: tip_beat.meta_after,
+            tree_sha256: tip_beat.tree_sha256.clone(),
+            surface_snaps: Vec::new(),
+            compacted_parent_hops: 0,
+            compacted_ancestors: BTreeSet::new(),
+        };
+        let idx = self.beats.len();
+        self.beats.push(beat);
+        self.beat_index.insert(beat_id.clone(), idx);
+        self.refs.insert(ref_name.to_string(), beat_id.clone());
+        Ok(HistoryCommitOutcome {
+            rev: self.rev,
+            beat_id: Some(beat_id),
+            tree_sha256: tip_beat.tree_sha256,
+            changed_paths: Vec::new(),
+            mutated: true,
+            coalesced: false,
+        })
     }
 
     pub fn undo_cursor(&self) -> usize {
@@ -2652,23 +2716,33 @@ impl GraphHistoryStore {
                         }
                         collapsed_chain.reverse();
 
-                        // Compose Move provenance: `current_path -> original_path_at_new_parent`.
-                        let mut origin_of: HashMap<String, String> = HashMap::new();
+                        // M32 (`P1-11`): Compose Move provenance using `Option<String>` where:
+                        // - `Some(Some(orig))`: descended from original path `orig` in `parent_tree`
+                        // - `Some(None)`: explicitly created/recreated via `Add` (NO original lineage!)
+                        // - `None` (absent): untouched original path (`Some(path)` iff in `parent_tree`)
+                        // This guarantees newly created files moved later NEVER steal original lineage!
+                        let mut origin_of: HashMap<String, Option<String>> = HashMap::new();
                         let apply_ops_lineage =
-                            |ops: &[HistoryOp], origin_of: &mut HashMap<String, String>| {
+                            |ops: &[HistoryOp],
+                             origin_of: &mut HashMap<String, Option<String>>| {
                                 for op in ops {
                                     match op {
                                         HistoryOp::Move { from, to, .. } => {
-                                            let orig = origin_of
-                                                .remove(from)
-                                                .unwrap_or_else(|| from.clone());
+                                            let orig = match origin_of.remove(from) {
+                                                Some(tracked) => tracked,
+                                                None => parent_tree
+                                                    .docs
+                                                    .contains_key(from)
+                                                    .then(|| from.clone()),
+                                            };
+                                            // Moving away from `from` vacates it; mark explicitly so
+                                            // any later non-Add reference doesn't re-infer parent!
+                                            origin_of.insert(from.clone(), None);
                                             origin_of.insert(to.clone(), orig);
                                         }
-                                        HistoryOp::Delete { path, .. } => {
-                                            origin_of.remove(path);
-                                        }
-                                        HistoryOp::Add { path, .. } => {
-                                            origin_of.remove(path);
+                                        HistoryOp::Delete { path, .. }
+                                        | HistoryOp::Add { path, .. } => {
+                                            origin_of.insert(path.clone(), None);
                                         }
                                         HistoryOp::Edit { .. } => {}
                                     }
@@ -2681,21 +2755,20 @@ impl GraphHistoryStore {
                         }
                         apply_ops_lineage(&b.ops, &mut origin_of);
 
-                        // M31 (`P1-06`): Schedule the complete 1-to-1 Move bijection (`orig -> dest`)
-                        // preserving BOTH `replay_ops_to_beat` AND bidirectional `trace_path_lineage`
-                        // across simple moves, source reuse (`a->b` + recreate `a`), destination
-                        // overwrites (`a->b` over existing `b`), chained moves (`a->b, b->c`), AND
-                        // swaps/cycles (`a<->b` broken via a unique temporary hop)!
+                        // M31/M32 (`P1-06`, `P1-11`, `P2-05`): Schedule the verified 1-to-1 Move
+                        // bijection in O(M) amortized time using a ready queue + predecessor index!
                         let mut recomputed: Vec<HistoryOp> = Vec::new();
                         let mut moved_from: BTreeSet<String> = BTreeSet::new();
                         let mut moved_to: BTreeSet<String> = BTreeSet::new();
-                        // Build deterministic 1-to-1 `orig -> (dest, before_doc, after_doc)` map.
                         let mut remaining_moves: BTreeMap<
                             String,
                             (String, crate::workspace_store::DocRef, crate::workspace_store::DocRef),
                         > = BTreeMap::new();
-                        let mut sorted_moves: Vec<(String, String)> =
-                            origin_of.into_iter().collect();
+                        let mut source_for_dest: HashMap<String, String> = HashMap::new();
+                        let mut sorted_moves: Vec<(String, String)> = origin_of
+                            .into_iter()
+                            .filter_map(|(dest, maybe_orig)| maybe_orig.map(|orig| (dest, orig)))
+                            .collect();
                         sorted_moves.sort();
                         for (dest, orig) in sorted_moves {
                             if dest == orig
@@ -2709,29 +2782,45 @@ impl GraphHistoryStore {
                             {
                                 moved_from.insert(orig.clone());
                                 moved_to.insert(dest.clone());
+                                source_for_dest.insert(dest.clone(), orig.clone());
                                 remaining_moves
                                     .insert(orig, (dest, before.clone(), after.clone()));
                             }
                         }
+                        let mut ready_queue: std::collections::VecDeque<String> = remaining_moves
+                            .iter()
+                            .filter(|(_, (dest, _, _))| !remaining_moves.contains_key(dest))
+                            .map(|(orig, _)| orig.clone())
+                            .collect();
                         let mut swap_counter: u64 = 0;
                         while !remaining_moves.is_empty() {
-                            // Prefer emitting any move whose `dest` is NOT currently needed as a
-                            // source (`from`) of another pending move (handles chains `a->b, b->c`!).
-                            let ready_from = remaining_moves
-                                .iter()
-                                .find(|(_, (dest, _, _))| !remaining_moves.contains_key(dest))
-                                .map(|(orig, _)| orig.clone());
-                            if let Some(orig) = ready_from {
+                            let mut emitted_orig = None;
+                            while let Some(cand) = ready_queue.pop_front() {
+                                if let Some((dest, _, _)) = remaining_moves.get(&cand) {
+                                    if !remaining_moves.contains_key(dest) {
+                                        emitted_orig = Some(cand);
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some(orig) = emitted_orig {
                                 let (dest, before, after) = remaining_moves.remove(&orig).unwrap();
+                                source_for_dest.remove(&dest);
                                 recomputed.push(HistoryOp::Move {
-                                    from: orig,
+                                    from: orig.clone(),
                                     to: dest,
                                     before,
                                     after,
                                 });
+                                // Vacating `orig` immediately unblocks whichever move targets `orig`!
+                                if let Some(pred_orig) = source_for_dest.get(&orig).cloned() {
+                                    if remaining_moves.contains_key(&pred_orig) {
+                                        ready_queue.push_back(pred_orig);
+                                    }
+                                }
                             } else {
                                 // Pure swap/cycle (`a<->b` or k-cycle): park one source at a unique
-                                // synthetic temp path so the cycle turns into an acyclic chain!
+                                // synthetic temp path, unblocking its predecessor in O(1)!
                                 let start_orig = remaining_moves.keys().next().unwrap().clone();
                                 let (start_dest, before, after) =
                                     remaining_moves.remove(&start_orig).unwrap();
@@ -2746,12 +2835,19 @@ impl GraphHistoryStore {
                                     }
                                 };
                                 recomputed.push(HistoryOp::Move {
-                                    from: start_orig,
+                                    from: start_orig.clone(),
                                     to: tmp_path.clone(),
                                     before: before.clone(),
                                     after: before.clone(),
                                 });
-                                remaining_moves.insert(tmp_path, (start_dest, before, after));
+                                source_for_dest.insert(start_dest.clone(), tmp_path.clone());
+                                remaining_moves
+                                    .insert(tmp_path.clone(), (start_dest, before, after));
+                                if let Some(pred_orig) = source_for_dest.get(&start_orig).cloned() {
+                                    if remaining_moves.contains_key(&pred_orig) {
+                                        ready_queue.push_back(pred_orig);
+                                    }
+                                }
                             }
                         }
                         for (path, after) in &child_tree.docs {

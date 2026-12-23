@@ -584,13 +584,12 @@ impl SessionStore {
             // - Authoritative external disk observation (`merged_with_studio_head == false`): disk
             //   already changed outside Dotwork, so record the observation and emit explicit
             //   `lock_override_warnings` for any active FieldLocks affected by the external write.
-            let active_foreign_locks: Vec<_> = s
+            // M32 (`P1-07`): Consult the unified hard-lock + active-channel-lease inventory so
+            // PC watcher 3-way merge publications AND authoritative external observations honor
+            // channel leases uniformly alongside code edits and deletions!
+            let active_foreign_locks = s
                 .reconciler
-                .active_locks()
-                .into_iter()
-                .filter(|l| l.owner.as_deref() != Some(disk_actor.id.as_str()))
-                .map(|l| l.path)
-                .collect();
+                .blocking_paths_for_actor(Some(disk_actor.id.as_str()), now_epoch_ms());
             let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
                 std::slice::from_ref(&full),
                 &active_foreign_locks,
@@ -599,7 +598,7 @@ impl SessionStore {
             let lock_override_warnings: Vec<String> = if merged_with_studio_head {
                 if !lock_hits.is_empty() {
                     return Err(format!(
-                        "Disk 3-way merge publication blocked by active FieldLock(s): {}",
+                        "Disk 3-way merge publication blocked by active lock/lease(s): {}",
                         lock_hits.join(", ")
                     ));
                 }

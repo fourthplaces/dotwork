@@ -3335,17 +3335,37 @@ impl Session {
         Vec::new()
     }
 
-    /// M31 (`P0-05`): Synchronize in-memory live workspace & session metadata from a freshly
-    /// merged `DotprojManifest` (preserving `last_style_id` which does not live in `project.json`)
-    /// so cooperating Dotwork sessions never retain stale local metadata after absorbing a
-    /// disjoint disk update.
-    pub(crate) fn sync_live_meta_from_manifest(&mut self, manifest: &crate::dotproj::DotprojManifest) {
+    /// M31/M32 (`P0-05`, `P0-02`): Synchronize ONLY `self.workspace`'s live metadata projection
+    /// from a freshly merged `DotprojManifest` (leaving `Session` mirror fields untouched until
+    /// disk + CAS publication irreversibly succeeds, so history rollback automatically reverts this!).
+    pub(crate) fn sync_workspace_meta_from_manifest(
+        &mut self,
+        manifest: &crate::dotproj::DotprojManifest,
+    ) {
         let mut merged = live_draft::manifest_to_meta_projection(manifest);
         merged.last_style_id = self.workspace.meta().last_style_id.clone();
         if self.workspace.meta() != &merged {
-            self.workspace.history_mut().sync_live_meta_projection(merged.clone());
-            self.apply_meta(&merged);
+            self.workspace
+                .history_mut()
+                .sync_live_meta_projection(merged);
         }
+    }
+
+    /// Synchronize BOTH `self.workspace` AND `Session` mirror fields after durable disk publication.
+    pub(crate) fn sync_live_meta_from_manifest(
+        &mut self,
+        manifest: &crate::dotproj::DotprojManifest,
+    ) {
+        self.sync_workspace_meta_from_manifest(manifest);
+        let current = self.workspace.meta().clone();
+        self.apply_meta(&current);
+    }
+
+    /// Restore `Session` mirror metadata fields from the authoritative `self.workspace.meta()`
+    /// (called on every rollback exit as belt-and-suspenders against metadata projection drift).
+    pub(crate) fn restore_session_meta_from_workspace(&mut self) {
+        let current = self.workspace.meta().clone();
+        self.apply_meta(&current);
     }
 
     /// M30 (`P0-03`): Parse a client/API `.pc` path into its canonical [`PcRelPath`] without
@@ -3692,6 +3712,18 @@ impl Session {
         for clean in persisted_removed {
             self.last_flushed_disk_pc.remove(clean);
         }
+        // M32 (`P1-08`): Keep watcher `.pc` baselines & deep-file probe subscriptions synchronized
+        // across EVERY internal `.pc` disk flush path (`write_pc_file`, `apply_workspace_transaction`,
+        // `flush_workspace_diff_to_disk`, and `live_draft_save`).
+        if !self.is_archive_session() {
+            for (clean, _) in persisted_written {
+                self.watched_disk_pc_rels.insert(clean.clone());
+                self.admitted_deep_disk_pc_rels.insert(clean.clone());
+            }
+            for clean in persisted_removed {
+                self.watched_disk_pc_rels.remove(clean);
+            }
+        }
     }
 
     /// Prune beat-keyed session maps (`beat_disk_baselines`, `beat_host_disk_images`) of beat IDs
@@ -3981,10 +4013,12 @@ impl Session {
         }
         let mut flushed_project_manifest: Option<(crate::dotproj::DotprojManifest, String)> = None;
         let mut proj_meta_prior: Option<(PathBuf, String)> = None;
-        if let Some((op, canon_manifest, prior_fp, next_manifest, next_fp)) = proj_meta_planned {
-            batch_ops.push(op);
-            proj_meta_prior = Some((canon_manifest, prior_fp));
-            flushed_project_manifest = Some((next_manifest, next_fp));
+        if let Some(planned) = proj_meta_planned {
+            if let Some((op, canon_manifest, prior_fp)) = planned.disk_op {
+                batch_ops.push(op);
+                proj_meta_prior = Some((canon_manifest, prior_fp));
+            }
+            flushed_project_manifest = Some((planned.next_manifest, planned.next_fp));
         }
         let merged_expected_fps = if expected_prior_fps.is_some()
             || !companion_expected_fps.is_empty()
@@ -4015,11 +4049,15 @@ impl Session {
             }
             _ => None,
         };
-        let durability_warning = apply_disk_batch_atomic_with_journal_checked(
-            &batch_ops,
-            tx_journal,
-            merged_expected_fps.as_ref(),
-        )?;
+        let durability_warning = if batch_ops.is_empty() {
+            None
+        } else {
+            apply_disk_batch_atomic_with_journal_checked(
+                &batch_ops,
+                tx_journal,
+                merged_expected_fps.as_ref(),
+            )?
+        };
         if let Some(updated_manifest) = flushed_project_manifest {
             self.sync_live_meta_from_manifest(&updated_manifest.0);
             self.observed_project_manifest = Some(updated_manifest);
@@ -4040,6 +4078,18 @@ impl Session {
             }
         }
         self.record_persisted_pc_flush(&persisted_written, &persisted_removed);
+        // M32 (`P1-08`): Advance watcher baselines & durable deep-file probe subscriptions on
+        // internal disk publication so subsequent unpublished Studio edits before the next poll
+        // are never overwritten by the watcher!
+        if !self.is_archive_session() {
+            for (rel, _) in &persisted_written {
+                self.watched_disk_pc_rels.insert(rel.clone());
+                self.admitted_deep_disk_pc_rels.insert(rel.clone());
+            }
+            for rel in &persisted_removed {
+                self.watched_disk_pc_rels.remove(rel);
+            }
+        }
         for (ws_path, dst, maybe_bytes) in &non_pc_writes {
             let fp = match maybe_bytes {
                 Some(bytes) => sha256_hex(bytes),
@@ -4048,7 +4098,17 @@ impl Session {
             self.last_disk_flushed_non_pc
                 .insert(ws_path.clone(), fp.clone());
             self.initial_host_disk_fps
-                .insert(SessionStore::canonical_or_absolute(dst), fp);
+                .insert(SessionStore::canonical_or_absolute(dst), fp.clone());
+            if !self.is_archive_session()
+                && (ws_path.starts_with("code/") || ws_path.starts_with("engines/"))
+            {
+                if maybe_bytes.is_some() {
+                    self.watched_disk_code_fps.insert(ws_path.clone(), fp);
+                    self.admitted_deep_disk_code_paths.insert(ws_path.clone());
+                } else {
+                    self.watched_disk_code_fps.remove(ws_path);
+                }
+            }
         }
         let hashes: Vec<(String, String)> = written
             .iter()

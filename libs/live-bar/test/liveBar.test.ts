@@ -1557,6 +1557,47 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
       'M31 P2-03: duplicate generation=5 with conflicting treeSha256 MUST be rejected!',
     );
 
+    // 12. M32 (`P2-04`): An empty-tree duplicate of the SAME generation arriving before rAF MUST
+    //     NOT cancel valid pending flight CSS cleanup!
+    lastSse.emitMessage(
+      JSON.stringify({
+        eventType: 'live_draft_updated',
+        payload: {
+          refName: 'take/empty',
+          treeSha256: 'tree-gen6-clean',
+          liveCssPatch: { 'card.pc': '.card { color: teal; }' },
+        },
+      }),
+    );
+    assert.ok(headEl.querySelector('style'), 'M32 P2-04: flight CSS active for tree-gen6-clean');
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-settled', {
+        detail: {
+          kind: 'draft_updated',
+          treeSha256: 'tree-gen6-clean',
+          epoch: 'epoch-B',
+          generation: 6,
+        },
+      }),
+    );
+    // Duplicate gen=6 with empty treeSha256 BEFORE flushRafs() MUST be ignored!
+    fakeWin.dispatchEvent(
+      new CustomEvent('dotwork:hmr-settled', {
+        detail: {
+          kind: 'draft_updated',
+          treeSha256: '',
+          epoch: 'epoch-B',
+          generation: 6,
+        },
+      }),
+    );
+    flushRafs();
+    assert.equal(
+      headEl.querySelector('style'),
+      null,
+      'M32 P2-04: empty equal-generation duplicate MUST NOT cancel valid pending flight CSS cleanup!',
+    );
+
     mounted.destroy();
   } finally {
     (globalThis as Record<string, unknown>).window = origWindow;

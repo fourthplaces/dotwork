@@ -160,15 +160,44 @@ export class DraftOverlayController {
     string,
     { manifest: LiveDraftManifest; treeSha256: string; changedPaths: string[] }
   >();
-  // M31 (`P1-09`): Separate live HMR override-ref subscriptions from the 32-entry bounded
-  // `overrideRefManifests` data cache so evicting cached manifests NEVER unsubscribes a mounted
-  // `?take=B` module from SSE updates or gap reconciliation!
+  // M31/M32 (`P1-09`, `P1-12`, `P2-06`): Separate live HMR override-ref subscriptions (and their
+  // compact known workspace paths for gap-deletion reconciliation!) from the 32-entry bounded
+  // `overrideRefManifests` data cache, with an LRU cap of 256 subscribed refs so long sessions
+  // stay bounded while evicted manifests NEVER lose subscriptions or deleted-file paths!
   private subscribedOverrideRefs = new Set<string>();
+  private subscribedOverrideKnownPaths = new Map<string, string[]>();
+  private subscribedOverrideLastTree = new Map<string, string>();
   // M28 (`P1-10`): Track whether any explicit `?take=main` module has been requested so main
   // advances invalidate main-qualified modules even while the default overlay stays on a Take!
   private watchingExplicitMain = false;
   private listeners = new Set<(ev: OverlayUpdateEvent) => void>();
   private sseAbort: AbortController | null = null;
+
+  private recordSubscribedOverrideRef(
+    refName: string,
+    knownPaths?: string[],
+    treeSha256?: string,
+  ): void {
+    if (!refName || refName === 'main' || refName === this.refName) return;
+    // Refresh insertion order for bounded 256-entry LRU.
+    this.subscribedOverrideRefs.delete(refName);
+    this.subscribedOverrideRefs.add(refName);
+    if (knownPaths) {
+      this.subscribedOverrideKnownPaths.delete(refName);
+      this.subscribedOverrideKnownPaths.set(refName, knownPaths);
+    }
+    if (treeSha256 !== undefined) {
+      this.subscribedOverrideLastTree.delete(refName);
+      this.subscribedOverrideLastTree.set(refName, treeSha256);
+    }
+    while (this.subscribedOverrideRefs.size > 256) {
+      const oldest = this.subscribedOverrideRefs.values().next().value;
+      if (oldest === undefined) break;
+      this.subscribedOverrideRefs.delete(oldest);
+      this.subscribedOverrideKnownPaths.delete(oldest);
+      this.subscribedOverrideLastTree.delete(oldest);
+    }
+  }
 
   /**
    * M30 (`P2-07`): Single canonical converter from manifest-relative `pcFiles` entries to
@@ -288,9 +317,7 @@ export class DraftOverlayController {
     superseded?: boolean;
   }> {
     const cleanRef = refName.trim();
-    if (cleanRef && cleanRef !== 'main' && cleanRef !== this.refName) {
-      this.subscribedOverrideRefs.add(cleanRef);
-    }
+    this.recordSubscribedOverrideRef(cleanRef);
     const seq = (this.overrideRefReqSeq.get(cleanRef) ?? 0) + 1;
     this.overrideRefReqSeq.set(cleanRef, seq);
     this.overrideRefInFlight.set(cleanRef, (this.overrideRefInFlight.get(cleanRef) ?? 0) + 1);
@@ -323,6 +350,12 @@ export class DraftOverlayController {
           treeSha256,
           changedPaths,
         });
+        // M32 (`P1-12`): Retain compact known workspace paths alongside the subscription so even
+        // after `overrideRefManifests` evicts `cleanRef`, gap recovery can invalidate deleted files!
+        const knownPaths = Array.from(
+          new Set([...changedPaths, ...this.toWorkspacePcPaths(next.pcFiles)].filter(Boolean)),
+        );
+        this.recordSubscribedOverrideRef(cleanRef, knownPaths, treeSha256);
         return {
           manifest: next,
           treeSha256,
@@ -972,9 +1005,13 @@ export class DraftOverlayController {
         ]);
         for (const oRef of activeOverrideRefs) {
           const prevOverride = this.overrideRefManifests.get(oRef);
-          const prevOverrideTree = prevOverride?.treeSha256 ?? '';
+          const prevOverrideTree =
+            prevOverride?.treeSha256 ?? this.subscribedOverrideLastTree.get(oRef) ?? '';
           const prevOverridePaths = prevOverride?.changedPaths ?? [];
-          const prevOverridePcPaths = this.toWorkspacePcPaths(prevOverride?.manifest?.pcFiles);
+          const prevOverridePcPaths =
+            prevOverride?.manifest?.pcFiles !== undefined
+              ? this.toWorkspacePcPaths(prevOverride.manifest.pcFiles)
+              : (this.subscribedOverrideKnownPaths.get(oRef) ?? []);
           const prevOverrideSig = [...prevOverridePaths].sort().join('\0');
           const prevOverridePcSig = [...prevOverridePcPaths].sort().join('\0');
           try {
@@ -1175,21 +1212,21 @@ export class DraftOverlayController {
                   }
                   const prevOverrideEntry = this.overrideRefManifests.get(evRef);
                   const prevOverridePaths = prevOverrideEntry?.changedPaths ?? [];
-                  const prevOverridePcPaths = this.toWorkspacePcPaths(
-                    prevOverrideEntry?.manifest?.pcFiles,
-                  );
+                  const prevOverridePcPaths =
+                    prevOverrideEntry?.manifest?.pcFiles !== undefined
+                      ? this.toWorkspacePcPaths(prevOverrideEntry.manifest.pcFiles)
+                      : (this.subscribedOverrideKnownPaths.get(evRef) ?? []);
                   this.compileCache.clear();
                   let overrideTree =
                     typeof payload.treeSha256 === 'string' ? payload.treeSha256 : '';
                   let refreshedOverridePaths: string[] = [];
                   let refreshedOverridePcPaths: string[] = [];
                   const sseFallbackSeq = this.overrideRefReqSeq.get(evRef) ?? 0;
-                  let supersededByNewer = false;
                   try {
                     const refreshed = await this.refreshManifestForRef(evRef);
-                    if (refreshed.superseded) {
-                      supersededByNewer = true;
-                    }
+                    // M32 (`P2-07`): Even when a concurrent direct manifest refresh superseded our
+                    // fetch (`refreshed.superseded === true`), `refreshed` ALREADY carries the
+                    // newer accepted snapshot — NEVER suppress the HMR invalidation notification!
                     if (refreshed.treeSha256) overrideTree = refreshed.treeSha256;
                     refreshedOverridePaths = refreshed.changedPaths;
                     refreshedOverridePcPaths = this.toWorkspacePcPaths(refreshed.manifest.pcFiles);
@@ -1205,11 +1242,17 @@ export class DraftOverlayController {
                         hasDraft: evType !== 'live_draft_discarded',
                       });
                     } else if (appliedSeq > sseFallbackSeq) {
-                      supersededByNewer = true;
+                      // A newer direct refresh already populated the cache; notify using that newer
+                      // accepted state so listeners still receive invalidation (`P2-07`).
+                      const newer =
+                        this.overrideRefManifests.get(evRef) ??
+                        this.overrideRefLastAccepted.get(evRef);
+                      if (newer?.treeSha256) overrideTree = newer.treeSha256;
+                      if (newer?.changedPaths) refreshedOverridePaths = newer.changedPaths;
+                      if (newer?.manifest?.pcFiles) {
+                        refreshedOverridePcPaths = this.toWorkspacePcPaths(newer.manifest.pcFiles);
+                      }
                     }
-                  }
-                  if (supersededByNewer) {
-                    continue;
                   }
                   const fallbackPcPaths =
                     refreshedOverridePcPaths.length > 0

@@ -472,7 +472,7 @@ impl SessionStore {
             return Ok(None);
         };
         let label = format!("Undo: {}", entry.label);
-        let outcome = self.reconcile_batch_inner(
+        let outcome = self.reconcile_batch_core_inner(
             session_id,
             actor,
             &label,
@@ -481,6 +481,8 @@ impl SessionStore {
             ConflictPolicy::RejectOnConflict,
             Some(entry.id.clone()),
             Some((entry.id, true)),
+            true,
+            Vec::new(),
             true,
         )?;
         Ok(Some(outcome))
@@ -501,7 +503,7 @@ impl SessionStore {
             return Ok(None);
         };
         let label = format!("Redo: {}", entry.label);
-        let outcome = self.reconcile_batch_inner(
+        let outcome = self.reconcile_batch_core_inner(
             session_id,
             actor,
             &label,
@@ -510,6 +512,8 @@ impl SessionStore {
             ConflictPolicy::RejectOnConflict,
             None,
             Some((entry.id, false)),
+            true,
+            Vec::new(),
             true,
         )?;
         Ok(Some(outcome))
@@ -535,7 +539,7 @@ impl SessionStore {
             return Err(format!("Transaction \"{tx_id}\" has no revertible operations."));
         }
         let label = format!("Revert: {}", entry.label);
-        self.reconcile_batch_inner(
+        self.reconcile_batch_core_inner(
             session_id,
             by_actor,
             &label,
@@ -544,6 +548,8 @@ impl SessionStore {
             ConflictPolicy::RejectOnConflict,
             Some(entry.id.clone()),
             Some((entry.id, true)),
+            true,
+            Vec::new(),
             true,
         )
     }

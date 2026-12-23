@@ -1637,28 +1637,92 @@ test('M30 P2-04 + P2-06 + P2-07: fallback eviction keeps seq fences, SSE gap inv
       `M30 P2-06: SSE gap recovery MUST include externally deleted main file pc/ui/gone.pc, got: ${JSON.stringify(events)}`,
     );
 
-    // 4. M31 (`P1-09`): Evicting a Take from the 32-entry override manifest cache MUST NOT
-    //    unsubscribe it from live SSE updates or gap reconciliation!
+    // 4. M31/M32 (`P1-09`, `P1-12`): Evicting a Take from the 32-entry override manifest cache
+    //    MUST NOT unsubscribe it from live SSE updates AND MUST retain its known paths so an SSE
+    //    gap (`resync_required`) still invalidates a file deleted from the evicted Take!
+    let sub0PcFiles = ['pc/card.pc', 'ui/sub0_gone.pc'];
+    let sub0Tree = 'sub0-initial';
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('ref=take%2Fsub-0')) {
+        return new Response(
+          JSON.stringify({
+            sessionId: 's-m30',
+            refName: 'take/sub-0',
+            hasDraft: true,
+            unsavedBeats: 1,
+            mainBeatId: 'b-0',
+            mainTreeSha256: mainTreeSha,
+            draftBeatId: 'b-sub0',
+            draftTreeSha256: sub0Tree,
+            changedPaths: [],
+            pcFiles: sub0PcFiles,
+            designerReady: true,
+            designerProvider: 'mock',
+            designerModel: 'mock',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return prevFetch(input, init);
+    }) as typeof fetch;
+
     for (let i = 0; i < 33; i++) {
       await ctrl.refreshManifestForRef(`take/sub-${i}`);
     }
-    events.length = 0;
     ctrl.startEventStream();
     for (let i = 0; i < 40 && sseConnects < 2; i++) {
       await new Promise((r) => setTimeout(r, 10));
     }
+    // Wait for initial connect reconcile to finish, THEN clear events before injecting SSE!
+    await new Promise((r) => setTimeout(r, 40));
+    events.length = 0;
+
+    sub0Tree = 'sub0-post-inject-m32';
     sseController.enqueue(
       encoder.encode(
-        `data: ${JSON.stringify({ eventType: 'live_draft_updated', payload: { refName: 'take/sub-0', treeSha256: 'sub0-advanced', changedPaths: ['pc/pc/card.pc'] } })}\n\n`,
+        `data: ${JSON.stringify({ eventType: 'live_draft_updated', payload: { refName: 'take/sub-0', treeSha256: 'sub0-post-inject-m32', changedPaths: ['pc/pc/card.pc'] } })}\n\n`,
       ),
     );
-    for (let i = 0; i < 40 && !events.some((e) => e.refName === 'take/sub-0'); i++) {
+    for (
+      let i = 0;
+      i < 40 && !events.some((e) => e.refName === 'take/sub-0' && e.changedPaths.includes('pc/pc/card.pc'));
+      i++
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(
+      events.some((e) => e.refName === 'take/sub-0' && e.changedPaths.includes('pc/pc/card.pc')),
+      `M31/M32 P1-09: evicted take/sub-0 MUST receive post-injection SSE event! got: ${JSON.stringify(events)}`,
+    );
+
+    // Re-evict take/sub-0 again (load sub-1..32), then delete `ui/sub0_gone.pc` during SSE gap!
+    for (let i = 1; i < 33; i++) {
+      await ctrl.refreshManifestForRef(`take/sub-${i}`);
+    }
+    events.length = 0;
+    sub0PcFiles = ['pc/card.pc'];
+    sub0Tree = 'sub0-after-delete-m32';
+    sseController.enqueue(
+      encoder.encode(`data: ${JSON.stringify({ eventType: 'resync_required', payload: {} })}\n\n`),
+    );
+    for (
+      let i = 0;
+      i < 40 &&
+      !events.some(
+        (e) => e.refName === 'take/sub-0' && e.changedPaths.includes('pc/ui/sub0_gone.pc'),
+      );
+      i++
+    ) {
       await new Promise((r) => setTimeout(r, 10));
     }
     ctrl.stopEventStream();
     assert.ok(
-      events.some((e) => e.refName === 'take/sub-0'),
-      `M31 P1-09: evicted take/sub-0 MUST remain subscribed to live SSE updates! got: ${JSON.stringify(events)}`,
+      events.some(
+        (e) => e.refName === 'take/sub-0' && e.changedPaths.includes('pc/ui/sub0_gone.pc'),
+      ),
+      `M32 P1-12: evicted take/sub-0 MUST invalidate deleted pc/ui/sub0_gone.pc on SSE gap recovery! got: ${JSON.stringify(events)}`,
     );
   } finally {
     globalThis.fetch = origFetch;

@@ -1416,4 +1416,106 @@ mod tests {
                 .contains("deep-recreated")
         );
     }
+
+    #[test]
+    fn m32_watcher_internal_publish_baseline_and_pc_invalid_lease() {
+        use crate::channel::{ChannelPolicy, HelloRequest, Principal, PrincipalBadge};
+        use crate::reconciler::FieldPath;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("m32-watch");
+        let pc_dir = proj.join("pc");
+        let code_dir = proj.join("code");
+        std::fs::create_dir_all(&pc_dir).unwrap();
+        std::fs::create_dir_all(&code_dir).unwrap();
+        std::fs::write(
+            proj.join("project.json"),
+            serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m32-watch",
+                "title": "M32Watch",
+                "engine": "html",
+                "designs": [],
+                "pcEntries": [{ "id": "card", "path": "card.pc", "target": "html", "label": "Card", "active": true }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let card_pc = pc_dir.join("card.pc");
+        let app_ts = code_dir.join("app.ts");
+        std::fs::write(&card_pc, "target html\npublic component Card { render div { text \"v1\" } }\n").unwrap();
+        std::fs::write(&app_ts, "export const v = 'A';\n").unwrap();
+
+        let store = test_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut watcher = SessionPcWatcher::new();
+
+        // 1. M32 (`P1-08`): Publish code B internally via live-draft Keep (`live_draft_save`)
+        //    BEFORE any watcher poll, then author unpublished Studio edit C -> watcher MUST
+        //    advance baseline to B on publish and NEVER clobber C back to B!
+        let staged = store
+            .live_draft_stage_files(
+                &sid,
+                None,
+                vec![(
+                    "code/app.ts".to_string(),
+                    "export const v = 'B-published';\n".to_string(),
+                )],
+                vec![],
+                "u",
+                "stage B",
+                None,
+            )
+            .unwrap();
+        assert_eq!(staged["ok"], true, "stage B should succeed: {staged}");
+        let saved = store
+            .live_draft_save(&sid, None, None, true, false, "u", "keep B")
+            .unwrap();
+        assert_eq!(saved["ok"], true, "keep B should succeed: {saved}");
+        assert_eq!(std::fs::read_to_string(&app_ts).unwrap(), "export const v = 'B-published';\n");
+
+        store
+            .write_code_file(&sid, "app.ts", "export const v = 'C-unpublished-after-publish';\n")
+            .unwrap();
+        for _ in 0..20 {
+            let _ = watcher.poll(&store);
+        }
+        assert_eq!(
+            store.read_code_file(&sid, "app.ts").unwrap().as_deref(),
+            Some("export const v = 'C-unpublished-after-publish';\n"),
+            "M32 P1-08: internal disk publication MUST advance watched_disk_code_fps so watcher never clobbers subsequent unpublished edit C!"
+        );
+
+        // 2. M32 (`P1-07`): Active channel lease blocks invalid-syntax external `.pc` overwrite!
+        let alice_p = Principal {
+            id: "u:alice-m32".to_string(),
+            policy: ChannelPolicy::Editor,
+            on_behalf_of: None,
+            badge: PrincipalBadge::Guest,
+        };
+        let hello: HelloRequest = serde_json::from_value(serde_json::json!({
+            "protocolVersion": 1,
+            "profile": { "name": "Alice" }
+        }))
+        .unwrap();
+        let w = store.join_channel(&sid, alice_p, &hello).unwrap();
+        let pc_lease = store
+            .acquire_channel_lease(&sid, &w.session_id, FieldPath::parse("pc/card.pc"), 60_000)
+            .unwrap();
+        std::fs::write(&card_pc, "target html\npublic component BROKEN {{{{").unwrap();
+        let _ = watcher.poll(&store);
+        assert!(
+            store.read_pc_file(&sid, "card.pc").unwrap().unwrap().contains("\"v1\""),
+            "M32 P1-07: active channel lease MUST block invalid-syntax external .pc overwrite!"
+        );
+        store.release_lease(&sid, &pc_lease.id).unwrap();
+        assert!(watcher.poll(&store) >= 1);
+        assert!(store.read_pc_file(&sid, "card.pc").unwrap().unwrap().contains("BROKEN"));
+    }
 }

@@ -1620,6 +1620,45 @@ test('M26 P1-14 + P1-15 + P1-17: host overlay 500 fails closed, ?take=B invalida
       settledBeforeOverflowTs + 1,
       'M31 P2-02: matching timestamp (1032) MUST settle generation 33 cleanly!',
     );
+
+    // M32 (`P2-03`): Exact timestamp correlation — if expectations 2000 and 2001 are queued for
+    // the same module and 2001 arrives first, it MUST settle ONLY 2001 (never consuming 2000!).
+    const settledBeforeOrder = dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled').length;
+    emitHot('dotwork:hmr-settled', {
+      kind: 'draft_updated',
+      treeSha256: 'ord-2000',
+      generation: 400,
+      awaitsBrowserApply: true,
+      expectedUpdates: [{ type: 'js-update', path: '/pc/ord.pc', acceptedPath: '/pc/ord.pc', timestamp: 2000 }],
+    });
+    emitHot('dotwork:hmr-settled', {
+      kind: 'draft_updated',
+      treeSha256: 'ord-2001',
+      generation: 401,
+      awaitsBrowserApply: true,
+      expectedUpdates: [{ type: 'js-update', path: '/pc/ord.pc', acceptedPath: '/pc/ord.pc', timestamp: 2001 }],
+    });
+    emitHot('vite:afterUpdate', {
+      type: 'update',
+      updates: [{ type: 'js-update', path: '/pc/ord.pc?t=2001', acceptedPath: '/pc/ord.pc?t=2001', timestamp: 2001 }],
+    });
+    const after2001 = dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled');
+    assert.equal(after2001.length, settledBeforeOrder + 1);
+    assert.equal(
+      (after2001[after2001.length - 1]?.detail as { treeSha256?: string }).treeSha256,
+      'ord-2001',
+      'M32 P2-03: timestamp 2001 MUST settle ONLY the 2001 expectation, not 2000!',
+    );
+    emitHot('vite:afterUpdate', {
+      type: 'update',
+      updates: [{ type: 'js-update', path: '/pc/ord.pc?t=2000', acceptedPath: '/pc/ord.pc?t=2000', timestamp: 2000 }],
+    });
+    const after2000 = dispatchedEvents.filter((e) => e.type === 'dotwork:hmr-settled');
+    assert.equal(after2000.length, settledBeforeOrder + 2);
+    assert.equal(
+      (after2000[after2000.length - 1]?.detail as { treeSha256?: string }).treeSha256,
+      'ord-2000',
+    );
   } finally {
     httpCloseEmitter.emit('close');
     sseServer.closeAllConnections?.();

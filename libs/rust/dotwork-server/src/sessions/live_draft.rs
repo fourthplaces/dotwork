@@ -1624,6 +1624,16 @@ impl PreparedMainDiskCommit {
             }
         }
         s.record_persisted_pc_flush(&self.persisted_pc_written, &self.persisted_pc_removed);
+        // M32 (`P1-08`): Advance watcher `.pc` baselines & durable probe paths on internal publish!
+        if !s.is_archive_session() {
+            for (rel, _) in &self.persisted_pc_written {
+                s.watched_disk_pc_rels.insert(rel.clone());
+                s.admitted_deep_disk_pc_rels.insert(rel.clone());
+            }
+            for rel in &self.persisted_pc_removed {
+                s.watched_disk_pc_rels.remove(rel);
+            }
+        }
         let mut disk_written_paths = Vec::new();
         for rel in &self.persisted_pc_paths {
             disk_written_paths.push(format!("pc/{rel}"));
@@ -1637,12 +1647,26 @@ impl PreparedMainDiskCommit {
             s.last_disk_flushed_non_pc
                 .insert(ws_path.clone(), fp.clone());
             s.initial_host_disk_fps
-                .insert(SessionStore::canonical_or_absolute(&dst), fp);
+                .insert(SessionStore::canonical_or_absolute(&dst), fp.clone());
+            // M32 (`P1-08`): Advance watcher code/engine baselines & durable probe paths on
+            // internal disk publication so a subsequent unpublished Studio edit before the next
+            // watcher poll is never overwritten!
+            if !s.is_archive_session()
+                && (ws_path.starts_with("code/") || ws_path.starts_with("engines/"))
+            {
+                if maybe_bytes.is_some() {
+                    s.watched_disk_code_fps.insert(ws_path.clone(), fp);
+                    s.admitted_deep_disk_code_paths.insert(ws_path.clone());
+                } else {
+                    s.watched_disk_code_fps.remove(&ws_path);
+                }
+            }
             disk_written_paths.push(ws_path.clone());
             written_non_pc_images.push((ws_path, dst, maybe_bytes));
         }
         if let Some(updated_manifest) = self.flushed_project_manifest {
             s.observed_project_manifest = Some(updated_manifest);
+            s.restore_session_meta_from_workspace();
         }
         (
             self.written_pc,
@@ -1707,21 +1731,21 @@ pub(super) fn manifest_to_meta_projection(
 /// - When disk `project.json` changed since `s.observed_project_manifest`, runs a strict 3-way
 ///   merge against the observed baseline and fails closed on overlapping metadata conflicts!
 /// - Applies explicit clearing (`None`, empty `pc_entries`, removed `design_states`) faithfully.
+/// M32 (`P1-05`): Planned project manifest synchronization separating whether a disk write is
+/// needed (`disk_op`) from whether in-memory `observed_project_manifest` & `workspace.meta` must
+/// synchronize (e.g. when 3-way merge yields a result already identical to disk!).
+pub(super) struct PlannedProjectManifestMeta {
+    pub disk_op: Option<(super::DiskBatchOp, PathBuf, String)>,
+    pub next_manifest: crate::dotproj::DotprojManifest,
+    pub next_fp: String,
+}
+
 pub(super) fn prepare_project_json_meta_disk_op(
     s: &super::Session,
     pre_meta: &crate::workspace_store::ProjectMetaState,
     post_meta: &crate::workspace_store::ProjectMetaState,
     allowed_roots: &[PathBuf],
-) -> Result<
-    Option<(
-        super::DiskBatchOp,
-        PathBuf,
-        String,
-        crate::dotproj::DotprojManifest,
-        String,
-    )>,
-    String,
-> {
+) -> Result<Option<PlannedProjectManifestMeta>, String> {
     if pre_meta == post_meta || s.is_archive_session() {
         return Ok(None);
     }
@@ -1862,21 +1886,30 @@ pub(super) fn prepare_project_json_meta_disk_op(
     next_manifest.pc_entries = merged_meta.pc_entries;
     next_manifest.design_states = merged_meta.design_states;
     if next_manifest == existing_manifest {
-        return Ok(None);
+        // M32 (`P1-05`): Even when the clean 3-way merge already equals `existing_manifest` on
+        // disk (no redundant disk write needed), STILL return the observed manifest snapshot so
+        // the session advances `observed_project_manifest` and synchronizes its live metadata!
+        return Ok(Some(PlannedProjectManifestMeta {
+            disk_op: None,
+            next_manifest: existing_manifest,
+            next_fp: existing_fp,
+        }));
     }
     let next_bytes = serde_json::to_vec_pretty(&next_manifest)
         .map_err(|e| format!("Serialize project.json metadata: {e}"))?;
     let next_fp = super::sha256_hex(&next_bytes);
-    Ok(Some((
-        super::DiskBatchOp::Write {
-            dst: manifest_path,
-            bytes: next_bytes,
-        },
-        canon_manifest,
-        existing_fp,
+    Ok(Some(PlannedProjectManifestMeta {
+        disk_op: Some((
+            super::DiskBatchOp::Write {
+                dst: manifest_path,
+                bytes: next_bytes,
+            },
+            canon_manifest,
+            existing_fp,
+        )),
         next_manifest,
         next_fp,
-    )))
+    }))
 }
 
 /// Phase-1 two-store publication helper: executes complete fingerprint verification, journaled
@@ -1968,17 +2001,18 @@ pub(super) fn flush_main_commit_to_disk_two_phase(
     let mut proj_meta_prior_fp: Option<(PathBuf, String)> = None;
     let mut flushed_project_manifest: Option<(crate::dotproj::DotprojManifest, String)> = None;
     let post_meta = s.workspace.history().live_view().tree_snapshot().meta.clone();
-    if let Some((proj_meta_op, canon_manifest, prior_fp, next_manifest, next_fp)) =
+    if let Some(planned) =
         prepare_project_json_meta_disk_op(s, pre_meta, &post_meta, allowed_roots)?
     {
-        // M31 (`P0-05`): If our clean 3-way merge absorbed disjoint metadata from another
-        // cooperating Dotwork session on disk, synchronize `s.workspace` + `s` live metadata BEFORE
-        // `cas_commit` runs so disk, CAS, and in-memory metadata agree 100% (and caller rollback
-        // restores the pre-tx history if the disk batch fails!).
-        s.sync_live_meta_from_manifest(&next_manifest);
-        batch_ops.push(proj_meta_op);
-        proj_meta_prior_fp = Some((canon_manifest, prior_fp));
-        flushed_project_manifest = Some((next_manifest, next_fp));
+        // M31/M32 (`P0-05`, `P0-02`, `P1-05`): Synchronize ONLY `s.workspace` live metadata BEFORE
+        // `cas_commit` runs (never mutating `Session` mirror fields until disk + CAS succeed!), so
+        // disk, CAS, and workspace agree 100% AND any disk/CAS failure rolls back cleanly!
+        s.sync_workspace_meta_from_manifest(&planned.next_manifest);
+        if let Some((proj_meta_op, canon_manifest, prior_fp)) = planned.disk_op {
+            batch_ops.push(proj_meta_op);
+            proj_meta_prior_fp = Some((canon_manifest, prior_fp));
+        }
+        flushed_project_manifest = Some((planned.next_manifest, planned.next_fp));
     }
     let merged_expected_fps = expected_prior_fps.map(|base| {
         let mut m = base.clone();
@@ -2335,11 +2369,27 @@ impl SessionStore {
         for (ref_k, scope) in loaded_scopes {
             tmp_scopes.entry(ref_k).or_insert(scope);
         }
-        for (bid, conflicts) in loaded_beat_hydrated_conflicts {
-            tmp_beat_hydrated_meta_conflicts
-                .entry(bid)
-                .or_insert(conflicts);
-        }
+        // M32 (`P0-03`): NEVER import raw persisted `b-N` keys from `loaded_beat_hydrated_conflicts`
+        // directly into `tmp_beat_hydrated_meta_conflicts` (reconstructed Takes allocate fresh
+        // sequential beat IDs in `tmp_history`!). Instead, resolve each persisted Take's own
+        // authoritative conflict snapshot by walking `persisted`'s DAG and bind it ONLY to the
+        // newly minted beat ID created in `tmp_history`!
+        let resolve_persisted_beat_conflicts =
+            |start_bid: &str| -> Option<Vec<crate::history_engine::CompositionConflict>> {
+                let mut seen = std::collections::BTreeSet::new();
+                let mut cur = Some(start_bid.to_string());
+                let p_main = persisted.live_beat_id();
+                while let Some(bid) = cur {
+                    if bid == p_main || !seen.insert(bid.clone()) {
+                        break;
+                    }
+                    if let Some(snap) = loaded_beat_hydrated_conflicts.get(&bid) {
+                        return Some(snap.clone());
+                    }
+                    cur = persisted.get_beat(&bid).and_then(|b| b.parent_id.clone());
+                }
+                None
+            };
         for (ref_k, conflicts) in loaded_hydrated_conflicts {
             if !conflicts.is_empty() {
                 let dst = tmp_hydrated_meta_conflicts.entry(ref_k).or_default();
@@ -2462,6 +2512,26 @@ impl SessionStore {
                 .map_err(|e| format!("Failed to restore take `{take_ref}`: {e}"))?;
             let mut tx = WorkspaceTransaction::new("live-bar", "user", "Restored unsaved draft");
             tx.ops = ops;
+            // M32 (`P0-03`): Reconcile this Take's persisted per-beat conflict snapshot (including
+            // explicit `Some(vec![])` resolution tombstones!) from `persisted`'s own beat namespace
+            // before re-evaluating against `current_main_meta`!
+            let persisted_beat_snap = resolve_persisted_beat_conflicts(&persisted_draft_beat);
+            match &persisted_beat_snap {
+                Some(snap) if snap.is_empty() => {
+                    tmp_hydrated_meta_conflicts.remove(&take_ref);
+                }
+                Some(snap) => {
+                    let dst = tmp_hydrated_meta_conflicts
+                        .entry(take_ref.clone())
+                        .or_default();
+                    for c in snap {
+                        if !dst.iter().any(|e| e.path == c.path && e.reason == c.reason) {
+                            dst.push(c.clone());
+                        }
+                    }
+                }
+                None => {}
+            }
             if meta_changed {
                 // M26/M28 (`P0-6`, `P0-10`): Per-key conflict-preserving 3-way metadata merge keeps
                 // ALL unrelated `main` edits alongside non-conflicting Take edits AND records any
@@ -2509,6 +2579,8 @@ impl SessionStore {
                     if !conflicts.is_empty() {
                         tmp_beat_hydrated_meta_conflicts.insert(bid.clone(), conflicts);
                     }
+                } else if matches!(persisted_beat_snap.as_ref(), Some(snap) if snap.is_empty()) {
+                    tmp_beat_hydrated_meta_conflicts.insert(bid.clone(), Vec::new());
                 }
             }
             reconstructed_any = true;
@@ -4064,6 +4136,7 @@ impl SessionStore {
                     .history_mut()
                     .rollback_failed_take_commit(prev_take_abort);
                 s.restore_take_side_state(prev_side_state);
+                s.restore_session_meta_from_workspace();
                 s.maybe_auto_compact_and_prune();
             };
 
@@ -4371,7 +4444,12 @@ impl SessionStore {
 
                 let next_meta = s.workspace.meta().clone();
                 s.apply_meta(&next_meta);
-                s.rev = res.rev;
+                // M32 (`P1-04`): Report the actual post-sync `main` beat/tree/rev (which may have
+                // absorbed disjoint cooperating-session metadata from `project.json`!).
+                let final_rev = s.workspace.rev();
+                let final_beat_id = Some(s.workspace.history().live_beat_id().to_string());
+                let final_tree_sha = s.workspace.history().live_tree_sha256().to_string();
+                s.rev = final_rev;
                 let report = s.run_reactors(
                     &self.reactors,
                     &res.changed_paths,
@@ -4380,16 +4458,16 @@ impl SessionStore {
                 let events = report.events;
                 let restored_payload = Some(json!({
                     "rev": s.rev,
-                    "beatId": res.beat_id,
+                    "beatId": final_beat_id,
                     "changedPaths": res.changed_paths,
                 }));
 
                 let out = json!({
                     "ok": true,
                     "refName": ref_key,
-                    "rev": res.rev,
-                    "beatId": res.beat_id,
-                    "treeSha256": res.tree_sha256,
+                    "rev": final_rev,
+                    "beatId": final_beat_id,
+                    "treeSha256": final_tree_sha,
                     "changedPaths": res.changed_paths,
                     "diskWrittenPaths": disk_written_paths,
                     "remainingUnsavedPaths": remaining_unsaved_paths,
