@@ -160,7 +160,7 @@ fn infer_token_prefix_from_view(view: &TreeView<'_>) -> Option<String> {
     None
 }
 
-fn diff_tree_paths(base: &TreeView<'_>, draft: &TreeView<'_>) -> Vec<Value> {
+pub(super) fn diff_tree_paths(base: &TreeView<'_>, draft: &TreeView<'_>) -> Vec<Value> {
     let base_docs = &base.tree_snapshot().docs;
     let draft_docs = &draft.tree_snapshot().docs;
     let mut all_paths: BTreeSet<&str> = BTreeSet::new();
@@ -211,6 +211,7 @@ fn count_beats_ahead(h: &GraphHistoryStore, ref_name: &str) -> usize {
     let mut cur_id = tip;
     let mut count = 0usize;
     let mut seen: BTreeSet<String> = BTreeSet::new();
+    let max_hops = h.beats().len() + 2;
     while cur_id != stop_id && cur_id != main_id && seen.insert(cur_id.clone()) {
         let Some(beat) = h.get_beat(&cur_id) else {
             break;
@@ -220,7 +221,7 @@ fn count_beats_ahead(h: &GraphHistoryStore, ref_name: &str) -> usize {
             Some(parent) => cur_id = parent.clone(),
             None => break,
         }
-        if count >= 256 {
+        if count >= max_hops {
             break;
         }
     }
@@ -1243,6 +1244,7 @@ pub(super) fn prepare_companion_disk_ops(
                 .any(|r| canon.starts_with(&SessionStore::canonical_or_absolute(r)))
     };
     // Build prospective view containing the exact `.pc` sources being written/removed in this batch!
+    let pre_live_view = s.workspace.history().live_view();
     let mut prospective_view = s.workspace.history().live_view();
     for (rel, text) in written_pc {
         prospective_view = prospective_view.with_text_overlay(&format!("pc/{rel}"), text)?;
@@ -1250,11 +1252,33 @@ pub(super) fn prepare_companion_disk_ops(
     for rel in removed_pc {
         prospective_view = prospective_view.with_delete_overlay(&format!("pc/{rel}"))?;
     }
-    let expected_companion_fp = |canon: &Path| -> String {
-        s.tracked_companion_disk_fps
-            .get(canon)
-            .cloned()
-            .unwrap_or_else(|| MISSING_BASELINE_SENTINEL.to_string())
+    // P1.14: For companions outside the startup scan cap, verify whether the on-disk companion
+    // matches the exact compiled output of `pre_live_view` (proving it is an unmodified generated
+    // companion) rather than blocking large workspaces; hand-edited companions still fail closed!
+    let expected_companion_fp = |rel: &str, ext: &str, abs: &Path, canon: &Path| -> String {
+        if let Some(tracked) = s.tracked_companion_disk_fps.get(canon) {
+            return tracked.clone();
+        }
+        if abs.is_file() {
+            if let Ok(disk_bytes) = std::fs::read(abs) {
+                if let Ok(pre_compiled) = compile_pc_from_view(
+                    &pre_live_view,
+                    rel,
+                    None,
+                    false,
+                    None,
+                    &s.project_fonts,
+                    &s.project_global_styles,
+                ) {
+                    if let Some(expected_str) = pre_compiled.get(ext).and_then(Value::as_str) {
+                        if disk_bytes == expected_str.as_bytes() {
+                            return super::sha256_hex(&disk_bytes);
+                        }
+                    }
+                }
+            }
+        }
+        MISSING_BASELINE_SENTINEL.to_string()
     };
     for (rel, _) in written_pc {
         let pc_abs = pc_base.join(rel);
@@ -1296,7 +1320,10 @@ pub(super) fn prepare_companion_disk_ops(
                 .get("tsx")
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("Compiled output for `{rel}` missing `tsx` payload."))?;
-            companion_expected_fps.insert(canon_tsx.clone(), expected_companion_fp(&canon_tsx));
+            companion_expected_fps.insert(
+                canon_tsx.clone(),
+                expected_companion_fp(rel, "tsx", &tsx_abs, &canon_tsx),
+            );
             ops.push(super::DiskBatchOp::Write {
                 dst: tsx_abs,
                 bytes: tsx.as_bytes().to_vec(),
@@ -1310,7 +1337,10 @@ pub(super) fn prepare_companion_disk_ops(
                 .get("css")
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("Compiled output for `{rel}` missing `css` payload."))?;
-            companion_expected_fps.insert(canon_css.clone(), expected_companion_fp(&canon_css));
+            companion_expected_fps.insert(
+                canon_css.clone(),
+                expected_companion_fp(rel, "css", &css_abs, &canon_css),
+            );
             ops.push(super::DiskBatchOp::Write {
                 dst: css_abs,
                 bytes: css.as_bytes().to_vec(),
@@ -1330,8 +1360,10 @@ pub(super) fn prepare_companion_disk_ops(
                     .map(|set| set.contains(&canon_comp))
                     .unwrap_or_else(|| comp_abs.is_file());
             if should_remove && comp_abs.is_file() {
-                companion_expected_fps
-                    .insert(canon_comp.clone(), expected_companion_fp(&canon_comp));
+                companion_expected_fps.insert(
+                    canon_comp.clone(),
+                    expected_companion_fp(rel, ext, &comp_abs, &canon_comp),
+                );
                 ops.push(super::DiskBatchOp::Remove { dst: comp_abs });
                 removed_companions.push((rel.clone(), ext.to_string()));
             }
@@ -1391,14 +1423,21 @@ pub(super) fn record_take_first_touch_baselines(
             } else if let Some(last_fp) = s.last_disk_flushed_non_pc.get(ws_path) {
                 disk_fps.push((ws_path.clone(), last_fp.clone()));
             } else if let Some(dst) = resolve_ws_path_on_disk_checked(s, ws_path)? {
-                // P1-3: Anchor on the session-open disk fingerprint (`initial_host_disk_fps`)
-                // when this host file existed at session open so an intervening IDE edit before
-                // first stage is NEVER silently blessed as the Take's baseline!
+                // P0.5 + P1-3: Anchor on the session-open disk fingerprint (`initial_host_disk_fps`)
+                // and distinguish known-missing (complete scan) vs unscanned (truncated scan) —
+                // NEVER silently bless live disk bytes for a file outside the startup scan or
+                // created externally after session open!
                 let canon = SessionStore::canonical_or_absolute(&dst);
                 if let Some(open_fp) = s.initial_host_disk_fps.get(&canon) {
                     disk_fps.push((ws_path.clone(), open_fp.clone()));
-                } else if let Ok(fp) = disk_baseline_fingerprint(&dst) {
-                    disk_fps.push((ws_path.clone(), fp));
+                } else if s.initial_host_scan_complete {
+                    disk_fps.push((ws_path.clone(), MISSING_BASELINE_SENTINEL.to_string()));
+                } else if dst.exists() {
+                    return Err(format!(
+                        "Cannot establish first-touch baseline for `{ws_path}` without explicit `expectedDiskFps`: file was outside startup scan budget."
+                    ));
+                } else {
+                    disk_fps.push((ws_path.clone(), MISSING_BASELINE_SENTINEL.to_string()));
                 }
             }
         }
@@ -1677,53 +1716,6 @@ pub(super) fn flush_main_commit_to_disk_two_phase(
     ))
 }
 
-/// Stage & commit ALL `.pc`, paired `.pc.tsx`/`.pc.css` companions (when requested), and
-/// non-`.pc` file writes/removals from a freshly committed `main` tree in ONE journaled
-/// `apply_disk_batch_atomic_two_phase` + `finalize` transaction.
-pub(super) fn flush_main_commit_to_disk(
-    s: &mut super::Session,
-    changed_paths: &[String],
-    validated_non_pc_dsts: &BTreeMap<String, PathBuf>,
-    allowed_roots: &[PathBuf],
-    regenerate_compiled: bool,
-    pre_existing_companions: Option<&BTreeSet<PathBuf>>,
-    explicit_deletes: &BTreeSet<String>,
-    expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
-) -> Result<
-    (
-        Vec<(String, String)>,
-        Vec<String>,
-        Vec<String>,
-        Vec<(String, PathBuf, Option<Vec<u8>>)>,
-        Vec<String>,
-    ),
-    String,
-> {
-    let (prepared_commit, disk_guard) = flush_main_commit_to_disk_two_phase(
-        s,
-        changed_paths,
-        validated_non_pc_dsts,
-        allowed_roots,
-        regenerate_compiled,
-        pre_existing_companions,
-        explicit_deletes,
-        expected_prior_fps,
-        None,
-    )?;
-    let durability_warning = disk_guard
-        .finalize()
-        .map_err(|err| format!("Failed to finalize saved draft disk batch: {err}"))?;
-    let (written_pc, removed_pc, disk_written_paths, written_non_pc_images) =
-        prepared_commit.commit_session_trackers(s);
-    let warnings = durability_warning.into_iter().collect();
-    Ok((
-        written_pc,
-        removed_pc,
-        disk_written_paths,
-        written_non_pc_images,
-        warnings,
-    ))
-}
 
 fn disk_baseline_fingerprint(dst: &Path) -> Result<String, String> {
     match std::fs::read(dst) {
@@ -1891,18 +1883,28 @@ impl SessionStore {
         Ok(head_sync_warn)
     }
 
-    fn persist_live_draft_store_full_with_held_lock(
+    pub(super) fn persist_live_draft_store_full_with_held_lock(
+        &self,
+        s: &mut super::Session,
+        dir: &Path,
+        lock: &crate::history_engine::persist::PersistDirLock,
+    ) -> Result<Option<String>, String> {
+        self.persist_live_draft_store_full_with_held_lock_and_tx(s, dir, lock, None)
+    }
+
+    pub(super) fn persist_live_draft_store_full_with_held_lock_and_tx(
         &self,
         s: &mut super::Session,
         dir: &Path,
         _lock: &crate::history_engine::persist::PersistDirLock,
+        committed_tx_id: Option<&str>,
     ) -> Result<Option<String>, String> {
         self.verify_persisted_generation_for_write(s, dir)?;
         let draft_meta = Self::build_persisted_draft_meta(s);
         let (new_gen, head_sync_warn) = s
             .workspace
             .history()
-            .save_to_dir_with_meta(dir, Some(&draft_meta))?;
+            .save_to_dir_with_meta_and_tx(dir, Some(&draft_meta), committed_tx_id)?;
         s.persisted_draft_needs_full_rewrite = false;
         s.persisted_draft_generation = new_gen;
         s.persisted_draft_head_exists = true;
@@ -2032,7 +2034,7 @@ impl SessionStore {
                     continue;
                 };
                 if !ref_baselines.contains_key(path) {
-                    let fp = match persisted_base_view.read_bytes(path) {
+                    let fp = match persisted_base_view.read_bytes_strict(path)? {
                         Some(base_bytes) => super::sha256_hex(base_bytes.as_ref()),
                         None => MISSING_BASELINE_SENTINEL.to_string(),
                     };
@@ -2061,15 +2063,23 @@ impl SessionStore {
                     let media = Some(doc_ref.media_type.clone());
                     let retention = Some(doc_ref.retention);
                     if doc_ref.kind == crate::workspace_store::DocKind::Text {
-                        if let Some(text) = persisted_draft_view.read_text(path) {
-                            ops.push(DocOp::PutText {
-                                path: path.to_string(),
-                                content: text,
-                                media_type: media,
-                                retention,
-                            });
-                        }
-                    } else if let Some(bytes) = persisted_draft_view.read_bytes(path) {
+                        let text = persisted_draft_view
+                            .read_text_strict(path)?
+                            .ok_or_else(|| {
+                                format!("Hydration integrity error: missing text doc `{path}`.")
+                            })?;
+                        ops.push(DocOp::PutText {
+                            path: path.to_string(),
+                            content: text,
+                            media_type: media,
+                            retention,
+                        });
+                    } else {
+                        let bytes = persisted_draft_view
+                            .read_bytes_strict(path)?
+                            .ok_or_else(|| {
+                                format!("Hydration integrity error: missing blob doc `{path}`.")
+                            })?;
                         ops.push(DocOp::PutBlob {
                             path: path.to_string(),
                             media_type: media,
@@ -2273,7 +2283,16 @@ impl SessionStore {
                 None => (MAIN_REF.to_string(), h.live_view()),
             },
         };
-        let tree_sha = view.tree_snapshot().compute_hash();
+        let pending_dels: Vec<String> = if effective_ref == MAIN_REF {
+            Vec::new()
+        } else {
+            s.draft_pending_deletes
+                .get(&effective_ref)
+                .map(|set| set.iter().cloned().collect())
+                .unwrap_or_default()
+        };
+        let tree_sha =
+            compute_review_draft_hash(&view.tree_snapshot().compute_hash(), &pending_dels);
         let source_map = build_source_map_for_view(&view);
         Ok(json!({
             "refName": effective_ref,
@@ -3151,17 +3170,33 @@ impl SessionStore {
                 // ONLY retire the Take when the COMPLETE outstanding Take intent (including any
                 // un-selected pending deletions on a scoped Keep!) is empty!
                 let remaining_unsaved_paths = all_ref_pending_deletes.clone();
+                let prev_take_abort = s.workspace.history().take_abort_snapshot(&ref_key);
+                let prev_baselines = s.draft_disk_baselines.clone();
+                let prev_pending_deletes = s.draft_pending_deletes.clone();
+                let prev_scopes = s.draft_requested_scopes.clone();
                 if remaining_unsaved_paths.is_empty() {
                     s.draft_disk_baselines.remove(&ref_key);
                     s.draft_pending_deletes.remove(&ref_key);
                     s.draft_requested_scopes.remove(&ref_key);
                     let _ = s.workspace.history_mut().delete_take(&ref_key);
                 }
+                // P1.2: Pre-commit CAS failure on non-mutating Keep MUST roll back in-memory
+                // Take retirement and fail closed (NEVER convert pre-commit failure to ok:true!).
                 let persistence_warning = if remaining_unsaved_paths.is_empty() {
                     if let Some((ref dir, ref lock)) = held_persist_lock {
                         match self.persist_live_draft_store_full_with_held_lock(s, dir, lock) {
                             Ok(warn) => warn,
-                            Err(err) => Some(err),
+                            Err(err) => {
+                                s.workspace
+                                    .history_mut()
+                                    .rollback_failed_take_commit(prev_take_abort);
+                                s.draft_disk_baselines = prev_baselines;
+                                s.draft_pending_deletes = prev_pending_deletes;
+                                s.draft_requested_scopes = prev_scopes;
+                                return Err(format!(
+                                    "Failed to persist Take retirement to CAS: {err}"
+                                ));
+                            }
                         }
                     } else {
                         None
@@ -3169,6 +3204,7 @@ impl SessionStore {
                 } else {
                     None
                 };
+                let durability_warnings: Vec<String> = persistence_warning.iter().cloned().collect();
                 let out = json!({
                     "ok": true,
                     "refName": ref_key,
@@ -3180,6 +3216,7 @@ impl SessionStore {
                     "remainingUnsavedPaths": remaining_unsaved_paths,
                     "mutated": false,
                     "regenerationWarnings": Vec::<String>::new(),
+                    "durabilityWarnings": durability_warnings,
                     "persistenceWarning": persistence_warning,
                 });
                 (rev, out, Vec::new(), None)
@@ -3653,14 +3690,23 @@ impl SessionStore {
                     return Err(format!("Failed to prepare residual draft state: {err}"));
                 }
 
-                // P1-1: Compute target CAS generation for two-phase commit so `disk-tx/pending.json`
-                // stays alive until CAS `head.json` atomically reaches `target_generation`!
+                // P0.2 + P1-1: Compute unique durable `tx_id` + target CAS generation for 2PC so
+                // `disk-tx/pending.json` proves THIS exact transaction committed in CAS!
+                static KEEP_TX_SEQ: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(1);
+                let tx_id = format!(
+                    "keep-{}-{}-{}",
+                    std::process::id(),
+                    now_epoch_ms(),
+                    KEEP_TX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                );
                 let cas_commit_marker = match held_persist_lock {
                     Some((ref dir, _)) => {
                         match crate::history_engine::persist::next_head_generation_strict(dir) {
                             Ok(target_gen) => Some(super::DiskTxCasCommitMarker {
                                 cas_dir: dir.to_string_lossy().to_string(),
                                 target_generation: target_gen,
+                                tx_id: tx_id.clone(),
                             }),
                             Err(err) => {
                                 rollback_in_memory(
@@ -3711,11 +3757,16 @@ impl SessionStore {
                     }
                 };
 
-                // Two-store atomic commit point: install CAS `head.json` BEFORE unlinking
-                // `disk-tx/pending.json`! If CAS persistence fails before reaching
-                // `target_generation`, roll back BOTH disk AND in-memory state cleanly!
+                // Two-store atomic commit point: install CAS `head.json` carrying `tx_id` BEFORE
+                // unlinking `disk-tx/pending.json`! If CAS persistence fails BEFORE head rename,
+                // conflict-aware roll back BOTH disk AND in-memory state cleanly!
                 let cas_warn = if let Some((ref dir, ref lock)) = held_persist_lock {
-                    match self.persist_live_draft_store_full_with_held_lock(s, dir, lock) {
+                    match self.persist_live_draft_store_full_with_held_lock_and_tx(
+                        s,
+                        dir,
+                        lock,
+                        Some(&tx_id),
+                    ) {
                         Ok(warn) => warn,
                         Err(err) => {
                             let rb_err = match disk_guard.rollback(format!(
@@ -3741,12 +3792,17 @@ impl SessionStore {
                     None
                 };
 
-                // CAS head is now durably committed (or session is non-disk-backed): finalize
-                // `disk-tx/pending.json`! Even if unlinking `pending.json` fails now, crash
-                // recovery checks `cas_commit.target_generation` and finishes finalization cleanly.
-                let disk_finalize_warn = match disk_guard.finalize() {
-                    Ok(warn) => warn,
-                    Err(err) => Some(err),
+                // P0.1 + P1.1: CAS head is now installed (single irreversible commit point crossed!).
+                // NEVER roll back disk after CAS success! If CAS dir fsync failed (`cas_warn.is_some()`),
+                // retain `pending.json` + `pending-priors/`; otherwise unlink `pending.json` without
+                // ever rolling back disk on cleanup error!
+                let disk_finalize_warn = if held_persist_lock.is_some() {
+                    disk_guard.finalize_after_cas_commit(cas_warn.is_none())
+                } else {
+                    match disk_guard.finalize_disk_only() {
+                        Ok(warn) => warn,
+                        Err(err) => Some(err),
+                    }
                 };
 
                 let (written_pc, _removed_pc, disk_written_paths, written_non_pc) =
@@ -3846,15 +3902,29 @@ impl SessionStore {
                         let _ = s.workspace.history_mut().delete_take(&ref_key);
                     }
                 }
+                // P1.2: Roll back Take retirement cleanly if pre-commit CAS persistence fails!
                 let persistence_warning = if let Some((ref dir, ref lock)) = held_persist_lock {
                     match self.persist_live_draft_store_full_with_held_lock(s, dir, lock) {
                         Ok(warn) => warn,
-                        Err(err) => Some(err),
+                        Err(err) => {
+                            rollback_in_memory(
+                                s,
+                                prev_rev,
+                                prev_undo,
+                                prev_take_abort,
+                                prev_draft_baselines,
+                                prev_beat_baselines,
+                                prev_pending_deletes,
+                                prev_scopes,
+                            );
+                            return Err(format!("Failed to persist Take retirement to CAS: {err}"));
+                        }
                     }
                 } else {
                     None
                 };
                 s.workspace.history_mut().maybe_auto_compact();
+                let durability_warnings: Vec<String> = persistence_warning.iter().cloned().collect();
                 let out = json!({
                     "ok": true,
                     "refName": ref_key,
@@ -3866,6 +3936,7 @@ impl SessionStore {
                     "remainingUnsavedPaths": remaining_unsaved_paths,
                     "mutated": res.mutated,
                     "regenerationWarnings": Vec::<String>::new(),
+                    "durabilityWarnings": durability_warnings,
                     "persistenceWarning": persistence_warning,
                 });
                 (s.rev, out, Vec::new(), None)
@@ -4303,79 +4374,74 @@ impl SessionStore {
             .unwrap_or("Updated live draft.")
             .to_string();
         let next_content = if let Some(edits_val) = ai_val.get("edits") {
-            if edits_val.is_null() {
-                None
-            } else {
-                // P2-2: If `edits` is present and non-null, it MUST be a non-empty array of valid
-                // unambiguous edits — NEVER silently ignore a malformed `edits` container and fall
-                // through to `content`!
-                let Some(edits_arr) = edits_val.as_array() else {
+            // P2.5: Explicit `"edits": null` MUST fail closed rather than falling through to
+            // whole-file `content` replacement (distinguish omitted vs malformed!).
+            let Some(edits_arr) = edits_val.as_array() else {
+                return Ok(json!({
+                    "ok": false,
+                    "mode": "error",
+                    "threadId": thread_id,
+                    "refName": ref_key,
+                    "reply": reply,
+                    "error": "Designer `edits` field must be an array.",
+                }));
+            };
+            if edits_arr.is_empty() {
+                return Ok(json!({
+                    "ok": false,
+                    "mode": "error",
+                    "threadId": thread_id,
+                    "refName": ref_key,
+                    "reply": reply,
+                    "error": "Designer `edits` array must not be empty.",
+                }));
+            }
+            let mut patched = file_content.clone();
+            for (idx, ed) in edits_arr.iter().enumerate() {
+                let Some(find) = ed.get("find").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
                     return Ok(json!({
                         "ok": false,
                         "mode": "error",
                         "threadId": thread_id,
                         "refName": ref_key,
                         "reply": reply,
-                        "error": "Designer `edits` field must be an array.",
+                        "error": format!("Designer edit #{idx} is missing a non-empty `find` string."),
                     }));
                 };
-                if edits_arr.is_empty() {
+                let Some(replace) = ed.get("replace").and_then(Value::as_str) else {
                     return Ok(json!({
                         "ok": false,
                         "mode": "error",
                         "threadId": thread_id,
                         "refName": ref_key,
                         "reply": reply,
-                        "error": "Designer `edits` array must not be empty.",
+                        "error": format!("Designer edit #{idx} is missing a `replace` string."),
+                    }));
+                };
+                let match_count = patched.matches(find).count();
+                if match_count == 0 {
+                    return Ok(json!({
+                        "ok": false,
+                        "mode": "error",
+                        "threadId": thread_id,
+                        "refName": ref_key,
+                        "reply": reply,
+                        "error": format!("Designer edit #{idx} did not match current file content."),
                     }));
                 }
-                let mut patched = file_content.clone();
-                for (idx, ed) in edits_arr.iter().enumerate() {
-                    let Some(find) = ed.get("find").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-                        return Ok(json!({
-                            "ok": false,
-                            "mode": "error",
-                            "threadId": thread_id,
-                            "refName": ref_key,
-                            "reply": reply,
-                            "error": format!("Designer edit #{idx} is missing a non-empty `find` string."),
-                        }));
-                    };
-                    let Some(replace) = ed.get("replace").and_then(Value::as_str) else {
-                        return Ok(json!({
-                            "ok": false,
-                            "mode": "error",
-                            "threadId": thread_id,
-                            "refName": ref_key,
-                            "reply": reply,
-                            "error": format!("Designer edit #{idx} is missing a `replace` string."),
-                        }));
-                    };
-                    let match_count = patched.matches(find).count();
-                    if match_count == 0 {
-                        return Ok(json!({
-                            "ok": false,
-                            "mode": "error",
-                            "threadId": thread_id,
-                            "refName": ref_key,
-                            "reply": reply,
-                            "error": format!("Designer edit #{idx} did not match current file content."),
-                        }));
-                    }
-                    if match_count > 1 {
-                        return Ok(json!({
-                            "ok": false,
-                            "mode": "error",
-                            "threadId": thread_id,
-                            "refName": ref_key,
-                            "reply": reply,
-                            "error": format!("Designer edit #{idx} matched {match_count} locations ambiguously; provide more context."),
-                        }));
-                    }
-                    patched = patched.replacen(find, replace, 1);
+                if match_count > 1 {
+                    return Ok(json!({
+                        "ok": false,
+                        "mode": "error",
+                        "threadId": thread_id,
+                        "refName": ref_key,
+                        "reply": reply,
+                        "error": format!("Designer edit #{idx} matched {match_count} locations ambiguously; provide more context."),
+                    }));
                 }
-                Some(patched)
+                patched = patched.replacen(find, replace, 1);
             }
+            Some(patched)
         } else {
             None
         }

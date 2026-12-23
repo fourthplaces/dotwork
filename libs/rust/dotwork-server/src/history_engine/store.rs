@@ -1982,9 +1982,10 @@ impl GraphHistoryStore {
         let beat = self.get_beat(beat_id)?.clone();
         let tree = self.trees.get(&beat.tree_sha256)?.clone();
         let mut next_docs = tree.docs.clone();
-        // Artistic Undo/Redo/Restore strictly preserves `RetentionPolicy::ImmutableSource` docs!
+        // P1.9: Artistic Undo/Redo/Restore strictly preserves `RetentionPolicy::ImmutableSource`
+        // docs even when the target tree contains an older versioned document at the same path!
         for (path, doc) in &self.live_docs {
-            if doc.retention == RetentionPolicy::ImmutableSource && !next_docs.contains_key(path) {
+            if doc.retention == RetentionPolicy::ImmutableSource {
                 next_docs.insert(path.clone(), doc.clone());
             }
         }

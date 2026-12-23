@@ -480,22 +480,7 @@ impl SessionStore {
                 }
             }
 
-            let mut revoked_lease_count = 0usize;
-
-            if is_gross_rewrite {
-                s.epoch = s.epoch.saturating_add(1);
-                revoked_lease_count = s.reconciler.invalidate_for_epoch_bump().len();
-            }
-
-            if !id_remap.is_empty() {
-                s.roster.get_mut().apply_id_remap(clean, &id_remap);
-                s.reconciler.remap_paths_for_file(clean, &id_remap);
-            }
-
             let present_ids = collect_doc_source_ids(&new_doc);
-            s.room
-                .reattach_or_remap_anchors(clean, &present_ids, &id_remap, now_ms);
-
             let lowered_count = lowered_ops.as_ref().map(|v| v.len()).unwrap_or(0);
             let forward_ops = lowered_ops.unwrap_or_else(|| {
                 vec![StateOp::PcReplace {
@@ -523,8 +508,8 @@ impl SessionStore {
             let mut durability_warning: Option<String> = None;
             if merged_with_studio_head {
                 // Push merged hash FIRST so the file watcher suppresses self-echo, then flush
-                // `merged_doc` atomically to disk BEFORE advancing `s.workspace` so a disk write
-                // error fails closed without leaving memory diverged from disk.
+                // `merged_doc` atomically to disk BEFORE advancing `s.workspace` or collaboration
+                // remaps so a disk write error fails closed with ZERO mutated collaboration state!
                 let merged_hash = sha256_hex(normalized_text.as_bytes());
                 let hist = s
                     .recent_studio_pc_hashes
@@ -572,6 +557,19 @@ impl SessionStore {
             }
 
             let commit = s.workspace.commit(disk_tx)?;
+            // P1.7: Apply epoch bump, lease revocation, roster/reconciler ID remaps, and anchor
+            // reattachment strictly AFTER both disk publication AND workspace commit succeed!
+            let mut revoked_lease_count = 0usize;
+            if is_gross_rewrite {
+                s.epoch = s.epoch.saturating_add(1);
+                revoked_lease_count = s.reconciler.invalidate_for_epoch_bump().len();
+            }
+            if !id_remap.is_empty() {
+                s.roster.get_mut().apply_id_remap(clean, &id_remap);
+                s.reconciler.remap_paths_for_file(clean, &id_remap);
+            }
+            s.room
+                .reattach_or_remap_anchors(clean, &present_ids, &id_remap, now_ms);
             s.rev = commit.rev;
             let rev = s.rev;
             let epoch = s.epoch;

@@ -408,6 +408,9 @@ pub struct Session {
     /// flush (P1-3), so first-touch Take baselines anchor on the file the session opened with
     /// rather than silently blessing an intervening IDE edit!
     pub initial_host_disk_fps: BTreeMap<PathBuf, String>,
+    /// True when the startup host-file scan finished without hitting file-count, depth, or size
+    /// truncation bounds (P0.5: distinguishes known-missing files at open from unscanned files!).
+    pub initial_host_scan_complete: bool,
     /// Staged host-file deletions rehydrated after a server restart when plain-folder `main` does
     /// not materialize the host file in its initial tree (`take_ref -> { ws_path }`).
     pub draft_pending_deletes: BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -2275,6 +2278,7 @@ impl SessionStore {
             removed_pc_companions: BTreeMap::new(),
             tracked_companion_disk_fps: BTreeMap::new(),
             initial_host_disk_fps: BTreeMap::new(),
+            initial_host_scan_complete: false,
             draft_pending_deletes: BTreeMap::new(),
             last_disk_flushed_non_pc: BTreeMap::new(),
             draft_requested_scopes: BTreeMap::new(),
@@ -3081,9 +3085,15 @@ impl Session {
             depth: usize,
             max_depth: usize,
             budget: &mut usize,
+            truncated: &mut bool,
             out: &mut Vec<PathBuf>,
         ) {
-            if depth > max_depth || *budget == 0 {
+            if depth > max_depth {
+                *truncated = true;
+                return;
+            }
+            if *budget == 0 {
+                *truncated = true;
                 return;
             }
             let Ok(rd) = std::fs::read_dir(root) else {
@@ -3091,6 +3101,7 @@ impl Session {
             };
             for entry in rd.flatten() {
                 if *budget == 0 {
+                    *truncated = true;
                     break;
                 }
                 let p = entry.path();
@@ -3109,7 +3120,7 @@ impl Session {
                     continue;
                 }
                 if ft.is_dir() {
-                    walk_bounded(&p, depth + 1, max_depth, budget, out);
+                    walk_bounded(&p, depth + 1, max_depth, budget, truncated, out);
                 } else if ft.is_file() {
                     *budget = budget.saturating_sub(1);
                     out.push(p);
@@ -3119,8 +3130,9 @@ impl Session {
         if let Some(pc_base) = self.pc_disk_base_dir() {
             if pc_base.is_dir() {
                 let mut budget = 1000usize;
+                let mut comp_trunc = false;
                 let mut files = Vec::new();
-                walk_bounded(&pc_base, 0, 6, &mut budget, &mut files);
+                walk_bounded(&pc_base, 0, 6, &mut budget, &mut comp_trunc, &mut files);
                 for p in files {
                     let s = p.to_string_lossy();
                     if s.ends_with(".pc.tsx") || s.ends_with(".pc.css") {
@@ -3155,9 +3167,10 @@ impl Session {
             }
         }
         let mut budget = 2000usize;
+        let mut host_truncated = false;
         for root in scan_roots {
             let mut files = Vec::new();
-            walk_bounded(&root, 0, 5, &mut budget, &mut files);
+            walk_bounded(&root, 0, 5, &mut budget, &mut host_truncated, &mut files);
             for p in files {
                 let s = p.to_string_lossy();
                 if s.ends_with(".pc") || s.ends_with(".pc.tsx") || s.ends_with(".pc.css") {
@@ -3170,10 +3183,13 @@ impl Session {
                                 .entry(SessionStore::canonical_or_absolute(&p))
                                 .or_insert_with(|| sha256_hex(&bytes));
                         }
+                    } else {
+                        host_truncated = true;
                     }
                 }
             }
         }
+        self.initial_host_scan_complete = !host_truncated;
     }
 
     /// Evict abandoned live-streaming buffers past `STREAM_IDLE_TTL_MS` and drop `live_html_cache`
@@ -3964,6 +3980,7 @@ struct DiskTxManifestEntry {
 pub(crate) struct DiskTxCasCommitMarker {
     pub cas_dir: String,
     pub target_generation: u64,
+    pub tx_id: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -4041,17 +4058,20 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
             pending_path.display()
         ));
     }
-    // P1-1 (2PC coordinator recovery): If this disk batch was paired with a CAS head commit
-    // (`cas_commit: { cas_dir, target_generation }`) and the CAS head ALREADY atomically reached
-    // `target_generation`, disk renames had already completed before CAS commit started -> finalize
-    // by clearing `pending.json` instead of rolling back committed disk files!
+    // P0.2 (2PC coordinator recovery): Finalize ONLY when CAS `head.json` carries THIS EXACT
+    // transaction's durable `tx_id` at `>= target_generation` (never trusting an unrelated CAS
+    // advance by another writer!). Otherwise, run full conflict-aware rollback!
     if let Some(ref marker) = manifest.cas_commit {
         let cas_dir = PathBuf::from(&marker.cas_dir);
-        let cas_gen = crate::history_engine::persist::read_head_generation_strict(&cas_dir)?
-            .unwrap_or(0);
-        if cas_gen >= marker.target_generation {
-            let _ = finalize_disk_tx_commit(tx_dir)?;
-            return Ok(true);
+        let commit_info = crate::history_engine::persist::read_head_commit_info_strict(&cas_dir)?;
+        if let Some((cas_gen, head_tx_id)) = commit_info {
+            if !marker.tx_id.is_empty()
+                && cas_gen >= marker.target_generation
+                && head_tx_id.as_deref() == Some(marker.tx_id.as_str())
+            {
+                let _ = finalize_disk_tx_commit(tx_dir)?;
+                return Ok(true);
+            }
         }
     }
 
@@ -4285,18 +4305,67 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
     Ok(true)
 }
 
-static TEST_FAIL_DISK_BATCH_AFTER_OP_INDEX: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(usize::MAX);
-
-/// Test-only deterministic fault injection hook (P2-3): causes the next multi-file disk batch to
-/// fail immediately AFTER `idx` operations have already been renamed/removed on disk, proving
-/// `rollback_applied` restores previously renamed destinations byte-for-byte.
+/// Thread-local deterministic fault-injection actions for testing 2PC rollback, CAS-transition
+/// crash safety, and conflict-aware runtime rollback without cross-thread global state (P2.7).
 #[doc(hidden)]
-pub fn __test_set_disk_batch_fail_after_op(idx: Option<usize>) {
-    TEST_FAIL_DISK_BATCH_AFTER_OP_INDEX.store(
-        idx.unwrap_or(usize::MAX),
-        std::sync::atomic::Ordering::SeqCst,
-    );
+#[derive(Debug, Clone)]
+pub enum TestDiskBatchFault {
+    FailAfterDiskOp(usize),
+    FailBeforeCasRename,
+    FailPendingUnlinkAfterCas,
+    ExternalEditBeforeRollback {
+        after_op: usize,
+        target: PathBuf,
+        bytes: Vec<u8>,
+    },
+}
+
+std::thread_local! {
+    static TEST_DISK_BATCH_FAULT: std::cell::RefCell<Option<TestDiskBatchFault>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// RAII guard that installs a thread-local fault for the current test scope and clears it on drop
+/// (even if the test panics), preventing cross-thread or cross-test contamination (P2.7).
+#[doc(hidden)]
+pub struct TestDiskBatchFaultGuard;
+
+impl Drop for TestDiskBatchFaultGuard {
+    fn drop(&mut self) {
+        TEST_DISK_BATCH_FAULT.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+    }
+}
+
+#[doc(hidden)]
+pub fn __test_install_disk_batch_fault(fault: TestDiskBatchFault) -> TestDiskBatchFaultGuard {
+    TEST_DISK_BATCH_FAULT.with(|cell| {
+        *cell.borrow_mut() = Some(fault);
+    });
+    TestDiskBatchFaultGuard
+}
+
+pub(crate) fn maybe_inject_test_cas_pre_rename_fault() -> Result<(), String> {
+    TEST_DISK_BATCH_FAULT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if matches!(&*slot, Some(TestDiskBatchFault::FailBeforeCasRename)) {
+            *slot = None;
+            return Err("Injected test failure before CAS head rename".to_string());
+        }
+        Ok(())
+    })
+}
+
+fn maybe_inject_test_pending_unlink_fault() -> Result<(), String> {
+    TEST_DISK_BATCH_FAULT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if matches!(&*slot, Some(TestDiskBatchFault::FailPendingUnlinkAfterCas)) {
+            *slot = None;
+            return Err("Injected test failure unlinking pending.json after CAS commit".to_string());
+        }
+        Ok(())
+    })
 }
 
 enum DiskBatchPriorState {
@@ -4304,15 +4373,23 @@ enum DiskBatchPriorState {
     File(Vec<u8>),
 }
 
+struct AppliedOpRecord {
+    dst: PathBuf,
+    prior: DiskBatchPriorState,
+    op_kind: &'static str,
+    expected_after_sha256: Option<String>,
+}
+
 /// Live 2PC disk-batch commit handle returned by [`apply_disk_batch_atomic_two_phase`]:
 /// all renames/removals and parent-dir fsyncs have succeeded while `tx_dir/pending.json` remains
 /// on disk so a paired CAS head write can either:
-/// - succeed -> [`PreparedDiskTxCommit::finalize`] unlinks `pending.json`, OR
+/// - succeed -> [`PreparedDiskTxCommit::finalize_after_cas_commit`] (IRREVERSIBLE — NEVER rolls
+///   back committed disk files!), OR
 /// - fail BEFORE CAS head install -> [`PreparedDiskTxCommit::rollback`] restores exact disk
-///   before-images so disk and CAS stay atomically in sync!
+///   before-images conflict-aware so disk and CAS stay atomically in sync!
 pub(crate) struct PreparedDiskTxCommit {
     tx_dir: Option<PathBuf>,
-    priors: Vec<(PathBuf, DiskBatchPriorState)>,
+    records: Vec<AppliedOpRecord>,
     touched_parents: std::collections::BTreeSet<PathBuf>,
     applied_count: usize,
     pid: u32,
@@ -4320,7 +4397,9 @@ pub(crate) struct PreparedDiskTxCommit {
 }
 
 impl PreparedDiskTxCommit {
-    pub(crate) fn finalize(self) -> Result<Option<String>, String> {
+    /// Finalize a standalone disk-only batch (no paired CAS commit): if unlinking `pending.json`
+    /// fails while `pending.json` is still on disk, performs conflict-aware rollback.
+    pub(crate) fn finalize_disk_only(self) -> Result<Option<String>, String> {
         let Some(ref dir) = self.tx_dir else {
             return Ok(None);
         };
@@ -4330,9 +4409,38 @@ impl PreparedDiskTxCommit {
         }
     }
 
+    /// P0.1 + P1.1: Irreversible post-CAS finalizer! Once CAS `head.json` has been installed,
+    /// cleanup MUST NEVER roll back already-committed disk files!
+    /// - If `!cas_dir_synced`, retains `disk-tx/pending.json` and `pending-priors/` until next
+    ///   recovery check and returns a durability warning.
+    /// - If `cas_dir_synced`, unlinks `pending.json` and surfaces any failure strictly as a
+    ///   durability warning without rolling back disk.
+    pub(crate) fn finalize_after_cas_commit(self, cas_dir_synced: bool) -> Option<String> {
+        let Some(ref dir) = self.tx_dir else {
+            return None;
+        };
+        if !cas_dir_synced {
+            return Some(format!(
+                "CAS head directory fsync unconfirmed; retained disk-tx journal at {} until recovery confirms durability.",
+                dir.display()
+            ));
+        }
+        if let Err(err) = maybe_inject_test_pending_unlink_fault() {
+            return Some(format!(
+                "Disk + CAS committed, but clearing disk-tx pending.json failed (disk NOT rolled back; recovery will finalize): {err}"
+            ));
+        }
+        match finalize_disk_tx_commit(dir) {
+            Ok(warn) => warn,
+            Err(err) => Some(format!(
+                "Disk + CAS committed, but clearing disk-tx pending.json failed (disk NOT rolled back; recovery will finalize): {err}"
+            )),
+        }
+    }
+
     pub(crate) fn rollback(self, err: String) -> Result<Option<String>, String> {
         rollback_applied_disk_batch(
-            &self.priors,
+            &self.records,
             &self.touched_parents,
             self.tx_dir.as_deref(),
             self.applied_count,
@@ -4354,8 +4462,12 @@ fn make_disk_batch_tmp(dst: &Path, pid: u32, nonce: u128, idx: usize) -> Result<
     Ok(parent.join(format!(".{fname}.dotwork-tmp-{pid}-{nonce}-{idx}")))
 }
 
+/// P0.3: Conflict-aware runtime rollback! Inspects EVERY applied destination BEFORE restoring any
+/// file: if a third-party external editor modified an already-applied destination after our rename
+/// (neither `prior` nor `expected_after`), aborts rollback, retains `pending.json`, and preserves
+/// the external editor's file instead of overwriting it!
 fn rollback_applied_disk_batch(
-    priors: &[(PathBuf, DiskBatchPriorState)],
+    records: &[AppliedOpRecord],
     touched_parents: &std::collections::BTreeSet<PathBuf>,
     tx_dir: Option<&Path>,
     applied_count: usize,
@@ -4363,30 +4475,81 @@ fn rollback_applied_disk_batch(
     nonce: u128,
     err: String,
 ) -> Result<Option<String>, String> {
-    let mut rollback_errors: Vec<String> = Vec::new();
+    let mut conflicts: Vec<String> = Vec::new();
+    let mut safe_indices: Vec<usize> = Vec::with_capacity(applied_count);
     for ridx in (0..applied_count).rev() {
-        let (ref dst, ref prior) = priors[ridx];
-        match prior {
+        let rec = &records[ridx];
+        let cur_state = match std::fs::metadata(&rec.dst) {
+            Ok(meta) if meta.is_file() => match std::fs::read(&rec.dst) {
+                Ok(bytes) => Ok(Some(sha256_hex(&bytes))),
+                Err(e) => Err(format!("read {} during rollback check: {e}", rec.dst.display())),
+            },
+            Ok(_) => Err(format!(
+                "{} is no longer a regular file during rollback check",
+                rec.dst.display()
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("stat {} during rollback check: {e}", rec.dst.display())),
+        };
+        let cur_sha = match cur_state {
+            Ok(s) => s,
+            Err(e) => {
+                conflicts.push(e);
+                continue;
+            }
+        };
+        let prior_sha = match &rec.prior {
+            DiskBatchPriorState::Missing => None,
+            DiskBatchPriorState::File(orig) => Some(sha256_hex(orig)),
+        };
+        if cur_sha == prior_sha {
+            continue;
+        }
+        let matches_after = match rec.op_kind {
+            "write" => cur_sha.is_some() && cur_sha == rec.expected_after_sha256,
+            "remove" => cur_sha.is_none(),
+            _ => false,
+        };
+        if matches_after {
+            safe_indices.push(ridx);
+        } else {
+            conflicts.push(format!(
+                "{} was modified externally after publication started (preserving external edit)",
+                rec.dst.display()
+            ));
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(format!(
+            "{err} (runtime rollback aborted due to conflict: {}; recovery journal retained)",
+            conflicts.join("; ")
+        ));
+    }
+
+    let mut rollback_errors: Vec<String> = Vec::new();
+    for ridx in safe_indices {
+        let rec = &records[ridx];
+        match &rec.prior {
             DiskBatchPriorState::Missing => {
-                if dst.exists() {
-                    if let Err(e) = std::fs::remove_file(dst) {
-                        rollback_errors.push(format!("remove {}: {e}", dst.display()));
+                if rec.dst.exists() {
+                    if let Err(e) = std::fs::remove_file(&rec.dst) {
+                        rollback_errors.push(format!("remove {}: {e}", rec.dst.display()));
                     }
                 }
             }
             DiskBatchPriorState::File(orig_bytes) => {
-                match make_disk_batch_tmp(dst, pid, nonce, 100_000 + ridx) {
+                match make_disk_batch_tmp(&rec.dst, pid, nonce, 100_000 + ridx) {
                     Ok(rb_tmp) => {
                         if let Err(e) = write_file_synced(&rb_tmp, orig_bytes) {
                             let _ = std::fs::remove_file(&rb_tmp);
                             rollback_errors
                                 .push(format!("write rollback temp {}: {e}", rb_tmp.display()));
-                        } else if let Err(e) = std::fs::rename(&rb_tmp, dst) {
+                        } else if let Err(e) = std::fs::rename(&rb_tmp, &rec.dst) {
                             let _ = std::fs::remove_file(&rb_tmp);
                             rollback_errors.push(format!(
                                 "rename rollback {} -> {}: {e}",
                                 rb_tmp.display(),
-                                dst.display()
+                                rec.dst.display()
                             ));
                         }
                     }
@@ -4417,15 +4580,7 @@ fn rollback_applied_disk_batch(
 /// Apply a multi-file disk batch through Phase 1 (verify complete prior fingerprints, journal
 /// before-images + optional CAS 2PC marker, re-verify immediately before each op, rename/remove,
 /// and fsync parents), returning a [`PreparedDiskTxCommit`] handle whose `pending.json` stays
-/// intact until the caller calls `.finalize()` (after CAS commit) or `.rollback(err)`!
-///
-/// Concurrency semantics:
-/// - Cooperating Dotwork writers are strictly serialized under `acquire_persist_lock`.
-/// - When `expected_prior_fps` is `Some(exp_map)`, EVERY destination in `ops` MUST be present in
-///   `exp_map` (P0-3: missing entries fail closed, never silently unchecked!).
-/// - Immediately before each `rename`/`remove_file`, the destination's fingerprint is re-checked
-///   against its captured prior to narrow any non-cooperating external-editor POSIX window to a
-///   single syscall (POSIX lacks multi-file cross-process CAS `rename(2)` against external editors).
+/// intact until the caller calls `.finalize_after_cas_commit(...)` or `.rollback(err)`!
 pub(crate) fn apply_disk_batch_atomic_two_phase(
     ops: &[DiskBatchOp],
     tx_dir: Option<&Path>,
@@ -4440,7 +4595,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
     if ops.is_empty() {
         return Ok(PreparedDiskTxCommit {
             tx_dir: None,
-            priors: Vec::new(),
+            records: Vec::new(),
             touched_parents: std::collections::BTreeSet::new(),
             applied_count: 0,
             pid,
@@ -4479,7 +4634,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
         }
     };
 
-    let mut priors: Vec<(PathBuf, DiskBatchPriorState)> = Vec::with_capacity(ops.len());
+    let mut records: Vec<AppliedOpRecord> = Vec::with_capacity(ops.len());
     let mut prior_fps: Vec<String> = Vec::with_capacity(ops.len());
     let mut staged_tmps: Vec<Option<PathBuf>> = Vec::with_capacity(ops.len());
     let mut touched_parents: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
@@ -4534,7 +4689,16 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                 ));
             }
         }
-        priors.push((dst.clone(), prior));
+        let (op_kind, expected_after_sha256) = match op {
+            DiskBatchOp::Write { bytes, .. } => ("write", Some(sha256_hex(bytes))),
+            DiskBatchOp::Remove { .. } => ("remove", None),
+        };
+        records.push(AppliedOpRecord {
+            dst: dst.clone(),
+            prior,
+            op_kind,
+            expected_after_sha256,
+        });
         prior_fps.push(actual_fp);
 
         match op {
@@ -4573,21 +4737,17 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
             cleanup_tmps(&staged_tmps);
             return Err(format!("create disk-tx priors dir {}: {e}", priors_dir.display()));
         }
-        let mut entries = Vec::with_capacity(priors.len());
-        for (idx, ((dst, prior), op)) in priors.iter().zip(ops.iter()).enumerate() {
-            let (op_kind, expected_after_sha256) = match op {
-                DiskBatchOp::Write { bytes, .. } => ("write".to_string(), Some(sha256_hex(bytes))),
-                DiskBatchOp::Remove { .. } => ("remove".to_string(), None),
-            };
-            match prior {
+        let mut entries = Vec::with_capacity(records.len());
+        for (idx, rec) in records.iter().enumerate() {
+            match &rec.prior {
                 DiskBatchPriorState::Missing => entries.push(DiskTxManifestEntry {
                     idx,
-                    dst: dst.to_string_lossy().to_string(),
+                    dst: rec.dst.to_string_lossy().to_string(),
                     prior_kind: "missing".to_string(),
                     prior_file: None,
                     prior_sha256: None,
-                    op_kind,
-                    expected_after_sha256,
+                    op_kind: rec.op_kind.to_string(),
+                    expected_after_sha256: rec.expected_after_sha256.clone(),
                 }),
                 DiskBatchPriorState::File(orig_bytes) => {
                     let rel_file = format!("op-{idx}.bin");
@@ -4599,12 +4759,12 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                     }
                     entries.push(DiskTxManifestEntry {
                         idx,
-                        dst: dst.to_string_lossy().to_string(),
+                        dst: rec.dst.to_string_lossy().to_string(),
                         prior_kind: "file".to_string(),
                         prior_file: Some(rel_file),
                         prior_sha256: Some(sha256_hex(orig_bytes)),
-                        op_kind,
-                        expected_after_sha256,
+                        op_kind: rec.op_kind.to_string(),
+                        expected_after_sha256: rec.expected_after_sha256.clone(),
                     });
                 }
             }
@@ -4670,7 +4830,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                         fp.chars().take(12).collect::<String>()
                     );
                     rollback_applied_disk_batch(
-                        &priors,
+                        &records,
                         &touched_parents,
                         tx_dir,
                         applied_count,
@@ -4683,7 +4843,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                 Err(err) => {
                     cleanup_tmps(&staged_tmps[idx..]);
                     rollback_applied_disk_batch(
-                        &priors,
+                        &records,
                         &touched_parents,
                         tx_dir,
                         applied_count,
@@ -4695,28 +4855,38 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                 }
             }
         }
-        // P2-3: Optional deterministic post-rename fault injection for rollback tests.
-        let fail_target =
-            TEST_FAIL_DISK_BATCH_AFTER_OP_INDEX.load(std::sync::atomic::Ordering::SeqCst);
-        if fail_target == applied_count
-            && TEST_FAIL_DISK_BATCH_AFTER_OP_INDEX
-                .compare_exchange(
-                    fail_target,
-                    usize::MAX,
-                    std::sync::atomic::Ordering::SeqCst,
-                    std::sync::atomic::Ordering::SeqCst,
-                )
-                .is_ok()
-        {
+        // P2.2 + P2.7: Thread-local scoped fault injection for deterministic rollback testing.
+        let injected_err: Option<String> = TEST_DISK_BATCH_FAULT.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            match slot.as_ref() {
+                Some(TestDiskBatchFault::FailAfterDiskOp(target)) if *target == applied_count => {
+                    *slot = None;
+                    Some(format!("Injected test failure after op #{applied_count}"))
+                }
+                Some(TestDiskBatchFault::ExternalEditBeforeRollback {
+                    after_op,
+                    target,
+                    bytes,
+                }) if *after_op == applied_count => {
+                    let _ = std::fs::write(target, bytes);
+                    *slot = None;
+                    Some(format!(
+                        "Injected test failure with external post-rename edit after op #{applied_count}"
+                    ))
+                }
+                _ => None,
+            }
+        });
+        if let Some(err) = injected_err {
             cleanup_tmps(&staged_tmps[idx..]);
             rollback_applied_disk_batch(
-                &priors,
+                &records,
                 &touched_parents,
                 tx_dir,
                 applied_count,
                 pid,
                 nonce,
-                format!("Injected test failure after op #{applied_count}"),
+                err,
             )?;
             unreachable!();
         }
@@ -4738,7 +4908,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
         if let Err(err) = step_res {
             cleanup_tmps(&staged_tmps[idx..]);
             rollback_applied_disk_batch(
-                &priors,
+                &records,
                 &touched_parents,
                 tx_dir,
                 applied_count,
@@ -4755,7 +4925,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
         if parent.is_dir() {
             if let Err(err) = fsync_dir_checked(parent) {
                 rollback_applied_disk_batch(
-                    &priors,
+                    &records,
                     &touched_parents,
                     tx_dir,
                     applied_count,
@@ -4769,7 +4939,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
     }
     Ok(PreparedDiskTxCommit {
         tx_dir: tx_dir.map(Path::to_path_buf),
-        priors,
+        records,
         touched_parents,
         applied_count,
         pid,
@@ -4778,13 +4948,13 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
 }
 
 /// Apply a standalone multi-file disk batch with complete prior fingerprint verification,
-/// durable recovery journal, and immediate finalization.
+/// durable recovery journal, and immediate disk-only finalization.
 pub(crate) fn apply_disk_batch_atomic_with_journal_checked(
     ops: &[DiskBatchOp],
     tx_dir: Option<&Path>,
     expected_prior_fps: Option<&std::collections::BTreeMap<PathBuf, String>>,
 ) -> Result<Option<String>, String> {
     let guard = apply_disk_batch_atomic_two_phase(ops, tx_dir, expected_prior_fps, None)?;
-    guard.finalize()
+    guard.finalize_disk_only()
 }
 

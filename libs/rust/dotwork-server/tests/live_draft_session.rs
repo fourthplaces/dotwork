@@ -5958,9 +5958,15 @@ public component CompB {
     // 4. Fresh-target multi-pick mixed-origin composition MUST fail closed when picks disagree! (Codex P0-2)
     //    AND staged host deletion MUST survive restart hydration and delete the file on Keep! (Codex P1-6)
     let del_after_restart = vite_dir.join("src/del_restart.ts");
-    fs::write(&del_after_restart, "export const dr = 1;\n").unwrap();
+    let dr_v1 = "export const dr = 1;\n";
+    fs::write(&del_after_restart, dr_v1).unwrap();
+    let mut dr_fps = std::collections::BTreeMap::new();
+    dr_fps.insert(
+        "code/src/del_restart.ts".to_string(),
+        dotwork_server::dotproj::sha256_hex(dr_v1.as_bytes()),
+    );
     store1
-        .live_draft_stage_files(
+        .live_draft_stage_files_checked(
             &sid1,
             None,
             vec![("code/src/del_restart.ts".to_string(), "export const dr = 2;\n".to_string())],
@@ -5968,6 +5974,8 @@ public component CompB {
             "live-bar",
             "Publish del_restart so main tracks it",
             None,
+            None,
+            Some(&dr_fps),
         )
         .expect("stage dr");
     store1
@@ -7584,7 +7592,9 @@ fn m21_two_phase_rollback_companion_check_immutable_guards_host_baseline_tombsto
             None,
         )
         .expect("stage rb_inject");
-    dotwork_server::sessions::__test_set_disk_batch_fail_after_op(Some(1));
+    let _fault_guard = dotwork_server::sessions::__test_install_disk_batch_fault(
+        dotwork_server::sessions::TestDiskBatchFault::FailAfterDiskOp(1),
+    );
     let rb_err = store
         .live_draft_save_checked(
             &sid,
@@ -7598,7 +7608,7 @@ fn m21_two_phase_rollback_companion_check_immutable_guards_host_baseline_tombsto
             "Keep with injected post-rename fault",
         )
         .expect_err("P2-3: injected post-rename failure must abort Keep!");
-    dotwork_server::sessions::__test_set_disk_batch_fail_after_op(None);
+    drop(_fault_guard);
     assert!(rb_err.contains("Injected test failure after op #1"), "got: {rb_err}");
     assert_eq!(
         fs::read_to_string(&card_path).unwrap(),
@@ -7610,9 +7620,19 @@ fn m21_two_phase_rollback_companion_check_immutable_guards_host_baseline_tombsto
         other_v0,
         "P2-3: Op #1 (pc/other.pc) MUST remain at exact original bytes!"
     );
+    // P2.1: Verify NO pending.json remains inside the real hashed live-draft persist dir!
+    let mut found_pending = Vec::new();
+    if let Ok(rd) = fs::read_dir(&hist_dir) {
+        for e in rd.flatten() {
+            let p = e.path().join("live-draft/disk-tx/pending.json");
+            if p.exists() {
+                found_pending.push(p);
+            }
+        }
+    }
     assert!(
-        !hist_dir.join("live-draft/disk-tx/pending.json").exists(),
-        "P2-3: Clean rollback must clear pending.json!"
+        found_pending.is_empty(),
+        "P2.1: Clean rollback must clear REAL hashed pending.json, found: {found_pending:?}"
     );
 
     // 2. P0-3: Independently hand-edited `.pc.tsx` companion MUST fail closed on Keep!
@@ -7893,6 +7913,434 @@ fn m21_two_phase_rollback_companion_check_immutable_guards_host_baseline_tombsto
             .expect_err("P0-8: deleted spilled blob must return Blob integrity error!");
         assert!(err.contains("Blob integrity error"), "got: {err}");
     }
+
+    let _ = fs::remove_dir_all(&vite_dir);
+}
+
+#[test]
+fn m22_cas_two_phase_faults_conflict_rollback_spilled_compose_replace_sources_and_mcp_identity() {
+    let vite_dir = make_temp_project("m22_2pc_coordinator_and_invariants");
+    let _ = fs::remove_file(vite_dir.join("project.json"));
+    let hist_dir = vite_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    let find_live_draft_dir = |base: &std::path::Path| -> std::path::PathBuf {
+        fs::read_dir(base)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path().join("live-draft"))
+            .find(|p| p.is_dir())
+            .expect("find hashed live-draft persist dir")
+    };
+
+    let card_v0 = "public component Card {\n  render div {\n    text \"Card V0\"\n  }\n}\n";
+    let other_v0 = "public component Other {\n  render div {\n    text \"Other V0\"\n  }\n}\n";
+    let card_path = vite_dir.join("pc/card.pc");
+    let other_path = vite_dir.join("pc/other.pc");
+    fs::write(&card_path, card_v0).unwrap();
+    fs::write(&other_path, other_v0).unwrap();
+
+    let store = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open m22 session");
+
+    // 1. P2.2(a): Failure AFTER all disk renames & BEFORE CAS head rename MUST roll back BOTH
+    //    disk files AND in-memory history cleanly, clearing real pending.json!
+    let card_v1 = card_v0.replace("Card V0", "Card V1_PRECAS");
+    let other_v1 = other_v0.replace("Other V0", "Other V1_PRECAS");
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/precas"),
+            vec![
+                ("pc/card.pc".to_string(), card_v1.clone()),
+                ("pc/other.pc".to_string(), other_v1.clone()),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Stage before pre-CAS fault",
+            None,
+        )
+        .expect("stage precas");
+    let ld_dir = find_live_draft_dir(&hist_dir);
+    let gen_before = dotwork_server::history_engine::persist::read_head_generation_strict(&ld_dir)
+        .unwrap()
+        .unwrap();
+    {
+        let _fg = dotwork_server::sessions::__test_install_disk_batch_fault(
+            dotwork_server::sessions::TestDiskBatchFault::FailBeforeCasRename,
+        );
+        let err = store
+            .live_draft_save_checked(
+                &sid,
+                Some("take/precas"),
+                None,
+                false,
+                false,
+                false,
+                None,
+                "user",
+                "Keep with pre-CAS fault",
+            )
+            .expect_err("P2.2(a): pre-CAS failure must abort Keep!");
+        assert!(err.contains("Injected test failure before CAS head rename"), "got: {err}");
+    }
+    assert_eq!(fs::read_to_string(&card_path).unwrap(), card_v0);
+    assert_eq!(fs::read_to_string(&other_path).unwrap(), other_v0);
+    assert!(!ld_dir.join("disk-tx/pending.json").exists());
+    assert_eq!(
+        dotwork_server::history_engine::persist::read_head_generation_strict(&ld_dir)
+            .unwrap()
+            .unwrap(),
+        gen_before
+    );
+
+    // 2. P0.1 + P2.2(b): Failed pending.json unlink AFTER CAS head install MUST NOT roll back
+    //    already-committed disk files, surfaces durability warning, and next startup recovery
+    //    recognizes matching `tx_id` & finalizes pending.json WITHOUT touching committed disk!
+    let save_out = {
+        let _fg = dotwork_server::sessions::__test_install_disk_batch_fault(
+            dotwork_server::sessions::TestDiskBatchFault::FailPendingUnlinkAfterCas,
+        );
+        store
+            .live_draft_save_checked(
+                &sid,
+                Some("take/precas"),
+                None,
+                false,
+                false,
+                false,
+                None,
+                "user",
+                "Keep with post-CAS unlink fault",
+            )
+            .expect("P0.1: post-CAS unlink failure must NOT fail or roll back committed Keep!")
+    };
+    assert_eq!(
+        fs::read_to_string(&card_path).unwrap(),
+        card_v1,
+        "P0.1: Committed disk card.pc MUST NOT be rolled back after CAS success!"
+    );
+    assert_eq!(
+        fs::read_to_string(&other_path).unwrap(),
+        other_v1,
+        "P0.1: Committed disk other.pc MUST NOT be rolled back after CAS success!"
+    );
+    assert!(
+        save_out["persistenceWarning"]
+            .as_str()
+            .is_some_and(|w| w.contains("disk NOT rolled back")),
+        "P0.1: Post-CAS unlink failure must surface durability warning: {save_out}"
+    );
+    assert!(
+        ld_dir.join("disk-tx/pending.json").is_file(),
+        "P0.1: pending.json remains for recovery to finalize"
+    );
+    // P0.2: Unrelated CAS-only writer MUST be blocked while unresolved pending.json exists!
+    let blocked_stage = store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/unrelated_blocked"),
+            vec![("pc/card.pc".to_string(), card_v0.to_string())],
+            Vec::new(),
+            "live-bar",
+            "Should be blocked by unresolved pending.json",
+            None,
+        )
+        .expect_err("P0.2: CAS-only stage must fail closed while disk-tx/pending.json exists!");
+    assert!(
+        blocked_stage.contains("Unresolved disk-transaction recovery journal"),
+        "got: {blocked_stage}"
+    );
+    // Reopen session -> startup recovery checks matching `tx_id` in head.json -> finalizes
+    // pending.json cleanly WITHOUT reverting committed disk files!
+    drop(store);
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(vite_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("reopen m22 after post-CAS pending.json");
+    assert!(
+        !ld_dir.join("disk-tx/pending.json").exists(),
+        "P0.1/P0.2: Startup recovery must finalize matching tx_id pending.json!"
+    );
+    assert_eq!(
+        fs::read_to_string(&card_path).unwrap(),
+        card_v1,
+        "P0.1/P0.2: Finalizing recovery must preserve committed disk bytes!"
+    );
+
+    // 3. P0.3 + P2.2(d): Conflict-aware runtime rollback preserves external post-rename edits!
+    let card_v2 = card_v0.replace("Card V0", "Card V2_CONFLICT");
+    let other_v2 = other_v0.replace("Other V0", "Other V2_CONFLICT");
+    let external_card_edit = card_v0.replace("Card V0", "Card EXTERNAL_MID_BATCH");
+    store2
+        .live_draft_stage_files(
+            &sid2,
+            Some("take/rt_conflict"),
+            vec![
+                ("pc/card.pc".to_string(), card_v2.clone()),
+                ("pc/other.pc".to_string(), other_v2.clone()),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Stage for conflict-aware runtime rollback",
+            None,
+        )
+        .expect("stage rt_conflict");
+    {
+        let _fg = dotwork_server::sessions::__test_install_disk_batch_fault(
+            dotwork_server::sessions::TestDiskBatchFault::ExternalEditBeforeRollback {
+                after_op: 1,
+                target: card_path.clone(),
+                bytes: external_card_edit.as_bytes().to_vec(),
+            },
+        );
+        let err = store2
+            .live_draft_save_checked(
+                &sid2,
+                Some("take/rt_conflict"),
+                None,
+                false,
+                false,
+                false,
+                None,
+                "user",
+                "Keep interrupted after external edit on op 0",
+            )
+            .expect_err("P0.3: conflict-aware runtime rollback must report conflict!");
+        assert!(
+            err.contains("runtime rollback aborted due to conflict"),
+            "got: {err}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(&card_path).unwrap(),
+        external_card_edit,
+        "P0.3: Conflict-aware runtime rollback MUST preserve external editor's post-rename edit!"
+    );
+    assert!(
+        ld_dir.join("disk-tx/pending.json").is_file(),
+        "P0.3: Conflicted runtime rollback must retain pending.json!"
+    );
+    // Clean up pending.json + restore card_v1 on disk so remaining sub-tests proceed cleanly
+    let _ = fs::remove_dir_all(ld_dir.join("disk-tx"));
+    fs::write(&card_path, &card_v1).unwrap();
+    store2
+        .live_draft_discard(&sid2, Some("take/rt_conflict"))
+        .expect("discard rt_conflict");
+
+    // 4. P0.5: Host file created externally AFTER session open MUST NOT be blessed as baseline
+    //    when staging without `expectedDiskFps`!
+    let post_open_host = vite_dir.join("src/created_after_open.ts");
+    fs::create_dir_all(post_open_host.parent().unwrap()).unwrap();
+    fs::write(&post_open_host, "export const ideNew = 1;\n").unwrap();
+    store2
+        .live_draft_stage_files(
+            &sid2,
+            Some("take/post_open"),
+            vec![(
+                "code/src/created_after_open.ts".to_string(),
+                "export const agentOverwrite = 2;\n".to_string(),
+            )],
+            Vec::new(),
+            "live-bar",
+            "Stage over post-open IDE file without expectedDiskFps",
+            None,
+        )
+        .expect("stage post_open");
+    let post_open_err = store2
+        .live_draft_save_checked(
+            &sid2,
+            Some("take/post_open"),
+            None,
+            false,
+            false,
+            false,
+            None,
+            "user",
+            "Keep must fail closed over post-open IDE file",
+        )
+        .expect_err("P0.5: Keep must fail closed when host file was created on disk after open!");
+    assert!(
+        post_open_err.contains("modified on disk") || post_open_err.contains("Optimistic concurrency"),
+        "got: {post_open_err}"
+    );
+    assert_eq!(
+        fs::read_to_string(&post_open_host).unwrap(),
+        "export const ideNew = 1;\n"
+    );
+    store2
+        .live_draft_discard(&sid2, Some("take/post_open"))
+        .expect("discard post_open");
+
+    // 5. P0.4 + P2.3 + P1.10: End-to-end spilled-blob composition fails closed (never silently
+    //    omits binary asset!) AND corrupt spill-cache file is overwritten with verified bytes!
+    {
+        use dotwork_server::history_engine::{
+            prepare_composition, BeatKind, CommitScope, DraftPick, GraphHistoryStore, MAIN_REF,
+        };
+        use dotwork_server::workspace_store::{DocOp, ProjectMetaState, WorkspaceTransaction};
+
+        let mut gh = GraphHistoryStore::new(ProjectMetaState::default());
+        let big_bytes = vec![b'B'; 300 * 1024]; // > 256KB spill threshold
+        let mut t0 = WorkspaceTransaction::new("u", "user", "init");
+        t0.ops.push(DocOp::PutText {
+            path: "pc/a.pc".to_string(),
+            content: "public component A { render div { text \"A0\" } }\n".to_string(),
+            media_type: Some("text/x-paperclip".to_string()),
+            retention: None,
+        });
+        gh.commit_tx(t0, BeatKind::Edit, true, None).unwrap();
+        gh.create_take("take/spilled_asset", None).unwrap();
+        let mut t1 = WorkspaceTransaction::new("u", "user", "stage spilled blob");
+        t1.ops.push(DocOp::PutBlob {
+            path: "assets/hero.bin".to_string(),
+            bytes: big_bytes.clone(),
+            media_type: Some("application/octet-stream".to_string()),
+            retention: None,
+        });
+        t1.ops.push(DocOp::PutText {
+            path: "pc/a.pc".to_string(),
+            content: "public component A { render div { text \"A1\" } }\n".to_string(),
+            media_type: Some("text/x-paperclip".to_string()),
+            retention: None,
+        });
+        gh.commit_tx_on("take/spilled_asset", t1, BeatKind::Edit, true, None, Vec::new(), None)
+            .unwrap();
+        let asset_sha = dotwork_server::dotproj::sha256_hex(&big_bytes);
+        let spilled_file = gh
+            .blob_store()
+            .disk_path(&asset_sha)
+            .expect("300KB asset must spill to disk");
+        fs::remove_file(&spilled_file).unwrap();
+        let take_tip = gh.resolve_ref("take/spilled_asset").unwrap().to_string();
+        let comp_err = prepare_composition(
+            &gh,
+            MAIN_REF,
+            &[DraftPick {
+                beat_id: take_tip,
+                scope: CommitScope::FullGraph,
+            }],
+            &[],
+            None,
+        )
+        .expect_err("P0.4/P2.3: full-graph composition MUST fail closed on missing spilled blob!");
+        assert!(comp_err.contains("Composition integrity error"), "got: {comp_err}");
+
+        // P1.10: Truncated/corrupt pre-existing spill file MUST be overwritten with verified bytes!
+        let mut blobs = dotwork_server::workspace_store::BlobStore::with_cas_dir(
+            vite_dir.join("_m22_spill_verify"),
+        );
+        let (sha, _) = blobs.put(&big_bytes);
+        let p = blobs.disk_path(&sha).unwrap();
+        fs::write(&p, b"CORRUPTED_TRUNCATED").unwrap();
+        assert!(blobs.get_checked(&sha).is_err());
+        let mut blobs2 = dotwork_server::workspace_store::BlobStore::with_cas_dir(
+            vite_dir.join("_m22_spill_verify"),
+        );
+        blobs2.put_with_hash(sha.clone(), big_bytes.clone());
+        assert_eq!(
+            blobs2.get_checked(&sha).expect("P1.10: corrupt spill file must be healed!").as_ref(),
+            big_bytes.as_slice()
+        );
+    }
+
+    // 6. P1.9: ImmutableSource MUST be preserved on Undo even when target tree had an older
+    //    versioned doc at the same path!
+    {
+        use dotwork_server::history_engine::{BeatKind, GraphHistoryStore};
+        use dotwork_server::workspace_store::{DocOp, ProjectMetaState, RetentionPolicy, WorkspaceTransaction};
+
+        let mut gh = GraphHistoryStore::new(ProjectMetaState::default());
+        let mut t1 = WorkspaceTransaction::new("u", "user", "v1 versioned");
+        t1.ops.push(DocOp::PutText {
+            path: "assets/ref.txt".to_string(),
+            content: "OLD_VERSIONED".to_string(),
+            media_type: Some("text/plain".to_string()),
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        gh.commit_tx(t1, BeatKind::Edit, true, None).unwrap();
+        let mut t2 = WorkspaceTransaction::new("u", "user", "upgrade to immutable");
+        t2.ops.push(DocOp::PutText {
+            path: "assets/ref.txt".to_string(),
+            content: "PROTECTED_IMMUTABLE".to_string(),
+            media_type: Some("text/plain".to_string()),
+            retention: Some(RetentionPolicy::ImmutableSource),
+        });
+        gh.commit_tx(t2, BeatKind::Edit, true, None).unwrap();
+        gh.undo().expect("undo");
+        assert_eq!(
+            gh.live_view().read_text_strict("assets/ref.txt").unwrap().as_deref(),
+            Some("PROTECTED_IMMUTABLE"),
+            "P1.9: Undo must NEVER downgrade an ImmutableSource back to an older Versioned doc!"
+        );
+    }
+
+    // 7. P0.7: MCP `CallContext::with_proxy_principal` binds verified principal to `actor.id`
+    //    (clientName cannot spoof another participant's lock ownership!).
+    {
+        let proxy = collab_guard::ProxyPrincipal {
+            v: collab_guard::PROXY_IDENTITY_VERSION,
+            principal_id: "p:alice-verified".to_string(),
+            label: "Alice".to_string(),
+            kind: collab_guard::PrincipalKind::Human,
+            role: collab_guard::ProxyRole::Owner,
+            on_behalf_of: None,
+            palette_slot: Some(1),
+            avatar_hash: None,
+            surface_id: "surf-dotwork".to_string(),
+            issued_at_ms: 1,
+        };
+        let ctx = dotwork_server::room::CallContext::mcp_agent(
+            "conn-server-123",
+            "spoofed-bob",
+            "conn-server-123",
+            dotwork_server::room::ToolPolicy::Owner,
+        )
+        .with_proxy_principal(&proxy);
+        assert_eq!(ctx.actor.id, "p:alice-verified");
+    }
+
+    // 8. P2.6: Take beat count > 256 (270 Take beats) reports exact 270, not saturated 256!
+    for i in 0..270usize {
+        store2
+            .live_draft_stage_files(
+                &sid2,
+                Some("take/deep_270"),
+                vec![(
+                    "pc/other.pc".to_string(),
+                    other_v0.replace("Other V0", &format!("Other D{i}")),
+                )],
+                Vec::new(),
+                "live-bar",
+                &format!("Beat {i}"),
+                None,
+            )
+            .expect("stage deep beat");
+    }
+    let deep_manifest = store2
+        .live_draft_manifest(&sid2, Some("take/deep_270"))
+        .expect("manifest deep_270");
+    assert_eq!(
+        deep_manifest["unsavedBeats"].as_u64(),
+        Some(270),
+        "P2.6: unsavedBeats must not saturate at 256: {deep_manifest}"
+    );
 
     let _ = fs::remove_dir_all(&vite_dir);
 }

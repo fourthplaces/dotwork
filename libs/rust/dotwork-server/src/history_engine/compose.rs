@@ -289,26 +289,30 @@ fn prepare_commit_mechanical(
                     // Only the Take changed this path since LCA -> apply Take's version or delete.
                     if head_doc == base_doc {
                         if let Some(doc) = take_doc {
-                            if let Some(bytes) = store.blob_store().get(&doc.sha256) {
-                                if doc.kind == DocKind::Text {
-                                    if let Ok(text) = String::from_utf8(bytes.to_vec()) {
-                                        ops.push(DocOp::PutText {
-                                            path: path.to_string(),
-                                            content: text,
-                                            media_type: Some(doc.media_type.clone()),
-                                            retention: Some(doc.retention),
-                                        });
-                                        changed.insert(path.to_string());
-                                    }
-                                } else {
-                                    ops.push(DocOp::PutBlob {
-                                        path: path.to_string(),
-                                        bytes: bytes.to_vec(),
-                                        media_type: Some(doc.media_type.clone()),
-                                        retention: Some(doc.retention),
-                                    });
-                                    changed.insert(path.to_string());
-                                }
+                            // P0.4: Strictly read required Take blob — NEVER silently omit a
+                            // document when its resident or spilled blob is missing/corrupt!
+                            let bytes = store.blob_store().get_checked(&doc.sha256).map_err(|e| {
+                                format!("Composition integrity error for `{path}`: {e}")
+                            })?;
+                            if doc.kind == DocKind::Text {
+                                let text = String::from_utf8(bytes.to_vec()).map_err(|e| {
+                                    format!("Composition non-UTF-8 text error for `{path}`: {e}")
+                                })?;
+                                ops.push(DocOp::PutText {
+                                    path: path.to_string(),
+                                    content: text,
+                                    media_type: Some(doc.media_type.clone()),
+                                    retention: Some(doc.retention),
+                                });
+                                changed.insert(path.to_string());
+                            } else {
+                                ops.push(DocOp::PutBlob {
+                                    path: path.to_string(),
+                                    bytes: bytes.to_vec(),
+                                    media_type: Some(doc.media_type.clone()),
+                                    retention: Some(doc.retention),
+                                });
+                                changed.insert(path.to_string());
                             }
                         } else {
                             ops.push(DocOp::Delete {
@@ -396,26 +400,30 @@ fn prepare_commit_mechanical(
                         continue;
                     }
                     if head_tree.docs.get(path) != Some(past_doc) {
-                        if let Some(bytes) = store.blob_store().get(&past_doc.sha256) {
-                            if past_doc.kind == DocKind::Text {
-                                if let Ok(text) = String::from_utf8(bytes.to_vec()) {
-                                    ops.push(DocOp::PutText {
-                                        path: path.clone(),
-                                        content: text,
-                                        media_type: Some(past_doc.media_type.clone()),
-                                        retention: Some(past_doc.retention),
-                                    });
-                                }
-                            } else {
-                                ops.push(DocOp::PutBlob {
-                                    path: path.clone(),
-                                    bytes: bytes.to_vec(),
-                                    media_type: Some(past_doc.media_type.clone()),
-                                    retention: Some(past_doc.retention),
-                                });
-                            }
-                            changed.insert(path.clone());
+                        // P0.4: Strictly read required blob — fail closed on missing/corrupt spill!
+                        let bytes =
+                            store.blob_store().get_checked(&past_doc.sha256).map_err(|e| {
+                                format!("Composition integrity error for `{path}`: {e}")
+                            })?;
+                        if past_doc.kind == DocKind::Text {
+                            let text = String::from_utf8(bytes.to_vec()).map_err(|e| {
+                                format!("Composition non-UTF-8 text error for `{path}`: {e}")
+                            })?;
+                            ops.push(DocOp::PutText {
+                                path: path.clone(),
+                                content: text,
+                                media_type: Some(past_doc.media_type.clone()),
+                                retention: Some(past_doc.retention),
+                            });
+                        } else {
+                            ops.push(DocOp::PutBlob {
+                                path: path.clone(),
+                                bytes: bytes.to_vec(),
+                                media_type: Some(past_doc.media_type.clone()),
+                                retention: Some(past_doc.retention),
+                            });
                         }
+                        changed.insert(path.clone());
                     }
                 }
                 for (path, head_doc) in &head_tree.docs {

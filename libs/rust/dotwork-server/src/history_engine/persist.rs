@@ -186,11 +186,11 @@ fn write_head_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<Option<String>
 
 const LEGACY_JOURNAL_FILE: &str = "journal.jsonl";
 
-/// Strictly read `head.json`'s generation:
+/// Strictly read `head.json`'s `(generation, last_committed_tx_id)`:
 /// - `Ok(None)` ONLY when `head.json` does not exist (`NotFound`).
 /// - `Err(...)` when `head.json` exists but is unreadable, corrupt, or structurally invalid (e.g.
 ///   missing required `live_beat_id` / `live_tree_sha256` such as `{}`).
-pub fn read_head_generation_strict(dir: &Path) -> Result<Option<u64>, String> {
+pub fn read_head_commit_info_strict(dir: &Path) -> Result<Option<(u64, Option<String>)>, String> {
     #[derive(Deserialize)]
     struct HeadGenCheck {
         #[serde(default)]
@@ -199,6 +199,8 @@ pub fn read_head_generation_strict(dir: &Path) -> Result<Option<u64>, String> {
         live_tree_sha256: String,
         #[serde(default)]
         refs: Option<BTreeMap<String, String>>,
+        #[serde(default)]
+        last_committed_tx_id: Option<String>,
     }
     let path = dir.join("head.json");
     match fs::read(&path) {
@@ -235,11 +237,52 @@ pub fn read_head_generation_strict(dir: &Path) -> Result<Option<u64>, String> {
                     }
                 }
             }
-            Ok(Some(parsed.generation))
+            Ok(Some((parsed.generation, parsed.last_committed_tx_id)))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("read {}: {e}", path.display())),
     }
+}
+
+pub fn read_head_generation_strict(dir: &Path) -> Result<Option<u64>, String> {
+    Ok(read_head_commit_info_strict(dir)?.map(|(g, _)| g))
+}
+
+/// P0.2: Refuse ANY CAS head write while an unresolved `disk-tx/pending.json` exists UNLESS the
+/// caller carries the exact matching `casCommit.txId` of that pending 2PC transaction!
+fn ensure_no_conflicting_pending_disk_tx(
+    dir: &Path,
+    allowed_tx_id: Option<&str>,
+) -> Result<(), String> {
+    let pending = dir.join("disk-tx").join("pending.json");
+    if !pending.is_file() {
+        return Ok(());
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PendingCasPeek {
+        #[serde(default)]
+        cas_commit: Option<PendingCasMarkerPeek>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PendingCasMarkerPeek {
+        #[serde(default)]
+        tx_id: String,
+    }
+    let raw = fs::read(&pending)
+        .map_err(|e| format!("read pending disk-tx {}: {e}", pending.display()))?;
+    let parsed: PendingCasPeek = serde_json::from_slice(&raw)
+        .map_err(|e| format!("corrupt pending disk-tx {}: {e}", pending.display()))?;
+    if let (Some(want), Some(marker)) = (allowed_tx_id, parsed.cas_commit.as_ref()) {
+        if !want.is_empty() && marker.tx_id == want {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "Unresolved disk-transaction recovery journal exists at {}; recover workspace before advancing CAS head.",
+        pending.display()
+    ))
 }
 
 pub fn read_head_generation(dir: &Path) -> Option<u64> {
@@ -283,6 +326,16 @@ impl GraphHistoryStore {
         dir: &Path,
         draft_meta: Option<&PersistedDraftMeta>,
     ) -> Result<(u64, Option<String>), String> {
+        self.save_to_dir_with_meta_and_tx(dir, draft_meta, None)
+    }
+
+    pub fn save_to_dir_with_meta_and_tx(
+        &self,
+        dir: &Path,
+        draft_meta: Option<&PersistedDraftMeta>,
+        committed_tx_id: Option<&str>,
+    ) -> Result<(u64, Option<String>), String> {
+        ensure_no_conflicting_pending_disk_tx(dir, committed_tx_id)?;
         let blobs_dir = dir.join("blobs");
         let trees_dir = dir.join("trees");
         create_dir_all_durable(&blobs_dir).map_err(|e| format!("create blobs dir: {e}"))?;
@@ -346,6 +399,8 @@ impl GraphHistoryStore {
             next_seq: u64,
             committed_journal_bytes: u64,
             #[serde(skip_serializing_if = "Option::is_none")]
+            last_committed_tx_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             draft_meta: Option<&'a PersistedDraftMeta>,
         }
         let head_json = serde_json::to_vec_pretty(&HeadMeta {
@@ -359,9 +414,11 @@ impl GraphHistoryStore {
             rev: self.rev,
             next_seq: self.next_seq,
             committed_journal_bytes,
+            last_committed_tx_id: committed_tx_id,
             draft_meta,
         })
         .map_err(|e| format!("serialize head.json: {e}"))?;
+        crate::sessions::maybe_inject_test_cas_pre_rename_fault()?;
         let head_sync_warn = write_head_atomic(&dir.join("head.json"), &head_json)
             .map_err(|e| format!("write head.json: {e}"))?;
         if head_sync_warn.is_none() {
@@ -386,6 +443,7 @@ impl GraphHistoryStore {
         draft_meta: Option<&PersistedDraftMeta>,
     ) -> Result<(u64, Option<String>), String> {
         use std::io::Write as _;
+        ensure_no_conflicting_pending_disk_tx(dir, None)?;
         let blobs_dir = dir.join("blobs");
         let trees_dir = dir.join("trees");
         let head_path = dir.join("head.json");

@@ -2379,10 +2379,12 @@ pub async fn dispatch_session_tool(
                 .ok_or_else(|| "dotwork_pc_refactor requires an \"op\" object".to_string())?;
             let op: paperclip::GraphMutationOp = serde_json::from_value(op_val.clone())
                 .map_err(|e| format!("Invalid dotwork_pc_refactor op: {e}"))?;
-            let dry_run = args
-                .get("dryRun")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            // P1.4: Strict boolean parsing — reject non-boolean AND explicit `null`!
+            let dry_run = match args.get("dryRun") {
+                None => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err("`dryRun` must be a boolean.".to_string()),
+            };
             let base_rev = ctx
                 .expected_rev
                 .or_else(|| args.get("baseRev").and_then(Value::as_u64));
@@ -2392,10 +2394,11 @@ pub async fn dispatch_session_tool(
                     serde_json::from_value::<crate::reconciler::ConflictPolicy>(v.clone()).ok()
                 })
                 .unwrap_or(crate::reconciler::ConflictPolicy::LastWriteWins);
-            let include_snapshot = args
-                .get("includeSnapshot")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let include_snapshot = match args.get("includeSnapshot") {
+                None => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err("`includeSnapshot` must be a boolean.".to_string()),
+            };
             let target_file = op.primary_file();
             if !dry_run {
                 store.set_agent_focus_connection(
@@ -3096,7 +3099,7 @@ pub async fn dispatch_session_tool(
             let op: paperclip::GraphMutationOp = serde_json::from_value(op_val)
                 .map_err(|e| format!("Invalid dotwork_refactor op: {e}"))?;
             let dry_run = match args.get("dryRun") {
-                None | Some(Value::Null) => false,
+                None => false,
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err("`dryRun` must be a boolean.".to_string()),
             };
@@ -3110,7 +3113,7 @@ pub async fn dispatch_session_tool(
                 })
                 .unwrap_or(crate::reconciler::ConflictPolicy::DeferOnLease);
             let include_snapshot = match args.get("includeSnapshot") {
-                None | Some(Value::Null) => false,
+                None => false,
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err("`includeSnapshot` must be a boolean.".to_string()),
             };
@@ -3361,7 +3364,12 @@ pub async fn dispatch_session_tool(
                         .and_then(Value::as_str)
                         .unwrap_or("html");
                     let targets = dotwork_paperclip::KitTarget::parse_list(target)?;
-                    let dry_run = args.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+                    // P1.4: Strict boolean parsing on `dotwork_kit` `dryRun`!
+                    let dry_run = match args.get("dryRun") {
+                        None => false,
+                        Some(Value::Bool(b)) => *b,
+                        Some(_) => return Err("`dryRun` must be a boolean.".to_string()),
+                    };
                     let existing_map = store
                         .list_pc_files(&sid)
                         .map(|(_, m)| m)

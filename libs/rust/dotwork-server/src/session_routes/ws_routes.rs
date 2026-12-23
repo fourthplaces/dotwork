@@ -488,7 +488,7 @@ pub(super) async fn drive_bridge_ws(mut socket: WebSocket, store: Arc<SessionSto
                     }
                 };
                 let dry_run = match req.get("dryRun") {
-                    None | Some(Value::Null) => false,
+                    None => false,
                     Some(Value::Bool(b)) => *b,
                     Some(_) => {
                         let reply = json!({
@@ -504,7 +504,7 @@ pub(super) async fn drive_bridge_ws(mut socket: WebSocket, store: Arc<SessionSto
                     }
                 };
                 let include_snapshot = match req.get("includeSnapshot") {
-                    None | Some(Value::Null) => false,
+                    None => false,
                     Some(Value::Bool(b)) => *b,
                     Some(_) => {
                         let reply = json!({

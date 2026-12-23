@@ -531,7 +531,7 @@ impl SessionStore {
                 "Imported git branch ref `{ref_key}` is read-only and cannot be deleted."
             ));
         }
-        let (rev, out, takes_payload) = {
+        let (rev, out, takes_payload, discarded_payload) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
             self.hydrate_persisted_live_draft_if_present(s, ref_key)?;
@@ -539,33 +539,59 @@ impl SessionStore {
             let prev_baselines = s.draft_disk_baselines.clone();
             let prev_pending_deletes = s.draft_pending_deletes.clone();
             let prev_scopes = s.draft_requested_scopes.clone();
+            let discarded_paths: Vec<String> = {
+                let h = s.workspace.history();
+                if let Some(draft_view) = h.project_ref(ref_key) {
+                    super::live_draft::diff_tree_paths(&h.live_view(), &draft_view)
+                        .into_iter()
+                        .filter_map(|v| v.get("path").and_then(Value::as_str).map(str::to_string))
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            };
             let deleted = s.workspace.history_mut().delete_take(ref_key)?;
             s.draft_disk_baselines.remove(ref_key);
             s.draft_pending_deletes.remove(ref_key);
             s.draft_requested_scopes.remove(ref_key);
-            if let Err(err) = self.persist_live_draft_store_full(s) {
-                s.draft_disk_baselines = prev_baselines;
-                s.draft_pending_deletes = prev_pending_deletes;
-                s.draft_requested_scopes = prev_scopes;
-                if let Some(old_beat) = prev_ref_head {
-                    let _ = s.workspace.history_mut().create_take(ref_key, Some(&old_beat));
+            let persistence_warning = match self.persist_live_draft_store_full(s) {
+                Ok(warn) => warn,
+                Err(err) => {
+                    s.draft_disk_baselines = prev_baselines;
+                    s.draft_pending_deletes = prev_pending_deletes;
+                    s.draft_requested_scopes = prev_scopes;
+                    if let Some(old_beat) = prev_ref_head {
+                        let _ = s.workspace.history_mut().create_take(ref_key, Some(&old_beat));
+                    }
+                    return Err(format!("Failed to persist take deletion to disk: {err}"));
                 }
-                return Err(format!("Failed to persist take deletion to disk: {err}"));
-            }
+            };
             let refs = s.workspace.history().refs().clone();
             let active_takes = summarize_active_takes(s.workspace.history());
             let out = json!({
                 "refName": ref_key,
                 "deleted": deleted,
                 "refs": refs,
+                "persistenceWarning": persistence_warning,
             });
             let ev_payload = json!({
                 "refs": refs,
                 "activeTakes": active_takes,
             });
-            (s.rev, out, ev_payload)
+            // P1.11: Also emit `live_draft_discarded` so LiveOverlayController & LiveDesignBarApp
+            // immediately invalidate when the active Take is deleted via the history endpoint!
+            let discarded_payload = json!({
+                "ok": true,
+                "refName": ref_key,
+                "deleted": deleted,
+                "changedPaths": discarded_paths,
+                "mainBeatId": s.workspace.history().live_beat_id(),
+                "mainTreeSha256": s.workspace.history().live_tree_sha256(),
+            });
+            (s.rev, out, ev_payload, discarded_payload)
         };
         self.emit(session_id, "takes_updated", rev, takes_payload);
+        self.emit(session_id, "live_draft_discarded", rev, discarded_payload);
         Ok(out)
     }
 
@@ -864,10 +890,11 @@ impl SessionStore {
 
             // Hold the project-level OS persistence lock across `main` freshness checks & disk
             // publication so concurrent sessions cannot race this write!
-            let _held_persist_lock = if tgt == MAIN_REF {
+            let held_persist_lock = if tgt == MAIN_REF {
                 if let Some(root) = s.draft_persist_anchor().map(std::path::Path::to_path_buf) {
                     let dir = super::live_draft::live_draft_persist_dir(&root);
-                    Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+                    let lock = crate::history_engine::persist::acquire_persist_lock(&dir)?;
+                    Some((dir, lock))
                 } else {
                     None
                 }
@@ -1222,41 +1249,115 @@ impl SessionStore {
                 s.workspace.history_mut().maybe_auto_compact();
             } else if tgt == MAIN_REF && res.mutated {
                 let empty_explicit_deletes = std::collections::BTreeSet::new();
-                match super::live_draft::flush_main_commit_to_disk(
-                    s,
-                    &res.changed_paths,
-                    &validated_non_pc_dsts,
-                    &allowed_roots,
-                    true,
-                    Some(&pre_existing_companions),
-                    &empty_explicit_deletes,
-                    verified_main_prior_fps.as_ref(),
-                ) {
-                    Ok((written_pc, _removed_pc, written_paths, written_non_pc, flush_warnings)) => {
-                        durability_warnings.extend(flush_warnings);
-                        let new_main_beat_id = s.workspace.history().live_beat_id().to_string();
-                        super::live_draft::commit_post_publish_disk_images(
-                            s,
-                            &prev_main_beat_id,
-                            &new_main_beat_id,
-                            prev_disk_images,
-                            &written_non_pc,
-                        );
-                        s.workspace.history_mut().maybe_auto_compact();
-                        disk_written_paths = written_paths;
-                        for (rel, _) in &written_pc {
-                            if let Some(snap) = s.last_flushed_disk_pc.get_mut(rel) {
-                                snap.prev_source = None;
-                                snap.flushed_at_ms = 0;
+                // P1.13: Use the SAME 2PC disk + CAS publication protocol as Keep whenever this
+                // session has a disk persistence anchor so `history_apply(main)` and Keep share
+                // one unified disk+CAS durability invariant!
+                static APPLY_TX_SEQ: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(1);
+                let tx_id = format!(
+                    "apply-{}-{}-{}",
+                    std::process::id(),
+                    super::now_epoch_ms(),
+                    APPLY_TX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                );
+                let cas_commit_marker = match held_persist_lock {
+                    Some((ref dir, _)) => {
+                        match crate::history_engine::persist::next_head_generation_strict(dir) {
+                            Ok(target_gen) => Some(super::DiskTxCasCommitMarker {
+                                cas_dir: dir.to_string_lossy().to_string(),
+                                target_generation: target_gen,
+                                tx_id: tx_id.clone(),
+                            }),
+                            Err(err) => {
+                                let _ = s
+                                    .workspace
+                                    .history_mut()
+                                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                                s.workspace.history_mut().maybe_auto_compact();
+                                return Err(err);
                             }
                         }
                     }
-                    Err(err) => {
-                        let _ = s
-                            .workspace
-                            .history_mut()
-                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                        return Err(err);
+                    None => None,
+                };
+                let (prepared_disk_commit, disk_guard) =
+                    match super::live_draft::flush_main_commit_to_disk_two_phase(
+                        s,
+                        &res.changed_paths,
+                        &validated_non_pc_dsts,
+                        &allowed_roots,
+                        true,
+                        Some(&pre_existing_companions),
+                        &empty_explicit_deletes,
+                        verified_main_prior_fps.as_ref(),
+                        cas_commit_marker,
+                    ) {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            let _ = s
+                                .workspace
+                                .history_mut()
+                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                            s.workspace.history_mut().maybe_auto_compact();
+                            return Err(err);
+                        }
+                    };
+                let cas_warn = if let Some((ref dir, ref lock)) = held_persist_lock {
+                    match self.persist_live_draft_store_full_with_held_lock_and_tx(
+                        s,
+                        dir,
+                        lock,
+                        Some(&tx_id),
+                    ) {
+                        Ok(warn) => warn,
+                        Err(err) => {
+                            let rb_err = match disk_guard.rollback(format!(
+                                "Failed to persist CAS draft head after history_apply(main): {err}"
+                            )) {
+                                Err(e) => e,
+                                Ok(_) => err,
+                            };
+                            let _ = s
+                                .workspace
+                                .history_mut()
+                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                            s.workspace.history_mut().maybe_auto_compact();
+                            return Err(rb_err);
+                        }
+                    }
+                } else {
+                    None
+                };
+                let disk_finalize_warn = if held_persist_lock.is_some() {
+                    disk_guard.finalize_after_cas_commit(cas_warn.is_none())
+                } else {
+                    match disk_guard.finalize_disk_only() {
+                        Ok(warn) => warn,
+                        Err(err) => Some(err),
+                    }
+                };
+                if let Some(w) = cas_warn {
+                    durability_warnings.push(w);
+                }
+                if let Some(w) = disk_finalize_warn {
+                    durability_warnings.push(w);
+                }
+                let (written_pc, _removed_pc, written_paths, written_non_pc) =
+                    prepared_disk_commit.commit_session_trackers(s);
+                let new_main_beat_id = s.workspace.history().live_beat_id().to_string();
+                super::live_draft::commit_post_publish_disk_images(
+                    s,
+                    &prev_main_beat_id,
+                    &new_main_beat_id,
+                    prev_disk_images,
+                    &written_non_pc,
+                );
+                s.workspace.history_mut().maybe_auto_compact();
+                disk_written_paths = written_paths;
+                for (rel, _) in &written_pc {
+                    if let Some(snap) = s.last_flushed_disk_pc.get_mut(rel) {
+                        snap.prev_source = None;
+                        snap.flushed_at_ms = 0;
                     }
                 }
                 let next_meta = s.workspace.meta().clone();

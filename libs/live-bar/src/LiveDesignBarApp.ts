@@ -50,7 +50,9 @@ interface LiveDraftManifest {
   refName: string;
   hasDraft: boolean;
   unsavedBeats: number;
+  mainBeatId?: string;
   mainTreeSha256: string;
+  draftBeatId?: string | null;
   draftTreeSha256?: string | null;
   changedPaths: Array<{ path: string; changeKind: string; sha256: string }>;
   designerReady: boolean;
@@ -1049,6 +1051,15 @@ export function mountLiveDesignBarApp(
 
   let configReqSeq = 0;
   let appliedConfigReqSeq = 0;
+  let appliedTreeSha: string | null = null;
+
+  function effectiveTreeShaForConfig(cfg: BarConfigResponse | null): string {
+    if (!cfg) return '';
+    if (cfg.mode === 'disk' || !cfg.manifest?.hasDraft) {
+      return cfg.manifest?.mainTreeSha256 ?? '';
+    }
+    return cfg.manifest?.draftTreeSha256 ?? cfg.manifest?.mainTreeSha256 ?? '';
+  }
 
   async function refreshConfig() {
     const reqSeq = ++configReqSeq;
@@ -1061,14 +1072,17 @@ export function mountLiveDesignBarApp(
       const prevSessionId = config?.sessionId;
       const prevRefName = config?.refName;
       const prevMode = config?.mode;
+      const nextTreeSha = effectiveTreeShaForConfig(data);
       const contextChanged =
         (prevSessionId !== undefined && prevSessionId !== data.sessionId) ||
         (prevRefName !== undefined && prevRefName !== data.refName) ||
-        (prevMode !== undefined && prevMode !== data.mode);
+        (prevMode !== undefined && prevMode !== data.mode) ||
+        (appliedTreeSha !== null && appliedTreeSha !== nextTreeSha);
+      appliedTreeSha = nextTreeSha;
       config = data;
       compareMode = data.mode;
-      // P1-13: Clear stale sourceMap immediately on (sessionId, refName, mode) change so old
-      // provenance NEVER leaks across config switches even if the new source-map request fails!
+      // P1-13 + P1.12: Clear stale sourceMap immediately on (sessionId, refName, mode, treeSha)
+      // change so old provenance NEVER leaks across config or revision changes!
       if (contextChanged) {
         sourceMap = null;
       }
@@ -1090,27 +1104,40 @@ export function mountLiveDesignBarApp(
         const smSessionId = data.sessionId;
         const smRefName = data.refName;
         const smMode = data.mode;
+        const smEffectiveRef = smMode === 'disk' || !data.manifest?.hasDraft ? 'main' : smRefName;
+        const smExpectedTree = nextTreeSha;
         const smRes = await fetch(
           `/__dotwork/api/sessions/${encodeURIComponent(smSessionId)}/draft/source-map?ref=${encodeURIComponent(smMode === 'disk' ? 'main' : smRefName)}`,
           { cache: 'no-store' },
         );
-        // P1-13: Couple source-map acceptance strictly to the currently applied config seq AND
-        // active (sessionId, refName, mode) ownership!
+        // P1-13 + P1.12: Couple source-map acceptance strictly to appliedConfigReqSeq, active
+        // (sessionId, refName, mode), AND exact returned (refName, treeSha256) identity!
         if (
           smRes.ok &&
           !destroyed &&
           reqSeq === appliedConfigReqSeq &&
           config?.sessionId === smSessionId &&
           config?.refName === smRefName &&
-          config?.mode === smMode
+          config?.mode === smMode &&
+          appliedTreeSha === smExpectedTree
         ) {
-          const smData = (await smRes.json()) as { sourceMap?: PcSourceMap };
+          const smData = (await smRes.json()) as {
+            refName?: string;
+            treeSha256?: string;
+            sourceMap?: PcSourceMap;
+          };
+          const refMatches = !smData.refName || smData.refName === smEffectiveRef;
+          const treeMatches =
+            !smExpectedTree || !smData.treeSha256 || smData.treeSha256 === smExpectedTree;
           if (
             smData.sourceMap &&
+            refMatches &&
+            treeMatches &&
             reqSeq === appliedConfigReqSeq &&
             config?.sessionId === smSessionId &&
             config?.refName === smRefName &&
-            config?.mode === smMode
+            config?.mode === smMode &&
+            appliedTreeSha === smExpectedTree
           ) {
             sourceMap = smData.sourceMap;
           }
@@ -1464,6 +1491,7 @@ export function mountLiveDesignBarApp(
     allowWarnings = false,
   ) {
     if (!targetSessionId) return;
+    const saveOpSeq = ++strategyPrepareSeq;
     saving = true;
     render();
     try {
@@ -1482,7 +1510,13 @@ export function mountLiveDesignBarApp(
         showToast(result.error ?? 'Save failed', 'error');
         return;
       }
-      if (config?.sessionId === targetSessionId && config?.refName === targetRefName) {
+      // P1.6: Verify BOTH active context AND interaction epoch (`saveOpSeq === strategyPrepareSeq`)
+      // before clearing live modal/CSS state so a delayed Save completion NEVER wipes newer same-ref UI!
+      if (
+        saveOpSeq === strategyPrepareSeq &&
+        config?.sessionId === targetSessionId &&
+        config?.refName === targetRefName
+      ) {
         clearFlightCssPatch();
         strategyPrepareSeq += 1;
         saveState = null;
@@ -1512,6 +1546,7 @@ export function mountLiveDesignBarApp(
 
   async function handleRevertDraft() {
     if (!config?.sessionId) return;
+    const revertOpSeq = ++strategyPrepareSeq;
     const targetSessionId = config.sessionId;
     const targetRefName = config.refName;
     const guards = {
@@ -1524,9 +1559,13 @@ export function mountLiveDesignBarApp(
         showToast(result.error ?? 'Failed to revert changes', 'error');
         return;
       }
-      // P1-9: Verify active context still matches the discarded (sessionId, refName) before
-      // clearing live UI state so a delayed Revert NEVER wipes pins/modals for a newer context!
-      if (config?.sessionId !== targetSessionId || config?.refName !== targetRefName) {
+      // P1-9 + P1.6: Verify BOTH active context AND interaction epoch (`revertOpSeq === strategyPrepareSeq`)
+      // before clearing live UI state so a delayed Revert NEVER wipes newer same-ref pins/modals!
+      if (
+        revertOpSeq !== strategyPrepareSeq ||
+        config?.sessionId !== targetSessionId ||
+        config?.refName !== targetRefName
+      ) {
         return;
       }
       clearFlightCssPatch();

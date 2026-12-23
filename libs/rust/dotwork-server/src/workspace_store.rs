@@ -184,8 +184,15 @@ impl BlobStore {
 
     fn write_spilled(&self, sha256: &str, bytes: &[u8]) -> bool {
         let target = self.cas_path_for(sha256);
+        // P1.10: NEVER trust a pre-existing spill-cache file without verifying its SHA-256 hash!
+        // If a local spill file was truncated or corrupted, atomically overwrite it with the
+        // authoritative verified bytes!
         if target.is_file() {
-            return true;
+            if let Ok(existing) = std::fs::read(&target) {
+                if sha256_hex(&existing) == sha256 {
+                    return true;
+                }
+            }
         }
         let Some(parent) = target.parent() else {
             return false;
@@ -200,7 +207,9 @@ impl BlobStore {
         }
         if std::fs::rename(&tmp, &target).is_err() {
             let _ = std::fs::remove_file(&tmp);
-            return target.is_file();
+            return std::fs::read(&target)
+                .ok()
+                .is_some_and(|existing| sha256_hex(&existing) == sha256);
         }
         true
     }

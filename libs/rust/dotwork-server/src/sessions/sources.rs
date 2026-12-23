@@ -41,6 +41,15 @@ impl SessionStore {
             };
             let prev_sources = s.sources.clone();
             let prev_pc_entries = s.pc_entries.clone();
+            // P0.6: When `replace == true`, snapshot the complete pre-clear history graph
+            // (O(1) Arc clones, zero byte copies!) BEFORE `clear_sources()` so ANY downstream
+            // error (freshness check, commit, or disk flush) restores existing immutable source
+            // documents 100% verbatim!
+            let prev_history_for_replace = if replace {
+                Some(s.workspace.history().clone())
+            } else {
+                None
+            };
             if replace {
                 s.sources.clear();
                 s.workspace.clear_sources();
@@ -157,6 +166,9 @@ impl SessionStore {
                 match super::live_draft::verify_disk_matches_snapshot_fps(s, &pc_tx_paths, &pre_fps) {
                     Ok(fps) => Some(fps),
                     Err(err) => {
+                        if let Some(orig_hist) = prev_history_for_replace {
+                            *s.workspace.history_mut() = orig_hist;
+                        }
                         s.sources = prev_sources;
                         s.pc_entries = prev_pc_entries;
                         return Err(format!("Attachment ingest blocked by newer disk edits: {err}"));
@@ -171,9 +183,13 @@ impl SessionStore {
             let commit = match s.workspace.commit(tx) {
                 Ok(c) => c,
                 Err(err) => {
+                    if let Some(orig_hist) = prev_history_for_replace {
+                        *s.workspace.history_mut() = orig_hist;
+                    } else {
+                        s.workspace.history_mut().maybe_auto_compact();
+                    }
                     s.sources = prev_sources;
                     s.pc_entries = prev_pc_entries;
-                    s.workspace.history_mut().maybe_auto_compact();
                     return Err(err);
                 }
             };
@@ -184,10 +200,14 @@ impl SessionStore {
             ) {
                 Ok((_, warn)) => warn,
                 Err(err) => {
-                    let _ = s
-                        .workspace
-                        .history_mut()
-                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    if let Some(orig_hist) = prev_history_for_replace {
+                        *s.workspace.history_mut() = orig_hist;
+                    } else {
+                        let _ = s
+                            .workspace
+                            .history_mut()
+                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    }
                     let next_meta = s.workspace.meta().clone();
                     s.apply_meta(&next_meta);
                     s.sources = prev_sources;
@@ -751,6 +771,7 @@ impl SessionStore {
             result.derived_updates,
             author,
             checkpoint_label,
+            Some(rev_now),
         )
     }
 
@@ -772,10 +793,39 @@ impl SessionStore {
         derived_updates: Vec<crate::synthesis::DerivedFileUpdate>,
         author: &str,
         checkpoint_label: Option<String>,
+        expected_base_rev: Option<u64>,
     ) -> Result<(SynthesizedOutput, Value, String), String> {
         let (rev, snap, checkpoint_id, reactor_events) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+
+            // P0.8: Verify the workspace did NOT advance while asynchronous synthesis was running
+            // so delayed synthesis can NEVER overwrite a newer cooperating edit!
+            if let Some(base_rev) = expected_base_rev {
+                if s.rev != base_rev {
+                    return Err(format!(
+                        "Revision conflict: workspace advanced from rev {base_rev} to {} while synthesis was running. Re-run synthesis against the latest workspace.",
+                        s.rev
+                    ));
+                }
+            }
+
+            let _held_persist_lock = if let Some(root) =
+                s.draft_persist_anchor().map(std::path::Path::to_path_buf)
+            {
+                let dir = super::live_draft::live_draft_persist_dir(&root);
+                Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+            } else {
+                None
+            };
+            // P1.8: Snapshot `s.sources` BEFORE mutating palettes/derived artifacts so ANY error
+            // (disk freshness, commit, or persistence) restores `s.sources` cleanly!
+            let prev_sources = s.sources.clone();
+            let prev_pc_entries = s.pc_entries.clone();
+            let prev_engine = s.engine.clone();
+            let prev_render_module_id = s.render_module_id.clone();
+            let prev_last_style_id = s.last_style_id.clone();
+            let prev_designs = s.designs.clone();
 
             let label = checkpoint_label.unwrap_or_else(|| friendly_style_label(&synth.style_id));
             let by = if author.eq_ignore_ascii_case("ai")
@@ -806,20 +856,6 @@ impl SessionStore {
                     src.derived.push(upd.artifact);
                 }
             }
-
-            let _held_persist_lock = if let Some(root) =
-                s.draft_persist_anchor().map(std::path::Path::to_path_buf)
-            {
-                let dir = super::live_draft::live_draft_persist_dir(&root);
-                Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
-            } else {
-                None
-            };
-            let prev_pc_entries = s.pc_entries.clone();
-            let prev_engine = s.engine.clone();
-            let prev_render_module_id = s.render_module_id.clone();
-            let prev_last_style_id = s.last_style_id.clone();
-            let prev_designs = s.designs.clone();
 
             let palette = ingest::merged_project_palette(&s.sources);
 
@@ -903,6 +939,7 @@ impl SessionStore {
                 match super::live_draft::verify_disk_matches_snapshot_fps(s, &pc_tx_paths, &pre_fps) {
                     Ok(fps) => Some(fps),
                     Err(err) => {
+                        s.sources = prev_sources;
                         s.pc_entries = prev_pc_entries;
                         s.engine = prev_engine;
                         s.render_module_id = prev_render_module_id;
@@ -920,6 +957,7 @@ impl SessionStore {
             let commit = match s.workspace.commit(tx) {
                 Ok(c) => c,
                 Err(err) => {
+                    s.sources = prev_sources;
                     s.pc_entries = prev_pc_entries;
                     s.engine = prev_engine;
                     s.render_module_id = prev_render_module_id;
@@ -942,6 +980,7 @@ impl SessionStore {
                         .rollback_failed_commit_with_undo(prev_rev, prev_undo);
                     let next_meta = s.workspace.meta().clone();
                     s.apply_meta(&next_meta);
+                    s.sources = prev_sources;
                     s.pc_entries = prev_pc_entries;
                     s.engine = prev_engine;
                     s.render_module_id = prev_render_module_id;

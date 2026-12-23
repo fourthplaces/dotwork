@@ -1489,12 +1489,16 @@ impl SessionStore {
                     })
                     .collect()
             };
+    let prev_meta = s.workspace.meta().clone();
             let mut events = Vec::new();
             let mut durability_warnings: Vec<String> = Vec::new();
             let cp = if let Some(res) = s.workspace.undo() {
                 let nav_changed_paths =
                     s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
-                // P1-7: Enforce active FieldLocks on global Undo before mutating disk!
+                // P1-7 + P1.3: Enforce active FieldLocks (both document paths AND design metadata
+                // params/roles/scene/trigger!) on global Undo before mutating disk!
+                let mut lock_check_paths = nav_changed_paths.clone();
+                lock_check_paths.extend(collect_meta_changed_field_paths(&prev_meta, &res.meta));
                 let active_locks: Vec<_> = s
                     .reconciler
                     .active_locks()
@@ -1502,7 +1506,7 @@ impl SessionStore {
                     .map(|l| l.path)
                     .collect();
                 let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
-                    &nav_changed_paths,
+                    &lock_check_paths,
                     &active_locks,
                 );
                 if !lock_hits.is_empty() {
@@ -1652,12 +1656,16 @@ impl SessionStore {
                     })
                     .collect()
             };
+            let prev_meta = s.workspace.meta().clone();
             let mut events = Vec::new();
             let mut durability_warnings: Vec<String> = Vec::new();
             let cp = if let Some(res) = s.workspace.redo() {
                 let nav_changed_paths =
                     s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
-                // P1-7: Enforce active FieldLocks on global Redo before mutating disk!
+                // P1-7 + P1.3: Enforce active FieldLocks (both document paths AND design metadata!)
+                // on global Redo before mutating disk!
+                let mut lock_check_paths = nav_changed_paths.clone();
+                lock_check_paths.extend(collect_meta_changed_field_paths(&prev_meta, &res.meta));
                 let active_locks: Vec<_> = s
                     .reconciler
                     .active_locks()
@@ -1665,7 +1673,7 @@ impl SessionStore {
                     .map(|l| l.path)
                     .collect();
                 let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
-                    &nav_changed_paths,
+                    &lock_check_paths,
                     &active_locks,
                 );
                 if !lock_hits.is_empty() {
@@ -1832,13 +1840,17 @@ impl SessionStore {
                     })
                     .collect()
             };
+            let prev_meta = s.workspace.meta().clone();
             let res = s
                 .workspace
                 .restore(checkpoint_id, cursor)
                 .ok_or_else(|| "Requested history checkpoint not found.".to_string())?;
             let nav_changed_paths =
                 s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
-            // P1-7: Enforce active FieldLocks on global Restore before mutating disk!
+            // P1-7 + P1.3: Enforce active FieldLocks (both document paths AND design metadata!)
+            // on global Restore before mutating disk!
+            let mut lock_check_paths = nav_changed_paths.clone();
+            lock_check_paths.extend(collect_meta_changed_field_paths(&prev_meta, &res.meta));
             let active_locks: Vec<_> = s
                 .reconciler
                 .active_locks()
@@ -1846,7 +1858,7 @@ impl SessionStore {
                 .map(|l| l.path)
                 .collect();
             let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
-                &nav_changed_paths,
+                &lock_check_paths,
                 &active_locks,
             );
             if !lock_hits.is_empty() {
@@ -1937,4 +1949,48 @@ impl SessionStore {
         Ok((rev, cp, snap))
     }
 
+}
+
+/// P1.3: Compute all changed design-metadata `FieldPath` strings (`design/{id}/param/{k}`,
+/// `design/{id}/role/{k}`, `design/{id}/scene`, `design/{id}/trigger`) between two
+/// [`ProjectMetaState`] snapshots so global Undo/Redo/Restore honors design-metadata `FieldLock`s!
+fn collect_meta_changed_field_paths(
+    before: &crate::workspace_store::ProjectMetaState,
+    after: &crate::workspace_store::ProjectMetaState,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut all_ids: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for id in before.design_states.keys().chain(after.design_states.keys()) {
+        all_ids.insert(id.as_str());
+    }
+    let empty_design = crate::workspace_store::DesignMetaState::default();
+    for id in all_ids {
+        let b = before.design_states.get(id).unwrap_or(&empty_design);
+        let a = after.design_states.get(id).unwrap_or(&empty_design);
+        let mut param_keys: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        for k in b.params.keys().chain(a.params.keys()) {
+            param_keys.insert(k.as_str());
+        }
+        for k in param_keys {
+            if b.params.get(k) != a.params.get(k) {
+                out.push(format!("design/{id}/param/{k}"));
+            }
+        }
+        let mut role_keys: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        for k in b.roles.keys().chain(a.roles.keys()) {
+            role_keys.insert(k.as_str());
+        }
+        for k in role_keys {
+            if b.roles.get(k) != a.roles.get(k) {
+                out.push(format!("design/{id}/role/{k}"));
+            }
+        }
+        if b.scene != a.scene {
+            out.push(format!("design/{id}/scene"));
+        }
+        if b.active_trigger != a.active_trigger {
+            out.push(format!("design/{id}/trigger"));
+        }
+    }
+    out
 }

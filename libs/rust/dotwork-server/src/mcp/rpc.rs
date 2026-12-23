@@ -100,7 +100,10 @@ pub async fn handle_rpc_with_proxy_window_profile(
                 .filter(|sid| *sid != "mcp-http")
                 .map(crate::channel::derive_mcp_window_id)
         });
-    let mut ctx = CallContext::mcp_agent(client_hint, client_hint, conn, ToolPolicy::Owner)
+    // P0.7: Derive `actor.id` strictly from server-issued transport/connection identity (and
+    // override with verified proxy principal below when present) — NEVER let caller-supplied
+    // `arguments.clientName` spoof another participant's `actor.id` for FieldLock ownership!
+    let mut ctx = CallContext::mcp_agent(conn, client_hint, conn, ToolPolicy::Owner)
         .with_window_id(derived_window_id)
         .with_profile(profile);
     if let Some(proxy) = verified_proxy {

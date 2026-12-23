@@ -259,9 +259,14 @@ impl CallContext {
     }
 
     /// Applies a verified [`collab_guard::ProxyPrincipal`] to this MCP/transport context so
-    /// requester-scoped steering (`session_point`) and tool policies honor `PrincipalKind` + `on_behalf_of`.
+    /// requester-scoped steering (`session_point`), FieldLock ownership (`actor.id`), and tool
+    /// policies honor the transport-verified `PrincipalKind`, `principal_id`, and `on_behalf_of`.
     pub fn with_proxy_principal(mut self, proxy: &collab_guard::ProxyPrincipal) -> Self {
         use collab_guard::{PrincipalKind, ProxyRole};
+        let verified_id = crate::channel_routes::dotwork_principal_id(&proxy.principal_id);
+        if !verified_id.trim().is_empty() {
+            self.actor.id = verified_id.clone();
+        }
         match proxy.kind {
             PrincipalKind::Human => {
                 // An MCP agent proxied inside a specific human's session acts on behalf of that human.
