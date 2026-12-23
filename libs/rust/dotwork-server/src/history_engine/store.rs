@@ -1651,13 +1651,10 @@ impl GraphHistoryStore {
         Some(prev_live_beat_id)
     }
 
-    /// Pin the current `live_beat_id` onto the current `undo_stack[undo_cursor]` slot (used right
-    /// after materializing pre-existing unloaded disk host files onto `main` before a Keep/Apply
-    /// commit so `1× Undo` restores the exact pre-Keep disk bytes instead of deleting the file!).
-    pub fn pin_current_live_as_undo_cursor(&mut self) {
-        if self.undo_cursor < self.undo_stack.len() {
-            self.undo_stack[self.undo_cursor] = self.live_beat_id.clone();
-        }
+    /// True if `beat_id` is a legitimate checkpoint on `main`'s undo history stack (not an
+    /// off-stack Take beat).
+    pub fn undo_stack_contains(&self, beat_id: &str) -> bool {
+        self.undo_stack.iter().any(|id| id == beat_id)
     }
 
     pub fn undo_with_changes(&mut self) -> Option<(String, usize, Vec<String>)> {

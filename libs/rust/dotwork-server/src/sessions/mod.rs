@@ -381,6 +381,18 @@ pub struct Session {
     /// for files staged into any Live Design Bar or Agent Take (enforces per-Take optimistic
     /// concurrency on `live_draft_save` so one Take never drops another Take's disk guard).
     pub draft_disk_baselines: BTreeMap<String, BTreeMap<String, String>>,
+    /// Immutable per-beat disk baselines (`beat_id -> ws_path -> fp`) recorded when a Take beat
+    /// is hydrated or committed so advancing a Take tip never drops freshness obligations for
+    /// earlier still-addressable Take beats.
+    pub beat_disk_baselines: BTreeMap<String, BTreeMap<String, String>>,
+    /// Original disk bytes of pre-existing, previously unloaded non-`.pc` host files captured
+    /// before Dotwork's first write to those paths so `1× Undo`, `2× Undo`, and `Restore` always
+    /// restore the original bytes instead of deleting an existing Vite source file!
+    pub pre_existing_host_baselines: BTreeMap<String, Vec<u8>>,
+    /// Last disk fingerprint (`__MISSING__` or SHA-256) actually flushed by Dotwork for non-`.pc`
+    /// paths so Undo/Redo/Restore detects post-Keep IDE edits without falsely blocking memory-only
+    /// workspace edits (`write_code_file`/`write_engine_file`).
+    pub last_disk_flushed_non_pc: BTreeMap<String, String>,
     /// Persisted requested Blast-Radius scope per Take so browser reload / server restart
     /// preserves instance-scoped review verdicts instead of defaulting to `SystemWide` `AutoPass`.
     pub draft_requested_scopes: BTreeMap<String, crate::history_engine::RequestedScope>,
@@ -2215,6 +2227,9 @@ impl SessionStore {
             durable_log: CloneableMutex::new(std::collections::VecDeque::new()),
             runtime_errors: std::collections::VecDeque::new(),
             draft_disk_baselines: BTreeMap::new(),
+            beat_disk_baselines: BTreeMap::new(),
+            pre_existing_host_baselines: BTreeMap::new(),
+            last_disk_flushed_non_pc: BTreeMap::new(),
             draft_requested_scopes: BTreeMap::new(),
             persisted_drafts_hydrated: false,
             persisted_draft_needs_full_rewrite: false,
@@ -2788,6 +2803,10 @@ impl Session {
                 }
                 if let Some(bytes) = live_view.read_bytes(full) {
                     non_pc_writes.push((full.clone(), dst, Some(bytes.as_ref().to_vec())));
+                } else if let Some(orig_bytes) = self.pre_existing_host_baselines.get(full) {
+                    // Pre-existing unloaded host file: older undo slots lack this path in the
+                    // workspace tree, so restore its original pre-Keep bytes — NEVER delete it!
+                    non_pc_writes.push((full.clone(), dst, Some(orig_bytes.clone())));
                 } else if dst.is_file() {
                     non_pc_writes.push((full.clone(), dst, None));
                 }
@@ -2809,6 +2828,13 @@ impl Session {
         }
         apply_disk_batch_atomic(&batch_ops)?;
         self.record_persisted_pc_flush(&persisted_written, &persisted_removed);
+        for (ws_path, _, maybe_bytes) in &non_pc_writes {
+            let fp = match maybe_bytes {
+                Some(bytes) => sha256_hex(bytes),
+                None => "__MISSING__".to_string(),
+            };
+            self.last_disk_flushed_non_pc.insert(ws_path.clone(), fp);
+        }
         let hashes: Vec<(String, String)> = written
             .iter()
             .map(|(clean, text)| (clean.clone(), sha256_hex(text.as_bytes())))
@@ -3642,7 +3668,17 @@ pub(crate) fn apply_disk_batch_atomic(ops: &[DiskBatchOp]) -> Result<(), String>
                         return Err(e);
                     }
                 };
-                if let Err(e) = std::fs::write(&tmp, bytes) {
+                let write_res = (|| -> std::io::Result<()> {
+                    use std::io::Write;
+                    let mut f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .open(&tmp)?;
+                    f.write_all(bytes)?;
+                    f.sync_all()
+                })();
+                if let Err(e) = write_res {
                     let _ = std::fs::remove_file(&tmp);
                     cleanup_tmps(&staged_tmps);
                     return Err(format!("write temp file {}: {e}", tmp.display()));

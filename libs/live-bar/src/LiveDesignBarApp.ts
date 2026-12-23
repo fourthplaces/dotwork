@@ -1095,23 +1095,35 @@ export function mountLiveDesignBarApp(
           data.gateVerdict?.status === 'requireReview' &&
           (data.impactGallery?.length ?? 0) > 0
         ) {
-          saveState = {
-            open: true,
-            preparing: false,
-            compatibility: data.compatibility ?? 'clean',
-            changedPaths: (data.changedPaths ?? []).map((c) => c.path),
-            affectedComponentCount: data.affectedComponentCount ?? data.impactGallery?.length ?? 0,
-            strategy: { kind: 'upstream', includeSharedTokens: true },
-            gateVerdict: data.gateVerdict,
-            cards: data.impactGallery ?? [],
-            lockedConflicts: [],
-            compositionConflicts: [],
-            missingDependencyPaths: [],
-            diagnostics: [],
-            elementScopeLabel: hit.badge,
-            scopeFile: hit.file,
-            scopeElementId: hit.nodeId,
-          };
+          const prep = await prepareLiveDraftSave(fetch, config.sessionId, config.refName, {
+            file: hit.file,
+            nodeId: hit.nodeId,
+            componentName: hit.componentName,
+          });
+          if (prep.ok && prep.payload) {
+            saveState = {
+              open: true,
+              preparing: false,
+              compatibility: prep.payload.compatibility ?? 'clean',
+              changedPaths: prep.payload.changedPaths ?? [],
+              affectedComponentCount:
+                prep.payload.affectedComponentCount ?? prep.payload.impactGallery?.length ?? 0,
+              strategy: { kind: 'upstream', includeSharedTokens: true },
+              gateVerdict: prep.payload.gateVerdict ?? data.gateVerdict,
+              cards: prep.payload.impactGallery ?? data.impactGallery ?? [],
+              lockedConflicts: prep.payload.lockedConflicts ?? [],
+              compositionConflicts: prep.payload.compositionConflicts ?? [],
+              missingDependencyPaths: prep.payload.missingDependencyPaths ?? [],
+              diagnostics: prep.payload.diagnostics ?? [],
+              elementScopeLabel: hit.badge,
+              scopeFile: hit.file,
+              scopeElementId: hit.nodeId,
+              preparedBeatId: prep.payload.beatId,
+              preparedTreeSha256: prep.payload.draftTreeSha256,
+            };
+          } else {
+            showToast(prep.error ?? 'Failed to prepare impact review', 'error');
+          }
         }
       }
     } catch (err) {

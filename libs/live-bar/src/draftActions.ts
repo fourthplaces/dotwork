@@ -209,6 +209,14 @@ export async function commitLiveDraftSave(
   fetchFn: FetchLike,
   input: CommitLiveDraftSaveInput,
 ): Promise<CommitLiveDraftSaveResult> {
+  const cleanBeatId = input.expectedBeatId?.trim();
+  const cleanTreeSha = input.expectedTreeSha256?.trim();
+  if (!cleanBeatId || !cleanTreeSha) {
+    return {
+      ok: false,
+      error: 'Save requires both expectedBeatId and expectedTreeSha256 from /draft/prepare.',
+    };
+  }
   const cleanFile = input.scopeFile?.trim();
   const cleanElementId = input.scopeElementId?.trim();
   const requiresElementScope =

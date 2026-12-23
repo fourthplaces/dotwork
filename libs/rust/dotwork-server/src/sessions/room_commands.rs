@@ -551,6 +551,32 @@ impl SessionStore {
         origin: &str,
         expected_rev: Option<u64>,
     ) -> Result<(u64, Value), String> {
+        // Route history navigation commands directly through the atomic, OS-locked, freshness-guarded
+        // implementations so `expectedRev` verification and state mutation hold one lock!
+        match command {
+            "undo" => {
+                let (_, snap) = self.undo_checked(session_id, expected_rev)?;
+                let rev = self.read_session(session_id)?.rev;
+                return Ok((rev, snap));
+            }
+            "redo" => {
+                let (_, snap) = self.redo_checked(session_id, expected_rev)?;
+                let rev = self.read_session(session_id)?.rev;
+                return Ok((rev, snap));
+            }
+            "history.restore" => {
+                let cp_id = params.get("checkpointId").and_then(Value::as_str);
+                let cursor = params
+                    .get("cursor")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize);
+                let (_, snap) =
+                    self.restore_history_checked(session_id, cp_id, cursor, expected_rev)?;
+                let rev = self.read_session(session_id)?.rev;
+                return Ok((rev, snap));
+            }
+            _ => {}
+        }
         let (rev, snap, restored_payload, restored_events) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
@@ -731,31 +757,8 @@ impl SessionStore {
                     let by = if origin == "designer" { "user" } else { "ai" };
                     post_checkpoint = Some(("Reset parameters".to_string(), by));
                 }
-                "undo" => {
-                    drop(guard);
-                    let (_, snap) = self.undo(session_id)?;
-                    let rev = self.read_session(session_id)?.rev;
-                    return Ok((rev, snap));
-                }
-                "redo" => {
-                    drop(guard);
-                    let (_, snap) = self.redo(session_id)?;
-                    let rev = self.read_session(session_id)?.rev;
-                    return Ok((rev, snap));
-                }
-                "history.restore" => {
-                    let cp_id = params
-                        .get("checkpointId")
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    let cursor = params
-                        .get("cursor")
-                        .and_then(Value::as_u64)
-                        .map(|n| n as usize);
-                    drop(guard);
-                    let (_, snap) = self.restore_history(session_id, cp_id.as_deref(), cursor)?;
-                    let rev = self.read_session(session_id)?.rev;
-                    return Ok((rev, snap));
+                "undo" | "redo" | "history.restore" => {
+                    unreachable!("handled above before acquiring outer session lock");
                 }
                 "preview.set" => {
                     if let Some(b64) = params.get("pngBase64").and_then(Value::as_str) {
@@ -1435,10 +1438,23 @@ impl SessionStore {
     }
 
     pub fn undo(&self, session_id: &str) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
+        self.undo_checked(session_id, None)
+    }
+
+    pub fn undo_checked(
+        &self,
+        session_id: &str,
+        expected_rev: Option<u64>,
+    ) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
         let allowed_roots = self.allowed_roots();
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            if let Some(exp) = expected_rev.filter(|&r| r > 0) {
+                if s.rev != exp {
+                    return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
+                }
+            }
             let _held_persist_lock = if let Some(root) =
                 s.draft_persist_anchor().map(std::path::Path::to_path_buf)
             {
@@ -1524,10 +1540,23 @@ impl SessionStore {
     }
 
     pub fn redo(&self, session_id: &str) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
+        self.redo_checked(session_id, None)
+    }
+
+    pub fn redo_checked(
+        &self,
+        session_id: &str,
+        expected_rev: Option<u64>,
+    ) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
         let allowed_roots = self.allowed_roots();
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            if let Some(exp) = expected_rev.filter(|&r| r > 0) {
+                if s.rev != exp {
+                    return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
+                }
+            }
             let _held_persist_lock = if let Some(root) =
                 s.draft_persist_anchor().map(std::path::Path::to_path_buf)
             {
@@ -1618,10 +1647,32 @@ impl SessionStore {
         checkpoint_id: Option<&str>,
         cursor: Option<usize>,
     ) -> Result<(ProjectCheckpointSummary, Value), String> {
+        self.restore_history_checked(session_id, checkpoint_id, cursor, None)
+    }
+
+    pub fn restore_history_checked(
+        &self,
+        session_id: &str,
+        checkpoint_id: Option<&str>,
+        cursor: Option<usize>,
+        expected_rev: Option<u64>,
+    ) -> Result<(ProjectCheckpointSummary, Value), String> {
         let allowed_roots = self.allowed_roots();
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            if let Some(exp) = expected_rev.filter(|&r| r > 0) {
+                if s.rev != exp {
+                    return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
+                }
+            }
+            if let Some(cid) = checkpoint_id.map(str::trim).filter(|c| !c.is_empty()) {
+                if !s.workspace.history().undo_stack_contains(cid) {
+                    return Err(format!(
+                        "Checkpoint `{cid}` is not on `main`'s undo stack; use `history_apply` or Keep to publish a Take beat."
+                    ));
+                }
+            }
             let _held_persist_lock = if let Some(root) =
                 s.draft_persist_anchor().map(std::path::Path::to_path_buf)
             {

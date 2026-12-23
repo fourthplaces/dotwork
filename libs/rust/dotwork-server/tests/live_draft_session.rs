@@ -4596,3 +4596,186 @@ async fn m13_restarted_and_scoped_history_apply_inline_dir_archive_metadata_diff
 
     let _ = fs::remove_dir_all(&project_dir);
 }
+
+#[test]
+fn m14_two_keeps_two_undos_memory_only_undo_advanced_restarted_beat_offstack_restore_and_new_companion() {
+    let project_dir = make_temp_project("m14_deep_undo_and_beat_baselines");
+    let hist_dir = project_dir.join("_isolated_history");
+    let _env_guard = lock_history_dir(&hist_dir);
+
+    // Plain Vite folder (no `project.json`) with TWO pre-existing unloaded host files!
+    let _ = fs::remove_file(project_dir.join("project.json"));
+    fs::create_dir_all(project_dir.join("src")).unwrap();
+    let app_path = project_dir.join("src/App.tsx");
+    let btn_path = project_dir.join("src/Button.tsx");
+    let app_v1 = "export const app = 'APP_V1';\n";
+    let btn_v1 = "export const btn = 'BTN_V1';\n";
+    fs::write(&app_path, app_v1).unwrap();
+    fs::write(&btn_path, btn_v1).unwrap();
+    let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
+
+    let store1 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid1, _, _) = store1
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 1");
+
+    // 1. Keep #1: edit `src/App.tsx` (V1 -> V2).
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            None,
+            vec![("code/src/App.tsx".to_string(), "export const app = 'APP_V2';\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Keep App V2",
+            None,
+        )
+        .expect("stage App V2");
+    store1
+        .live_draft_save_checked(&sid1, None, None, false, false, false, None, "user", "Keep App")
+        .expect("keep App");
+
+    // 2. Keep #2: edit `src/Button.tsx` (V1 -> V2).
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            None,
+            vec![("code/src/Button.tsx".to_string(), "export const btn = 'BTN_V2';\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Keep Button V2",
+            None,
+        )
+        .expect("stage Button V2");
+    store1
+        .live_draft_save_checked(&sid1, None, None, false, false, false, None, "user", "Keep Button")
+        .expect("keep Button");
+
+    // 3. Undo #1 -> Button.tsx returns to V1; Undo #2 -> App.tsx returns to V1 AND Button.tsx MUST NOT be deleted!
+    store1.undo(&sid1).expect("undo 1");
+    assert_eq!(fs::read_to_string(&btn_path).unwrap(), btn_v1);
+    store1.undo(&sid1).expect("undo 2");
+    assert_eq!(fs::read_to_string(&app_path).unwrap(), app_v1);
+    assert_eq!(
+        fs::read_to_string(&btn_path).expect("2nd Undo must NEVER delete pre-existing src/Button.tsx!"),
+        btn_v1
+    );
+    // Redo #1 + Redo #2 bring both back cleanly!
+    store1.redo(&sid1).expect("redo 1");
+    assert_eq!(fs::read_to_string(&app_path).unwrap(), "export const app = 'APP_V2';\n");
+    store1.redo(&sid1).expect("redo 2");
+    assert_eq!(fs::read_to_string(&btn_path).unwrap(), "export const btn = 'BTN_V2';\n");
+
+    // 4. Memory-only `write_code_file` MUST NOT falsely block a subsequent Undo!
+    store1
+        .write_code_file(&sid1, "src/mem_only.ts", "export const mem = 1;\n")
+        .expect("memory-only write_code_file");
+    let (cp_mem_undo, _) = store1
+        .undo(&sid1)
+        .expect("Undo after memory-only write_code_file must succeed without false disk conflict");
+    assert!(cp_mem_undo.is_some());
+
+    // 5. Staging a brand-new (initially missing!) `code/pc/button.pc.tsx` alongside `pc/button.pc`
+    //    with `regenerate_compiled = true` MUST fail closed BEFORE commit!
+    let _ = fs::remove_file(project_dir.join("pc/button.pc.tsx"));
+    let _ = fs::remove_file(project_dir.join("pc/button.pc.css"));
+    assert!(!project_dir.join("pc/button.pc.tsx").exists());
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/new_comp"),
+            vec![
+                ("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#0ea5e9")),
+                ("code/pc/button.pc.tsx".to_string(), "// hand-written new tsx\n".to_string()),
+            ],
+            Vec::new(),
+            "live-bar",
+            "Brand-new companion collision",
+            None,
+        )
+        .expect("stage new companion");
+    let new_comp_err = store1
+        .live_draft_save_checked(&sid1, Some("take/new_comp"), None, false, true, true, None, "user", "Keep")
+        .expect_err("brand-new code/pc/button.pc.tsx colliding with pc/button.pc regeneration must fail closed");
+    assert!(
+        new_comp_err.contains("collides with regenerated compiled companion"),
+        "got: {new_comp_err}"
+    );
+    store1.live_draft_discard(&sid1, Some("take/new_comp")).expect("discard");
+
+    // 6. Restarted Take advanced on an unrelated file: applying former beat B directly MUST STILL fail closed!
+    //    AND direct `restore_history` to an off-stack Take beat MUST fail closed!
+    store1
+        .live_draft_stage_files(
+            &sid1,
+            Some("take/adv"),
+            vec![("pc/button.pc".to_string(), button_v1.replace("#2563eb", "#16a34a"))],
+            Vec::new(),
+            "live-bar",
+            "Color V2",
+            None,
+        )
+        .expect("stage adv");
+    drop(store1);
+
+    let button_v3 = button_v1.replace("Buy", "Disk V3 Label");
+    fs::write(project_dir.join("pc/button.pc"), &button_v3).unwrap();
+
+    let store2 = SessionStore::new(
+        LlmDesignerProvider::from_env(),
+        AutoVisionProvider::disabled(),
+        false,
+    );
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(project_dir.clone()),
+            ..OpenSessionInput::default()
+        })
+        .expect("open 2");
+    let beat_b = store2.resolve_ref_to_beat(&sid2, "take/adv").unwrap().unwrap();
+
+    // Direct Restore to off-stack Take beat B MUST fail closed!
+    let restore_err = store2
+        .restore_history(&sid2, Some(&beat_b), None)
+        .expect_err("restore_history to off-stack Take beat must fail closed");
+    assert!(restore_err.contains("not on `main`'s undo stack"), "got: {restore_err}");
+
+    // Advance `take/adv` on an unrelated file (`code/src/extra.ts`) so `beat_b` is NO LONGER the tip!
+    store2
+        .live_draft_stage_files(
+            &sid2,
+            Some("take/adv"),
+            vec![("code/src/extra.ts".to_string(), "export const extra = 1;\n".to_string())],
+            Vec::new(),
+            "live-bar",
+            "Advance tip on unrelated file",
+            None,
+        )
+        .expect("advance take/adv");
+
+    // Applying former beat B directly MUST STILL reject overwriting disk V3!
+    let adv_err = store2
+        .history_apply(
+            &sid2,
+            Some("main"),
+            &[dotwork_server::history_engine::DraftPick {
+                beat_id: beat_b,
+                scope: dotwork_server::history_engine::CommitScope::FullGraph,
+            }],
+            "agent",
+            "Apply former beat B",
+            false,
+        )
+        .expect_err("applying former restarted Take beat B after tip advance must still fail closed");
+    assert!(adv_err.contains("Optimistic concurrency conflict"), "got: {adv_err}");
+    assert_eq!(fs::read_to_string(project_dir.join("pc/button.pc")).unwrap(), button_v3);
+
+    let _ = fs::remove_dir_all(&project_dir);
+}

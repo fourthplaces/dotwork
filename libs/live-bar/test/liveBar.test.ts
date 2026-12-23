@@ -244,6 +244,8 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       await commitLiveDraftSave(badJsonFetch, {
         sessionId: 's1',
         refName: 'take/live-bar/default',
+        expectedBeatId: 'b-1',
+        expectedTreeSha256: 'sha256_b1',
       })
     ).ok,
     false,
@@ -262,20 +264,30 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       await commitLiveDraftSave(emptyObjFetch, {
         sessionId: 's1',
         refName: 'take/live-bar/default',
+        expectedBeatId: 'b-1',
+        expectedTreeSha256: 'sha256_b1',
       })
     ).ok,
     false,
   );
 
-  // Incomplete `detach` strategy MUST fail closed BEFORE calling fetch (never widen to FullGraph)!
+  // Incomplete `detach` strategy OR missing review identity MUST fail closed BEFORE calling fetch!
   let fetchCalled = false;
   const neverCalledFetch: FetchLike = async () => {
     fetchCalled = true;
     return { ok: true, status: 200, async json() { return { ok: true, diskWrittenPaths: [] }; } };
   };
+  const missingReviewIdentity = await commitLiveDraftSave(neverCalledFetch, {
+    sessionId: 's1',
+    refName: 'take/live-bar/default',
+  });
+  assert.equal(missingReviewIdentity.ok, false);
+  assert.equal(fetchCalled, false);
   const incompleteDetach = await commitLiveDraftSave(neverCalledFetch, {
     sessionId: 's1',
     refName: 'take/live-bar/default',
+    expectedBeatId: 'b-1',
+    expectedTreeSha256: 'sha256_b1',
     strategy: { kind: 'detach', preserveHeadProps: true },
     scopeFile: 'button.pc',
   });
@@ -285,6 +297,8 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
   const incompleteScopedUpstream = await commitLiveDraftSave(neverCalledFetch, {
     sessionId: 's1',
     refName: 'take/live-bar/default',
+    expectedBeatId: 'b-1',
+    expectedTreeSha256: 'sha256_b1',
     strategy: { kind: 'upstream', includeSharedTokens: false },
     scopeFile: 'button.pc',
   });
@@ -304,6 +318,8 @@ test('prepareLiveDraftSave routes to /draft/prepare and distinguishes clean auto
       await commitLiveDraftSave(nonStringPathsFetch, {
         sessionId: 's1',
         refName: 'take/live-bar/default',
+        expectedBeatId: 'b-1',
+        expectedTreeSha256: 'sha256_b1',
       })
     ).ok,
     false,

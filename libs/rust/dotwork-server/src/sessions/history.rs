@@ -610,6 +610,11 @@ impl SessionStore {
                     return Err(err);
                 }
             };
+            if let Some(ref bid) = outcome.beat_id {
+                if let Some(map) = s.draft_disk_baselines.get(ref_key).cloned() {
+                    s.beat_disk_baselines.insert(bid.clone(), map);
+                }
+            }
             if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
                 s.draft_disk_baselines = prev_baselines;
                 match prev_ref_head {
@@ -937,38 +942,51 @@ impl SessionStore {
             let prev_tgt_head = s.workspace.history().resolve_ref(tgt).map(str::to_string);
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
-            let mut prepared = prepared;
             if tgt == MAIN_REF {
-                if let Err(err) = super::live_draft::materialize_pre_publish_disk_baselines_on_main(
+                super::live_draft::capture_pre_publish_host_baselines(
                     s,
                     &prepared.changed_paths,
-                ) {
-                    let _ = s
-                        .workspace
-                        .history_mut()
-                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                    return Err(err);
-                }
-                prepared.base_rev = s.workspace.history().rev();
+                )?;
             }
-            let res = match apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)
-            {
-                Ok(r) => r,
-                Err(err) => {
-                    if tgt == MAIN_REF {
-                        let _ = s
-                            .workspace
-                            .history_mut()
-                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                    }
-                    return Err(err);
-                }
-            };
+            let res = apply_prepared_commit(s.workspace.history_mut(), prepared, author, label)?;
             let mut events = Vec::new();
             let mut restored_payload = None;
             let mut disk_written_paths: Vec<String> = Vec::new();
 
             if tgt != MAIN_REF && res.mutated {
+                let mut inherited = s
+                    .draft_disk_baselines
+                    .get(tgt)
+                    .cloned()
+                    .unwrap_or_default();
+                for pick in picks {
+                    if let Some(map) = s.beat_disk_baselines.get(&pick.beat_id) {
+                        for (k, v) in map {
+                            inherited.insert(k.clone(), v.clone());
+                        }
+                    } else {
+                        let ref_hit = s
+                            .workspace
+                            .history()
+                            .refs()
+                            .iter()
+                            .find(|(r, b)| r.as_str() != MAIN_REF && b.as_str() == pick.beat_id.as_str())
+                            .map(|(r, _)| r.clone());
+                        if let Some(rn) = ref_hit {
+                            if let Some(map) = s.draft_disk_baselines.get(&rn) {
+                                for (k, v) in map {
+                                    inherited.insert(k.clone(), v.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                if !inherited.is_empty() {
+                    if let Some(ref bid) = res.beat_id {
+                        s.beat_disk_baselines.insert(bid.clone(), inherited.clone());
+                    }
+                    s.draft_disk_baselines.insert(tgt.to_string(), inherited);
+                }
                 if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
                     match prev_tgt_head {
                         Some(old_beat) => {
