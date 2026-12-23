@@ -3312,13 +3312,13 @@ impl Session {
     /// Walk the ancestor chain of `beat_id` from newest back toward (excluding) `main` to resolve
     /// the authoritative durable hydrated metadata conflict snapshot (`P0-01`, `P1-02`).
     ///
-    /// Stops at the NEAREST beat that has an entry in `beat_hydrated_meta_conflicts` (including
-    /// an explicit empty `Vec::new()` tombstone written when all conflicts were resolved), so
-    /// resolving a conflict on a descendant beat NEVER resurrects older resolved conflicts!
-    pub(crate) fn resolve_beat_hydrated_meta_conflicts(
+    /// Resolve the effective beat-anchored hydrated metadata conflict snapshot (distinguishing
+    /// `None` = no provenance entry before `main_head`, `Some(vec![])` = explicit resolution
+    /// tombstone, `Some(non_empty)` = active unresolved hydration conflicts).
+    pub(crate) fn resolve_beat_hydrated_meta_conflicts_snapshot(
         &self,
         beat_id: &str,
-    ) -> Vec<crate::history_engine::CompositionConflict> {
+    ) -> Option<Vec<crate::history_engine::CompositionConflict>> {
         let h = self.workspace.history();
         let main_head = h.live_beat_id();
         let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -3328,11 +3328,22 @@ impl Session {
                 break;
             }
             if let Some(snapshot) = self.beat_hydrated_meta_conflicts.get(&bid) {
-                return snapshot.clone();
+                return Some(snapshot.clone());
             }
             cursor = h.get_beat(&bid).and_then(|b| b.parent_id.clone());
         }
-        Vec::new()
+        None
+    }
+
+    /// Stops at the NEAREST beat that has an entry in `beat_hydrated_meta_conflicts` (including
+    /// an explicit empty `Vec::new()` tombstone written when all conflicts were resolved), so
+    /// resolving a conflict on a descendant beat NEVER resurrects older resolved conflicts!
+    pub(crate) fn resolve_beat_hydrated_meta_conflicts(
+        &self,
+        beat_id: &str,
+    ) -> Vec<crate::history_engine::CompositionConflict> {
+        self.resolve_beat_hydrated_meta_conflicts_snapshot(beat_id)
+            .unwrap_or_default()
     }
 
     /// M31/M32 (`P0-05`, `P0-02`): Synchronize ONLY `self.workspace`'s live metadata projection
@@ -3342,23 +3353,31 @@ impl Session {
         &mut self,
         manifest: &crate::dotproj::DotprojManifest,
     ) {
+        self.sync_workspace_meta_from_manifest_with_mode(manifest, false);
+    }
+
+    pub(crate) fn sync_workspace_meta_from_manifest_with_mode(
+        &mut self,
+        manifest: &crate::dotproj::DotprojManifest,
+        preserve_redo_stack: bool,
+    ) {
         let mut merged = live_draft::manifest_to_meta_projection(manifest);
         merged.last_style_id = self.workspace.meta().last_style_id.clone();
         if self.workspace.meta() != &merged {
             self.workspace
                 .history_mut()
-                .sync_live_meta_projection(merged);
+                .sync_live_meta_projection_with_mode(merged, preserve_redo_stack);
         }
     }
 
     /// Synchronize BOTH `self.workspace` AND `Session` mirror fields after durable disk publication.
-    pub(crate) fn sync_live_meta_from_manifest(
+    pub(crate) fn sync_live_meta_from_manifest_with_mode(
         &mut self,
         manifest: &crate::dotproj::DotprojManifest,
+        preserve_redo_stack: bool,
     ) {
-        self.sync_workspace_meta_from_manifest(manifest);
-        let current = self.workspace.meta().clone();
-        self.apply_meta(&current);
+        self.sync_workspace_meta_from_manifest_with_mode(manifest, preserve_redo_stack);
+        self.restore_session_meta_from_workspace();
     }
 
     /// Restore `Session` mirror metadata fields from the authoritative `self.workspace.meta()`
@@ -3477,6 +3496,29 @@ impl Session {
     /// M27/M30 (`P0-03`): Canonical string view of [`Session::parse_pc_rel_path`].
     pub(crate) fn normalize_pc_rel(&self, raw: &str) -> String {
         self.parse_pc_rel_path(raw).into_string()
+    }
+
+    /// M33 (`P0-02`): Canonicalize every client-supplied `StateOp::Pc*` path ONCE BEFORE conflict,
+    /// lock, or lease admission so reconciler `FieldPath` checks and `commit_validated_state_ops`
+    /// always agree on the exact target file (eliminating alias bypasses such as `pc/card.pc` vs
+    /// root `card.pc`). Already-canonical replay batches (Undo/Redo/Revert/Deferred) skip this!
+    pub(crate) fn canonicalize_state_op_pc_paths(&self, ops: Vec<StateOp>) -> Vec<StateOp> {
+        ops.into_iter()
+            .map(|op| match op {
+                StateOp::Pc { path, op } => StateOp::Pc {
+                    path: self.normalize_pc_rel(&path),
+                    op,
+                },
+                StateOp::PcReplace { path, content } => StateOp::PcReplace {
+                    path: self.normalize_pc_rel(&path),
+                    content,
+                },
+                StateOp::PcRemove { path } => StateOp::PcRemove {
+                    path: self.normalize_pc_rel(&path),
+                },
+                other => other,
+            })
+            .collect()
     }
 
     /// M27 (`P1-8`): Single canonical disk admission gate for `.pc` files across watcher and
@@ -3726,22 +3768,38 @@ impl Session {
         }
     }
 
-    /// Prune beat-keyed session maps (`beat_disk_baselines`, `beat_host_disk_images`) of beat IDs
-    /// that were removed by history compaction so memory remains strictly bounded (`P1-8`).
+    /// Prune beat-keyed session maps (`beat_disk_baselines`, `beat_host_disk_images`,
+    /// `beat_hydrated_meta_conflicts`) of beat IDs that were removed by history compaction so
+    /// memory remains strictly bounded (`P1-8`, `P1-05`).
     pub(crate) fn prune_compacted_beat_maps(&mut self) {
         let h = self.workspace.history();
         self.beat_disk_baselines
             .retain(|beat_id, _| h.get_beat(beat_id).is_some());
         self.beat_host_disk_images
             .retain(|beat_id, _| h.get_beat(beat_id).is_some());
+        self.beat_hydrated_meta_conflicts
+            .retain(|beat_id, _| h.get_beat(beat_id).is_some());
     }
 
     /// Run deferred auto-compaction and prune stale beat-keyed session maps (`P1-8`), transferring
-    /// effective host disk-image provenance onto surviving beats BEFORE pruning dropped ancestors
-    /// (`P1-15`) so Restore never misclassifies compacted host beats as memory-only!
+    /// effective host disk-image provenance (`P1-15`) AND effective hydrated conflict provenance /
+    /// resolution tombstones (`P1-05`) onto surviving boundary beats BEFORE pruning dropped ancestors!
     pub(crate) fn maybe_auto_compact_and_prune(&mut self) {
+        self.compact_history_preserving_provenance_inner(None);
+    }
+
+    /// Explicitly compact history keeping at most `keep_unprotected` unprotected beats while
+    /// preserving all host disk-image and hydrated conflict provenance on surviving boundaries.
+    pub(crate) fn compact_history_preserving_provenance(&mut self, keep_unprotected: usize) -> usize {
+        self.compact_history_preserving_provenance_inner(Some(keep_unprotected))
+    }
+
+    fn compact_history_preserving_provenance_inner(
+        &mut self,
+        explicit_keep_unprotected: Option<usize>,
+    ) -> usize {
         // M27 (`P1-15`): Capture effective host disk images across all undo-stack beats BEFORE
-        // `maybe_auto_compact()` removes intermediate beats and recomputes surviving beats' `ops`.
+        // compaction removes intermediate beats and recomputes surviving beats' `ops`.
         let tracked_host_paths: Vec<String> = self
             .beat_host_disk_images
             .values()
@@ -3775,9 +3833,37 @@ impl Session {
                 }
             }
         }
+        // M33 (`P1-05`): Capture effective hydrated conflict provenance (including empty `vec![]`
+        // resolution tombstones!) for every beat BEFORE compaction removes intermediate ancestors!
+        let mut pre_compact_conflicts: Vec<(
+            String,
+            Vec<crate::history_engine::CompositionConflict>,
+        )> = Vec::new();
+        if !self.beat_hydrated_meta_conflicts.is_empty() {
+            let all_ids: Vec<String> = self
+                .workspace
+                .history()
+                .beats()
+                .iter()
+                .map(|b| b.id.clone())
+                .collect();
+            for bid in all_ids {
+                if self.beat_hydrated_meta_conflicts.contains_key(&bid) {
+                    continue;
+                }
+                if let Some(snap) = self.resolve_beat_hydrated_meta_conflicts_snapshot(&bid) {
+                    pre_compact_conflicts.push((bid, snap));
+                }
+            }
+        }
         let prev_beat_count = self.workspace.history().beats().len();
-        self.workspace.history_mut().maybe_auto_compact();
-        let compacted = self.workspace.history().beats().len() < prev_beat_count;
+        if let Some(keep) = explicit_keep_unprotected {
+            let _ = self.workspace.history_mut().compact(keep);
+        } else {
+            self.workspace.history_mut().maybe_auto_compact();
+        }
+        let removed = prev_beat_count.saturating_sub(self.workspace.history().beats().len());
+        let compacted = removed > 0;
         if compacted && !pre_compact_effective.is_empty() {
             let h = self.workspace.history();
             for (beat_id, ws_path, dst, bytes_opt) in pre_compact_effective {
@@ -3798,7 +3884,29 @@ impl Session {
                 }
             }
         }
+        // M33 (`P1-05`): Materialize effective hydrated conflict snapshots (and empty resolution
+        // tombstones) onto surviving boundary beats whose ancestors were compacted away BEFORE
+        // pruning dropped beats from `beat_hydrated_meta_conflicts`!
+        if compacted && !pre_compact_conflicts.is_empty() {
+            let surviving_boundaries: Vec<(String, Vec<crate::history_engine::CompositionConflict>)> = {
+                let h = self.workspace.history();
+                pre_compact_conflicts
+                    .into_iter()
+                    .filter(|(bid, _)| {
+                        h.get_beat(bid).is_some_and(|b| {
+                            !b.compacted_ancestors.is_empty() || b.compacted_parent_hops > 0
+                        })
+                    })
+                    .collect()
+            };
+            for (bid, snap) in surviving_boundaries {
+                self.beat_hydrated_meta_conflicts
+                    .entry(bid)
+                    .or_insert(snap);
+            }
+        }
         self.prune_compacted_beat_maps();
+        removed
     }
 
     /// Resolve the published disk state (`Some((dst, Some(bytes)))` = file bytes, `Some((dst, None))`
@@ -3898,6 +4006,50 @@ impl Session {
         pre_mutation_tree_sha: &str,
         pre_meta: Option<&crate::workspace_store::ProjectMetaState>,
         held_persist_lock: Option<&crate::history_engine::persist::PersistDirLock>,
+    ) -> Result<(Vec<String>, Option<String>), String> {
+        self.persist_changed_workspace_pc_to_disk_inner(
+            changed_paths,
+            allowed_roots,
+            expected_prior_fps,
+            pre_mutation_tree_sha,
+            pre_meta,
+            held_persist_lock,
+            false,
+        )
+    }
+
+    /// M33 (`P0-03`): Navigation-aware disk persistence wrapper for global Undo / Redo / Restore
+    /// so disjoint `project.json` merges preserve `undo_stack` redo topology!
+    pub(crate) fn persist_changed_workspace_pc_to_disk_for_navigation(
+        &mut self,
+        changed_paths: &[String],
+        allowed_roots: &[PathBuf],
+        expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
+        pre_mutation_tree_sha: &str,
+        pre_meta: Option<&crate::workspace_store::ProjectMetaState>,
+        held_persist_lock: Option<&crate::history_engine::persist::PersistDirLock>,
+    ) -> Result<(Vec<String>, Option<String>), String> {
+        self.persist_changed_workspace_pc_to_disk_inner(
+            changed_paths,
+            allowed_roots,
+            expected_prior_fps,
+            pre_mutation_tree_sha,
+            pre_meta,
+            held_persist_lock,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn persist_changed_workspace_pc_to_disk_inner(
+        &mut self,
+        changed_paths: &[String],
+        allowed_roots: &[PathBuf],
+        expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
+        pre_mutation_tree_sha: &str,
+        pre_meta: Option<&crate::workspace_store::ProjectMetaState>,
+        held_persist_lock: Option<&crate::history_engine::persist::PersistDirLock>,
+        preserve_redo_stack: bool,
     ) -> Result<(Vec<String>, Option<String>), String> {
         if self.is_archive_session() {
             return Ok((Vec::new(), None));
@@ -4059,7 +4211,7 @@ impl Session {
             )?
         };
         if let Some(updated_manifest) = flushed_project_manifest {
-            self.sync_live_meta_from_manifest(&updated_manifest.0);
+            self.sync_live_meta_from_manifest_with_mode(&updated_manifest.0, preserve_redo_stack);
             self.observed_project_manifest = Some(updated_manifest);
         }
         self.record_persisted_companion_fps(&batch_ops);
@@ -4326,11 +4478,30 @@ impl Session {
         self.initial_host_unscanned_files = unscanned_files;
     }
 
+    /// M33 (`P2-01`): Centralized idle-stream cleanup across expiry, abort, preview, and commit
+    /// completion: evicts buffers past `STREAM_IDLE_TTL_MS` AND prunes idle `stream_slot_gens`
+    /// whenever the map exceeds 256 entries so generation tracking stays strictly bounded!
+    pub(crate) fn prune_idle_stream_slots(&mut self, now_ms: u64) {
+        self.streaming_pc_buffers
+            .retain(|_, b| now_ms.saturating_sub(b.updated_at_ms) <= STREAM_IDLE_TTL_MS);
+        if self.stream_slot_gens.len() > 256 {
+            let mut active_slots: std::collections::HashSet<(String, String)> = self
+                .streaming_pc_buffers
+                .keys()
+                .map(|k| (k.actor_id().to_string(), k.stream_id().to_string()))
+                .collect();
+            for slot in &self.committing_stream_slots {
+                active_slots.insert(slot.clone());
+            }
+            self.stream_slot_gens
+                .retain(|k, _| active_slots.contains(k));
+        }
+    }
+
     /// Evict abandoned live-streaming buffers past `STREAM_IDLE_TTL_MS` and drop `live_html_cache`
     /// once no active streams remain.
     pub(crate) fn evict_expired_streams(&mut self, now_ms: u64) {
-        self.streaming_pc_buffers
-            .retain(|_, b| now_ms.saturating_sub(b.updated_at_ms) <= STREAM_IDLE_TTL_MS);
+        self.prune_idle_stream_slots(now_ms);
         if self.streaming_pc_buffers.is_empty() {
             self.live_html_cache = None;
         }
@@ -4723,8 +4894,7 @@ impl Session {
             return;
         }
         let now = now_epoch_ms();
-        self.streaming_pc_buffers
-            .retain(|_, b| now.saturating_sub(b.updated_at_ms) <= STREAM_IDLE_TTL_MS);
+        self.prune_idle_stream_slots(now);
 
         let mut canvas_set = std::collections::BTreeSet::new();
         for k in report.html_outputs_by_canvas.keys() {

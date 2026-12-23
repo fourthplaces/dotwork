@@ -1412,7 +1412,7 @@ fn check_direct_metadata_locks(
                         {
                             s.staging.previewing_id = None;
                         }
-                        s.rev = commit.rev;
+                        s.rev = s.workspace.rev();
                         let report = s.run_reactors(
                             &self.reactors,
                             &commit.changed_paths,
@@ -1960,14 +1960,20 @@ fn check_direct_metadata_locks(
                 } else {
                     None
                 };
+                let nav_pre_meta = s
+                    .workspace
+                    .history()
+                    .meta_sync_pre_meta(&prev_live_beat_id)
+                    .cloned()
+                    .unwrap_or_else(|| prev_meta.clone());
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
-                match s.persist_changed_workspace_pc_to_disk_checked(
+                match s.persist_changed_workspace_pc_to_disk_for_navigation(
                     &nav_changed_paths,
                     &allowed_roots,
                     verified_fps.as_ref(),
                     &pre_mutation_tree_sha,
-                    Some(&prev_meta),
+                    Some(&nav_pre_meta),
                     held_persist_lock.as_ref(),
                 ) {
                     Ok((_, warn)) => {
@@ -1986,6 +1992,8 @@ fn check_direct_metadata_locks(
                         return Err(format!("Undo failed to persist files to disk: {err}"));
                     }
                 }
+                // M33 (`P0-03`): Refresh `s.rev` and checkpoint from final post-sync state!
+                s.rev = s.workspace.rev();
                 s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
                 let report =
                     s.run_reactors(&self.reactors, &nav_changed_paths, WorkspaceChangeReason::Undo);
@@ -1996,7 +2004,7 @@ fn check_direct_metadata_locks(
                         payload: json!({ "warning": w, "source": "undo" }),
                     });
                 }
-                Some(res.checkpoint)
+                Some(s.workspace.current_checkpoint_summary().unwrap_or(res.checkpoint))
             } else {
                 None
             };
@@ -2127,14 +2135,20 @@ fn check_direct_metadata_locks(
                 } else {
                     None
                 };
+                let nav_pre_meta = s
+                    .workspace
+                    .history()
+                    .meta_sync_pre_meta(&prev_live_beat_id)
+                    .cloned()
+                    .unwrap_or_else(|| prev_meta.clone());
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
-                match s.persist_changed_workspace_pc_to_disk_checked(
+                match s.persist_changed_workspace_pc_to_disk_for_navigation(
                     &nav_changed_paths,
                     &allowed_roots,
                     verified_fps.as_ref(),
                     &pre_mutation_tree_sha,
-                    Some(&prev_meta),
+                    Some(&nav_pre_meta),
                     held_persist_lock.as_ref(),
                 ) {
                     Ok((_, warn)) => {
@@ -2153,6 +2167,8 @@ fn check_direct_metadata_locks(
                         return Err(format!("Redo failed to persist files to disk: {err}"));
                     }
                 }
+                // M33 (`P0-03`): Refresh `s.rev` and checkpoint from final post-sync state!
+                s.rev = s.workspace.rev();
                 s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
                 let report =
                     s.run_reactors(&self.reactors, &nav_changed_paths, WorkspaceChangeReason::Redo);
@@ -2163,7 +2179,7 @@ fn check_direct_metadata_locks(
                         payload: json!({ "warning": w, "source": "redo" }),
                     });
                 }
-                Some(res.checkpoint)
+                Some(s.workspace.current_checkpoint_summary().unwrap_or(res.checkpoint))
             } else {
                 None
             };
@@ -2312,15 +2328,21 @@ fn check_direct_metadata_locks(
             } else {
                 None
             };
+            let nav_pre_meta = s
+                .workspace
+                .history()
+                .meta_sync_pre_meta(&prev_live_beat_id)
+                .cloned()
+                .unwrap_or_else(|| prev_meta.clone());
             s.apply_meta(&res.meta);
             s.rev = res.rev;
             let mut durability_warnings: Vec<String> = Vec::new();
-            match s.persist_changed_workspace_pc_to_disk_checked(
+            match s.persist_changed_workspace_pc_to_disk_for_navigation(
                 &nav_changed_paths,
                 &allowed_roots,
                 verified_fps.as_ref(),
                 &pre_mutation_tree_sha,
-                Some(&prev_meta),
+                Some(&nav_pre_meta),
                 held_persist_lock.as_ref(),
             ) {
                 Ok((_, warn)) => {
@@ -2339,6 +2361,8 @@ fn check_direct_metadata_locks(
                     return Err(format!("Restore failed to persist files to disk: {err}"));
                 }
             }
+            // M33 (`P0-03`): Refresh `s.rev` and checkpoint from final post-sync state!
+            s.rev = s.workspace.rev();
             s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
             let mut report =
                 s.run_reactors(&self.reactors, &nav_changed_paths, WorkspaceChangeReason::Restore);
@@ -2348,7 +2372,7 @@ fn check_direct_metadata_locks(
                     payload: json!({ "warning": w, "source": "restore" }),
                 });
             }
-            let cp = res.checkpoint;
+            let cp = s.workspace.current_checkpoint_summary().unwrap_or(res.checkpoint);
             let payload = json!({
                 "rev": s.rev,
                 "cursor": s.workspace.history_cursor(),

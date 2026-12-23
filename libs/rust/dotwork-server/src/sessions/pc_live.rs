@@ -3044,17 +3044,7 @@ public component {comp_name} {{\n\
                         s.committing_stream_slots.remove(&slot_key);
                         let g = s.stream_slot_gens.entry(slot_key.clone()).or_insert(0);
                         *g = g.saturating_add(1);
-                        // M32 (`P2-06`): Keep `stream_slot_gens` bounded across long sessions by
-                        // pruning completed idle slots once count exceeds 256.
-                        if s.stream_slot_gens.len() > 256 {
-                            let active_slots: std::collections::HashSet<(String, String)> = s
-                                .streaming_pc_buffers
-                                .keys()
-                                .map(|k| (k.actor_id().to_string(), k.stream_id().to_string()))
-                                .chain(s.committing_stream_slots.iter().cloned())
-                                .collect();
-                            s.stream_slot_gens.retain(|k, _| active_slots.contains(k));
-                        }
+                        s.prune_idle_stream_slots(now_epoch_ms());
                         if s.streaming_pc_buffers.is_empty() {
                             s.live_html_cache = None;
                         }
@@ -3138,6 +3128,7 @@ public component {comp_name} {{\n\
                 ));
             }
             {
+                s.prune_idle_stream_slots(now);
                 let g = s.stream_slot_gens.entry(slot_key.clone()).or_insert(0);
                 *g = g.saturating_add(1);
             }
@@ -3303,6 +3294,7 @@ public component {comp_name} {{\n\
                 .filter(|k| k.actor_id() == actor_id && k.stream_id() == sid_key)
                 .cloned()
                 .collect();
+            let now = now_epoch_ms();
             if let Some(exp_gen) = expected_generation {
                 let gen_keys: Vec<super::StreamBufferKey> = matching_keys
                     .into_iter()
@@ -3313,6 +3305,7 @@ public component {comp_name} {{\n\
                     })
                     .collect();
                 if gen_keys.is_empty() {
+                    s.prune_idle_stream_slots(now);
                     return Ok(false);
                 }
                 for k in gen_keys {
@@ -3324,6 +3317,12 @@ public component {comp_name} {{\n\
                     .or_insert(0);
                 *g = g.saturating_add(1);
             } else {
+                // M33 (`P2-01`): Never allocate a `stream_slot_gens` record when aborting a
+                // nonexistent slot! Prune idle slots and return cleanly without mutating gens.
+                if matching_keys.is_empty() {
+                    s.prune_idle_stream_slots(now);
+                    return Ok(false);
+                }
                 for k in &matching_keys {
                     if let Some(existing) = s.streaming_pc_buffers.get(k) {
                         if existing.path != clean {
@@ -3343,9 +3342,7 @@ public component {comp_name} {{\n\
                     .or_insert(0);
                 *g = g.saturating_add(1);
             }
-            let now = now_epoch_ms();
-            s.streaming_pc_buffers
-                .retain(|_, b| now.saturating_sub(b.updated_at_ms) <= STREAM_IDLE_TTL_MS);
+            s.prune_idle_stream_slots(now);
 
             if !s.streaming_pc_buffers.is_empty() {
                 let (_, _, _, mut payload) = self.render_streaming_overlay_locked(
@@ -4501,5 +4498,74 @@ pub(super) fn compute_layer_tree_id_remap(
     let mut remap = BTreeMap::new();
     diff_lists(&old_tree.nodes, &new_tree.nodes, &mut remap);
     remap
+}
+
+#[cfg(test)]
+mod m33_stream_gen_tests {
+    use super::*;
+
+    #[test]
+    fn m33_p2_01_stream_slot_gens_bounded_across_aborts_and_expiry() {
+        let store = SessionStore::new(
+            crate::designer::LlmDesignerProvider::from_env(),
+            crate::vision::AutoVisionProvider::from_env(),
+            false,
+        );
+        let (sid, _, _) = store.open_session(OpenSessionInput::default()).unwrap();
+        let actor = Actor::from_origin("ai:streamer");
+
+        // 300 unique aborts on nonexistent slots MUST allocate 0 generation entries!
+        for i in 0..300 {
+            let slot = format!("ghost-{i}");
+            let _ = store
+                .stream_pc_chunk_with_options(
+                    &sid,
+                    "card.pc",
+                    "abort",
+                    "",
+                    actor.clone(),
+                    Some(&slot),
+                    None,
+                    false,
+                )
+                .unwrap();
+        }
+        {
+            let guard = store.read_session(&sid).unwrap();
+            assert_eq!(
+                guard.stream_slot_gens.len(),
+                0,
+                "M33 P2-01: aborting nonexistent slots must allocate 0 stream_slot_gens!"
+            );
+        }
+
+        // Create 260 live preview buffers, then expire them via `evict_expired_streams` ->
+        // `stream_slot_gens` MUST be pruned cleanly to 0!
+        for i in 0..260 {
+            let slot = format!("preview-{i}");
+            let _ = store
+                .stream_pc_chunk_with_options(
+                    &sid,
+                    "card.pc",
+                    "replace",
+                    "target html\npublic component Card { render div { text \"hi\" } }\n",
+                    actor.clone(),
+                    Some(&slot),
+                    None,
+                    false,
+                )
+                .unwrap();
+        }
+        {
+            let mut guard = store.write_session(&sid).unwrap();
+            assert!(guard.stream_slot_gens.len() > 256);
+            guard.evict_expired_streams(now_epoch_ms().saturating_add(STREAM_IDLE_TTL_MS + 10_000));
+            assert_eq!(
+                guard.stream_slot_gens.len(),
+                0,
+                "M33 P2-01: TTL expiry must prune idle stream_slot_gens!"
+            );
+        }
+    }
 }
 

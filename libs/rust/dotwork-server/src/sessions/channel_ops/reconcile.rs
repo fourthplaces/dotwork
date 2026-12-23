@@ -116,12 +116,16 @@ impl SessionStore {
                 }
             }
 
+            // M33 (`P0-02`): Canonicalize client-supplied `StateOp::Pc*` paths BEFORE stale-replace
+            // resolution and reconciler conflict/lease admission so aliases like `pc/card.pc` can
+            // never bypass a foreign lease on root `card.pc`.
+            let ops = s.canonicalize_state_op_pc_paths(ops);
             let (ops, effective_base_rev) = match resolve_stale_pc_replace_ops(
                 s,
                 base_rev,
                 ops,
                 ConflictPolicy::RejectOnConflict,
-                false,
+                true,
             ) {
                 Ok(pair) => pair,
                 Err(conflicts) => {
@@ -179,7 +183,7 @@ impl SessionStore {
                             validate_pc_replace_syntax: true,
                             dedupe_element_names: true,
                             reattach_room_anchors: true,
-                            pc_paths_normalized: false,
+                            pc_paths_normalized: true,
                         },
                     )?;
                     let rev = committed.rev;

@@ -96,8 +96,17 @@ impl SessionStore {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
 
+            // M33 (`P0-02`): Canonicalize client-supplied `StateOp::Pc*` paths ONCE BEFORE
+            // stale-replace resolution and reconciler lease/lock admission so admission and commit
+            // always target the exact same canonical relative path. Already-canonical replay
+            // batches (`pc_paths_normalized == true`) bypass client normalization completely.
+            let ops = if pc_paths_normalized {
+                ops
+            } else {
+                s.canonicalize_state_op_pc_paths(ops)
+            };
             let (ops, effective_base_rev) =
-                match resolve_stale_pc_replace_ops(s, base_rev, ops, policy, pc_paths_normalized) {
+                match resolve_stale_pc_replace_ops(s, base_rev, ops, policy, true) {
                     Ok(pair) => pair,
                     Err(conflicts) => {
                         let rev = s.rev;
@@ -172,7 +181,7 @@ impl SessionStore {
                             validate_pc_replace_syntax: true,
                             dedupe_element_names: false,
                             reattach_room_anchors: false,
-                            pc_paths_normalized,
+                            pc_paths_normalized: true,
                         },
                     )?;
 
@@ -303,13 +312,20 @@ impl SessionStore {
             let actor = batch.actor;
             let label = batch.label;
             let base_rev = batch.base_rev;
-            let outcome = self.reconcile_batch(
+            let outcome = self.reconcile_batch_core_inner(
                 session_id,
                 actor.clone(),
                 &label,
                 base_rev,
                 batch.ops,
                 ConflictPolicy::DeferOnLease,
+                None,
+                None,
+                true,
+                Vec::new(),
+                // M33 (`P0-01`/`P0-02`): Deferred batches were already canonicalized before
+                // deferral; replay them verbatim without re-normalizing paths.
+                true,
             )?;
             if let ReconcileStatus::Blocked { ref conflicts } = outcome.status {
                 self.emit(

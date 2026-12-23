@@ -590,23 +590,21 @@ impl SessionPcWatcher {
             #[cfg(unix)]
             ctime_nanos: None,
         };
-        let mut seed_inc_sids: HashSet<String> = initial_seed_pc_sessions.clone();
-        for (inc_sid, _) in &initial_seed_code_namespaces {
-            seed_inc_sids.insert(inc_sid.clone());
-        }
-        for inc_sid in seed_inc_sids {
-            if !open_inc_keys.contains(&inc_sid) {
-                continue;
-            }
+        // M33 (`P1-07`): Reconcile missing observed inventory entries on EVERY healthy poll (not
+        // just initial seeding!) so files newly published internally between polls and deleted
+        // externally before the next poll are immediately reconciled via the locked absence check!
+        for inc_sid in &open_inc_keys {
             let Some(sid) = inc_key_to_sid
-                .get(&inc_sid)
+                .get(inc_sid)
                 .cloned()
                 .or_else(|| inc_sid.rsplit_once('#').map(|(s, _)| s.to_string()))
             else {
                 continue;
             };
             if let Some((pc_rels, code_rels, eng_rels)) = inventories.get(&sid) {
-                if initial_seed_pc_sessions.contains(&inc_sid) {
+                if initial_seed_pc_sessions.contains(inc_sid)
+                    || healthy_pc_sessions.contains(inc_sid)
+                {
                     for rel in pc_rels {
                         let pair = (inc_sid.clone(), rel.clone());
                         if !keep.contains_key(&pair) && seen_missing.insert(pair) {
@@ -618,7 +616,9 @@ impl SessionPcWatcher {
                         }
                     }
                 }
-                if initial_seed_code_namespaces.contains(&(inc_sid.clone(), "code")) {
+                if initial_seed_code_namespaces.contains(&(inc_sid.clone(), "code"))
+                    || healthy_code_namespaces.contains(&(inc_sid.clone(), "code"))
+                {
                     for rel in code_rels {
                         let raw_key = format!("code:{rel}");
                         let pair = (inc_sid.clone(), raw_key.clone());
@@ -631,7 +631,9 @@ impl SessionPcWatcher {
                         }
                     }
                 }
-                if initial_seed_code_namespaces.contains(&(inc_sid.clone(), "engines")) {
+                if initial_seed_code_namespaces.contains(&(inc_sid.clone(), "engines"))
+                    || healthy_code_namespaces.contains(&(inc_sid.clone(), "engines"))
+                {
                     for rel in eng_rels {
                         let raw_key = format!("engines:{rel}");
                         let pair = (inc_sid.clone(), raw_key.clone());
@@ -1517,5 +1519,124 @@ mod tests {
         store.release_lease(&sid, &pc_lease.id).unwrap();
         assert!(watcher.poll(&store) >= 1);
         assert!(store.read_pc_file(&sid, "card.pc").unwrap().unwrap().contains("BROKEN"));
+    }
+
+    #[test]
+    fn m33_watcher_valid_pc_lease_and_interpoll_delete() {
+        use crate::channel::{ChannelPolicy, HelloRequest, Principal, PrincipalBadge};
+        use crate::reconciler::FieldPath;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("m33-watch");
+        let pc_dir = proj.join("pc");
+        let code_dir = proj.join("code");
+        std::fs::create_dir_all(&pc_dir).unwrap();
+        std::fs::create_dir_all(&code_dir).unwrap();
+        std::fs::write(
+            proj.join("project.json"),
+            serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m33-watch",
+                "title": "M33Watch",
+                "engine": "html",
+                "designs": [],
+                "pcEntries": [{ "id": "card", "path": "card.pc", "target": "html", "label": "Card", "active": true }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let card_pc = pc_dir.join("card.pc");
+        std::fs::write(&card_pc, "target html\npublic component Card { render div { text \"v1\" } }\n").unwrap();
+        std::fs::write(code_dir.join("base.ts"), "export const base = 1;\n").unwrap();
+
+        let store = test_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut watcher = SessionPcWatcher::new();
+        // Complete initial watcher seeding first!
+        let _ = watcher.poll(&store);
+
+        // 1. M33 (`P1-01`): Active channel lease MUST block VALID-syntax external `.pc` edits
+        //    (including gross rewrites) and MUST NOT revoke the active lease!
+        let alice_p = Principal {
+            id: "u:alice-m33".to_string(),
+            policy: ChannelPolicy::Editor,
+            on_behalf_of: None,
+            badge: PrincipalBadge::Guest,
+        };
+        let hello: HelloRequest = serde_json::from_value(serde_json::json!({
+            "protocolVersion": 1,
+            "profile": { "name": "Alice" }
+        }))
+        .unwrap();
+        let w = store.join_channel(&sid, alice_p, &hello).unwrap();
+        let pc_lease = store
+            .acquire_channel_lease(&sid, &w.session_id, FieldPath::parse("pc/card.pc"), 60_000)
+            .unwrap();
+        std::fs::write(
+            &card_pc,
+            "target html\npublic component CompletelyRewritten { render section { span { text \"v2-valid-leased\" } } }\n",
+        )
+        .unwrap();
+        let _ = watcher.poll(&store);
+        assert!(
+            store.read_pc_file(&sid, "card.pc").unwrap().unwrap().contains("\"v1\""),
+            "M33 P1-01: active channel lease MUST block valid-syntax external .pc overwrite!"
+        );
+        // Releasing the lease must succeed (proving the lease was NOT revoked by gross rewrite!)
+        // and the next poll must ingest the valid external edit.
+        store.release_lease(&sid, &pc_lease.id).unwrap();
+        assert!(watcher.poll(&store) >= 1);
+        assert!(
+            store
+                .read_pc_file(&sid, "card.pc")
+                .unwrap()
+                .unwrap()
+                .contains("v2-valid-leased"),
+            "M33 P1-01: external .pc edit must ingest cleanly once lease is released!"
+        );
+
+        // 2. M33 (`P1-07`): After initial seeding, publish a brand-new `code/ephemeral.ts`
+        //    internally via Keep, then delete it externally BEFORE the next watcher poll ->
+        //    next healthy poll MUST detect and reconcile the deletion!
+        let staged = store
+            .live_draft_stage_files(
+                &sid,
+                None,
+                vec![("code/ephemeral.ts".to_string(), "export const e = 42;\n".to_string())],
+                vec![],
+                "u",
+                "stage ephemeral",
+                None,
+            )
+            .unwrap();
+        assert_eq!(staged["ok"], true);
+        let saved = store
+            .live_draft_save(&sid, None, None, true, false, "u", "keep ephemeral")
+            .unwrap();
+        assert_eq!(saved["ok"], true);
+        let eph_path = code_dir.join("ephemeral.ts");
+        assert!(eph_path.exists());
+        assert_eq!(
+            store.read_code_file(&sid, "ephemeral.ts").unwrap().as_deref(),
+            Some("export const e = 42;\n")
+        );
+        // External delete BEFORE the watcher has ever observed `ephemeral.ts`!
+        std::fs::remove_file(&eph_path).unwrap();
+        let ingested = watcher.poll(&store);
+        assert!(
+            ingested >= 1,
+            "M33 P1-07: healthy poll MUST reconcile deletion of newly published file deleted between polls!"
+        );
+        assert_eq!(
+            store.read_code_file(&sid, "ephemeral.ts").unwrap(),
+            None,
+            "M33 P1-07: deleted newly published code file MUST be removed from workspace!"
+        );
     }
 }

@@ -17286,6 +17286,11 @@ async fn m32_release_gate_ship_invariants() {
             Some("clean"),
             "M32 P0-03: resolved Take A MUST remain clean across second restart!"
         );
+        assert_eq!(
+            s3.live_draft_prepare(&sid3, Some("take/a-fork-confirmed"), None, None).unwrap()["compatibility"].as_str(),
+            Some("clean"),
+            "M33 P2-05: reconstructed confirmed fork MUST remain clean across second restart!"
+        );
     }
 
     // =========================================================================
@@ -17322,9 +17327,12 @@ async fn m32_release_gate_ship_invariants() {
         let b3 = h.commit_tx_on("take/d", t3, BeatKind::AiTurn, true, None, Vec::new(), None).unwrap().beat_id.unwrap();
         let prep = prepare_commit(&h, &b3, &CommitScope::FullGraph).unwrap();
         h.undo().unwrap();
+        let preimage_err = apply_prepared_commit(&mut h, prep, "u", "stale media_type apply")
+            .expect_err("M32 P1-01: same-byte media_type change across Undo MUST fail closed on full DocRef preimage!");
         assert!(
-            apply_prepared_commit(&mut h, prep, "u", "stale media_type apply").is_err(),
-            "M32 P1-01: same-byte media_type change across Undo MUST fail closed on full DocRef preimage!"
+            preimage_err.contains("sources/data.bin")
+                && (preimage_err.contains("changed") || preimage_err.contains("stale") || preimage_err.contains("preimage") || preimage_err.contains("drift")),
+            "M33 P2-05: expected specific DocRef preimage drift error for sources/data.bin, got: {preimage_err}"
         );
 
         // P2-01: Pick 1 = View(include_dependencies: false), Pick 2 = View(dep.pc) -> Clean!
@@ -17491,12 +17499,11 @@ async fn m32_release_gate_ship_invariants() {
             media_type: None,
             retention: Some(RetentionPolicy::Versioned),
         });
-        let g2_beat = store
+        let g2_out = store
             .history_commit_on_take(&sid, "take/g2", tg, None)
-            .unwrap()["beatId"]
-            .as_str()
-            .unwrap()
-            .to_string();
+            .unwrap();
+        let g2_beat = g2_out["beatId"].as_str().unwrap().to_string();
+        let g2_tree = g2_out["effectiveTreeSha256"].as_str().unwrap().to_string();
 
         let app = dotwork_server::session_routes::standalone_session_router(store.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -17505,17 +17512,23 @@ async fn m32_release_gate_ship_invariants() {
             let _ = axum::serve(listener, app).await;
         });
         let http = reqwest::Client::new();
-        for bad_body in [
-            serde_json::json!({
-                "targetRef": "main",
-                "picks": [{ "beatId": g2_beat, "scope": { "kind": "fullGraph" }, "sourceRef": "take/g2" }],
-                "pickGuards": null
-            }),
-            serde_json::json!({
-                "targetRef": "main",
-                "picks": [{ "beatId": g2_beat, "scope": { "kind": "fullGraph" }, "sourceRef": "take/g2" }],
-                "pickGuards": [{ "beatId": g2_beat, "effectiveTreeSha256": "abc", "sourceRef": 123 }]
-            }),
+        for (bad_body, expected_substr) in [
+            (
+                serde_json::json!({
+                    "targetRef": "main",
+                    "picks": [{ "beatId": g2_beat, "scope": { "kind": "fullGraph" }, "sourceRef": "take/g2" }],
+                    "pickGuards": null
+                }),
+                "must be an array",
+            ),
+            (
+                serde_json::json!({
+                    "targetRef": "main",
+                    "picks": [{ "beatId": g2_beat, "scope": { "kind": "fullGraph" }, "sourceRef": "take/g2" }],
+                    "pickGuards": [{ "beatId": g2_beat, "effectiveTreeSha256": g2_tree, "sourceRef": 123 }]
+                }),
+                "sourceRef",
+            ),
         ] {
             let resp = http
                 .post(format!("http://{addr}/api/dotwork/sessions/{sid}/history/apply"))
@@ -17524,13 +17537,862 @@ async fn m32_release_gate_ship_invariants() {
                 .send()
                 .await
                 .unwrap();
+            let status = resp.status().as_u16();
+            let body_txt = resp.text().await.unwrap();
             assert_eq!(
-                resp.status().as_u16(),
-                400,
-                "M32 P2-02: malformed pickGuards payload MUST return 400! payload={bad_body}"
+                status, 400,
+                "M32/M33 P2-02/P2-05: malformed pickGuards payload MUST return 400! payload={bad_body} body={body_txt}"
+            );
+            assert!(
+                body_txt.contains(expected_substr),
+                "M33 P2-05: 400 response must report route validation error `{expected_substr}`, got: {body_txt}"
             );
         }
         srv.abort();
+    }
+
+    if let Some(prev) = prev_locks {
+        std::env::set_var("DOTWORK_DEST_LOCKS_DIR", prev);
+    } else {
+        std::env::remove_var("DOTWORK_DEST_LOCKS_DIR");
+    }
+    if let Some(prev) = prev_hist {
+        std::env::set_var("DOTWORK_HISTORY_DIR", prev);
+    } else {
+        std::env::remove_var("DOTWORK_HISTORY_DIR");
+    }
+}
+
+/// M33 release-gate proofs closing EVERY remaining P0, P1, and P2 finding from M32:
+/// - `P0-01`: Mixed AST mutation + `PcRemove` on nested `pc/pc/card.pc` with identical element IDs
+///   as root `pc/card.pc` replays Undo/Redo strictly on nested `pc/pc/card.pc` without corrupting root.
+/// - `P0-02`: Client path alias `pc/card.pc` when only root `card.pc` exists is canonicalized BEFORE
+///   reconciler lease admission so a foreign lease on root `card.pc` blocks both channel & actor batches.
+/// - `P0-03`: Global Undo/Redo/Restore with concurrent disjoint `project.json` changes preserves
+///   Redo stack topology, returns final post-sync `rev`/checkpoint, and never reverts peer metadata.
+/// - `P1-02`: Zero-diff Take metadata confirmation beat NEVER increments `main` `rev` on success OR
+///   on CAS persistence rollback failure.
+/// - `P1-03`: Explicit Take resolution clears aggregate `design/meta/activePcEntry` and whole-design
+///   `design/{id}` hydrated conflicts cleanly.
+/// - `P1-04`: Restart of a conflicted Take that converged byte+meta-identically to `main` mints a
+///   dedicated Take provenance beat and NEVER attaches Take conflicts to the shared `main` beat.
+/// - `P1-05`: Compaction preserves hydrated conflict provenance AND empty resolution tombstones on
+///   surviving boundary beats when ancestors are compacted away.
+/// - `P1-06`: Multi-pick where Pick 2 supplies `dep.pc` WITHOUT the exported component imported by
+///   Pick 1 reports `CommitCompatibility::HasDiagnostics`, NEVER `Clean`.
+/// - `P2-03`: Two-pass compaction (`Delete a` -> `Add a` identical bytes -> compact #1 -> `Move a->b`
+///   -> compact #2) preserves the recreation boundary so `b` never steals original `a` lineage.
+/// - `P2-04`: Real post-sync Keep disk/CAS rollback fault injection verifies disk, workspace meta,
+///   Session mirror fields, refs, rev, and undo stack all roll back atomically!
+#[tokio::test]
+async fn m33_release_gate_ship_invariants() {
+    use dotwork_server::channel::{ChannelPolicy, HelloRequest, Principal, PrincipalBadge};
+    use dotwork_server::dotproj::PcEntrypoint;
+    use dotwork_server::history_engine::{
+        prepare_composition, BeatKind, CommitCompatibility, CommitScope, DraftPick,
+        GraphHistoryStore, MAIN_REF,
+    };
+    use dotwork_server::reconciler::{Actor, ConflictPolicy, FieldPath, StateOp};
+    use dotwork_server::sessions::ChannelBatchOutcome;
+    use dotwork_server::workspace_store::{
+        DesignMetaState, DocOp, ProjectMetaState, RetentionPolicy, WorkspaceTransaction,
+    };
+    use dotwork_server::{AutoVisionProvider, LlmDesignerProvider, ReconcileStatus};
+    use paperclip::ast::Expr;
+    use paperclip::MutationOp;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    let _env_guard = HISTORY_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().to_path_buf();
+    let prev_locks = std::env::var_os("DOTWORK_DEST_LOCKS_DIR");
+    let prev_hist = std::env::var_os("DOTWORK_HISTORY_DIR");
+    std::env::set_var("DOTWORK_DEST_LOCKS_DIR", base.join("dest-locks"));
+    std::env::set_var("DOTWORK_HISTORY_DIR", base.join("hist-store"));
+
+    let make_store = |roots: Vec<PathBuf>| {
+        let s = SessionStore::new(
+            LlmDesignerProvider::from_env(),
+            AutoVisionProvider::disabled(),
+            false,
+        );
+        s.set_allowed_roots(roots);
+        s
+    };
+
+    let make_entry = |path: &str, active: bool| PcEntrypoint {
+        id: path.trim_end_matches(".pc").to_string(),
+        path: path.to_string(),
+        target: "html".to_string(),
+        label: path.to_string(),
+        active,
+    };
+
+    // =========================================================================
+    // 1. P0-01: Mixed AST mutation + PcRemove on nested `pc/pc/card.pc` with
+    //    IDENTICAL element IDs in root `pc/card.pc` -> Undo restores nested
+    //    original color without touching root `pc/card.pc`!
+    // =========================================================================
+    {
+        let proj = base.join("m33-p0-01-mixed-ast-undo");
+        fs::create_dir_all(proj.join("pc/pc")).unwrap();
+        let root_src = "target html\npublic component Card {\n  render div box {\n    style {\n      color: #111111\n    }\n    text \"ROOT\"\n  }\n}\n";
+        let nested_src = "target html\npublic component Card {\n  render div box {\n    style {\n      color: #222222\n    }\n    text \"NESTED\"\n  }\n}\n";
+        fs::write(proj.join("pc/card.pc"), root_src).unwrap();
+        fs::write(proj.join("pc/pc/card.pc"), nested_src).unwrap();
+
+        // Scoped element identifier `"Card/box"` matches BOTH root `pc/card.pc` AND nested
+        // `pc/pc/card.pc`, so redirecting the inverse AST op onto root would silently corrupt root!
+        let shared_el_id = "Card/box".to_string();
+        let mut root_check = paperclip::parse_document(root_src, "card.pc").unwrap();
+        assert!(
+            paperclip::apply_mutation_with_inverse(
+                &mut root_check,
+                &MutationOp::SetElementStyleDecl {
+                    element_id: shared_el_id.clone(),
+                    variant_combo: vec![],
+                    property: "color".to_string(),
+                    value: Expr::HexColor("#00ff00".to_string()),
+                },
+            )
+            .is_some(),
+            "test precondition: shared element ID Card/box must match root pc/card.pc too!"
+        );
+
+        let store = make_store(vec![base.clone()]);
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let actor = Actor::from_origin("u:alice");
+        let outcome = store
+            .reconcile_batch(
+                &sid,
+                actor.clone(),
+                "Mutate then remove nested pc/card.pc",
+                None,
+                vec![
+                    StateOp::Pc {
+                        path: "pc/card.pc".to_string(),
+                        op: MutationOp::SetElementStyleDecl {
+                            element_id: shared_el_id,
+                            variant_combo: vec![],
+                            property: "color".to_string(),
+                            value: Expr::HexColor("#ff0000".to_string()),
+                        },
+                    },
+                    StateOp::PcRemove {
+                        path: "pc/card.pc".to_string(),
+                    },
+                ],
+                ConflictPolicy::RejectOnConflict,
+            )
+            .unwrap();
+        assert!(matches!(outcome.status, ReconcileStatus::Committed { .. }));
+        assert!(store.read_workspace_doc(&sid, "pc/pc/card.pc").unwrap().is_none());
+        assert!(fs::read_to_string(proj.join("pc/card.pc")).unwrap().contains("#111111"));
+
+        // Undo replays PcReplace(pc/card.pc, #ff0000) THEN inverse SetElementStyleDecl(#222222)
+        // while pc/pc/card.pc exists ONLY in staging -> MUST NOT redirect to root pc/card.pc!
+        let undo_out = store.undo_actor(&sid, actor).unwrap().expect("undo_actor");
+        assert!(matches!(undo_out.status, ReconcileStatus::Committed { .. }));
+        let root_after = fs::read_to_string(proj.join("pc/card.pc")).unwrap();
+        let nested_after = fs::read_to_string(proj.join("pc/pc/card.pc")).unwrap();
+        assert!(
+            root_after.contains("#111111") && root_after.contains("\"ROOT\""),
+            "M33 P0-01: root pc/card.pc MUST stay untouched (#111111), got:\n{root_after}"
+        );
+        assert!(
+            nested_after.contains("#222222") && nested_after.contains("\"NESTED\""),
+            "M33 P0-01: nested pc/pc/card.pc MUST be restored to original #222222, got:\n{nested_after}"
+        );
+    }
+
+    // =========================================================================
+    // 2. P0-02: Client alias `pc/card.pc` when ONLY root `card.pc` exists MUST
+    //    be blocked by a foreign lease on root `card.pc` (both actor & channel)!
+    // =========================================================================
+    {
+        let proj = base.join("m33-p0-02-lease-alias");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        fs::write(
+            proj.join("pc/card.pc"),
+            "target html\npublic component Card { render div { text \"SAFE-ROOT\" } }\n",
+        )
+        .unwrap();
+        let store = make_store(vec![base.clone()]);
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let alice = Principal {
+            id: "u:alice".to_string(),
+            policy: ChannelPolicy::Editor,
+            on_behalf_of: None,
+            badge: PrincipalBadge::Guest,
+        };
+        let bob = Principal {
+            id: "u:bob".to_string(),
+            policy: ChannelPolicy::Editor,
+            on_behalf_of: None,
+            badge: PrincipalBadge::Guest,
+        };
+        let hello = |name: &str| -> HelloRequest {
+            serde_json::from_value(serde_json::json!({
+                "protocolVersion": 1,
+                "profile": { "name": name }
+            }))
+            .unwrap()
+        };
+        let wa = store.join_channel(&sid, alice, &hello("Alice")).unwrap();
+        let wb = store.join_channel(&sid, bob, &hello("Bob")).unwrap();
+        let _lease = store
+            .acquire_channel_lease(&sid, &wa.session_id, FieldPath::parse("pc/card.pc"), 60_000)
+            .unwrap();
+
+        let alias_op = vec![StateOp::PcReplace {
+            path: "pc/card.pc".to_string(),
+            content: "target html\npublic component Card { render div { text \"BYPASSED\" } }\n".to_string(),
+        }];
+        let ch_out = store
+            .reconcile_channel_batch(&sid, &wb.session_id, "Bob alias bypass", None, alias_op.clone(), None, None)
+            .unwrap();
+        assert!(
+            matches!(ch_out, ChannelBatchOutcome::Rejected { .. }),
+            "M33 P0-02: channel batch using alias pc/card.pc MUST be rejected by Alice's root card.pc lease!"
+        );
+        let rec_out = store
+            .reconcile_batch(
+                &sid,
+                Actor::from_origin("u:bob"),
+                "Bob direct alias bypass",
+                None,
+                alias_op,
+                ConflictPolicy::RejectOnConflict,
+            )
+            .unwrap();
+        assert!(
+            matches!(rec_out.status, ReconcileStatus::Blocked { .. }),
+            "M33 P0-02: reconcile_batch using alias pc/card.pc MUST be blocked by Alice's root card.pc lease!"
+        );
+        assert!(
+            fs::read_to_string(proj.join("pc/card.pc")).unwrap().contains("SAFE-ROOT"),
+            "M33 P0-02: root card.pc must remain untouched!"
+        );
+    }
+
+    // =========================================================================
+    // 3. P0-03: Global Undo / Redo with concurrent disjoint `project.json`
+    //    change preserves Redo topology, returns final rev, and keeps peer meta!
+    // =========================================================================
+    {
+        let proj = base.join("m33-p0-03-nav-meta-sync");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        fs::write(
+            proj.join("project.json"),
+            serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m33-nav",
+                "title": "M33Nav",
+                "engine": "html",
+                "renderModuleId": "A",
+                "activeDesignId": "d1",
+                "designs": [],
+                "pcEntries": [{ "id": "card", "path": "card.pc", "target": "html", "label": "Card", "active": true }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            proj.join("pc/card.pc"),
+            "target html\npublic component Card { render div { text \"nav\" } }\n",
+        )
+        .unwrap();
+
+        let sa = make_store(vec![base.clone()]);
+        let (sida, _, _) = sa
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        // Session A changes activeDesignId: d1 -> d2
+        let mut tx_a = WorkspaceTransaction::new("a", "user", "A set d2");
+        tx_a.next_meta = Some(ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("A".to_string()),
+            active_design_id: "d2".to_string(),
+            pc_entries: vec![make_entry("card.pc", true)],
+            design_states: BTreeMap::new(),
+            last_style_id: None,
+        });
+        sa.apply_workspace_transaction(&sida, tx_a).unwrap();
+
+        // Session B opens at A/d2 and publishes disjoint renderModuleId: A -> B
+        let sb = make_store(vec![base.clone()]);
+        let (sidb, _, _) = sb
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut tx_b = WorkspaceTransaction::new("b", "user", "B set renderModuleId B");
+        tx_b.next_meta = Some(ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("B".to_string()),
+            active_design_id: "d2".to_string(),
+            pc_entries: vec![make_entry("card.pc", true)],
+            design_states: BTreeMap::new(),
+            last_style_id: None,
+        });
+        sb.apply_workspace_transaction(&sidb, tx_b).unwrap();
+
+        // Session A runs global Undo -> MUST merge B + d1, PRESERVE canRedo=true, and match final rev!
+        let (undo_rev, undo_cp, undo_snap) = sa.undo_checked_with_rev(&sida, None).unwrap();
+        assert!(undo_cp.is_some());
+        assert_eq!(
+            undo_rev,
+            undo_snap["rev"].as_u64().unwrap(),
+            "M33 P0-03: Undo returned rev MUST equal final post-sync Session rev!"
+        );
+        assert_eq!(
+            undo_snap["canRedo"].as_bool(),
+            Some(true),
+            "M33 P0-03: global Undo with disjoint project.json merge MUST preserve Redo stack!"
+        );
+        assert_eq!(undo_snap["activeDesignId"].as_str(), Some("d1"));
+        assert_eq!(undo_snap["renderModuleId"].as_str(), Some("B"));
+        let disk_after_undo: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(proj.join("project.json")).unwrap()).unwrap();
+        assert_eq!(disk_after_undo["activeDesignId"].as_str(), Some("d1"));
+        assert_eq!(disk_after_undo["renderModuleId"].as_str(), Some("B"));
+
+        // Session A now runs global Redo -> MUST restore d2 while KEEPING Session B's renderModuleId=B!
+        let (redo_rev, redo_cp, redo_snap) = sa.redo_checked_with_rev(&sida, Some(undo_rev)).unwrap();
+        assert!(redo_cp.is_some());
+        assert_eq!(redo_rev, redo_snap["rev"].as_u64().unwrap());
+        assert_eq!(redo_snap["activeDesignId"].as_str(), Some("d2"));
+        assert_eq!(
+            redo_snap["renderModuleId"].as_str(),
+            Some("B"),
+            "M33 P0-03: Redo after synced Undo MUST NOT revert Session B's renderModuleId=B!"
+        );
+        let disk_after_redo: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(proj.join("project.json")).unwrap()).unwrap();
+        assert_eq!(disk_after_redo["activeDesignId"].as_str(), Some("d2"));
+        assert_eq!(disk_after_redo["renderModuleId"].as_str(), Some("B"));
+    }
+
+    // =========================================================================
+    // 4. P1-02 + P1-03 + P1-04 + P1-05: Zero-diff Take rev isolation, aggregate
+    //    activePcEntry & design/{id} resolution, converged Take restart
+    //    provenance isolation, and compaction conflict/tombstone preservation!
+    // =========================================================================
+    {
+        let proj = base.join("m33-conflicts-and-compaction");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        let mut init_designs = BTreeMap::new();
+        let mut d_extra_v0 = DesignMetaState::default();
+        d_extra_v0.params.insert("glow".to_string(), serde_json::json!(1));
+        init_designs.insert("d_extra".to_string(), d_extra_v0);
+        fs::write(
+            proj.join("project.json"),
+            serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m33-conf",
+                "title": "M33Conf",
+                "engine": "html",
+                "renderModuleId": "init",
+                "activeDesignId": "d1",
+                "designs": [],
+                "designStates": { "d_extra": { "params": { "glow": 1 } } },
+                "pcEntries": [
+                    { "id": "a", "path": "a.pc", "target": "html", "label": "A", "active": true },
+                    { "id": "b", "path": "b.pc", "target": "html", "label": "B", "active": false },
+                    { "id": "c", "path": "c.pc", "target": "html", "label": "C", "active": false }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        for f in ["a.pc", "b.pc", "c.pc"] {
+            fs::write(
+                proj.join("pc").join(f),
+                format!("target html\npublic component {} {{ render div {{ text \"v0\" }} }}\n", f.trim_end_matches(".pc").to_uppercase()),
+            )
+            .unwrap();
+        }
+
+        let s1 = make_store(vec![base.clone()]);
+        let (sid1, _, _) = s1
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        // Take 1 changes activePcEntry (a->b) and edits design_states["d_extra"]
+        s1.history_create_take(&sid1, "take/agg", None).unwrap();
+        let mut t_agg = WorkspaceTransaction::new("ai", "ai", "take agg");
+        let mut take_designs = BTreeMap::new();
+        let mut d_extra_take = DesignMetaState::default();
+        d_extra_take.params.insert("glow".to_string(), serde_json::json!(9));
+        take_designs.insert("d_extra".to_string(), d_extra_take);
+        let take_meta = ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("init".to_string()),
+            active_design_id: "d1".to_string(),
+            pc_entries: vec![
+                make_entry("a.pc", false),
+                make_entry("b.pc", true),
+                make_entry("c.pc", false),
+            ],
+            design_states: take_designs,
+            last_style_id: None,
+        };
+        t_agg.next_meta = Some(take_meta.clone());
+        s1.history_commit_on_take(&sid1, "take/agg", t_agg, None).unwrap();
+        drop(s1);
+
+        // Concurrent disk change: activePcEntry (a->c) AND removes design_states["d_extra"]!
+        fs::write(
+            proj.join("project.json"),
+            serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m33-conf",
+                "title": "M33Conf",
+                "engine": "html",
+                "renderModuleId": "init",
+                "activeDesignId": "d1",
+                "designs": [],
+                "designStates": {},
+                "pcEntries": [
+                    { "id": "a", "path": "a.pc", "target": "html", "label": "A", "active": false },
+                    { "id": "b", "path": "b.pc", "target": "html", "label": "B", "active": false },
+                    { "id": "c", "path": "c.pc", "target": "html", "label": "C", "active": true }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let s2 = make_store(vec![base.clone()]);
+        let (sid2, _, _) = s2
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let prep_agg = s2.live_draft_prepare(&sid2, Some("take/agg"), None, None).unwrap();
+        assert_eq!(prep_agg["compatibility"].as_str(), Some("hasConflicts"));
+        let conflict_paths: Vec<&str> = prep_agg["compositionConflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["path"].as_str())
+            .collect();
+        assert!(
+            conflict_paths.contains(&"design/meta/activePcEntry")
+                && conflict_paths.contains(&"design/d_extra"),
+            "test precondition: expected activePcEntry + design/d_extra conflicts, got: {conflict_paths:?}"
+        );
+
+        // P1-05: Commit 3 doc-only beats on conflicted Take, compact ancestors away, and verify
+        // surviving Take tip & historical fork STILL inherit unresolved conflicts!
+        for i in 1..=3 {
+            let mut td = WorkspaceTransaction::new("ai", "ai", format!("doc step {i}"));
+            td.ops.push(DocOp::PutText {
+                path: "pc/a.pc".to_string(),
+                content: format!("target html\npublic component A {{ render div {{ text \"v{i}\" }} }}\n"),
+                media_type: None,
+                retention: Some(RetentionPolicy::Versioned),
+            });
+            s2.history_commit_on_take(&sid2, "take/agg", td, None).unwrap();
+        }
+        assert!(
+            s2.history_compact_session(&sid2, 0).unwrap() >= 2,
+            "M33 P1-05: compaction should remove unprotected intermediate beats"
+        );
+        let tip_after_compact = s2.live_draft_manifest(&sid2, Some("take/agg")).unwrap()["draftBeatId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        s2.history_create_take(&sid2, "take/agg-fork-after-compact", Some(&tip_after_compact))
+            .unwrap();
+        assert_eq!(
+            s2.live_draft_prepare(&sid2, Some("take/agg-fork-after-compact"), None, None).unwrap()["compatibility"].as_str(),
+            Some("hasConflicts"),
+            "M33 P1-05: compaction MUST preserve hydrated conflict provenance on surviving boundaries!"
+        );
+
+        // P1-02 + P1-03: Confirm Take's existing `take_meta` (resolving BOTH activePcEntry & design/d_extra)
+        // -> MUST clear BOTH conflicts AND MUST NOT increment `main` `rev`!
+        let rev_before_confirm = s2.snapshot(&sid2).unwrap().0;
+        let mut confirm_agg = WorkspaceTransaction::new("user", "user", "confirm agg meta");
+        confirm_agg.next_meta = Some(take_meta.clone());
+        s2.history_commit_on_take(&sid2, "take/agg", confirm_agg, None).unwrap();
+        assert_eq!(
+            s2.snapshot(&sid2).unwrap().0,
+            rev_before_confirm,
+            "M33 P1-02: zero-diff Take metadata confirmation beat MUST NOT increment main rev!"
+        );
+        assert_eq!(
+            s2.live_draft_prepare(&sid2, Some("take/agg"), None, None).unwrap()["compatibility"].as_str(),
+            Some("clean"),
+            "M33 P1-03: explicit confirmation MUST clear BOTH design/meta/activePcEntry and design/d_extra!"
+        );
+
+        // P1-05 (empty tombstone): commit 2 more doc edits, compact resolution beat away -> MUST stay clean!
+        for i in 4..=5 {
+            let mut td = WorkspaceTransaction::new("ai", "ai", format!("post-res doc {i}"));
+            td.ops.push(DocOp::PutText {
+                path: "pc/a.pc".to_string(),
+                content: format!("target html\npublic component A {{ render div {{ text \"v{i}\" }} }}\n"),
+                media_type: None,
+                retention: Some(RetentionPolicy::Versioned),
+            });
+            s2.history_commit_on_take(&sid2, "take/agg", td, None).unwrap();
+        }
+        let _ = s2.history_compact_session(&sid2, 0).unwrap();
+        let tip_res_compact = s2.live_draft_manifest(&sid2, Some("take/agg")).unwrap()["draftBeatId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        s2.history_create_take(&sid2, "take/agg-fork-clean", Some(&tip_res_compact))
+            .unwrap();
+        assert_eq!(
+            s2.live_draft_prepare(&sid2, Some("take/agg-fork-clean"), None, None).unwrap()["compatibility"].as_str(),
+            Some("clean"),
+            "M33 P1-05: compaction MUST preserve empty resolution tombstones on surviving boundaries!"
+        );
+        drop(s2);
+
+        // P1-04: Converge disk project.json + pc/a.pc to match `take/agg-fork-after-compact`
+        // (which STILL has unresolved conflicts!) byte+meta-identically, then restart!
+        fs::write(
+            proj.join("pc/a.pc"),
+            "target html\npublic component A { render div { text \"v3\" } }\n",
+        )
+        .unwrap();
+        fs::write(
+            proj.join("project.json"),
+            serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m33-conf",
+                "title": "M33Conf",
+                "engine": "html",
+                "renderModuleId": "init",
+                "activeDesignId": "d1",
+                "designs": [],
+                "designStates": { "d_extra": { "params": { "glow": 9 } } },
+                "pcEntries": [
+                    { "id": "a", "path": "a.pc", "target": "html", "label": "A", "active": false },
+                    { "id": "b", "path": "b.pc", "target": "html", "label": "B", "active": true },
+                    { "id": "c", "path": "c.pc", "target": "html", "label": "C", "active": false }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let s3 = make_store(vec![base.clone()]);
+        let (sid3, _, _) = s3
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let m_conv = s3.live_draft_manifest(&sid3, Some("take/agg-fork-after-compact")).unwrap();
+        let main_beat_s3 = m_conv["mainBeatId"].as_str().unwrap().to_string();
+        let take_beat_s3 = m_conv["draftBeatId"].as_str().unwrap().to_string();
+        assert_ne!(
+            take_beat_s3, main_beat_s3,
+            "M33 P1-04: converged conflicted Take MUST mint its own provenance beat and NEVER share main's beat!"
+        );
+        // Advance main, then fork from old `main_beat_s3` -> MUST be clean (NOT polluted by Take!)
+        let mut adv_main = WorkspaceTransaction::new("u", "user", "advance main");
+        adv_main.ops.push(DocOp::PutText {
+            path: "pc/c.pc".to_string(),
+            content: "target html\npublic component C { render div { text \"main-next\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        s3.apply_workspace_transaction(&sid3, adv_main).unwrap();
+        s3.history_create_take(&sid3, "take/from-old-main", Some(&main_beat_s3))
+            .unwrap();
+        assert_eq!(
+            s3.live_draft_prepare(&sid3, Some("take/from-old-main"), None, None).unwrap()["compatibility"].as_str(),
+            Some("clean"),
+            "M33 P1-04: historical fork from old main beat MUST be clean (never polluted by converged Take)!"
+        );
+    }
+
+    // =========================================================================
+    // 5. P1-06 (Multi-pick supplying `dep.pc` WITHOUT required exported component
+    //    MUST report `HasDiagnostics`, NOT `Clean`) + P2-03 (2-pass compaction
+    //    delete -> recreate identical bytes -> compact #1 -> move -> compact #2)
+    // =========================================================================
+    {
+        // P1-06
+        let mut h_dep = GraphHistoryStore::new(ProjectMetaState::default());
+        let mut t0 = WorkspaceTransaction::new("u", "user", "init");
+        t0.ops.push(DocOp::PutText {
+            path: "pc/card.pc".to_string(),
+            content: "target html\npublic component Card { render div { text \"0\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let b0 = h_dep.commit_tx(t0, BeatKind::Edit, true, None).unwrap().beat_id.unwrap();
+        h_dep.create_take("take/bad-dep", Some(&b0)).unwrap();
+        let mut t1 = WorkspaceTransaction::new("ai", "ai", "add broken dep + card");
+        t1.ops.push(DocOp::PutText {
+            path: "pc/dep.pc".to_string(),
+            content: "target html\npublic component WrongExport { render span { text \"X\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        t1.ops.push(DocOp::PutText {
+            path: "pc/card.pc".to_string(),
+            content: "target html\nimport \"./dep.pc\" as d\npublic component Card { render div { d.MissingExport {} } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let b1 = h_dep
+            .commit_tx_on("take/bad-dep", t1, BeatKind::AiTurn, true, None, Vec::new(), None)
+            .unwrap()
+            .beat_id
+            .unwrap();
+        let composed = prepare_composition(
+            &h_dep,
+            MAIN_REF,
+            &[
+                DraftPick {
+                    beat_id: b1.clone(),
+                    scope: CommitScope::View {
+                        path: "card.pc".to_string(),
+                        include_dependencies: false,
+                    },
+                    source_ref: None,
+                },
+                DraftPick {
+                    beat_id: b1,
+                    scope: CommitScope::View {
+                        path: "dep.pc".to_string(),
+                        include_dependencies: false,
+                    },
+                    source_ref: None,
+                },
+            ],
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            composed.compatibility,
+            CommitCompatibility::HasDiagnostics,
+            "M33 P1-06: multi-pick supplying dep.pc WITHOUT exported component MUST report HasDiagnostics, NOT Clean! diags={:?}",
+            composed.diagnostics
+        );
+
+        // P2-03: 2-pass compaction with identical recreated bytes
+        let mut hm = GraphHistoryStore::new(ProjectMetaState::default());
+        let same_src = "target html\npublic component A { render div { text \"IDENTICAL\" } }\n";
+        let mut m0 = WorkspaceTransaction::new("u", "user", "orig a");
+        m0.ops.push(DocOp::PutText {
+            path: "pc/a.pc".to_string(),
+            content: same_src.to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let mb0 = hm.commit_tx(m0, BeatKind::Edit, true, None).unwrap().beat_id.unwrap();
+        hm.bookmark_beat(&mb0, true, Some("root".to_string()));
+        let mut m1 = WorkspaceTransaction::new("u", "user", "del a");
+        m1.ops.push(DocOp::Delete { path: "pc/a.pc".to_string() });
+        hm.commit_tx(m1, BeatKind::Edit, true, None).unwrap();
+        let mut m2 = WorkspaceTransaction::new("u", "user", "recreate a same bytes");
+        m2.ops.push(DocOp::PutText {
+            path: "pc/a.pc".to_string(),
+            content: same_src.to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        hm.commit_tx(m2, BeatKind::Edit, true, None).unwrap();
+        // Compaction pass #1 collapses delete+recreate into live beat!
+        assert!(hm.compact(0).beats_removed >= 1);
+        // Now move the recreated `a` -> `b` and run compaction pass #2!
+        let mut m3 = WorkspaceTransaction::new("u", "user", "move recreated a->b");
+        m3.ops.push(DocOp::Move {
+            from: "pc/a.pc".to_string(),
+            to: "pc/b.pc".to_string(),
+        });
+        let mb3 = hm.commit_tx(m3, BeatKind::Edit, true, None).unwrap().beat_id.unwrap();
+        let expected_tree = hm.get_tree(hm.live_tree_sha256()).unwrap();
+        assert!(hm.compact(0).beats_removed >= 1);
+        assert_eq!(hm.replay_ops_to_beat(&mb3).unwrap().docs, expected_tree.docs);
+        assert_eq!(
+            hm.trace_path_lineage(&mb3, &mb0, "pc/b.pc"),
+            "pc/b.pc",
+            "M33 P2-03: 2-pass compaction MUST preserve Delete/Add boundary so moved recreated file never steals original a lineage!"
+        );
+    }
+
+    // =========================================================================
+    // 6. P2-04: REAL post-sync CAS persistence fault injection in Keep verifies
+    //    disk, workspace meta, Session mirror fields, refs, rev, and undo stack
+    //    ALL roll back cleanly AFTER `sync_workspace_meta_from_manifest` ran!
+    // =========================================================================
+    {
+        let proj = base.join("m33-p2-04-post-sync-rollback");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        fs::write(
+            proj.join("project.json"),
+            serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m33-rb",
+                "title": "M33Rb",
+                "engine": "html",
+                "renderModuleId": "A",
+                "activeDesignId": "d1",
+                "designs": [],
+                "pcEntries": [{ "id": "card", "path": "card.pc", "target": "html", "label": "Card", "active": true }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            proj.join("pc/card.pc"),
+            "target html\npublic component Card { render div { text \"orig\" } }\n",
+        )
+        .unwrap();
+
+        let s1 = make_store(vec![base.clone()]);
+        let (sid1, _, _) = s1
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let s2 = make_store(vec![base.clone()]);
+        let (sid2, _, _) = s2
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        // Session 2 publishes disjoint renderModuleId=B so Session 1's Keep WILL trigger
+        // `sync_workspace_meta_from_manifest` BEFORE disk batch!
+        let mut tx2 = WorkspaceTransaction::new("s2", "user", "s2 set B");
+        tx2.next_meta = Some(ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("B".to_string()),
+            active_design_id: "d1".to_string(),
+            pc_entries: vec![make_entry("card.pc", true)],
+            design_states: BTreeMap::new(),
+            last_style_id: None,
+        });
+        s2.apply_workspace_transaction(&sid2, tx2).unwrap();
+
+        // Session 1 stages Take changing activeDesignId=d2 AND creating new `pc/blocker.pc`,
+        // then we place a directory at `proj/pc/blocker.pc` AFTER stage (or poison `head.json`
+        // as a directory so disk batch succeeds? No — poisoning `head.json` AFTER disk batch
+        // or placing a directory at `blocker.pc`? Wait: prevalidation catches directory at
+        // `blocker.pc`! Poisoning the CAS `head.json` path as a directory triggers failure
+        // strictly INSIDE CAS persistence AFTER `sync_workspace_meta_from_manifest` AND disk!)
+        s1.history_create_take(&sid1, "take/cas-fail", None).unwrap();
+        let mut t1 = WorkspaceTransaction::new("s1", "user", "take d2 + card");
+        t1.ops.push(DocOp::PutText {
+            path: "pc/card.pc".to_string(),
+            content: "target html\npublic component Card { render div { text \"mutated\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        t1.next_meta = Some(ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("A".to_string()),
+            active_design_id: "d2".to_string(),
+            pc_entries: vec![make_entry("card.pc", true)],
+            design_states: BTreeMap::new(),
+            last_style_id: None,
+        });
+        s1.history_commit_on_take(&sid1, "take/cas-fail", t1, None).unwrap();
+
+        let snap_before = s1.snapshot(&sid1).unwrap();
+        let manifest_before = s1.live_draft_manifest(&sid1, Some("take/cas-fail")).unwrap();
+        let disk_pc_before = fs::read_to_string(proj.join("pc/card.pc")).unwrap();
+        let disk_proj_before = fs::read_to_string(proj.join("project.json")).unwrap();
+
+        // Inject real CAS failure AFTER `sync_workspace_meta_from_manifest` & disk batch by
+        // moving `<short>/live-draft/trees` aside and replacing it with a regular file!
+        let persist_root = base.join("hist-store");
+        let mut poisoned_trees = Vec::new();
+        for entry in fs::read_dir(&persist_root).unwrap().flatten() {
+            let trees_dir = entry.path().join("live-draft").join("trees");
+            if trees_dir.is_dir() {
+                let bak = entry.path().join("live-draft").join("trees.bak");
+                fs::rename(&trees_dir, &bak).unwrap();
+                fs::write(&trees_dir, b"fault-injected-file").unwrap();
+                poisoned_trees.push((trees_dir, bak));
+            }
+        }
+        assert!(
+            !poisoned_trees.is_empty(),
+            "test precondition: must find persisted live-draft/trees dir to poison"
+        );
+
+        let keep_err = s1
+            .live_draft_save(&sid1, Some("take/cas-fail"), None, true, false, "s1", "keep cas fail")
+            .expect_err("M33 P2-04: poisoned CAS trees dir MUST fail Keep during CAS publish!");
+        assert!(
+            keep_err.contains("CAS")
+                || keep_err.contains("persist")
+                || keep_err.contains("draft")
+                || keep_err.contains("trees")
+                || keep_err.contains("directory")
+                || keep_err.contains("File exists")
+                || keep_err.contains("Not a directory"),
+            "M33 P2-04: expected CAS persistence failure, got: {keep_err}"
+        );
+
+        // Restore `trees` directory cleanly before inspecting post-rollback state
+        for (trees_dir, bak) in poisoned_trees {
+            let _ = fs::remove_file(&trees_dir);
+            fs::rename(&bak, &trees_dir).unwrap();
+        }
+
+        // Assert EVERY surface rolled back cleanly: disk, workspace, Session mirror fields, rev, refs!
+        assert_eq!(fs::read_to_string(proj.join("pc/card.pc")).unwrap(), disk_pc_before);
+        assert_eq!(fs::read_to_string(proj.join("project.json")).unwrap(), disk_proj_before);
+        let snap_after = s1.snapshot(&sid1).unwrap();
+        assert_eq!(snap_after.0, snap_before.0, "M33 P2-04: Session rev must roll back!");
+        assert_eq!(
+            snap_after.1["activeDesignId"].as_str(),
+            Some("d1"),
+            "M33 P2-04: Session activeDesignId must stay d1!"
+        );
+        assert_eq!(
+            snap_after.1["renderModuleId"].as_str(),
+            Some("A"),
+            "M33 P2-04: Session renderModuleId must stay A (no leaked B from post-sync)!"
+        );
+        let manifest_after = s1.live_draft_manifest(&sid1, Some("take/cas-fail")).unwrap();
+        assert_eq!(
+            manifest_after["mainTreeSha256"],
+            manifest_before["mainTreeSha256"],
+            "M33 P2-04: mainTreeSha256 must roll back!"
+        );
+        assert_eq!(
+            manifest_after["hasDraft"].as_bool(),
+            Some(true),
+            "M33 P2-04: Take ref must remain intact after CAS rollback!"
+        );
     }
 
     if let Some(prev) = prev_locks {

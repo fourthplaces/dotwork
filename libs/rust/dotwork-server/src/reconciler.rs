@@ -860,6 +860,24 @@ impl SessionReconciler {
         Some((lease, deferred))
     }
 
+    /// M33 (`P1-01`): Collect ONLY active foreign channel leases for `actor_id` (pruning expired
+    /// leases first), separated from hard `FieldLock`s so external disk observation enforces
+    /// active channel leases uniformly while preserving intentional hard-lock override warnings!
+    pub fn active_lease_paths_for_actor(
+        &mut self,
+        actor_id: Option<&str>,
+        now_ms: u64,
+    ) -> Vec<FieldPath> {
+        self.prune_expired_leases_into_pending(now_ms);
+        let mut out = Vec::new();
+        for lease in self.leases.values() {
+            if actor_id.is_none() || Some(lease.holder.as_str()) != actor_id {
+                out.push(lease.path.clone());
+            }
+        }
+        out
+    }
+
     /// M30 (`P1-04`): Collect ALL active hard locks AND active foreign leases for `actor_id`
     /// (pruning expired leases first) so EVERY writer (`variations.apply`, `undo`, `redo`,
     /// `restore`, `live_draft_save`, `history_apply`, and `prepare_composition`) enforces ONE

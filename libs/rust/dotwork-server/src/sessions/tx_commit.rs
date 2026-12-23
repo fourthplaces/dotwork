@@ -79,7 +79,14 @@ pub(super) fn commit_validated_state_ops(
     for op in validated_ops {
         match op {
             StateOp::Pc { path, op: pc_op } => {
-                let clean = s.normalize_pc_rel(&path);
+                // M33 (`P0-01`): Honor `pc_paths_normalized` in EVERY `StateOp::Pc*` branch so
+                // canonical Undo/Redo/Revert AST mutations on staged nested `pc/pc/<file>.pc`
+                // NEVER re-run client-input normalization and redirect to root `pc/<file>.pc`!
+                let clean = if opts.pc_paths_normalized {
+                    path.clone()
+                } else {
+                    s.normalize_pc_rel(&path)
+                };
                 if clean.is_empty() || clean.contains("..") {
                     return Err(format!("Invalid .pc path \"{path}\"."));
                 }

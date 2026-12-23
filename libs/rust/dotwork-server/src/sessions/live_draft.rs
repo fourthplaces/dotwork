@@ -2571,7 +2571,28 @@ impl SessionStore {
                     None,
                 )
                 .map_err(|e| format!("Failed to commit restored take `{take_ref}`: {e}"))?;
-            if let Some(ref bid) = commit_out.beat_id {
+            let mut committed_bid = commit_out.beat_id;
+            // M33 (`P1-04`): If a Take with unresolved hydrated metadata conflicts converged to be
+            // byte-and-metadata identical to current `main` (`committed_bid == None`), NEVER attach
+            // its Take-specific conflicts to the shared `main` beat! Mint a dedicated Take-only
+            // provenance beat so historical `main` forks are never polluted.
+            if committed_bid.is_none()
+                && tmp_hydrated_meta_conflicts
+                    .get(&take_ref)
+                    .is_some_and(|c| !c.is_empty())
+            {
+                let prov = tmp_history
+                    .record_metadata_resolution_beat_on(
+                        &take_ref,
+                        "dotwork",
+                        "Preserve hydrated Take conflict provenance",
+                    )
+                    .map_err(|e| {
+                        format!("Failed to preserve conflict provenance for `{take_ref}`: {e}")
+                    })?;
+                committed_bid = prov.beat_id;
+            }
+            if let Some(ref bid) = committed_bid {
                 if let Some(map) = tmp_baselines.get(&take_ref).cloned() {
                     tmp_beat_baselines.insert(bid.clone(), map);
                 }
@@ -2586,13 +2607,33 @@ impl SessionStore {
             reconstructed_any = true;
         }
         // Also bind any hydrated conflicts on directly restored (non-reconstructed) Take tips
-        // to their beat IDs so branching from a raw historical beat ID preserves provenance (`P0-01`).
-        for (ref_k, conflicts) in &tmp_hydrated_meta_conflicts {
-            if !conflicts.is_empty() {
-                if let Some(bid) = tmp_history.resolve_ref(ref_k) {
+        // to their beat IDs so branching from a raw historical beat ID preserves provenance (`P0-01`),
+        // NEVER attaching Take-specific conflicts to `main`'s shared live beat (`P1-04`)!
+        let ref_conflict_pairs: Vec<(String, Vec<crate::history_engine::CompositionConflict>)> =
+            tmp_hydrated_meta_conflicts
+                .iter()
+                .filter(|(rk, c)| rk.as_str() != MAIN_REF && !c.is_empty())
+                .map(|(rk, c)| (rk.clone(), c.clone()))
+                .collect();
+        for (ref_k, conflicts) in ref_conflict_pairs {
+            if let Some(bid) = tmp_history.resolve_ref(&ref_k).map(str::to_string) {
+                let target_bid = if bid == tmp_history.live_beat_id() {
+                    tmp_history
+                        .record_metadata_resolution_beat_on(
+                            &ref_k,
+                            "dotwork",
+                            "Preserve hydrated Take conflict provenance",
+                        )
+                        .ok()
+                        .and_then(|o| o.beat_id)
+                        .unwrap_or(bid)
+                } else {
+                    bid
+                };
+                if target_bid != tmp_history.live_beat_id() {
                     tmp_beat_hydrated_meta_conflicts
-                        .entry(bid.to_string())
-                        .or_insert_with(|| conflicts.clone());
+                        .entry(target_bid)
+                        .or_insert(conflicts);
                 }
             }
         }

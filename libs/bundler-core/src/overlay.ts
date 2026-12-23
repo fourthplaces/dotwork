@@ -160,10 +160,11 @@ export class DraftOverlayController {
     string,
     { manifest: LiveDraftManifest; treeSha256: string; changedPaths: string[] }
   >();
-  // M31/M32 (`P1-09`, `P1-12`, `P2-06`): Separate live HMR override-ref subscriptions (and their
-  // compact known workspace paths for gap-deletion reconciliation!) from the 32-entry bounded
-  // `overrideRefManifests` data cache, with an LRU cap of 256 subscribed refs so long sessions
-  // stay bounded while evicted manifests NEVER lose subscriptions or deleted-file paths!
+  // M31/M32/M33 (`P1-09`, `P1-12`, `P1-09`): Separate actively mounted override-ref subscriptions
+  // (and their compact known workspace paths for gap-deletion reconciliation!) from the bounded
+  // 32-entry `overrideRefManifests` data cache. Mounted subscriptions are NEVER silently evicted
+  // by an arbitrary cap; they are retired explicitly on unmount (`unsubscribeOverrideRef` /
+  // `clearOverrideRefSubscriptions`) or when a Take is discarded via SSE.
   private subscribedOverrideRefs = new Set<string>();
   private subscribedOverrideKnownPaths = new Map<string, string[]>();
   private subscribedOverrideLastTree = new Map<string, string>();
@@ -179,24 +180,32 @@ export class DraftOverlayController {
     treeSha256?: string,
   ): void {
     if (!refName || refName === 'main' || refName === this.refName) return;
-    // Refresh insertion order for bounded 256-entry LRU.
-    this.subscribedOverrideRefs.delete(refName);
     this.subscribedOverrideRefs.add(refName);
     if (knownPaths) {
-      this.subscribedOverrideKnownPaths.delete(refName);
       this.subscribedOverrideKnownPaths.set(refName, knownPaths);
     }
     if (treeSha256 !== undefined) {
-      this.subscribedOverrideLastTree.delete(refName);
       this.subscribedOverrideLastTree.set(refName, treeSha256);
     }
-    while (this.subscribedOverrideRefs.size > 256) {
-      const oldest = this.subscribedOverrideRefs.values().next().value;
-      if (oldest === undefined) break;
-      this.subscribedOverrideRefs.delete(oldest);
-      this.subscribedOverrideKnownPaths.delete(oldest);
-      this.subscribedOverrideLastTree.delete(oldest);
-    }
+  }
+
+  /** Explicitly retire an unmounted or discarded override-ref subscription. */
+  unsubscribeOverrideRef(refName: string): void {
+    if (!refName) return;
+    this.subscribedOverrideRefs.delete(refName);
+    this.subscribedOverrideKnownPaths.delete(refName);
+    this.subscribedOverrideLastTree.delete(refName);
+    this.overrideRefManifests.delete(refName);
+    this.overrideRefLastAccepted.delete(refName);
+  }
+
+  /** Explicitly clear all mounted override-ref subscriptions (e.g., on host teardown). */
+  clearOverrideRefSubscriptions(): void {
+    this.subscribedOverrideRefs.clear();
+    this.subscribedOverrideKnownPaths.clear();
+    this.subscribedOverrideLastTree.clear();
+    this.overrideRefManifests.clear();
+    this.overrideRefLastAccepted.clear();
   }
 
   /**
@@ -1016,7 +1025,9 @@ export class DraftOverlayController {
           const prevOverridePcSig = [...prevOverridePcPaths].sort().join('\0');
           try {
             const refreshed = await this.refreshManifestForRef(oRef);
-            if (refreshed.superseded) continue;
+            // M33 (`P1-08`): Even when a concurrent direct manifest refresh superseded our gap
+            // fetch (`refreshed.superseded === true`), `refreshed` ALREADY holds the accepted
+            // newer snapshot — NEVER `continue` and drop the pre-refresh deleted-path union!
             const nextOverridePcPaths = this.toWorkspacePcPaths(refreshed.manifest.pcFiles);
             const nextOverrideSig = [...refreshed.changedPaths].sort().join('\0');
             const nextOverridePcSig = [...nextOverridePcPaths].sort().join('\0');
@@ -1284,6 +1295,9 @@ export class DraftOverlayController {
                     refName: evRef,
                     sessionId: this.daemon.sessionId,
                   });
+                  if (evType === 'live_draft_discarded') {
+                    this.unsubscribeOverrideRef(evRef);
+                  }
                   continue;
                 }
                 const prevPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);

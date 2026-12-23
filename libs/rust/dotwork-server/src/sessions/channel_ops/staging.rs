@@ -577,6 +577,7 @@ impl SessionStore {
 
         // 3. Dry-run stale-base & lease check via a cloned reconciler check (read-only).
         let actor = actor_from_session(&sess);
+        let canonical_ops = s.canonicalize_state_op_pc_paths(ops.clone());
         let mut reconciler_clone = s.reconciler.clone();
         let stale_conflicts = match reconciler_clone.prepare_batch_for_session(
             &actor,
@@ -584,7 +585,7 @@ impl SessionStore {
             &proposal.label,
             proposal.base_rev,
             s.rev,
-            &ops,
+            &canonical_ops,
             ConflictPolicy::RejectOnConflict,
             now_ms,
         ) {

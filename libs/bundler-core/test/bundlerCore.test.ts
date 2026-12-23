@@ -1729,3 +1729,188 @@ test('M30 P2-04 + P2-06 + P2-07: fallback eviction keeps seq fences, SSE gap inv
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('M33 P1-08 + P1-09: superseded gap recovery still notifies deleted paths and mounted override subscriptions survive >256 refs', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-m33-overlay-'));
+  const origFetch = globalThis.fetch;
+  try {
+    const encoder = new TextEncoder();
+    let sseController!: ReadableStreamDefaultController<Uint8Array>;
+    let sseConnected = false;
+    let mounted0Tree = 'mounted0-v1';
+    let mounted0Files = ['card.pc', 'gone.pc'];
+    let holdGapManifestResolve: (() => void) | null = null;
+    let gapManifestStartedResolve: (() => void) | null = null;
+    let gapManifestStarted: Promise<void> | null = null;
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/events')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            sseController = controller;
+            sseConnected = true;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      if (url.includes('/draft/manifest')) {
+        const parsed = new URL(url);
+        const refParam = parsed.searchParams.get('ref') ?? 'take/main';
+        if (refParam === 'take/mounted-0' && gapManifestStartedResolve) {
+          const started = gapManifestStartedResolve;
+          gapManifestStartedResolve = null;
+          started();
+          await new Promise<void>((resolve) => {
+            holdGapManifestResolve = resolve;
+          });
+          // Return STALE snapshot for the superseded gap request!
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              sessionId: 'sess-m33',
+              refName: 'take/mounted-0',
+              hasDraft: true,
+              mainBeatId: 'b-0',
+              mainTreeSha256: 'main-0',
+              draftBeatId: 'b-m0-stale',
+              draftTreeSha256: 'mounted0-stale',
+              changedPaths: [],
+              pcFiles: ['card.pc', 'gone.pc'],
+              designerReady: true,
+              designerProvider: 'mock',
+              designerModel: 'mock',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        const tree = refParam === 'take/mounted-0' ? mounted0Tree : `tree-${refParam}`;
+        const pcFiles = refParam === 'take/mounted-0' ? mounted0Files : ['card.pc'];
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            sessionId: 'sess-m33',
+            refName: refParam,
+            hasDraft: true,
+            mainBeatId: 'b-0',
+            mainTreeSha256: 'main-0',
+            draftBeatId: `b-${refParam}`,
+            draftTreeSha256: tree,
+            changedPaths: [],
+            pcFiles,
+            designerReady: true,
+            designerProvider: 'mock',
+            designerModel: 'mock',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      daemon: {
+        endpoint: 'http://127.0.0.1:41999',
+        sessionId: 'sess-m33',
+        projectRoot: work,
+        token: 'tok-m33',
+      },
+    });
+    const events: OverlayUpdateEvent[] = [];
+    ctrl.onUpdate((ev) => events.push(ev));
+
+    // Mount override ref `take/mounted-0` with `gone.pc`, then load 260 distinct other refs
+    // (> both 32-entry manifest cache AND old 256-entry cap!).
+    await ctrl.refreshManifestForRef('take/mounted-0');
+    for (let i = 1; i <= 260; i++) {
+      await ctrl.refreshManifestForRef(`take/extra-${i}`);
+    }
+
+    ctrl.startEventStream();
+    for (let i = 0; i < 40 && !sseConnected; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await new Promise((r) => setTimeout(r, 60));
+    events.length = 0;
+
+    // P1-09: `take/mounted-0` MUST still be subscribed after 260 other refs!
+    mounted0Tree = 'mounted0-v2';
+    sseController.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({ eventType: 'live_draft_updated', payload: { refName: 'take/mounted-0', treeSha256: 'mounted0-v2', changedPaths: ['pc/card.pc'] } })}\n\n`,
+      ),
+    );
+    for (
+      let i = 0;
+      i < 40 && !events.some((e) => e.refName === 'take/mounted-0' && e.treeSha256 === 'mounted0-v2');
+      i++
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(
+      events.some((e) => e.refName === 'take/mounted-0' && e.treeSha256 === 'mounted0-v2'),
+      `M33 P1-09: mounted take/mounted-0 MUST survive 260 other override refs! got: ${JSON.stringify(events)}`,
+    );
+
+    // P1-08: Trigger `resync_required` while a concurrent direct `refreshManifestForRef('take/mounted-0')`
+    // supersedes the gap fetch with `gone.pc` deleted! Listener MUST STILL be notified with `pc/gone.pc`!
+    events.length = 0;
+    gapManifestStarted = new Promise<void>((resolve) => {
+      gapManifestStartedResolve = resolve;
+    });
+    sseController.enqueue(
+      encoder.encode(`data: ${JSON.stringify({ eventType: 'resync_required', payload: {} })}\n\n`),
+    );
+    await gapManifestStarted;
+    mounted0Files = ['card.pc'];
+    mounted0Tree = 'mounted0-v3-superseded';
+    // Concurrent direct refresh supersedes the in-flight gap fetch!
+    await ctrl.refreshManifestForRef('take/mounted-0');
+    holdGapManifestResolve?.();
+    for (
+      let i = 0;
+      i < 40 &&
+      !events.some(
+        (e) =>
+          e.refName === 'take/mounted-0' &&
+          e.treeSha256 === 'mounted0-v3-superseded' &&
+          e.changedPaths.includes('pc/gone.pc'),
+      );
+      i++
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(
+      events.some(
+        (e) =>
+          e.refName === 'take/mounted-0' &&
+          e.treeSha256 === 'mounted0-v3-superseded' &&
+          e.changedPaths.includes('pc/gone.pc'),
+      ),
+      `M33 P1-08: superseded gap recovery MUST STILL notify deleted pc/gone.pc with newer accepted tree! got: ${JSON.stringify(events)}`,
+    );
+
+    // Explicit retirement via `unsubscribeOverrideRef` stops further notifications cleanly.
+    ctrl.unsubscribeOverrideRef('take/mounted-0');
+    events.length = 0;
+    mounted0Tree = 'mounted0-v4-unmounted';
+    sseController.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({ eventType: 'live_draft_updated', payload: { refName: 'take/mounted-0', treeSha256: 'mounted0-v4-unmounted', changedPaths: ['pc/card.pc'] } })}\n\n`,
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    ctrl.stopEventStream();
+    assert.equal(
+      events.filter((e) => e.refName === 'take/mounted-0').length,
+      0,
+      'M33 P1-09: retired override subscription must no longer emit notifications',
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});

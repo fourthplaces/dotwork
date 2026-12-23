@@ -748,7 +748,7 @@ fn l7_external_disk_edit_ast_lowering_duplicate_id_remap_and_branch_switch_epoch
             None,
         )
         .unwrap();
-    let _ = store
+    let lease_pad = store
         .acquire_channel_lease(
             &ws_id,
             &sa.session_id,
@@ -757,7 +757,8 @@ fn l7_external_disk_edit_ast_lowering_duplicate_id_remap_and_branch_switch_epoch
         )
         .unwrap();
 
-    // 1. Small VS Code edit (changes background only) -> AST diff lowered cleanly, NO epoch bump!
+    // 1. Small VS Code edit (changes background only, disjoint from `padding` lease!) ->
+    //    AST diff lowered cleanly, NO epoch bump, commutes with Craig's padding lease!
     let edited_header = HEADER_PC.replace("#111827", "#222222");
     let d1 = store
         .ingest_disk_pc_change(&ws_id, "header.pc", &edited_header, false)
@@ -766,7 +767,8 @@ fn l7_external_disk_edit_ast_lowering_duplicate_id_remap_and_branch_switch_epoch
     assert_eq!(d1.epoch, 1);
     assert!(d1.lowered_op_count >= 1);
 
-    // 2. Copy-paste duplicate element name `title` -> deterministic `idRemap`!
+    // 2. Copy-paste duplicate element name `title` (drops `style { padding }`) -> blocked while
+    //    Craig holds the `padding` lease (`M33 P1-01`), then emits deterministic `idRemap` once released!
     let dup_header = r#"target html
 
 public component HeaderCard {
@@ -780,13 +782,28 @@ public component HeaderCard {
   }
 }
 "#;
+    assert!(
+        store
+            .ingest_disk_pc_change(&ws_id, "header.pc", dup_header, false)
+            .is_err(),
+        "whole-file rewrite dropping leased `padding` must be blocked while lease is active"
+    );
+    store.release_lease(&ws_id, &lease_pad.id).unwrap();
     let d2 = store
         .ingest_disk_pc_change(&ws_id, "header.pc", dup_header, false)
         .expect("disk dup edit");
     assert!(!d2.id_remap.is_empty(), "duplicate element name must emit idRemap");
 
-    // 3. Gross branch switch (`git checkout`) replacing `HeaderCard` with `AltBanner` (no `title` node)
-    // -> bumps `epoch`, revokes active leases, and orphans pin anchor cleanly!
+    // 3. Gross branch switch (`git checkout`, `force_epoch_bump = true`) replacing `HeaderCard`
+    //    with `AltBanner` (no `title` node) -> bumps `epoch`, revokes active leases, and orphans pin!
+    let _lease_for_branch = store
+        .acquire_channel_lease(
+            &ws_id,
+            &sa.session_id,
+            FieldPath::parse("pc/header.pc/el/root/style/_base/padding"),
+            60_000,
+        )
+        .unwrap();
     let branch_header = r#"target html
 
 public component AltBanner {

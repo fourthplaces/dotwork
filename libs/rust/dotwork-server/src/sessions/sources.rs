@@ -274,7 +274,7 @@ impl SessionStore {
                 }
             };
             s.maybe_auto_compact_and_prune();
-            s.rev = commit.rev;
+            s.rev = s.workspace.rev();
 
             let suggestions = ingest::suggest_styles_for_sources(&s.sources);
 
@@ -673,7 +673,7 @@ impl SessionStore {
                 s.apply_meta(&committed_meta);
             }
             s.maybe_auto_compact_and_prune();
-            s.rev = commit.rev;
+            s.rev = s.workspace.rev();
             let mut report = s.run_reactors(
                 &self.reactors,
                 &commit.changed_paths,
@@ -1117,7 +1117,7 @@ impl SessionStore {
                 }
             };
             s.maybe_auto_compact_and_prune();
-            s.rev = commit.rev;
+            s.rev = s.workspace.rev();
             let mut report = s.run_reactors(
                 &self.reactors,
                 &commit.changed_paths,

@@ -681,6 +681,14 @@ impl WorkspaceDocumentStore {
         self.inner.undo_cursor()
     }
 
+    /// M33 (`P0-03`): Return the checkpoint summary for the current live beat (e.g. after
+    /// navigation-aware metadata synchronization updates `live_beat_id` and `rev`).
+    pub fn current_checkpoint_summary(&self) -> Option<ProjectCheckpointSummary> {
+        self.inner
+            .get_beat(self.inner.live_beat_id())
+            .map(beat_to_checkpoint_summary)
+    }
+
     pub fn history_summaries(&self) -> Vec<ProjectCheckpointSummary> {
         self.inner
             .undo_stack()

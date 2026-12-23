@@ -197,6 +197,22 @@ pub(crate) fn collect_meta_changed_field_paths(
         out.push("design/meta/lastStyleId".to_string());
     }
     if before.pc_entries != after.pc_entries {
+        // M33 (`P1-03`): Emit `design/meta/activePcEntry` whenever the active entrypoint path
+        // changes, matching `three_way_merge_project_meta_inner` so lock checking and explicit
+        // conflict resolution share ONE canonical addressing scheme!
+        let before_active = before
+            .pc_entries
+            .iter()
+            .find(|e| e.active)
+            .map(|e| e.path.as_str());
+        let after_active = after
+            .pc_entries
+            .iter()
+            .find(|e| e.active)
+            .map(|e| e.path.as_str());
+        if before_active != after_active {
+            out.push("design/meta/activePcEntry".to_string());
+        }
         let b_map: BTreeMap<&str, &crate::dotproj::PcEntrypoint> = before
             .pc_entries
             .iter()
@@ -223,6 +239,11 @@ pub(crate) fn collect_meta_changed_field_paths(
     }
     let empty_design = crate::workspace_store::DesignMetaState::default();
     for id in all_ids {
+        // M33 (`P1-03`): Emit whole-design `design/{id}` whenever a design entry is added or
+        // removed so explicit resolution clears whole-design merge conflicts (`design/{id}`)!
+        if before.design_states.contains_key(id) != after.design_states.contains_key(id) {
+            out.push(format!("design/{id}"));
+        }
         let b = before.design_states.get(id).unwrap_or(&empty_design);
         let a = after.design_states.get(id).unwrap_or(&empty_design);
         let mut param_keys: BTreeSet<&str> = BTreeSet::new();
@@ -1915,8 +1936,66 @@ pub fn prepare_composition(
         s.into_iter().collect()
     };
 
-    // Cross-boundary `.pc` ↔ `code/*` script coupling gate on the composed candidate `TreeView`!
-    validate_cross_boundary_scripts(&scratch.live_view(), &mut diagnostics);
+    // M33 (`P1-06`): Re-validate EVERY affected `.pc` entry graph against the FINAL composed
+    // `scratch.live_view()` (not just per-step snapshots or path existence!), so a later pick that
+    // supplies a dependency path WITHOUT the required exported component is caught and NEVER
+    // reported as `CommitCompatibility::Clean`!
+    {
+        let final_view = scratch.live_view();
+        let affected_pc_rels: Vec<String> = affected_files
+            .iter()
+            .filter_map(|ws_p| ws_p.strip_prefix("pc/").map(str::to_string))
+            .filter(|rel| final_view.effective_doc_ref(&format!("pc/{rel}")).is_some())
+            .collect();
+        if !affected_pc_rels.is_empty() {
+            diagnostics.clear();
+            let final_schemas = build_schema_registry_for_view(&final_view);
+            let mut seen_diag_keys: BTreeSet<(String, usize, usize, String, String)> =
+                BTreeSet::new();
+            for rel in &affected_pc_rels {
+                match load_workspace_pc_graph(&final_view, rel) {
+                    Ok(g) => {
+                        for d in validate_graph(&g, &final_schemas) {
+                            let key = (
+                                d.file.clone(),
+                                d.line,
+                                d.col,
+                                d.code.clone(),
+                                d.message.clone(),
+                            );
+                            if seen_diag_keys.insert(key) {
+                                diagnostics.push(d);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let key = (
+                            rel.clone(),
+                            1,
+                            1,
+                            "history.unresolved_dependency".to_string(),
+                            err.clone(),
+                        );
+                        if seen_diag_keys.insert(key) {
+                            diagnostics.push(Diagnostic {
+                                severity: DiagnosticSeverity::Error,
+                                altitude: paperclip::DiagnosticAltitude::default(),
+                                file: rel.clone(),
+                                line: 1,
+                                col: 1,
+                                code: "history.unresolved_dependency".to_string(),
+                                message: err,
+                                hint: None,
+                                fix: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        // Cross-boundary `.pc` ↔ `code/*` script coupling gate on the composed candidate `TreeView`!
+        validate_cross_boundary_scripts(&final_view, &mut diagnostics);
+    }
 
     // M32 (`P2-01`): Reconcile accumulated `missing_deps` against the FINAL composed tree so a
     // later pick explicitly supplying a dependency needed by an earlier View pick resolves cleanly!

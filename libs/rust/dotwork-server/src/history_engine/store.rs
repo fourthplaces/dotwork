@@ -998,6 +998,18 @@ impl GraphHistoryStore {
     /// so `refs["main"]` and `live_tree_sha256` remain strictly consistent while protected history
     /// stays immutable!
     pub fn sync_live_meta_projection(&mut self, merged: ProjectMetaState) {
+        self.sync_live_meta_projection_with_mode(merged, false);
+    }
+
+    /// M33 (`P0-03`): Navigation-aware variant of [`Self::sync_live_meta_projection`]. When
+    /// `preserve_redo_stack` is true (global Undo / Redo / Restore), committing a forward
+    /// metadata-sync beat replaces only the current `undo_stack[undo_cursor]` slot and preserves
+    /// `undo_stack[undo_cursor + 1..]` so the user's Redo topology is NEVER truncated!
+    pub fn sync_live_meta_projection_with_mode(
+        &mut self,
+        merged: ProjectMetaState,
+        preserve_redo_stack: bool,
+    ) {
         if self.live_meta == merged {
             return;
         }
@@ -1017,26 +1029,64 @@ impl GraphHistoryStore {
                 }
             }
         } else {
+            let saved_nav = if preserve_redo_stack {
+                Some((self.undo_stack.clone(), self.undo_cursor))
+            } else {
+                None
+            };
             let mut tx = WorkspaceTransaction::new(
                 "dotwork",
                 "user",
                 "Sync merged project.json metadata",
             );
             tx.next_meta = Some(merged);
-            let _ = self.commit_tx(tx, BeatKind::Edit, true, None);
+            if let Ok(out) = self.commit_tx(tx, BeatKind::Edit, true, None) {
+                if let (Some((mut saved_stack, saved_cursor)), Some(new_beat_id)) =
+                    (saved_nav, out.beat_id)
+                {
+                    if saved_cursor < saved_stack.len() {
+                        saved_stack[saved_cursor] = new_beat_id;
+                    } else {
+                        saved_stack.push(new_beat_id);
+                    }
+                    self.undo_stack = saved_stack;
+                    self.undo_cursor = saved_cursor.min(self.undo_stack.len().saturating_sub(1));
+                }
+            }
         }
     }
 
-    /// M32 (`P1-02`): Record a durable zero-diff metadata-resolution beat on Take `ref_name`
+    /// M33 (`P0-03`): If `beat_id` is a zero-op metadata-sync beat created during navigation,
+    /// return its pre-sync `meta_before` so subsequent Redo/Restore merges only authored deltas
+    /// and never reverts the concurrent session's disjoint metadata fields.
+    pub fn meta_sync_pre_meta(&self, beat_id: &str) -> Option<&ProjectMetaState> {
+        let beat = self.get_beat(beat_id)?;
+        if beat.ops.is_empty()
+            && beat.author == "dotwork"
+            && beat.label == "Sync merged project.json metadata"
+            && beat.meta_before != beat.meta_after
+        {
+            Some(&beat.meta_before)
+        } else {
+            None
+        }
+    }
+
+    /// M32/M33 (`P1-02`): Record a durable zero-diff metadata-resolution beat on Take `ref_name`
     /// when a user explicitly confirms an existing Take metadata value to resolve a hydration
     /// conflict, giving the resolution tombstone its own immutable beat identity without
-    /// mutating any older or sibling-shared beat!
+    /// mutating any older or sibling-shared beat and without mutating `main`'s `self.rev`!
     pub fn record_metadata_resolution_beat_on(
         &mut self,
         ref_name: &str,
         author: &str,
         label: &str,
     ) -> Result<HistoryCommitOutcome, String> {
+        if ref_name == MAIN_REF {
+            return Err(
+                "Refusing to record Take metadata resolution beat on `main`.".to_string(),
+            );
+        }
         let tip_id = self
             .resolve_ref(ref_name)
             .ok_or_else(|| format!("Unknown Take ref `{ref_name}`"))?
@@ -1045,7 +1095,8 @@ impl GraphHistoryStore {
             .get_beat(&tip_id)
             .ok_or_else(|| format!("Missing beat `{tip_id}` for `{ref_name}`"))?
             .clone();
-        self.rev += 1;
+        // M33 (`P1-02`): Non-`main` Take commits NEVER increment `self.rev` — only allocate
+        // `next_seq` so Take rollback restores exact pre-mutation state and `s.rev` stays exact!
         self.next_seq += 1;
         let beat_id = format!("b-{}", self.next_seq);
         let beat = HistoryBeat {
@@ -2755,15 +2806,33 @@ impl GraphHistoryStore {
                         }
                         apply_ops_lineage(&b.ops, &mut origin_of);
 
-                        // M31/M32 (`P1-06`, `P1-11`, `P2-05`): Schedule the verified 1-to-1 Move
-                        // bijection in O(M) amortized time using a ready queue + predecessor index!
+                        // M33 (`P2-03`): Record parent paths that were explicitly deleted/recreated
+                        // (`origin_of[path] == Some(None)`) BEFORE consuming `origin_of`, so
+                        // multi-pass compaction preserves explicit `Delete`+`Add` recreation
+                        // boundaries even when recreated bytes match the original!
+                        let recreated_parent_paths: std::collections::HashSet<String> = origin_of
+                            .iter()
+                            .filter_map(|(path, maybe_orig)| {
+                                (maybe_orig.is_none()
+                                    && parent_tree.docs.contains_key(path)
+                                    && child_tree.docs.contains_key(path))
+                                .then(|| path.clone())
+                            })
+                            .collect();
+
+                        // M31/M32/M33 (`P1-06`, `P1-11`, `P2-02`): Schedule the verified 1-to-1 Move
+                        // bijection deterministically (`O(M log M)` deterministic sort + `O(M)`
+                        // hash-indexed ready-queue emission and cycle breaking).
                         let mut recomputed: Vec<HistoryOp> = Vec::new();
-                        let mut moved_from: BTreeSet<String> = BTreeSet::new();
-                        let mut moved_to: BTreeSet<String> = BTreeSet::new();
-                        let mut remaining_moves: BTreeMap<
+                        let mut moved_from: std::collections::HashSet<String> =
+                            std::collections::HashSet::new();
+                        let mut moved_to: std::collections::HashSet<String> =
+                            std::collections::HashSet::new();
+                        let mut remaining_moves: HashMap<
                             String,
                             (String, crate::workspace_store::DocRef, crate::workspace_store::DocRef),
-                        > = BTreeMap::new();
+                        > = HashMap::new();
+                        let mut move_order: Vec<String> = Vec::new();
                         let mut source_for_dest: HashMap<String, String> = HashMap::new();
                         let mut sorted_moves: Vec<(String, String)> = origin_of
                             .into_iter()
@@ -2783,15 +2852,21 @@ impl GraphHistoryStore {
                                 moved_from.insert(orig.clone());
                                 moved_to.insert(dest.clone());
                                 source_for_dest.insert(dest.clone(), orig.clone());
+                                move_order.push(orig.clone());
                                 remaining_moves
                                     .insert(orig, (dest, before.clone(), after.clone()));
                             }
                         }
-                        let mut ready_queue: std::collections::VecDeque<String> = remaining_moves
+                        let mut ready_queue: std::collections::VecDeque<String> = move_order
                             .iter()
-                            .filter(|(_, (dest, _, _))| !remaining_moves.contains_key(dest))
-                            .map(|(orig, _)| orig.clone())
+                            .filter(|orig| {
+                                remaining_moves
+                                    .get(*orig)
+                                    .is_some_and(|(dest, _, _)| !remaining_moves.contains_key(dest))
+                            })
+                            .cloned()
                             .collect();
+                        let mut order_cursor: usize = 0;
                         let mut swap_counter: u64 = 0;
                         while !remaining_moves.is_empty() {
                             let mut emitted_orig = None;
@@ -2819,9 +2894,18 @@ impl GraphHistoryStore {
                                     }
                                 }
                             } else {
-                                // Pure swap/cycle (`a<->b` or k-cycle): park one source at a unique
-                                // synthetic temp path, unblocking its predecessor in O(1)!
-                                let start_orig = remaining_moves.keys().next().unwrap().clone();
+                                // Pure swap/cycle (`a<->b` or k-cycle): pick the next surviving
+                                // deterministic source in `move_order` (amortized O(1)) and park it
+                                // at a unique synthetic temp path to unblock its predecessor!
+                                while order_cursor < move_order.len()
+                                    && !remaining_moves.contains_key(&move_order[order_cursor])
+                                {
+                                    order_cursor += 1;
+                                }
+                                let start_orig = move_order
+                                    .get(order_cursor)
+                                    .cloned()
+                                    .unwrap_or_else(|| remaining_moves.keys().next().unwrap().clone());
                                 let (start_dest, before, after) =
                                     remaining_moves.remove(&start_orig).unwrap();
                                 let tmp_path = loop {
@@ -2841,6 +2925,7 @@ impl GraphHistoryStore {
                                     after: before.clone(),
                                 });
                                 source_for_dest.insert(start_dest.clone(), tmp_path.clone());
+                                move_order.push(tmp_path.clone());
                                 remaining_moves
                                     .insert(tmp_path.clone(), (start_dest, before, after));
                                 if let Some(pred_orig) = source_for_dest.get(&start_orig).cloned() {
@@ -2868,6 +2953,19 @@ impl GraphHistoryStore {
                                     path: path.clone(),
                                     after: after.clone(),
                                 }),
+                                Some(before) if recreated_parent_paths.contains(path) => {
+                                    // M33 (`P2-03`): Preserve explicit Delete/Add boundary across
+                                    // multi-pass compaction so moving the recreated file later
+                                    // NEVER re-infers original parent lineage!
+                                    recomputed.push(HistoryOp::Delete {
+                                        path: path.clone(),
+                                        before: before.clone(),
+                                    });
+                                    recomputed.push(HistoryOp::Add {
+                                        path: path.clone(),
+                                        after: after.clone(),
+                                    });
+                                }
                                 Some(before) if before != after => {
                                     recomputed.push(HistoryOp::Edit {
                                         path: path.clone(),

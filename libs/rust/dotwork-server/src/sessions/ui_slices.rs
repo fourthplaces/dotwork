@@ -593,6 +593,7 @@ impl SessionStore {
                 ));
             }
             {
+                s.prune_idle_stream_slots(now);
                 let g = s.stream_slot_gens.entry(slot_key).or_insert(0);
                 *g = g.saturating_add(1);
             }

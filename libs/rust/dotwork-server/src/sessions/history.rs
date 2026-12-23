@@ -2171,6 +2171,19 @@ impl SessionStore {
             "annotatedBeats": annotated_beats,
         }))
     }
+
+    /// M33 (`P1-05`): Compact session history keeping at most `keep_unprotected` unprotected beats,
+    /// materializing effective host disk-image AND hydrated conflict provenance (including empty
+    /// resolution tombstones) onto surviving boundary beats before pruning dropped ancestors!
+    pub fn history_compact_session(
+        &self,
+        session_id: &str,
+        keep_unprotected: usize,
+    ) -> Result<usize, String> {
+        let mut guard = self.write_session(session_id)?;
+        let s = &mut *guard;
+        Ok(s.compact_history_preserving_provenance(keep_unprotected))
+    }
 }
 
 /// Attach virtual `TreeView` companion native controllers (`*.swift` / `*.kt`) and `assets/*`
