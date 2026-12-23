@@ -9198,53 +9198,67 @@ async fn m23_dir_fsync_recovery_cas_integrity_dest_locks_retention_mcp_identity_
             !store3.is_registered_mcp_session("attacker-forged-sid"),
             "P0.6: forged session ID must never be registered"
         );
-        // P2.7: Lock `code/app.ts` under the legitimate server-issued MCP actor ID (`mcp:{issued_sid}`),
-        // then verify:
-        // (a) an unproxied HTTP call sending an unregistered header fails STRICTLY with `"FieldLock"`
-        //     (NOT any generic JSON-RPC error!),
-        // (b) a call with the legitimate `issued_sid` SUCCEEDS cleanly, and
-        // (c) two successive missing-header / unregistered-header `.pc` mutations register TWO
-        //     DISTINCT `mcp:mcp-anon-*` actor IDs in the session roster!
-        let owner_actor_id = format!("mcp:{}", issued_sid.to_ascii_lowercase());
+        // P2.7 + P0-6: Verify private `mcp-session-id` bearer token is strictly separated from the
+        // public actor slug (`actor-N`), lock `code/app.ts` under `mcp:{public_slug}`, and verify:
+        // (a) `public_slug` is distinct from `issued_sid`,
+        // (b) replaying `public_slug` or `mcp:{public_slug}` or any unregistered value in
+        //     `mcp-session-id` header fails STRICTLY with `"FieldLock"`,
+        // (c) the legitimate private `issued_sid` SUCCEEDS cleanly,
+        // (d) `awareness` NEVER leaks the private `issued_sid` bearer token, and
+        // (e) two successive missing/unregistered-header edits register TWO DISTINCT `mcp-anon-*` IDs!
+        let public_slug = store3
+            .mcp_public_actor_for_session(&issued_sid)
+            .expect("P0-6: server-issued MCP session must map to a public actor slug");
+        assert_ne!(
+            public_slug, issued_sid,
+            "P0-6: private mcp-session-id bearer token MUST differ from public actor slug"
+        );
+        let owner_actor_id = format!("mcp:{}", public_slug.to_ascii_lowercase());
         store3
             .set_field_lock(
                 &sid3,
                 FieldPath::workspace_file("code/app.ts"),
-                Some(owner_actor_id),
+                Some(owner_actor_id.clone()),
                 true,
             )
-            .expect("lock code/app.ts for issued_sid");
-        let spoof_resp: serde_json::Value = client
-            .post(&mcp_url)
-            .header("mcp-session-id", "unregistered-spoof")
-            .json(&serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {
-                    "name": "dotwork_workspace_tx",
-                    "arguments": {
-                        "sessionId": sid3,
-                        "label": "Spoof attempt",
-                        "ops": [{
-                            "op": "put_text",
-                            "path": "code/app.ts",
-                            "content": "export const hacked = 1;\n"
-                        }]
+            .expect("lock code/app.ts for issued_sid public actor");
+        for forged_header in [
+            "unregistered-spoof".to_string(),
+            public_slug.clone(),
+            owner_actor_id.clone(),
+        ] {
+            let spoof_resp: serde_json::Value = client
+                .post(&mcp_url)
+                .header("mcp-session-id", &forged_header)
+                .json(&serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "dotwork_workspace_tx",
+                        "arguments": {
+                            "sessionId": sid3,
+                            "label": "Spoof attempt",
+                            "ops": [{
+                                "op": "put_text",
+                                "path": "code/app.ts",
+                                "content": "export const hacked = 1;\n"
+                            }]
+                        }
                     }
-                }
-            }))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        let spoof_text = spoof_resp.to_string();
-        assert!(
-            spoof_text.contains("FieldLock"),
-            "P2.7: unregistered mcp-session-id must fail strictly at FieldLock gate: {spoof_resp}"
-        );
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let spoof_text = spoof_resp.to_string();
+            assert!(
+                spoof_text.contains("FieldLock"),
+                "P0-6/P2.7: forged mcp-session-id `{forged_header}` must fail strictly at FieldLock gate: {spoof_resp}"
+            );
+        }
         // Legitimate owner using `issued_sid` MUST succeed on the exact same locked file!
         let owner_resp: serde_json::Value = client
             .post(&mcp_url)
@@ -9355,6 +9369,10 @@ async fn m23_dir_fsync_recovery_cas_integrity_dest_locks_retention_mcp_identity_
             anon_ids.len() >= 2,
             "P2.7: missing-header and unregistered-header MCP requests must receive distinct ephemeral actor IDs, got: {anon_ids:?} in {}",
             snap_after["awareness"]
+        );
+        assert!(
+            !snap_after.to_string().contains(&issued_sid),
+            "P0-6: private mcp-session-id bearer token MUST NEVER leak into session snapshot/awareness!"
         );
         srv.abort();
     }
@@ -9531,6 +9549,9 @@ async fn m24_architectural_consolidation_invariants() {
         fs::write(&btn_path, pc_v0).unwrap();
         fs::write(&other_path, "target html\npublic component Other { render div { text \"o0\" } }\n").unwrap();
 
+        let store_file = Arc::new(make_store());
+        let sid_file = open_path(&store_file, &other_path);
+
         let store_crash = make_store();
         let sid_crash = open_path(&store_crash, &dir);
         store_crash
@@ -9573,13 +9594,13 @@ async fn m24_architectural_consolidation_invariants() {
             "simulated crash must leave pending.json"
         );
 
-        let store_file = Arc::new(make_store());
-        let sid_file = open_path(&store_file, &btn_path);
+        let other_from_single =
+            "target html\npublic component Other { render div { text \"o_single\" } }\n";
         store_file
             .live_draft_stage_files(
                 &sid_file,
                 Some("take/file_race"),
-                vec![("pc/button.pc".to_string(), pc_file_v1.to_string())],
+                vec![("pc/other.pc".to_string(), other_from_single.to_string())],
                 Vec::new(),
                 "user",
                 "Single-file edit during recovery",
@@ -9635,13 +9656,18 @@ async fn m24_architectural_consolidation_invariants() {
         let writer_res = t_writer.join().unwrap();
         assert!(rec_res.is_ok(), "Recovery must succeed cleanly: {rec_res:?}");
         assert!(
-            writer_res.is_err(),
-            "P0.1/P2.6b: single-file writer must see rolled-back prior instead of racing past recovery: {writer_res:?}"
+            writer_res.is_ok(),
+            "P0.1/P2.6b: single-file writer on untouched sibling succeeds cleanly ONLY AFTER recovery completes: {writer_res:?}"
         );
         assert_eq!(
             fs::read_to_string(&btn_path).unwrap(),
             pc_v0,
             "P0.1: recovery must cleanly restore prior without losing any committed edit"
+        );
+        assert_eq!(
+            fs::read_to_string(&other_path).unwrap(),
+            other_from_single,
+            "P0.1: single-file writer edit applied cleanly after recovery released PhysicalDestLocks"
         );
     }
 
@@ -10316,6 +10342,867 @@ async fn m24_architectural_consolidation_invariants() {
             after_count, before_count,
             "P2.1: compacting dropped merge-side beats MUST preserve exact Take beat count!"
         );
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn m25_cross_anchor_identity_metadata_history_and_lock_invariants() {
+    use dotwork_server::history_engine::{CommitScope, DraftPick, GraphHistoryStore};
+    use dotwork_server::reconciler::FieldPath;
+    use dotwork_server::sessions::{
+        LiveDraftStrategyInput, TestDiskBatchFault, __test_install_disk_batch_fault,
+    };
+    use dotwork_server::workspace_store::{
+        DesignMetaState, DocOp, ProjectMetaState, RetentionPolicy, WorkspaceTransaction,
+    };
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("dotwork_m25_invariants_{ts}"));
+    let hist_dir = base.join("hist");
+    fs::create_dir_all(&hist_dir).unwrap();
+    let _hist_guard = lock_history_dir(&hist_dir);
+
+    let make_store = || {
+        let s = SessionStore::new(
+            LlmDesignerProvider::from_env(),
+            AutoVisionProvider::disabled(),
+            false,
+        );
+        s.set_allowed_roots(vec![base.clone()]);
+        s
+    };
+    let open_path = |store: &Arc<SessionStore>, p: &std::path::Path| -> String {
+        store
+            .open_session(OpenSessionInput {
+                source_path: Some(p.to_path_buf()),
+                ..Default::default()
+            })
+            .unwrap()
+            .0
+    };
+
+    let proj = base.join("proj");
+    let pc_dir = proj.join("pc");
+    fs::create_dir_all(&pc_dir).unwrap();
+    let a_pc = pc_dir.join("a.pc");
+    let b_pc = pc_dir.join("b.pc");
+    let a_v1 = "target html\npublic component A {\n  render div { text \"a-v1\" }\n}\n";
+    let b_v1 = "target html\npublic component B {\n  render div { text \"b-v1\" }\n}\n";
+    fs::write(&a_pc, a_v1).unwrap();
+    fs::write(&b_pc, b_v1).unwrap();
+
+    // 1. P0-1: Cross-anchor active-tx destination ownership blocks a separately-anchored single-file
+    //    session from opening OR publishing to `b.pc` while directory session `proj` has an
+    //    unresolved crashed 2-file transaction touching `a.pc` + `b.pc`!
+    {
+        let store_dir = make_store();
+        let sid_dir = open_path(&store_dir, &proj);
+        let a_v2 = "target html\npublic component A {\n  render div { text \"a-v2\" }\n}\n";
+        let b_v2 = "target html\npublic component B {\n  render div { text \"b-v2\" }\n}\n";
+        store_dir
+            .live_draft_stage_files(
+                &sid_dir,
+                None,
+                vec![
+                    ("pc/a.pc".to_string(), a_v2.to_string()),
+                    ("pc/b.pc".to_string(), b_v2.to_string()),
+                ],
+                Vec::new(),
+                "user",
+                "two files",
+                None,
+            )
+            .unwrap();
+
+        {
+            let _crash =
+                __test_install_disk_batch_fault(TestDiskBatchFault::SimulateCrashAfterFirstOp);
+            let crash_err = store_dir
+                .live_draft_save_checked(
+                    &sid_dir,
+                    None,
+                    None,
+                    false,
+                    false,
+                    false,
+                    None,
+                    "user",
+                    "Crash mid-batch",
+                )
+                .expect_err("SimulateCrashAfterFirstOp must abort mid-batch");
+            assert!(
+                crash_err.contains("Simulated process crash"),
+                "unexpected err: {crash_err}"
+            );
+        }
+        assert_eq!(fs::read_to_string(&a_pc).unwrap(), a_v2);
+        assert_eq!(fs::read_to_string(&b_pc).unwrap(), b_v1);
+
+        // Separately anchored single-file session on `b.pc` MUST be blocked by `dest-b.owner.json`!
+        let store_single = make_store();
+        let open_single_err = store_single.open_session(OpenSessionInput {
+            source_path: Some(b_pc.clone()),
+            ..Default::default()
+        });
+        assert!(
+            open_single_err.is_err(),
+            "P0-1: separately anchored session opening unresolved destination `b.pc` MUST fail closed!"
+        );
+        let err_msg = open_single_err.unwrap_err();
+        assert!(
+            err_msg.contains("unresolved disk transaction"),
+            "P0-1: expected unresolved disk transaction error, got: {err_msg}"
+        );
+
+        // Reopening the directory session runs recovery, rolling back `a.pc -> V1` and clearing markers!
+        let store_recover = make_store();
+        let _reopened = open_path(&store_recover, &proj);
+        assert_eq!(
+            fs::read_to_string(&a_pc).unwrap(),
+            a_v1,
+            "P0-1: recovery must roll back a.pc to V1"
+        );
+        assert_eq!(fs::read_to_string(&b_pc).unwrap(), b_v1);
+
+        // Now the single-file session on `b.pc` opens cleanly!
+        let store_single2 = make_store();
+        let _ = open_path(&store_single2, &b_pc);
+    }
+
+    // 2. P0-2: Relative `dst` in `pending.json` is REJECTED fail-closed on reopen!
+    {
+        let p02_dir = base.join("p02-proj");
+        fs::create_dir_all(p02_dir.join("pc")).unwrap();
+        fs::write(p02_dir.join("pc/card.pc"), a_v1).unwrap();
+        let dirs_before: BTreeSet<std::path::PathBuf> = fs::read_dir(&hist_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        let store_init = make_store();
+        let sid_p02 = open_path(&store_init, &p02_dir);
+        store_init
+            .live_draft_stage_files(
+                &sid_p02,
+                None,
+                vec![(
+                    "pc/card.pc".to_string(),
+                    "target html\npublic component A {\n  render div { text \"a-p02\" }\n}\n"
+                        .to_string(),
+                )],
+                Vec::new(),
+                "user",
+                "seed persist dir",
+                None,
+            )
+            .unwrap();
+        let p02_persist_parent = fs::read_dir(&hist_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| !dirs_before.contains(p))
+            .expect("p02 persist dir must exist");
+        let tx_dir = p02_persist_parent.join("live-draft").join("disk-tx");
+        fs::create_dir_all(&tx_dir).unwrap();
+        let bad_manifest = serde_json::json!({
+            "version": 2,
+            "txId": "bad-rel-tx",
+            "entries": [{
+                "idx": 0,
+                "dst": "pc/card.pc",
+                "priorKind": "missing",
+                "priorFile": null,
+                "opKind": "write"
+            }]
+        });
+        fs::write(
+            tx_dir.join("pending.json"),
+            serde_json::to_string(&bad_manifest).unwrap(),
+        )
+        .unwrap();
+        let store_bad = make_store();
+        let bad_res = store_bad.open_session(OpenSessionInput {
+            source_path: Some(p02_dir.clone()),
+            ..Default::default()
+        });
+        assert!(
+            bad_res.is_err(),
+            "P0-2: relative `dst` in pending.json MUST fail closed on recovery!"
+        );
+        let bad_err = bad_res.unwrap_err();
+        assert!(
+            bad_err.contains("relative recovery destination"),
+            "P0-2: expected relative recovery destination error, got: {bad_err}"
+        );
+        let _ = fs::remove_file(tx_dir.join("pending.json"));
+    }
+
+    // 3. P0-3 + P0-4 + P1-14 + P2-2: Metadata-only Take visibility, conflict-preserving restart
+    //    hydration, AND scoped Keep preserving residual Take metadata!
+    {
+        let meta_proj = base.join("meta-proj");
+        fs::create_dir_all(meta_proj.join("pc")).unwrap();
+        fs::write(
+            meta_proj.join("project.json"),
+            r#"{ "format": "dotwork.project", "version": 1, "id": "meta-proj", "title": "Meta Proj", "engine": "html", "designs": [] }"#,
+        )
+        .unwrap();
+        let multi_pc = "target html\npublic component CompA {\n  render div root { text \"a1\" }\n}\npublic component CompB {\n  render div rootB { text \"b1\" }\n}\n";
+        fs::write(meta_proj.join("pc/multi.pc"), multi_pc).unwrap();
+
+        let store1 = make_store();
+        let sid1 = open_path(&store1, &meta_proj);
+        let ref_key = "take/live-bar/default";
+
+        store1.history_create_take(&sid1, ref_key, None).unwrap();
+        let mut take_meta = ProjectMetaState::default();
+        take_meta.active_design_id = "design-take-authored".to_string();
+        let mut d_state = DesignMetaState::default();
+        d_state
+            .params
+            .insert("accent".to_string(), serde_json::json!("#ff0055"));
+        take_meta
+            .design_states
+            .insert("design-take-authored".to_string(), d_state);
+        let mut meta_tx = WorkspaceTransaction::new("user", "user", "Meta-only take edit");
+        meta_tx.next_meta = Some(take_meta);
+        store1
+            .history_commit_on_take(&sid1, ref_key, meta_tx, None)
+            .unwrap();
+
+        // P1-14: Metadata-only Take MUST report `hasDraft == true` and `metaChanged == true`!
+        let manifest_meta_only = store1.live_draft_manifest(&sid1, Some(ref_key)).unwrap();
+        assert_eq!(
+            manifest_meta_only["hasDraft"].as_bool(),
+            Some(true),
+            "P1-14: metadata-only Take MUST be visible as hasDraft=true: {manifest_meta_only}"
+        );
+        assert_eq!(
+            manifest_meta_only["metaChanged"].as_bool(),
+            Some(true),
+            "P1-14: metadata-only Take MUST set metaChanged=true: {manifest_meta_only}"
+        );
+
+        // Also edit `main`'s conflicting `active_design_id = "design-main-conflict"` -> restart ->
+        // P0-3 MUST preserve Take's authored `"design-take-authored"` verbatim!
+        let mut main_meta = ProjectMetaState::default();
+        main_meta.active_design_id = "design-main-conflict".to_string();
+        let mut main_d = DesignMetaState::default();
+        main_d
+            .params
+            .insert("accent".to_string(), serde_json::json!("#00ff88"));
+        main_meta
+            .design_states
+            .insert("design-take-authored".to_string(), main_d);
+        let mut main_tx = WorkspaceTransaction::new("user", "user", "Conflicting main meta");
+        main_tx.next_meta = Some(main_meta);
+        store1.apply_workspace_transaction(&sid1, main_tx).unwrap();
+
+        let store2 = make_store();
+        let sid2 = open_path(&store2, &meta_proj);
+        let manifest_restarted = store2.live_draft_manifest(&sid2, Some(ref_key)).unwrap();
+        assert_eq!(
+            manifest_restarted["hasDraft"].as_bool(),
+            Some(true),
+            "P0-3: hydrated metadata-only Take must remain visible after restart"
+        );
+        let draft_beat = manifest_restarted["draftBeatId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let applied = store2
+            .history_apply(
+                &sid2,
+                Some("main"),
+                &[DraftPick {
+                    beat_id: draft_beat,
+                    scope: CommitScope::FullGraph,
+                }],
+                "user",
+                "Apply hydrated metadata",
+                false,
+            )
+            .unwrap();
+        assert_eq!(applied["outcome"]["mutated"].as_bool(), Some(true));
+        let (_, snap_after_meta) = store2.snapshot(&sid2).unwrap();
+        assert_eq!(
+            snap_after_meta["activeDesignId"].as_str(),
+            Some("design-take-authored"),
+            "P0-3/P2-2: hydrated Take's conflicting authored metadata `design-take-authored` must survive restart verbatim! snap={snap_after_meta}"
+        );
+
+        // P0-4: Stage BOTH a `.pc` edit AND metadata edit on Take, then run a scoped Keep on
+        // CompA -> verify residual Take stays alive carrying the unpublished metadata!
+        store2
+            .live_draft_stage_files(
+                &sid2,
+                Some(ref_key),
+                vec![(
+                    "pc/multi.pc".to_string(),
+                    "target html\npublic component CompA {\n  render div root { text \"a2\" }\n}\npublic component CompB {\n  render div rootB { text \"b1\" }\n}\n"
+                        .to_string(),
+                )],
+                Vec::new(),
+                "user",
+                "Edit CompA",
+                None,
+            )
+            .unwrap();
+        let mut residual_meta = ProjectMetaState::default();
+        residual_meta.active_design_id = "design-residual-meta".to_string();
+        let mut rd = DesignMetaState::default();
+        rd.params
+            .insert("elevation".to_string(), serde_json::json!(42));
+        residual_meta
+            .design_states
+            .insert("design-residual-meta".to_string(), rd);
+        let mut rmeta_tx = WorkspaceTransaction::new("user", "user", "Take elevation meta");
+        rmeta_tx.next_meta = Some(residual_meta);
+        store2
+            .history_commit_on_take(&sid2, ref_key, rmeta_tx, None)
+            .unwrap();
+        let sm = store2.live_draft_source_map(&sid2, Some(ref_key)).unwrap();
+        let comp_a_elem_id = sm["sourceMap"]["nodes"]
+            .as_object()
+            .expect("sourceMap nodes object")
+            .keys()
+            .find(|k| k.starts_with("multi.pc#"))
+            .and_then(|k| k.split_once('#').map(|(_, id)| id.to_string()))
+            .expect("multi.pc element id");
+        let scoped_strategy = LiveDraftStrategyInput {
+            kind: "upstream".to_string(),
+            file: Some("multi.pc".to_string()),
+            element_id: Some(comp_a_elem_id),
+            preserve_head_props: None,
+            component_name: Some("CompA".to_string()),
+            include_shared_tokens: Some(false),
+        };
+        let _keep_res = store2
+            .live_draft_save_checked(
+                &sid2,
+                Some(ref_key),
+                Some(&scoped_strategy),
+                false,
+                false,
+                true,
+                None,
+                "user",
+                "Scoped Keep CompA",
+            )
+            .unwrap();
+        let post_scoped_manifest = store2.live_draft_manifest(&sid2, Some(ref_key)).unwrap();
+        assert_eq!(
+            post_scoped_manifest["hasDraft"].as_bool(),
+            Some(true),
+            "P0-4: scoped Keep MUST retain residual Take when unpublished Take metadata remains: {post_scoped_manifest}"
+        );
+        assert_eq!(
+            post_scoped_manifest["metaChanged"].as_bool(),
+            Some(true),
+            "P0-4: residual Take must flag metaChanged=true"
+        );
+    }
+
+    // 4. P0-5 + P1-9 + P1-10: Transport-bound WS actor identity + reconciler lock coverage on
+    //    `params.set`, `scene.set`, `params.reset`, `lock.clear`, and attachment `replace`!
+    {
+        let store = make_store();
+        let skin_dir = base.join("mini_skin");
+        fs::create_dir_all(&skin_dir).unwrap();
+        fs::write(
+            skin_dir.join("main.wgsl"),
+            "@fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n",
+        )
+        .unwrap();
+        let skin_pc = skin_dir.join("mini_skin.pc");
+        fs::write(
+            &skin_pc,
+            "target dotwork/skin\npublic component MiniSkin {\n  prop accent = 0.5 { range: 0..1 }\n  render Skin(temporal: continuous) {\n    Pass(id: \"main\", entry: \"main.wgsl\")\n  }\n}\n",
+        )
+        .unwrap();
+        let sid_design = open_path(&store, &skin_pc);
+        let (_, snap0) = store.snapshot(&sid_design).unwrap();
+        let active_design_id = snap0["activeDesignId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .expect("dotwork/skin session has non-empty activeDesignId")
+            .to_string();
+
+        store
+            .dispatch_command_as_actor(
+                &sid_design,
+                "params.set",
+                &serde_json::json!({ "values": { "accent": "#112233" } }),
+                "designer",
+                Some("ws:human-1"),
+                None,
+            )
+            .unwrap();
+        store
+            .dispatch_command_as_actor(
+                &sid_design,
+                "lock.set",
+                &serde_json::json!({ "path": format!("design/{active_design_id}") }),
+                "designer",
+                Some("ws:human-1"),
+                None,
+            )
+            .unwrap();
+
+        for (cmd, params) in [
+            (
+                "params.set",
+                serde_json::json!({ "values": { "accent": "#999999" } }),
+            ),
+            ("scene.set", serde_json::json!({ "scene": "night" })),
+            ("params.reset", serde_json::json!({})),
+            (
+                "lock.clear",
+                serde_json::json!({ "path": format!("design/{active_design_id}") }),
+            ),
+        ] {
+            let err = store
+                .dispatch_command_as_actor(
+                    &sid_design,
+                    cmd,
+                    &params,
+                    "ws:human-1",
+                    Some("ws:human-2"),
+                    None,
+                )
+                .expect_err(&format!("P0-5/P1-9: spoofed `{cmd}` must be rejected"));
+            assert!(
+                err.contains("FieldLock") || err.contains("locked") || err.contains("conflict"),
+                "P0-5/P1-9: unexpected error for `{cmd}`: {err}"
+            );
+        }
+
+        // P1-10: Attach a source on disk-backed `proj`, lock `file/sources` under another actor,
+        // then attempt `ingest_attachments_with_replace(..., replace=true)` -> MUST fail at FieldLock!
+        let sid = open_path(&store, &proj);
+        let png_bytes = vec![
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, b'I', b'D', b'A', b'T', 0x78,
+            0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+            0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+        ];
+        store
+            .ingest_attachments(
+                &sid,
+                vec![dotwork_server::ingest::AttachmentInput {
+                    filename: "ref.png".to_string(),
+                    bytes: Some(png_bytes.clone()),
+                    disk_path: None,
+                    media_type: Some("image/png".to_string()),
+                    role: None,
+                    note: None,
+                }],
+                "human:owner",
+            )
+            .unwrap();
+        store
+            .set_field_lock(
+                &sid,
+                FieldPath::workspace_file("sources"),
+                Some("human:owner".to_string()),
+                true,
+            )
+            .unwrap();
+        let replace_err = store
+            .ingest_attachments_with_replace(
+                &sid,
+                vec![dotwork_server::ingest::AttachmentInput {
+                    filename: "other.png".to_string(),
+                    bytes: Some(png_bytes),
+                    disk_path: None,
+                    media_type: Some("image/png".to_string()),
+                    role: None,
+                    note: None,
+                }],
+                "human:peer",
+                true,
+            )
+            .expect_err("P1-10: replace=true must fail when existing sources/* is locked!");
+        assert!(
+            replace_err.contains("FieldLock"),
+            "P1-10: expected FieldLock error, got: {replace_err}"
+        );
+    }
+
+    // 5. P1-5 + P1-6 + P1-7: History store invariants (ImmutableSource Undo-then-branch op replay,
+    //    shared Take fork-point coalescing guard, and diamond-DAG compaction without double-counting!)
+    {
+        let mut h = GraphHistoryStore::new(ProjectMetaState::default());
+        let mut tx1 = WorkspaceTransaction::new("user", "user", "Add immutable source + pc");
+        tx1.ops.push(DocOp::PutBlob {
+            path: "sources/imm.bin".to_string(),
+            bytes: vec![1, 2, 3, 4],
+            media_type: Some("application/octet-stream".to_string()),
+            retention: Some(RetentionPolicy::ImmutableSource),
+        });
+        tx1.ops.push(DocOp::PutText {
+            path: "pc/a.pc".to_string(),
+            content: a_v1.to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let _ = h
+            .commit_tx(tx1, dotwork_server::history_engine::BeatKind::Edit, true, None)
+            .unwrap();
+        let _ = h.undo().unwrap();
+        let mut tx2 = WorkspaceTransaction::new("user", "user", "Branch after undo");
+        tx2.ops.push(DocOp::PutText {
+            path: "pc/b.pc".to_string(),
+            content: b_v1.to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let out2 = h
+            .commit_tx(tx2, dotwork_server::history_engine::BeatKind::Edit, true, None)
+            .unwrap();
+        let b2_id = out2.beat_id.unwrap();
+        let replayed_snap = h
+            .replay_ops_to_beat(&b2_id)
+            .expect("P1-5: replay_ops_to_beat must succeed after Undo->branch");
+        assert_eq!(
+            replayed_snap.compute_hash(),
+            h.get_beat(&b2_id).unwrap().tree_sha256,
+            "P1-5: replayed tree hash MUST match beat.tree_sha256 after Undo preserved ImmutableSource!"
+        );
+
+        // P1-6: Coalescing on a beat shared by a Take ref MUST allocate a new beat!
+        let mut c1 = WorkspaceTransaction::new("user", "user", "Drag 1");
+        c1.ops.push(DocOp::PutText {
+            path: "pc/b.pc".to_string(),
+            content: "target html\npublic component B { render div { text \"d1\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let out_c1 = h
+            .commit_tx_on(
+                "main",
+                c1,
+                dotwork_server::history_engine::BeatKind::Edit,
+                true,
+                Some("drag-key"),
+                Vec::new(),
+                None,
+            )
+            .unwrap();
+        let fork_beat_id = out_c1.beat_id.clone().unwrap();
+        let fork_tree_before = out_c1.tree_sha256.clone();
+        h.create_take("take/forked", None).unwrap();
+        let mut c2 = WorkspaceTransaction::new("user", "user", "Drag 2");
+        c2.ops.push(DocOp::PutText {
+            path: "pc/b.pc".to_string(),
+            content: "target html\npublic component B { render div { text \"d2\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let out_c2 = h
+            .commit_tx_on(
+                "main",
+                c2,
+                dotwork_server::history_engine::BeatKind::Edit,
+                true,
+                Some("drag-key"),
+                Vec::new(),
+                None,
+            )
+            .unwrap();
+        assert!(
+            !out_c2.coalesced,
+            "P1-6: commit on a beat referenced by a Take MUST NOT coalesce in-place!"
+        );
+        assert_eq!(
+            h.get_beat(&fork_beat_id).unwrap().tree_sha256,
+            fork_tree_before,
+            "P1-6: Take fork beat tree MUST remain immutable!"
+        );
+
+        // P1-7: Diamond DAG compaction MUST NOT double-count shared dropped ancestors!
+        let mut dh = GraphHistoryStore::new(ProjectMetaState::default());
+        dh.create_take("take/shared", None).unwrap();
+        for i in 1..=2 {
+            let mut t = WorkspaceTransaction::new("u", "user", format!("shared-{i}"));
+            t.ops.push(DocOp::PutText {
+                path: "pc/s.pc".to_string(),
+                content: format!(
+                    "target html\npublic component S {{ render div {{ text \"{i}\" }} }}\n"
+                ),
+                media_type: None,
+                retention: Some(RetentionPolicy::Versioned),
+            });
+            dh.commit_tx_on(
+                "take/shared",
+                t,
+                dotwork_server::history_engine::BeatKind::Edit,
+                true,
+                None,
+                Vec::new(),
+                None,
+            )
+            .unwrap();
+        }
+        let shared_tip = dh.resolve_ref("take/shared").unwrap().to_string();
+        dh.create_take("take/left", Some(&shared_tip)).unwrap();
+        dh.create_take("take/right", Some(&shared_tip)).unwrap();
+        let mut tl = WorkspaceTransaction::new("u", "user", "left");
+        tl.ops.push(DocOp::PutText {
+            path: "pc/l.pc".to_string(),
+            content: "target html\npublic component L { render div { text \"L\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let left_tip = dh
+            .commit_tx_on(
+                "take/left",
+                tl,
+                dotwork_server::history_engine::BeatKind::Edit,
+                true,
+                None,
+                Vec::new(),
+                None,
+            )
+            .unwrap()
+            .beat_id
+            .unwrap();
+        let mut tr = WorkspaceTransaction::new("u", "user", "right");
+        tr.ops.push(DocOp::PutText {
+            path: "pc/r.pc".to_string(),
+            content: "target html\npublic component R { render div { text \"R\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let right_tip = dh
+            .commit_tx_on(
+                "take/right",
+                tr,
+                dotwork_server::history_engine::BeatKind::Edit,
+                true,
+                None,
+                Vec::new(),
+                None,
+            )
+            .unwrap()
+            .beat_id
+            .unwrap();
+        assert!(dh.bookmark_beat(&left_tip, true, Some("keep-left".to_string())));
+        assert!(dh.bookmark_beat(&right_tip, true, Some("keep-right".to_string())));
+        let mut tm = WorkspaceTransaction::new("u", "user", "diamond merge");
+        tm.ops.push(DocOp::PutText {
+            path: "pc/m.pc".to_string(),
+            content: "target html\npublic component M { render div { text \"M\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        dh.commit_tx_on(
+            "take/left",
+            tm,
+            dotwork_server::history_engine::BeatKind::Edit,
+            true,
+            None,
+            vec![right_tip],
+            None,
+        )
+        .unwrap();
+        dh.delete_take("take/shared").unwrap();
+        dh.delete_take("take/right").unwrap();
+
+        let count_diamond = |store: &GraphHistoryStore, r: &str| -> usize {
+            let tip = store.resolve_ref(r).unwrap().to_string();
+            let main_anc = store.reachable_ancestors(store.live_beat_id());
+            let mut visited: BTreeSet<String> = BTreeSet::new();
+            let mut comp_ids: BTreeSet<String> = BTreeSet::new();
+            let mut stack: Vec<String> = vec![tip];
+            while let Some(id) = stack.pop() {
+                if main_anc.contains(&id) || !visited.insert(id.clone()) {
+                    continue;
+                }
+                let b = store.get_beat(&id).unwrap();
+                for c in &b.compacted_ancestors {
+                    if !main_anc.contains(c) {
+                        comp_ids.insert(c.clone());
+                    }
+                }
+                if let Some(ref p) = b.parent_id {
+                    if !main_anc.contains(p) && !visited.contains(p) {
+                        stack.push(p.clone());
+                    }
+                }
+                for mp in &b.merge_parents {
+                    if !main_anc.contains(mp) && !visited.contains(mp) {
+                        stack.push(mp.clone());
+                    }
+                }
+            }
+            comp_ids.retain(|id| !visited.contains(id));
+            visited.len() + comp_ids.len()
+        };
+        assert_eq!(
+            count_diamond(&dh, "take/left"),
+            5,
+            "shared-1 + shared-2 + left + right + merge = 5"
+        );
+        let rep = dh.compact(0);
+        assert!(
+            rep.beats_removed >= 2,
+            "shared-1 and shared-2 must be compacted away"
+        );
+        assert_eq!(
+            count_diamond(&dh, "take/left"),
+            5,
+            "P1-7: diamond compaction MUST NOT double-count shared dropped ancestors!"
+        );
+    }
+
+    // 6. P1-11: Stale watcher event captured before a newer Studio commit is discarded cleanly!
+    {
+        let store = make_store();
+        let sid = open_path(&store, &proj);
+        let a_new = "target html\npublic component A {\n  render div { text \"a-fresh\" }\n}\n";
+        let mut tx = WorkspaceTransaction::new("human:designer", "user", "Fresh Studio commit");
+        tx.ops.push(DocOp::PutText {
+            path: "pc/a.pc".to_string(),
+            content: a_new.to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        store.apply_workspace_transaction(&sid, tx).unwrap();
+        assert_eq!(fs::read_to_string(&a_pc).unwrap(), a_new);
+        let res = store
+            .ingest_external_pc_change(&sid, "a.pc", a_v1)
+            .expect("stale watcher delivery must not error");
+        assert!(
+            res.is_none(),
+            "P1-11: stale watcher bytes must be discarded cleanly as Ok(None)!"
+        );
+        let pc_after = store.read_pc_file(&sid, "a.pc").unwrap().unwrap_or_default();
+        assert!(
+            pc_after.contains("a-fresh"),
+            "P1-11: workspace must still hold newer `a-fresh`, never regressed to `a-v1`, got: {pc_after}"
+        );
+    }
+
+    // 7. P2-1: Deterministic zero-sleep TwoStageDestLockBarrier contention test!
+    {
+        let arrived = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let store_a = make_store();
+        let sid_a = open_path(&store_a, &proj);
+        let store_b = make_store();
+        let sid_b = open_path(&store_b, &proj);
+
+        let arrived_c = arrived.clone();
+        let release_c = release.clone();
+        let t1 = std::thread::spawn(move || {
+            let _fault = __test_install_disk_batch_fault(
+                TestDiskBatchFault::TwoStageDestLockBarrier {
+                    arrived: arrived_c,
+                    release: release_c,
+                },
+            );
+            let mut tx = WorkspaceTransaction::new("human:a", "user", "Thread A");
+            tx.ops.push(DocOp::PutText {
+                path: "pc/a.pc".to_string(),
+                content: "target html\npublic component A {\n  render div { text \"from-a\" }\n}\n"
+                    .to_string(),
+                media_type: None,
+                retention: Some(RetentionPolicy::Versioned),
+            });
+            store_a.apply_workspace_transaction(&sid_a, tx)
+        });
+        arrived.wait();
+        let t2 = std::thread::spawn(move || {
+            let mut tx = WorkspaceTransaction::new("human:b", "user", "Thread B");
+            tx.ops.push(DocOp::PutText {
+                path: "pc/a.pc".to_string(),
+                content: "target html\npublic component A {\n  render div { text \"from-b\" }\n}\n"
+                    .to_string(),
+                media_type: None,
+                retention: Some(RetentionPolicy::Versioned),
+            });
+            store_b.apply_workspace_transaction(&sid_b, tx)
+        });
+        release.wait();
+        assert!(t1.join().unwrap().is_ok(), "P2-1: Thread A must commit cleanly");
+        let b_res = t2.join().unwrap();
+        assert!(
+            b_res.is_err(),
+            "P2-1: Thread B serialized behind Thread A's destination lock must fail closed on stale prior fp!"
+        );
+    }
+
+    // 8. P2-1b: Real cross-process OS flock exclusion proof (independent Python child process
+    //    holding `fcntl.flock(LOCK_EX)` on `a.pc`'s lock file blocks a live `SessionStore` commit
+    //    until the child exits cleanly!).
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let canon_a = fs::canonicalize(&a_pc).unwrap();
+        let lock_key = dotwork_server::dotproj::sha256_hex(canon_a.to_string_lossy().as_bytes());
+        let lock_file = hist_dir
+            .parent()
+            .unwrap()
+            .join("dest-locks")
+            .join(format!("dest-{lock_key}.lock"));
+        fs::create_dir_all(lock_file.parent().unwrap()).unwrap();
+        let py_script = "import fcntl, sys\nf = open(sys.argv[1], 'a+')\nfcntl.flock(f.fileno(), fcntl.LOCK_EX)\nsys.stdout.write('LOCKED\\n')\nsys.stdout.flush()\nsys.stdin.read(1)\n";
+        if let Ok(mut child) = Command::new("python3")
+            .args(["-c", py_script, lock_file.to_str().unwrap()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+        {
+            use std::io::BufRead as _;
+            let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "LOCKED", "child OS process must hold flock");
+
+            let store_xproc = make_store();
+            let sid_xproc = open_path(&store_xproc, &proj);
+            let done_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let done_c = done_flag.clone();
+            let t_commit = std::thread::spawn(move || {
+                let mut tx = WorkspaceTransaction::new("human:xproc", "user", "Cross-proc commit");
+                tx.ops.push(DocOp::PutText {
+                    path: "pc/a.pc".to_string(),
+                    content: "target html\npublic component A {\n  render div { text \"after-xproc\" }\n}\n"
+                        .to_string(),
+                    media_type: None,
+                    retention: Some(RetentionPolicy::Versioned),
+                });
+                let res = store_xproc.apply_workspace_transaction(&sid_xproc, tx);
+                done_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                res
+            });
+            // Yield briefly so the thread reaches OS `File::lock()` and verify it stays blocked
+            // while the independent child OS process holds `LOCK_EX`!
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            assert!(
+                !done_flag.load(std::sync::atomic::Ordering::SeqCst),
+                "P2-1: independent OS process holding flock MUST block dotwork-server destination lock!"
+            );
+            // Release child process lock by writing 1 byte to stdin -> thread immediately completes!
+            let mut stdin = child.stdin.take().unwrap();
+            let _ = stdin.write_all(b"x");
+            drop(stdin);
+            let _ = child.wait();
+            assert!(
+                t_commit.join().unwrap().is_ok(),
+                "P2-1: commit must succeed cleanly once independent OS process releases flock!"
+            );
+        }
     }
 
     let _ = fs::remove_dir_all(&base);

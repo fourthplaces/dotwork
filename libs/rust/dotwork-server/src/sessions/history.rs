@@ -688,7 +688,7 @@ impl SessionStore {
                     return Err(format!("Failed to persist take commit to disk: {err}"));
                 }
             };
-            s.workspace.history_mut().maybe_auto_compact();
+            s.maybe_auto_compact_and_prune();
             let refs = s.workspace.history().refs().clone();
             let active_takes = summarize_active_takes(s.workspace.history());
             let effective_tree_sha =
@@ -697,6 +697,8 @@ impl SessionStore {
                 "refName": ref_key,
                 "beatId": outcome.beat_id,
                 "treeSha256": effective_tree_sha,
+                "effectiveTreeSha256": effective_tree_sha,
+                "rawTreeSha256": outcome.tree_sha256,
                 "changedPaths": outcome.changed_paths,
                 "mutated": outcome.mutated,
                 "persistenceWarning": persistence_warning,
@@ -791,23 +793,33 @@ impl SessionStore {
             Vec::new()
         };
 
-        let target_tree_sha = h
+        let target_raw_tree_sha = h
             .resolve_ref(tgt)
             .and_then(|bid| h.get_beat(bid))
             .map(|b| b.tree_sha256.clone());
+        let target_effective_tree_sha = target_raw_tree_sha
+            .as_deref()
+            .map(|raw| super::live_draft::effective_ref_revision_hash(s, tgt, raw));
         let mut pick_trees: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        let mut pick_raw_trees: std::collections::BTreeMap<String, String> =
             std::collections::BTreeMap::new();
         for pick in picks {
             if let Some(beat) = h.get_beat(&pick.beat_id) {
-                pick_trees.insert(pick.beat_id.clone(), beat.tree_sha256.clone());
+                pick_raw_trees.insert(pick.beat_id.clone(), beat.tree_sha256.clone());
+                let eff = effective_hash_for_pick_beat(s, &pick.beat_id, &beat.tree_sha256);
+                pick_trees.insert(pick.beat_id.clone(), eff);
             }
         }
 
         Ok(json!({
             "beatId": prepared.beat_id,
             "targetRef": prepared.target_ref,
-            "targetTreeSha256": target_tree_sha,
+            "targetTreeSha256": target_effective_tree_sha,
+            "targetEffectiveTreeSha256": target_effective_tree_sha,
+            "targetRawTreeSha256": target_raw_tree_sha,
             "pickTrees": pick_trees,
+            "pickRawTrees": pick_raw_trees,
             "mergeParents": prepared.merge_parents,
             "baseRev": prepared.base_rev,
             "compatibility": prepared.compatibility,
@@ -910,19 +922,22 @@ impl SessionStore {
 
             if let Some(raw_tgt_tree) = expected_target_tree_sha256 {
                 let want = raw_tgt_tree.trim();
-                let current = s
+                let current_raw = s
                     .workspace
                     .history()
                     .resolve_ref(tgt)
                     .and_then(|bid| s.workspace.history().get_beat(bid))
                     .map(|b| b.tree_sha256.as_str());
-                if current != Some(want) {
+                let current_effective = current_raw
+                    .map(|raw| super::live_draft::effective_ref_revision_hash(s, tgt, raw));
+                if current_effective.as_deref() != Some(want) {
                     let want_short: String = want.chars().take(12).collect();
-                    let cur_short: String = current
+                    let cur_short: String = current_effective
+                        .as_deref()
                         .map(|h| h.chars().take(12).collect())
                         .unwrap_or_else(|| "none".to_string());
                     return Err(format!(
-                        "Target ref `{tgt}` changed since prepare (expected tree `{want_short}`, found `{cur_short}`). Please review again before applying."
+                        "Target ref `{tgt}` changed since prepare (expected effective tree `{want_short}`, found `{cur_short}`). Please review again before applying."
                     ));
                 }
             }
@@ -935,18 +950,19 @@ impl SessionStore {
                         ));
                     };
                     let want = want_raw.trim();
-                    let actual = s
+                    let actual_eff = s
                         .workspace
                         .history()
                         .get_beat(&pick.beat_id)
-                        .map(|b| b.tree_sha256.as_str());
-                    if actual != Some(want) {
+                        .map(|b| effective_hash_for_pick_beat(s, &pick.beat_id, &b.tree_sha256));
+                    if actual_eff.as_deref() != Some(want) {
                         let want_short: String = want.chars().take(12).collect();
-                        let act_short: String = actual
+                        let act_short: String = actual_eff
+                            .as_deref()
                             .map(|h| h.chars().take(12).collect())
                             .unwrap_or_else(|| "none".to_string());
                         return Err(format!(
-                            "Pick beat `{}` contents changed since prepare (expected tree `{want_short}`, found `{act_short}`). Please review again before applying.",
+                            "Pick beat `{}` contents changed since prepare (expected effective tree `{want_short}`, found `{act_short}`). Please review again before applying.",
                             pick.beat_id
                         ));
                     }
@@ -1214,7 +1230,7 @@ impl SessionStore {
             let res = match apply_prepared_commit(s.workspace.history_mut(), prepared, author, label) {
                 Ok(out) => out,
                 Err(err) => {
-                    s.workspace.history_mut().maybe_auto_compact();
+                    s.maybe_auto_compact_and_prune();
                     return Err(err);
                 }
             };
@@ -1253,7 +1269,7 @@ impl SessionStore {
                         return Err(format!("Failed to persist take composition to disk: {err}"));
                     }
                 }
-                s.workspace.history_mut().maybe_auto_compact();
+                s.maybe_auto_compact_and_prune();
             } else if tgt == MAIN_REF && res.mutated {
                 let empty_explicit_deletes = std::collections::BTreeSet::new();
                 // P1.13: Use the SAME 2PC disk + CAS publication protocol as Keep whenever this
@@ -1280,7 +1296,7 @@ impl SessionStore {
                                     .workspace
                                     .history_mut()
                                     .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                                s.workspace.history_mut().maybe_auto_compact();
+                                s.maybe_auto_compact_and_prune();
                                 return Err(err);
                             }
                         }
@@ -1306,7 +1322,7 @@ impl SessionStore {
                                 .workspace
                                 .history_mut()
                                 .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                            s.workspace.history_mut().maybe_auto_compact();
+                            s.maybe_auto_compact_and_prune();
                             return Err(err);
                         }
                     };
@@ -1329,7 +1345,7 @@ impl SessionStore {
                                 .workspace
                                 .history_mut()
                                 .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                            s.workspace.history_mut().maybe_auto_compact();
+                            s.maybe_auto_compact_and_prune();
                             return Err(rb_err);
                         }
                     }
@@ -1360,7 +1376,7 @@ impl SessionStore {
                     prev_disk_images,
                     &written_non_pc,
                 );
-                s.workspace.history_mut().maybe_auto_compact();
+                s.maybe_auto_compact_and_prune();
                 disk_written_paths = written_paths;
                 for (rel, _) in &written_pc {
                     if let Some(snap) = s.last_flushed_disk_pc.get_mut(rel) {
@@ -1389,7 +1405,7 @@ impl SessionStore {
                 }));
             } else {
                 // P2-1: Always clear deferred compaction even on no-op (`!res.mutated`) apply!
-                s.workspace.history_mut().maybe_auto_compact();
+                s.maybe_auto_compact_and_prune();
             }
 
             let effective_res_tree_sha =
@@ -1410,6 +1426,8 @@ impl SessionStore {
                 "rev": res.rev,
                 "beatId": res.beat_id,
                 "treeSha256": effective_res_tree_sha,
+                "effectiveTreeSha256": effective_res_tree_sha,
+                "rawTreeSha256": res.tree_sha256,
                 "changedPaths": res.changed_paths,
                 "diskWrittenPaths": disk_written_paths,
                 "mutated": res.mutated,
@@ -1805,6 +1823,38 @@ pub(crate) fn attach_view_companions_and_assets(
     }
     if !asset_blobs.is_empty() {
         obj.insert("assetBlobs".to_string(), Value::Object(asset_blobs));
+    }
+}
+
+/// Resolve the canonical effective revision hash for a pick beat (`P1-13`): if `beat_id` is the
+/// current tip of one or more non-`main` Take refs with pending disk deletions, fold those pending
+/// deletions into the effective revision hash so generic `history_prepare` / `history_apply` guards
+/// stay strictly consistent with Take commit & manifest effective hashes!
+fn effective_hash_for_pick_beat(s: &super::Session, beat_id: &str, raw_tree_sha: &str) -> String {
+    let mut matching_refs: Vec<&str> = s
+        .workspace
+        .history()
+        .refs()
+        .iter()
+        .filter(|(name, bid)| name.as_str() != MAIN_REF && bid.as_str() == beat_id)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    matching_refs.sort_unstable();
+    let mut pending_union: Vec<String> = Vec::new();
+    for ref_name in matching_refs {
+        if let Some(set) = s.draft_pending_deletes.get(ref_name) {
+            for p in set {
+                if !pending_union.contains(p) {
+                    pending_union.push(p.clone());
+                }
+            }
+        }
+    }
+    if pending_union.is_empty() {
+        raw_tree_sha.to_string()
+    } else {
+        pending_union.sort();
+        super::live_draft::compute_review_draft_hash(raw_tree_sha, &pending_union)
     }
 }
 

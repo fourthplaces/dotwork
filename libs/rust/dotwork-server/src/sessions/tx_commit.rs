@@ -574,7 +574,7 @@ pub(super) fn commit_validated_state_ops(
     let commit = match s.workspace.commit(tx) {
         Ok(c) => c,
         Err(err) => {
-            s.workspace.history_mut().maybe_auto_compact();
+            s.maybe_auto_compact_and_prune();
             return Err(err);
         }
     };
@@ -626,7 +626,7 @@ pub(super) fn commit_validated_state_ops(
         }
         record_studio_pc_hashes(s, committed_pc_hashes, &staged_pc_removed);
     }
-    s.workspace.history_mut().maybe_auto_compact();
+    s.maybe_auto_compact_and_prune();
 
     for (clean, remap) in &staged_remaps {
         s.roster.get_mut().apply_id_remap(clean, remap);

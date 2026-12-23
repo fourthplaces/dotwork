@@ -218,6 +218,10 @@ pub struct HistoryBeat {
     /// ensuring Take `unsavedBeats` counts remain monotonic across auto-compaction!
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub compacted_parent_hops: usize,
+    /// Exact IDs of dropped ancestor beats collapsed into this beat during compaction (`P1-7`),
+    /// enabling diamond-DAG `count_beats_ahead` to deduplicate shared collapsed beats accurately.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub compacted_ancestors: BTreeSet<String>,
 }
 
 fn is_zero_usize(v: &usize) -> bool {
@@ -746,6 +750,7 @@ impl GraphHistoryStore {
             tree_sha256: tree_sha.clone(),
             surface_snaps: Vec::new(),
             compacted_parent_hops: 0,
+            compacted_ancestors: BTreeSet::new(),
         };
         let mut beat_index = HashMap::new();
         beat_index.insert(root_id.clone(), 0);
@@ -1154,6 +1159,7 @@ impl GraphHistoryStore {
             tree_sha256: tree_sha.clone(),
             surface_snaps: Vec::new(),
             compacted_parent_hops: 0,
+            compacted_ancestors: BTreeSet::new(),
         };
         let idx = self.beats.len();
         self.beats.push(beat);
@@ -1580,15 +1586,9 @@ impl GraphHistoryStore {
         if (!tx.record_history || (!has_undoable_ops && !meta_changed)) && is_main {
             // Keep `project_ref("main")` strictly converged with `live_view()` even for
             // non-undoable commits (e.g. attaching immutable sources or silent metadata sync).
-            let live_is_shared_by_other_ref = self
-                .refs
-                .iter()
-                .any(|(r, bid)| r != MAIN_REF && bid == &self.live_beat_id);
-            let live_has_children = self
-                .beats
-                .iter()
-                .any(|b| b.parent_id.as_deref() == Some(self.live_beat_id.as_str()));
-            if !live_is_shared_by_other_ref && !live_has_children {
+            // P1-6: Never mutate a beat in-place if it is protected, shared by another ref, or
+            // referenced as a `parent_id` or `merge_parents` target by any other beat!
+            if self.can_mutate_beat_in_place(&self.live_beat_id) {
                 if let Some(&idx) = self.beat_index.get(&self.live_beat_id) {
                     if let Some(live_beat) = self.beats.get_mut(idx) {
                         live_beat.tree_sha256 = next_tree_sha.clone();
@@ -1603,6 +1603,8 @@ impl GraphHistoryStore {
                 // Another Take/child references the previous beat: advance `main` to a new beat
                 // without pushing onto `undo_stack` so `project_ref("main")` matches `live_view()`
                 // while preserving the Take's LCA intact.
+                let mut final_ops = self.carried_forward_immutable_ops(&base_beat_id, &changed_paths_set);
+                final_ops.extend(recorded_ops);
                 self.next_seq += 1;
                 let beat_id = format!("b-{}", self.next_seq);
                 let beat = HistoryBeat {
@@ -1621,12 +1623,13 @@ impl GraphHistoryStore {
                     bookmark_note: None,
                     notes: Vec::new(),
                     render_ok,
-                    ops: recorded_ops,
+                    ops: final_ops,
                     meta_before,
                     meta_after,
                     tree_sha256: next_tree_sha.clone(),
                     surface_snaps: Vec::new(),
                     compacted_parent_hops: 0,
+                    compacted_ancestors: BTreeSet::new(),
                 };
                 let idx = self.beats.len();
                 self.beats.push(beat);
@@ -1645,7 +1648,9 @@ impl GraphHistoryStore {
         }
 
         let now = now_epoch_ms();
-        // Coalesce rapid human micro-drags when requested and the latest beat is unprotected & matches key
+        // Coalesce rapid human micro-drags when requested and the latest beat is strictly
+        // unshared (`can_mutate_beat_in_place` checks protection, other refs, children, and
+        // `merge_parents` — P1-6) & matches key!
         if is_main {
             if let Some(ckey) = coalesce_key {
                 let can_coalesce = self
@@ -1655,7 +1660,8 @@ impl GraphHistoryStore {
                     && self
                         .beats
                         .last()
-                        .is_some_and(|b| b.id == self.live_beat_id && !b.is_protected());
+                        .is_some_and(|b| b.id == self.live_beat_id)
+                    && self.can_mutate_beat_in_place(&self.live_beat_id);
                 if can_coalesce {
                     if let Some(last) = self.beats.last_mut() {
                         last.rev = self.rev;
@@ -1681,6 +1687,16 @@ impl GraphHistoryStore {
             }
         }
 
+        // P1-5: When `main` branches from an earlier beat after Undo preserved `ImmutableSource`
+        // docs in `live_docs`, prepend exact `HistoryOp` entries for those carried-forward docs
+        // so `replay_ops_to_beat` reproduces exact `beat.tree_sha256` snapshots!
+        let mut final_ops = if is_main {
+            self.carried_forward_immutable_ops(&base_beat_id, &changed_paths_set)
+        } else {
+            Vec::new()
+        };
+        final_ops.extend(recorded_ops);
+
         self.next_seq += 1;
         let beat_id = format!("b-{}", self.next_seq);
         let parent_id = Some(base_beat_id);
@@ -1700,12 +1716,13 @@ impl GraphHistoryStore {
             bookmark_note: None,
             notes: Vec::new(),
             render_ok,
-            ops: recorded_ops,
+            ops: final_ops,
             meta_before,
             meta_after,
             tree_sha256: next_tree_sha.clone(),
             surface_snaps: Vec::new(),
             compacted_parent_hops: 0,
+            compacted_ancestors: BTreeSet::new(),
         };
 
         let idx = self.beats.len();
@@ -1892,6 +1909,7 @@ impl GraphHistoryStore {
             tree_sha256: self.live_tree_sha256.clone(),
             surface_snaps: Vec::new(),
             compacted_parent_hops: 0,
+            compacted_ancestors: BTreeSet::new(),
         };
         let idx = self.beats.len();
         self.beats.push(beat);
@@ -2283,6 +2301,7 @@ impl GraphHistoryStore {
             parent_id: Option<String>,
             merge_parents: Vec<String>,
             compacted_parent_hops: usize,
+            compacted_ancestors: BTreeSet<String>,
         }
         let pre_nodes: HashMap<String, PreCompactNode> = self
             .beats
@@ -2294,6 +2313,7 @@ impl GraphHistoryStore {
                         parent_id: b.parent_id.clone(),
                         merge_parents: b.merge_parents.clone(),
                         compacted_parent_hops: b.compacted_parent_hops,
+                        compacted_ancestors: b.compacted_ancestors.clone(),
                     },
                 )
             })
@@ -2354,16 +2374,17 @@ impl GraphHistoryStore {
             }
             None
         };
-        // P2.1: Walk ALL dropped beats reachable from a set of dropped edge targets (following
-        // BOTH `parent_id` and `merge_parents` of dropped beats, stopping at any surviving beat in
-        // `kept_id_set`). Returns `(surviving_boundary_ancestors, total_collapsed_beats)` with zero
-        // double-counting across first-parent and merge-parent edges!
+        // P2.1 + P1-7: Walk ALL dropped beats reachable from a set of dropped edge targets
+        // (following BOTH `parent_id` and `merge_parents` of dropped beats, stopping at any
+        // surviving beat in `kept_id_set`). Returns `(surviving_boundary, collapsed_beat_ids,
+        // legacy_extra_hops)` so diamond DAGs deduplicate shared collapsed ancestors cleanly!
         let absorb_dropped_subgraph =
-            |roots: &[String], exclude_id: &str| -> (Vec<String>, usize) {
+            |roots: &[String], exclude_id: &str| -> (Vec<String>, BTreeSet<String>, usize) {
                 let mut visited_dropped: BTreeSet<String> = BTreeSet::new();
+                let mut collapsed_ids: BTreeSet<String> = BTreeSet::new();
                 let mut surviving_boundary: Vec<String> = Vec::new();
                 let mut stack: Vec<String> = roots.to_vec();
-                let mut collapsed = 0usize;
+                let mut legacy_extra_hops = 0usize;
                 while let Some(id) = stack.pop() {
                     if id == exclude_id {
                         continue;
@@ -2378,7 +2399,17 @@ impl GraphHistoryStore {
                         continue;
                     }
                     if let Some(node) = pre_nodes.get(&id) {
-                        collapsed = collapsed.saturating_add(1 + node.compacted_parent_hops);
+                        collapsed_ids.insert(id.clone());
+                        if !node.compacted_ancestors.is_empty() {
+                            collapsed_ids.extend(node.compacted_ancestors.iter().cloned());
+                            legacy_extra_hops = legacy_extra_hops.saturating_add(
+                                node.compacted_parent_hops
+                                    .saturating_sub(node.compacted_ancestors.len()),
+                            );
+                        } else {
+                            legacy_extra_hops =
+                                legacy_extra_hops.saturating_add(node.compacted_parent_hops);
+                        }
                         if let Some(ref p) = node.parent_id {
                             stack.push(p.clone());
                         }
@@ -2387,7 +2418,7 @@ impl GraphHistoryStore {
                         }
                     }
                 }
-                (surviving_boundary, collapsed)
+                (surviving_boundary, collapsed_ids, legacy_extra_hops)
             };
         for b in &mut kept_beats {
             let mut dropped_edge_roots: Vec<String> = Vec::new();
@@ -2453,8 +2484,17 @@ impl GraphHistoryStore {
                 }
             }
             if !dropped_edge_roots.is_empty() {
-                let (boundary, collapsed) = absorb_dropped_subgraph(&dropped_edge_roots, &b.id);
-                b.compacted_parent_hops = b.compacted_parent_hops.saturating_add(collapsed);
+                let (boundary, collapsed_ids, legacy_extra) =
+                    absorb_dropped_subgraph(&dropped_edge_roots, &b.id);
+                let prev_legacy_only = b
+                    .compacted_parent_hops
+                    .saturating_sub(b.compacted_ancestors.len());
+                b.compacted_ancestors.extend(collapsed_ids);
+                b.compacted_parent_hops = b
+                    .compacted_ancestors
+                    .len()
+                    .saturating_add(prev_legacy_only)
+                    .saturating_add(legacy_extra);
                 for anc in boundary {
                     if b.parent_id.as_deref() != Some(anc.as_str())
                         && !surviving_merge_parents.contains(&anc)
@@ -2510,6 +2550,63 @@ impl GraphHistoryStore {
         }
     }
 
+    /// Returns `true` ONLY when `beat_id` is unprotected, not pointed to by any non-`main` ref,
+    /// and not referenced as a `parent_id` or `merge_parents` target by any beat (`P1-6`).
+    fn can_mutate_beat_in_place(&self, beat_id: &str) -> bool {
+        let Some(beat) = self.get_beat(beat_id) else {
+            return false;
+        };
+        if beat.is_protected() {
+            return false;
+        }
+        if self
+            .refs
+            .iter()
+            .any(|(r, bid)| r != MAIN_REF && bid == beat_id)
+        {
+            return false;
+        }
+        !self.beats.iter().any(|b| {
+            b.parent_id.as_deref() == Some(beat_id)
+                || b.merge_parents.iter().any(|mp| mp == beat_id)
+        })
+    }
+
+    /// Compute exact `HistoryOp` entries for `ImmutableSource` documents present in `live_docs`
+    /// (carried forward across Undo/Restore) that were absent or different in `parent_beat_id`'s
+    /// snapshot, so `replay_ops_to_beat` reproduces exact `tree_sha256` after Undo -> branch (`P1-5`).
+    fn carried_forward_immutable_ops(
+        &self,
+        parent_beat_id: &str,
+        already_changed: &BTreeSet<String>,
+    ) -> Vec<HistoryOp> {
+        let mut ops = Vec::new();
+        let Some(parent_tree) = self
+            .get_beat(parent_beat_id)
+            .and_then(|b| self.trees.get(&b.tree_sha256))
+        else {
+            return ops;
+        };
+        for (path, doc_ref) in &self.live_docs {
+            if doc_ref.retention == RetentionPolicy::ImmutableSource
+                && !already_changed.contains(path)
+            {
+                match parent_tree.docs.get(path) {
+                    None => ops.push(HistoryOp::Add {
+                        path: path.clone(),
+                        after: doc_ref.clone(),
+                    }),
+                    Some(b) if b != doc_ref => ops.push(HistoryOp::Edit {
+                        path: path.clone(),
+                        before: b.clone(),
+                        after: doc_ref.clone(),
+                    }),
+                    Some(_) => {}
+                }
+            }
+        }
+        ops
+    }
 }
 
 /// Load a complete multi-file [`PcGraph`] anchored at `entry_rel` PLUS all other `.pc` files

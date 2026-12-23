@@ -277,6 +277,7 @@ pub(super) async fn close_session(State(store): State<Arc<SessionStore>>, Path(i
 pub(super) async fn dispatch_command(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let val: Value = match serde_json::from_slice(&body) {
@@ -292,8 +293,22 @@ pub(super) async fn dispatch_command(
         Ok(r) => r,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
     };
+    // P0-5: Bind HTTP command actor identity to verified proxy principal when proxied, or to the
+    // canonical local human designer identity on direct localhost HTTP so callers cannot forge
+    // `origin: "ws:human-1"` or `origin: "mcp:actor-1"` to bypass another participant's FieldLock.
+    let transport_actor_id = crate::channel_routes::resolve_verified_proxy_principal(&headers)
+        .map(|p| crate::channel_routes::dotwork_principal_id(&p.principal_id))
+        .filter(|pid| !pid.trim().is_empty())
+        .unwrap_or_else(|| "human:designer".to_string());
 
-    match store.dispatch_command(&id, command, &params, origin, expected) {
+    match store.dispatch_command_as_actor(
+        &id,
+        command,
+        &params,
+        origin,
+        Some(&transport_actor_id),
+        expected,
+    ) {
         Ok((rev, snapshot)) => ok_json(json!({ "ok": true, "sessionId": id, "rev": rev, "snapshot": snapshot })),
         Err(e) if e.starts_with("Revision conflict:") => err_json(StatusCode::CONFLICT, e),
         Err(e) => err_json(StatusCode::OK, e),

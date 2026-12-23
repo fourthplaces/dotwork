@@ -41,6 +41,22 @@ impl SessionStore {
             };
             let prev_sources = s.sources.clone();
             let prev_pc_entries = s.pc_entries.clone();
+            // P1-10: Capture ALL existing `sources/*` paths that `replace == true` would remove
+            // BEFORE clearing `s.workspace`, so active FieldLocks protect implicitly removed
+            // source documents too!
+            let implicitly_removed_source_paths: Vec<String> = if replace {
+                s.workspace
+                    .history()
+                    .live_view()
+                    .tree_snapshot()
+                    .docs
+                    .keys()
+                    .filter(|p| p.starts_with("sources/"))
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
             // P0.6: When `replace == true`, snapshot the complete pre-clear history graph
             // (O(1) Arc clones, zero byte copies!) BEFORE `clear_sources()` so ANY downstream
             // error (freshness check, commit, or disk flush) restores existing immutable source
@@ -133,9 +149,10 @@ impl SessionStore {
                 );
             }
             tx.next_meta = Some(s.capture_meta());
-            // P1.6: Enforce active reconciler FieldLock(s) BEFORE mutating history or disk!
+            // P1.6 + P1-10: Enforce active reconciler FieldLock(s) across BOTH new ops AND
+            // implicitly removed `sources/*` documents BEFORE mutating history or disk!
             {
-                let all_tx_paths: Vec<String> = tx
+                let mut all_tx_paths: Vec<String> = tx
                     .ops
                     .iter()
                     .flat_map(|op| match op {
@@ -153,6 +170,11 @@ impl SessionStore {
                             .collect::<Vec<_>>(),
                     })
                     .collect();
+                for removed in &implicitly_removed_source_paths {
+                    if !all_tx_paths.contains(removed) {
+                        all_tx_paths.push(removed.clone());
+                    }
+                }
                 let active_foreign_locks: Vec<_> = s
                     .reconciler
                     .active_locks()
@@ -222,7 +244,7 @@ impl SessionStore {
                     if let Some(orig_hist) = prev_history_for_replace {
                         *s.workspace.history_mut() = orig_hist;
                     } else {
-                        s.workspace.history_mut().maybe_auto_compact();
+                        s.maybe_auto_compact_and_prune();
                     }
                     s.sources = prev_sources;
                     s.pc_entries = prev_pc_entries;
@@ -253,7 +275,7 @@ impl SessionStore {
                     return Err(format!("Attachment ingest failed to persist `.pc` files: {err}"));
                 }
             };
-            s.workspace.history_mut().maybe_auto_compact();
+            s.maybe_auto_compact_and_prune();
             s.rev = commit.rev;
 
             let suggestions = ingest::suggest_styles_for_sources(&s.sources);
@@ -593,7 +615,7 @@ impl SessionStore {
             let commit = match s.workspace.commit(tx) {
                 Ok(c) => c,
                 Err(err) => {
-                    s.workspace.history_mut().maybe_auto_compact();
+                    s.maybe_auto_compact_and_prune();
                     return Err(err);
                 }
             };
@@ -628,7 +650,7 @@ impl SessionStore {
                     }
                 }
             }
-            s.workspace.history_mut().maybe_auto_compact();
+            s.maybe_auto_compact_and_prune();
             s.rev = commit.rev;
             let mut report = s.run_reactors(
                 &self.reactors,
@@ -1041,7 +1063,7 @@ impl SessionStore {
                     s.render_module_id = prev_render_module_id;
                     s.last_style_id = prev_last_style_id;
                     s.designs = prev_designs;
-                    s.workspace.history_mut().maybe_auto_compact();
+                    s.maybe_auto_compact_and_prune();
                     return Err(err);
                 }
             };
@@ -1069,7 +1091,7 @@ impl SessionStore {
                     return Err(format!("Synthesis failed to persist `.pc` files: {err}"));
                 }
             };
-            s.workspace.history_mut().maybe_auto_compact();
+            s.maybe_auto_compact_and_prune();
             s.rev = commit.rev;
             let mut report = s.run_reactors(
                 &self.reactors,

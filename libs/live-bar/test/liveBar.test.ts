@@ -955,6 +955,12 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
     releaseDelayedSourceMap = r;
   });
   let prepareCallCount = 0;
+  let saveCallCount = 0;
+  let compareCallCount = 0;
+  let releaseFirstCompare!: () => void;
+  const firstCompareGate = new Promise<void>((r) => {
+    releaseFirstCompare = r;
+  });
   let releaseFirstPrepare!: () => void;
   const firstPrepareGate = new Promise<void>((r) => {
     releaseFirstPrepare = r;
@@ -1006,6 +1012,29 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
         await firstPrepareGate;
         throw new Error('Stale Keep prepare network error');
       }
+      if (prepareCallCount === 3) {
+        // M25 P1-17: Server returns clean `autoPass`, BUT for a newer `draftTreeSha256` than
+        // what the user saw when clicking Keep -> MUST open review modal instead of auto-saving!
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            refName: currentCfg.refName,
+            beatId: 'b-drifted',
+            draftTreeSha256: 'tree-drifted-newer',
+            mainTreeSha256: currentCfg.manifest.mainTreeSha256,
+            compatibility: 'clean',
+            changedPaths: ['pc/button.pc'],
+            affectedComponentCount: 1,
+            gateVerdict: { status: 'autoPass', reason: 'single component' },
+            impactGallery: [],
+            lockedConflicts: [],
+            compositionConflicts: [],
+            missingDependencyPaths: [],
+            diagnostics: [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1027,6 +1056,7 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
       );
     }
     if (url.includes('/draft/save')) {
+      saveCallCount += 1;
       await secondSaveGate;
       return new Response(
         JSON.stringify({
@@ -1037,6 +1067,20 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
+    }
+    if (url.includes('/compare')) {
+      compareCallCount += 1;
+      if (compareCallCount === 1) {
+        await firstCompareGate;
+        return new Response(JSON.stringify({ ok: false, error: 'Stale compare error' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, mode: 'draft' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
     }
     if (url.includes('/draft/discard')) {
       await delayedDiscardGate;
@@ -1233,6 +1277,40 @@ test('M23 (P1.7 + P1.8 + P2.3 + P2.5): mounted LiveDesignBarApp fences overlappi
       dumpText(rootEl).includes('Applying…'),
       false,
       'P2.5: busy state must clear after real Save completes',
+    );
+
+    // 6. M25 P1-17: When `/draft/prepare` returns clean `autoPass` for a NEWER `draftTreeSha256`
+    //    than what was displayed when clicking Keep, the bar MUST NOT auto-save silently!
+    const savesBeforeDrift = saveCallCount;
+    const saveBtn3 = findSaveBtn();
+    assert.ok(saveBtn3, 'P1-17: Save button must exist for drift check');
+    saveBtn3.click();
+    await new Promise((r) => setTimeout(r, 30));
+    flushRafs();
+    assert.equal(
+      saveCallCount,
+      savesBeforeDrift,
+      'M25 P1-17: auto-Keep MUST NOT commit `/draft/save` when draftTreeSha256 drifted during prepare!',
+    );
+    assert.ok(
+      dumpText(rootEl).includes('Draft changed while preparing'),
+      `M25 P1-17: drifted auto-Keep must notify user to review updated draft, got: ${dumpText(rootEl)}`,
+    );
+
+    // 7. M25 P2-5: Rapid double compare-mode toggle -> stale failure of call #1 MUST NOT overwrite
+    //    newer toggle or render a stale error toast!
+    const compareBtn = rootEl.querySelector('[aria-label="Toggle disk compare"]');
+    assert.ok(compareBtn, 'M25 P2-5: Compare button must exist');
+    compareBtn.click(); // call #1 (hangs -> fails)
+    compareBtn.click(); // call #2 (succeeds immediately)
+    await new Promise((r) => setTimeout(r, 20));
+    releaseFirstCompare();
+    await new Promise((r) => setTimeout(r, 25));
+    flushRafs();
+    assert.equal(
+      dumpText(rootEl).includes('Stale compare error'),
+      false,
+      `M25 P2-5: stale failed compare toggle MUST be ignored after newer toggle succeeded, got: ${dumpText(rootEl)}`,
     );
 
     mounted.destroy();

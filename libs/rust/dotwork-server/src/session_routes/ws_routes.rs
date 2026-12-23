@@ -122,14 +122,28 @@ pub(super) async fn session_ws(
     if let Err(resp) = verify_ws_handshake(&store, &headers, query.token.as_deref()) {
         return resp;
     }
-    ws.on_upgrade(move |socket| drive_session_ws(socket, store, id))
+    let verified_proxy = crate::channel_routes::resolve_verified_proxy_principal(&headers);
+    ws.on_upgrade(move |socket| drive_session_ws(socket, store, id, verified_proxy))
 }
 
 static NEXT_WS_PARTICIPANT: AtomicU64 = AtomicU64::new(1);
 
-pub(super) async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, session_id: String) {
+pub(super) async fn drive_session_ws(
+    mut socket: WebSocket,
+    store: Arc<SessionStore>,
+    session_id: String,
+    verified_proxy: Option<collab_guard::ProxyPrincipal>,
+) {
     let ws_num = NEXT_WS_PARTICIPANT.fetch_add(1, Ordering::Relaxed);
     let participant_id = format!("ws:human-{ws_num}");
+    // P0-5: Bind command actor identity strictly to the server-verified transport principal
+    // (verified proxy principal when proxied, else this connection's server-assigned participant_id),
+    // NEVER allowing caller-supplied JSON `origin` fields to impersonate another actor!
+    let transport_actor_id = verified_proxy
+        .as_ref()
+        .map(|p| crate::channel_routes::dotwork_principal_id(&p.principal_id))
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| participant_id.clone());
     let mut rx = store.subscribe();
     let mut cap_rx = store.live_bridge().attach_client(&session_id, &participant_id);
     let initial_awareness = store.awareness(&session_id).unwrap_or_default();
@@ -272,7 +286,14 @@ pub(super) async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionSt
                                     continue;
                                 }
                             };
-                            let reply = match store.dispatch_command(&session_id, cmd, &params, origin, expected) {
+                            let reply = match store.dispatch_command_as_actor(
+                                &session_id,
+                                cmd,
+                                &params,
+                                origin,
+                                Some(&transport_actor_id),
+                                expected,
+                            ) {
                                 Ok((rev, snapshot)) => json!({ "type": "reply", "id": req_id, "ok": true, "rev": rev, "snapshot": snapshot }),
                                 Err(error) => json!({ "type": "reply", "id": req_id, "ok": false, "error": error }),
                             };
@@ -301,10 +322,21 @@ pub(super) async fn bridge_ws(
     if let Err(resp) = verify_ws_handshake(&store, &headers, query.token.as_deref()) {
         return resp;
     }
-    ws.on_upgrade(move |socket| drive_bridge_ws(socket, store))
+    let verified_proxy = crate::channel_routes::resolve_verified_proxy_principal(&headers);
+    ws.on_upgrade(move |socket| drive_bridge_ws(socket, store, verified_proxy))
 }
 
-pub(super) async fn drive_bridge_ws(mut socket: WebSocket, store: Arc<SessionStore>) {
+pub(super) async fn drive_bridge_ws(
+    mut socket: WebSocket,
+    store: Arc<SessionStore>,
+    verified_proxy: Option<collab_guard::ProxyPrincipal>,
+) {
+    let bridge_num = NEXT_WS_PARTICIPANT.fetch_add(1, Ordering::Relaxed);
+    let bridge_actor_id = verified_proxy
+        .as_ref()
+        .map(|p| crate::channel_routes::dotwork_principal_id(&p.principal_id))
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| format!("ws:bridge-{bridge_num}"));
     let mut active_streams: std::collections::HashMap<
         (String, String, String),
         crate::reconciler::Actor,
@@ -376,7 +408,11 @@ pub(super) async fn drive_bridge_ws(mut socket: WebSocket, store: Arc<SessionSto
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("lsp");
-                let actor = crate::reconciler::Actor::from_origin(origin);
+                let actor = crate::reconciler::Actor::new(
+                    bridge_actor_id.clone(),
+                    crate::observe::ParticipantKind::Tool,
+                    origin,
+                );
                 let sid_opt = req
                     .get("streamId")
                     .and_then(Value::as_str)
@@ -471,7 +507,11 @@ pub(super) async fn drive_bridge_ws(mut socket: WebSocket, store: Arc<SessionSto
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("lsp");
-                let actor = crate::reconciler::Actor::from_origin(origin);
+                let actor = crate::reconciler::Actor::new(
+                    bridge_actor_id.clone(),
+                    crate::observe::ParticipantKind::Tool,
+                    origin,
+                );
                 let expected_rev = match history_routes::parse_optional_expected_rev(&req) {
                     Ok(r) => r,
                     Err(err) => {
@@ -587,7 +627,14 @@ pub(super) async fn drive_bridge_ws(mut socket: WebSocket, store: Arc<SessionSto
                         continue;
                     }
                 };
-                match store.dispatch_command(&session_id, cmd, &params, origin, expected) {
+                match store.dispatch_command_as_actor(
+                    &session_id,
+                    cmd,
+                    &params,
+                    origin,
+                    Some(&bridge_actor_id),
+                    expected,
+                ) {
                     Ok((rev, snapshot)) => json!({ "type": "reply", "id": req_id, "ok": true, "rev": rev, "snapshot": snapshot }),
                     Err(error) => json!({ "type": "reply", "id": req_id, "ok": false, "error": error }),
                 }
@@ -807,17 +854,19 @@ pub(super) async fn mcp_rpc(
         let entropy = crate::dotproj::sha256_hex(
             format!("{prefix}:{ts}:{}:{n}", std::process::id()).as_bytes(),
         );
-        format!("{prefix}-{}-{n}", &entropy[..16])
+        format!("{prefix}-{}-{n}", &entropy[..32])
     };
 
-    // P0.6: Unproxied HTTP MCP actor identity MUST NEVER be caller-controlled!
-    // - On `initialize`, ALWAYS mint a fresh server-issued session ID (ignoring caller headers)
-    //   and register it in `SessionStore`.
-    // - On subsequent requests, accept `incoming_sid` ONLY when it matches a server-issued session;
-    //   missing or unrecognized headers receive a unique ephemeral per-request actor ID instead of
-    //   trusting the header or colliding on a shared `"mcp-http"` fallback!
+    // P0.6: Unproxied HTTP MCP actor identity MUST NEVER be caller-controlled, AND the private
+    // `mcp-session-id` bearer token MUST NEVER be leaked into public actor/awareness/lock state!
+    // - On `initialize`, ALWAYS mint a fresh opaque private token (`mcp-tok-...`), register it in
+    //   `SessionStore` mapped to a distinct public actor slug (`actor-N`), return the private token
+    //   ONLY in the `mcp-session-id` response header, and pass ONLY `actor-N` into MCP RPC context.
+    // - On subsequent requests, resolve `incoming_sid` -> `public_actor_slug` ONLY via server-side
+    //   lookup; missing, forged, or public-slug (`actor-N` / `mcp:actor-N`) replay inputs receive
+    //   a fresh ephemeral per-request `mcp-anon-...` identity!
     let mut issued_sid: Option<String> = None;
-    let (verified_sid, session_client_name) = if method == "initialize" {
+    let (verified_public_actor, session_client_name) = if method == "initialize" {
         let client_name = val
             .get("params")
             .and_then(|p| p.get("clientInfo"))
@@ -826,13 +875,13 @@ pub(super) async fn mcp_rpc(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let sid = alloc_server_mcp_id("mcp-sess");
-        store.register_mcp_session(sid.clone(), client_name.clone());
-        issued_sid = Some(sid.clone());
-        (sid, client_name)
+        let private_token = alloc_server_mcp_id("mcp-tok");
+        let public_actor_slug = store.register_mcp_session(private_token.clone(), client_name.clone());
+        issued_sid = Some(private_token);
+        (public_actor_slug, client_name)
     } else if let Some(ref sid) = incoming_sid {
-        if store.is_registered_mcp_session(sid) {
-            (sid.clone(), store.mcp_client_name(sid))
+        if let Some(public_actor_slug) = store.mcp_public_actor_for_session(sid) {
+            (public_actor_slug, store.mcp_client_name(sid))
         } else {
             (alloc_server_mcp_id("mcp-anon"), None)
         }
@@ -840,7 +889,7 @@ pub(super) async fn mcp_rpc(
         (alloc_server_mcp_id("mcp-anon"), None)
     };
 
-    let effective_mcp_sid = Some(verified_sid.as_str());
+    let effective_mcp_sid = Some(verified_public_actor.as_str());
     let explicit_window_id = headers
         .get("x-dotwork-window")
         .and_then(|v| v.to_str().ok())

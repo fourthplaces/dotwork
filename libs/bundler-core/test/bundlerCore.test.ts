@@ -545,3 +545,142 @@ test('M24 P1.11 + P1.7: compilePc fails closed on persistent revision mismatch a
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('M25 P1-15 + P1-16 + P2-4: compilePc retries on post-await staleness, fails closed on missing revision identity, and SSE reconciles on first connect', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-m25-overlay-'));
+  const origFetch = globalThis.fetch;
+  try {
+    let manifestTree = 'tree-A';
+    let compileCall = 0;
+    let releaseFirstCompile!: () => void;
+    const firstCompileGate = new Promise<void>((r) => {
+      releaseFirstCompile = r;
+    });
+
+    globalThis.fetch = (async (input: string | URL) => {
+      const url = String(input);
+      if (url.includes('/draft/manifest')) {
+        return new Response(
+          JSON.stringify({
+            sessionId: 's-m25',
+            refName: 'take/live-bar/default',
+            hasDraft: true,
+            unsavedBeats: 1,
+            mainBeatId: 'b-0',
+            mainTreeSha256: 'main-0',
+            draftBeatId: manifestTree === 'tree-A' ? 'b-1' : 'b-2',
+            draftTreeSha256: manifestTree,
+            changedPaths: [{ path: 'pc/card.pc', changeKind: 'modified' }],
+            pcFiles: ['card.pc'],
+            designerReady: true,
+            designerProvider: 'mock',
+            designerModel: 'mock',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/draft/compile-pc')) {
+        compileCall += 1;
+        if (compileCall === 1) {
+          // Return `tree-A`, but wait until manifest has already advanced to `tree-B` mid-flight!
+          await firstCompileGate;
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              pcPath: 'card.pc',
+              refName: 'take/live-bar/default',
+              treeSha256: 'tree-A',
+              js: 'export const v = "A";',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (compileCall === 2) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              pcPath: 'card.pc',
+              refName: 'take/live-bar/default',
+              treeSha256: 'tree-B',
+              js: 'export const v = "B";',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        // Call #3 (P2-4): `ok: true` with missing `treeSha256` MUST fail closed!
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            pcPath: 'card.pc',
+            refName: 'take/live-bar/default',
+            js: 'export const v = "unverified";',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/events')) {
+        // Return an immediately-open SSE stream that never sends an event — initial connect must
+        // still reconcile the edit that happened between boot `refreshManifest()` and SSE open!
+        const stream = new ReadableStream({
+          start() {
+            // keep stream open until aborted
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      daemon: {
+        endpoint: 'http://127.0.0.1:1',
+        sessionId: 's-m25',
+        projectRoot: tmp,
+        spawned: false,
+        close: async () => {},
+      },
+      refName: 'take/live-bar/default',
+    });
+
+    await ctrl.refreshManifest();
+    assert.equal(ctrl.effectiveTreeSha(), 'tree-A');
+
+    // Start compile for `tree-A`, advance live manifest to `tree-B` while compile #1 is in flight,
+    // then release compile #1 -> P1-15 post-await recheck MUST detect staleness and retry for `tree-B`!
+    const compilePromise = ctrl.compilePc('card.pc');
+    await new Promise((r) => setTimeout(r, 15));
+    manifestTree = 'tree-B';
+    await ctrl.refreshManifest();
+    assert.equal(ctrl.effectiveTreeSha(), 'tree-B');
+    releaseFirstCompile();
+    const res1 = await compilePromise;
+    assert.equal(res1.ok, true);
+    assert.equal(res1.treeSha256, 'tree-B', 'P1-15: must retry and return live tree-B, never stale tree-A');
+    assert.equal(res1.js, 'export const v = "B";');
+
+    // P2-4: `ok: true` missing `treeSha256` MUST fail closed!
+    ctrl.clearCache();
+    const resMissing = await ctrl.compilePc('card.pc');
+    assert.equal(resMissing.ok, false, 'P2-4: compile result missing revision identity must fail closed');
+    assert.match(resMissing.error ?? '', /revision identity/i);
+
+    // P1-16: Advance server manifest to `tree-C` BEFORE calling `startEventStream()` -> first
+    // SSE connection must reconcile immediately and emit `draft_updated` for `tree-C`!
+    manifestTree = 'tree-C';
+    const seenEvents: Array<{ treeSha256: string }> = [];
+    ctrl.onUpdate((ev) => seenEvents.push({ treeSha256: ev.treeSha256 }));
+    ctrl.startEventStream();
+    await new Promise((r) => setTimeout(r, 40));
+    ctrl.stopEventStream();
+    assert.ok(
+      seenEvents.some((e) => e.treeSha256 === 'tree-C'),
+      `P1-16: first SSE connection must reconcile missed boot-window edit tree-C, got: ${JSON.stringify(seenEvents)}`,
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

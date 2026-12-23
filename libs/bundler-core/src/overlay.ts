@@ -300,6 +300,17 @@ export class DraftOverlayController {
   resolvePcTarget(
     absFilePath: string,
   ): { pcRel: string; kind: 'tsx' | 'css' } | null {
+    const res = this.resolvePcTargetWithDir(absFilePath);
+    return res ? { pcRel: res.pcRel, kind: res.kind } : null;
+  }
+
+  /**
+   * Resolve an absolute disk path inside the tracked Dotwork project into `{ pcRel, kind, pcDir }`
+   * so multi-dir bundlers know which configured `pcDir` owns the file (`P1-18`).
+   */
+  resolvePcTargetWithDir(
+    absFilePath: string,
+  ): { pcRel: string; kind: 'tsx' | 'css'; pcDir: string } | null {
     const clean = absFilePath.split('?')[0]!;
     const resolved = realpathSafe(clean);
     for (const pcBase of this.pcDirs) {
@@ -308,16 +319,24 @@ export class DraftOverlayController {
       }
       const rel = path.relative(pcBase, resolved).replace(/\\/g, '/');
       if (rel.endsWith('.pc.tsx')) {
-        return { pcRel: rel.slice(0, -4), kind: 'tsx' };
+        return { pcRel: rel.slice(0, -4), kind: 'tsx', pcDir: pcBase };
       }
       if (rel.endsWith('.pc.css')) {
-        return { pcRel: rel.slice(0, -4), kind: 'css' };
+        return { pcRel: rel.slice(0, -4), kind: 'css', pcDir: pcBase };
       }
       if (rel.endsWith('.pc')) {
-        return { pcRel: rel, kind: 'tsx' };
+        return { pcRel: rel, kind: 'tsx', pcDir: pcBase };
       }
     }
     return null;
+  }
+
+  /**
+   * Return candidate absolute `.pc` paths across ALL configured `pcDirs` for a relative `.pc` path
+   * so multi-dir workspaces invalidate every matching Vite module (`P1-18`).
+   */
+  resolvePcAbsPaths(pcRel: string): string[] {
+    return this.pcDirs.map((dir) => path.join(dir, pcRel));
   }
 
   /**
@@ -368,8 +387,37 @@ export class DraftOverlayController {
           tokenPrefix: this.tokenPrefix,
         }),
       });
-      return (await res.json()) as CompiledPcModule;
+      let body: CompiledPcModule | null = null;
+      try {
+        body = (await res.json()) as CompiledPcModule;
+      } catch {
+        body = null;
+      }
+      if (!res.ok) {
+        return {
+          ok: false,
+          pcPath: pcRel,
+          refName: typeof body?.refName === 'string' ? body.refName : '',
+          treeSha256: typeof body?.treeSha256 === 'string' ? body.treeSha256 : '',
+          error: body?.error ?? `Compile failed (HTTP ${res.status})`,
+        };
+      }
+      if (!body) {
+        return {
+          ok: false,
+          pcPath: pcRel,
+          refName: '',
+          treeSha256: '',
+          error: 'Daemon returned empty compile response',
+        };
+      }
+      return body;
     };
+    const hasRevisionIdentity = (m: CompiledPcModule): boolean =>
+      typeof m.refName === 'string' &&
+      m.refName.trim().length > 0 &&
+      typeof m.treeSha256 === 'string' &&
+      m.treeSha256.trim().length > 0;
     const storeCache = (compiled: CompiledPcModule, key: string) => {
       if (this.compileCache.size > 256) {
         const firstKey = this.compileCache.keys().next().value;
@@ -387,51 +435,85 @@ export class DraftOverlayController {
     }
 
     const compiled = await fetchCompiled(refName);
-    // P1.8 + P1.11: Verify the daemon's returned `(refName, treeSha256)` matches BOTH the cache
-    // slot AND the caller's intended revision! If the active revision shifted mid-flight, refresh
-    // the manifest and retry once against the fresh revision — NEVER return mismatched bytes!
-    if (compiled.ok && compiled.refName && compiled.treeSha256) {
-      const refMatches = compiled.refName === refName;
-      const treeMatches =
-        Boolean(refNameOverride?.trim()) || !treeSha || compiled.treeSha256 === treeSha;
-      const returnedKey = `${pcRel}|${compiled.refName}|${compiled.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
-      storeCache(compiled, refMatches && treeMatches ? cacheKey : returnedKey);
-      if (refMatches && treeMatches) {
-        return compiled;
-      }
-      if (!refNameOverride?.trim()) {
-        await this.refreshManifest().catch(() => {});
-        const freshRef = this.effectiveRefName();
-        const freshTree = this.effectiveTreeSha();
-        if (compiled.refName === freshRef && (!freshTree || compiled.treeSha256 === freshTree)) {
-          return compiled;
-        }
-        const retry = await fetchCompiled(freshRef);
-        if (retry.ok && retry.refName && retry.treeSha256) {
-          const retryKey = `${pcRel}|${retry.refName}|${retry.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
-          storeCache(retry, retryKey);
-          if (retry.refName === freshRef && (!freshTree || retry.treeSha256 === freshTree)) {
-            return retry;
-          }
-          return {
-            ok: false,
-            pcPath: pcRel,
-            refName: retry.refName,
-            treeSha256: retry.treeSha256,
-            error: `Revision changed during compile (expected ${freshRef}@${freshTree}, got ${retry.refName}@${retry.treeSha256})`,
-          };
-        }
-        return retry;
-      }
+    if (!compiled.ok) {
+      return compiled;
+    }
+    // P2-4: Never accept an `ok: true` compile result missing revision identity (`refName` / `treeSha256`)!
+    if (!hasRevisionIdentity(compiled)) {
       return {
         ok: false,
         pcPath: pcRel,
         refName: compiled.refName,
         treeSha256: compiled.treeSha256,
-        error: `Requested ref ${refName} unavailable (daemon fell back to ${compiled.refName})`,
+        error: 'Daemon returned compile result without revision identity (missing refName or treeSha256)',
       };
     }
-    return compiled;
+
+    // P1.8 + P1.11 + P1-15: Verify the daemon's returned `(refName, treeSha256)` matches BOTH
+    // the pre-fetch target AND the CURRENT live overlay revision (in case manifest/compare-mode
+    // advanced while `fetchCompiled` was in flight)! If either drifted, refresh manifest and
+    // retry against the live revision — NEVER return obsolete or mismatched bytes!
+    const returnedKey = `${pcRel}|${compiled.refName}|${compiled.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
+    const preFetchRefMatches = compiled.refName === refName;
+    const preFetchTreeMatches =
+      Boolean(refNameOverride?.trim()) || !treeSha || compiled.treeSha256 === treeSha;
+    const liveRefNow = this.effectiveRefName();
+    const liveTreeNow = this.effectiveTreeSha();
+    const liveMatches =
+      Boolean(refNameOverride?.trim()) ||
+      (compiled.refName === liveRefNow &&
+        (!liveTreeNow || compiled.treeSha256 === liveTreeNow));
+    storeCache(compiled, preFetchRefMatches && preFetchTreeMatches ? cacheKey : returnedKey);
+    if (preFetchRefMatches && preFetchTreeMatches && liveMatches) {
+      return compiled;
+    }
+    if (!refNameOverride?.trim()) {
+      await this.refreshManifest().catch(() => {});
+      const freshRef = this.effectiveRefName();
+      const freshTree = this.effectiveTreeSha();
+      if (compiled.refName === freshRef && (!freshTree || compiled.treeSha256 === freshTree)) {
+        return compiled;
+      }
+      const retry = await fetchCompiled(freshRef);
+      if (!retry.ok) {
+        return retry;
+      }
+      if (!hasRevisionIdentity(retry)) {
+        return {
+          ok: false,
+          pcPath: pcRel,
+          refName: retry.refName,
+          treeSha256: retry.treeSha256,
+          error: 'Daemon returned retry compile result without revision identity',
+        };
+      }
+      const retryKey = `${pcRel}|${retry.refName}|${retry.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
+      storeCache(retry, retryKey);
+      const postRetryLiveRef = this.effectiveRefName();
+      const postRetryLiveTree = this.effectiveTreeSha();
+      if (
+        retry.refName === freshRef &&
+        (!freshTree || retry.treeSha256 === freshTree) &&
+        retry.refName === postRetryLiveRef &&
+        (!postRetryLiveTree || retry.treeSha256 === postRetryLiveTree)
+      ) {
+        return retry;
+      }
+      return {
+        ok: false,
+        pcPath: pcRel,
+        refName: retry.refName,
+        treeSha256: retry.treeSha256,
+        error: `Revision changed during compile (expected ${postRetryLiveRef}@${postRetryLiveTree}, got ${retry.refName}@${retry.treeSha256})`,
+      };
+    }
+    return {
+      ok: false,
+      pcPath: pcRel,
+      refName: compiled.refName,
+      treeSha256: compiled.treeSha256,
+      error: `Requested ref ${refName} unavailable (daemon fell back to ${compiled.refName})`,
+    };
   }
 
   /**
@@ -494,22 +576,28 @@ export class DraftOverlayController {
     (async () => {
       let backoffMs = 250;
       let hasConnectedOnce = false;
-      const reconcileAfterGap = async () => {
+      const reconcileAfterGap = async (forceNotifyOnPaths: boolean) => {
         const prevTree = this.effectiveTreeSha();
         const prevPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
-        this.compileCache.clear();
+        const prevPathSig = [...prevPaths].sort().join('\0');
         await this.refreshManifest().catch(() => {});
         const nextTree = this.effectiveTreeSha();
+        const nextPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
+        const nextPathSig = [...nextPaths].sort().join('\0');
+        const changed = nextTree !== prevTree || nextPathSig !== prevPathSig;
+        if (changed || forceNotifyOnPaths) {
+          this.compileCache.clear();
+        }
         const allPaths = Array.from(
           new Set(
             [
               ...prevPaths,
-              ...(this.manifest?.changedPaths ?? []).map((c) => c.path),
+              ...nextPaths,
               ...(this.manifest?.pcFiles ?? []).map((p) => (p.startsWith('pc/') ? p : `pc/${p}`)),
             ].filter(Boolean),
           ),
         );
-        if (nextTree !== prevTree || allPaths.length > 0) {
+        if (changed || (forceNotifyOnPaths && allPaths.length > 0)) {
           this.notify({
             kind: 'draft_updated',
             treeSha256: nextTree,
@@ -528,9 +616,9 @@ export class DraftOverlayController {
             throw new Error(`SSE status ${res.status}`);
           }
           backoffMs = 250;
-          if (hasConnectedOnce) {
-            await reconcileAfterGap();
-          }
+          // P1-16: Always reconcile on FIRST connect as well as reconnects so any edit between
+          // initial `refreshManifest()` and SSE subscription is never missed!
+          await reconcileAfterGap(hasConnectedOnce);
           hasConnectedOnce = true;
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
@@ -561,7 +649,7 @@ export class DraftOverlayController {
                 }
                 const evType = (parsed.eventType as string | undefined) ?? currentEvent;
                 if (evType === 'resync_required') {
-                  await reconcileAfterGap();
+                  await reconcileAfterGap(true);
                   continue;
                 }
                 if (

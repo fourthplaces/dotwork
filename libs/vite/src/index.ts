@@ -771,56 +771,64 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     const allAffectedPcRels = expandTransitivePcDependents(changedPcRels);
 
     for (const rel of allAffectedPcRels) {
-      const pcAbs = path.join(overlay.pcDir, rel);
-      const matchedMods = collectModulesForAbsPaths(server, [
-        pcAbs,
-        `${pcAbs}.tsx`,
-        `${pcAbs}.css`,
-        `${pcAbs}${VIRTUAL_PC_CSS_SUFFIX}`,
-      ]);
-      const directCssById = server.moduleGraph.getModuleById(`${pcAbs}${VIRTUAL_PC_CSS_SUFFIX}`);
-      if (directCssById) matchedMods.add(directCssById);
+      // P1-18: Check EVERY configured `pcDir` so multi-dir workspaces invalidate and compare
+      // modules in secondary directories without collapsing onto `pcDirs[0]`!
+      const candidatePcAbs = overlay.resolvePcAbsPaths(rel);
+      const targetPcDirs = overlay.pcDirs;
+      for (let dirIdx = 0; dirIdx < candidatePcAbs.length; dirIdx++) {
+        const pcAbs = candidatePcAbs[dirIdx]!;
+        const pcBaseDir = targetPcDirs[dirIdx] ?? overlay.pcDir;
+        const matchedMods = collectModulesForAbsPaths(server, [
+          pcAbs,
+          `${pcAbs}.tsx`,
+          `${pcAbs}.css`,
+          `${pcAbs}${VIRTUAL_PC_CSS_SUFFIX}`,
+        ]);
+        const directCssById = server.moduleGraph.getModuleById(`${pcAbs}${VIRTUAL_PC_CSS_SUFFIX}`);
+        if (directCssById) matchedMods.add(directCssById);
+        if (matchedMods.size === 0) continue;
 
-      const cssMods: ViteModuleNodeLike[] = [];
-      const jsMods: ViteModuleNodeLike[] = [];
-      for (const m of matchedMods) {
-        if (isCssLikeModule(m)) cssMods.push(m);
-        else jsMods.push(m);
-      }
-
-      // Style-only fast path: if compiled JS/TSX is byte-identical, hot-swap CSS modules only
-      // for zero-reload CSS HMR even when the host does not use React Fast Refresh.
-      let jsChanged = true;
-      const prevJs = lastServedJs.get(rel);
-      if (jsMods.length > 0 && prevJs) {
-        try {
-          const recompiled = await overlay.compilePc(rel, prevJs.cssImportPath, true);
-          // P1.8 + P1.12: Abort stale HMR completion so the coalescing queue merges our paths into
-          // the newer generation instead of emitting stale WS frames or dropping disjoint files!
-          if (myGen !== hmrGeneration) return false;
-          if (recompiled.ok) {
-            const nextCode = prevJs.isDirectPc
-              ? (recompiled.js ?? recompiled.tsx ?? '')
-              : (recompiled.tsx ?? '');
-            if (hashText(nextCode) === prevJs.hash) {
-              jsChanged = false;
-            }
-          }
-        } catch {
-          if (myGen !== hmrGeneration) return false;
-          jsChanged = true;
+        const cssMods: ViteModuleNodeLike[] = [];
+        const jsMods: ViteModuleNodeLike[] = [];
+        for (const m of matchedMods) {
+          if (isCssLikeModule(m)) cssMods.push(m);
+          else jsMods.push(m);
         }
-      }
 
-      for (const cssMod of cssMods) {
-        server.moduleGraph.invalidateModule(cssMod, invalidatedModules, timestamp, true);
-        addUpdate(cssMod.type === 'css' ? 'css-update' : 'js-update', cssMod.url, cssMod.url);
-      }
+        // Style-only fast path: if compiled JS/TSX is byte-identical, hot-swap CSS modules only
+        // for zero-reload CSS HMR even when the host does not use React Fast Refresh.
+        let jsChanged = true;
+        const prevJs = lastServedJs.get(`${pcBaseDir}|${rel}`) ?? lastServedJs.get(rel);
+        if (jsMods.length > 0 && prevJs) {
+          try {
+            const recompiled = await overlay.compilePc(rel, prevJs.cssImportPath, true);
+            // P1.8 + P1.12: Abort stale HMR completion so the coalescing queue merges our paths into
+            // the newer generation instead of emitting stale WS frames or dropping disjoint files!
+            if (myGen !== hmrGeneration) return false;
+            if (recompiled.ok) {
+              const nextCode = prevJs.isDirectPc
+                ? (recompiled.js ?? recompiled.tsx ?? '')
+                : (recompiled.tsx ?? '');
+              if (hashText(nextCode) === prevJs.hash) {
+                jsChanged = false;
+              }
+            }
+          } catch {
+            if (myGen !== hmrGeneration) return false;
+            jsChanged = true;
+          }
+        }
 
-      if (jsChanged) {
-        for (const jsMod of jsMods) {
-          if (propagateHmr(jsMod, new Set())) {
-            needFullReload = true;
+        for (const cssMod of cssMods) {
+          server.moduleGraph.invalidateModule(cssMod, invalidatedModules, timestamp, true);
+          addUpdate(cssMod.type === 'css' ? 'css-update' : 'js-update', cssMod.url, cssMod.url);
+        }
+
+        if (jsChanged) {
+          for (const jsMod of jsMods) {
+            if (propagateHmr(jsMod, new Set())) {
+              needFullReload = true;
+            }
           }
         }
       }
@@ -932,7 +940,10 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     async configureServer(server) {
       rootDir = server.config.root;
       const ctrl = await ensureOverlay();
-      server.watcher?.add?.(ctrl.pcDir);
+      // P1-18: Watch ALL configured `pcDirs`, not just `pcDirs[0]`!
+      for (const dir of ctrl.pcDirs) {
+        server.watcher?.add?.(dir);
+      }
       const unsub = ctrl.onUpdate((ev) => {
         void enqueueSurgicalHmr(server, ev);
       });
@@ -1356,13 +1367,16 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
         if (!target) return null;
         const compiled = await activeOverlay.compilePc(target.pcRel, undefined, true, takeOverride);
         if (!compiled.ok) {
-          return `/* Dotwork pre-flight error: ${compiled.error ?? 'compile failed'} */`;
+          // P1-15: Fail closed on compile/revision failure instead of silently serving stale CSS!
+          throw new Error(
+            `Dotwork CSS compile failed for ${target.pcRel}: ${compiled.error ?? 'compile failed'}`,
+          );
         }
         return compiled.css ?? '';
       }
 
       // 2. Direct `*.pc` OR pre-generated `*.pc.tsx` / `*.pc.css` imports (e.g. Mothership!).
-      const pcTarget = activeOverlay.resolvePcTarget(id);
+      const pcTarget = activeOverlay.resolvePcTargetWithDir(id);
       if (pcTarget) {
         const isDirectPc = cleanId!.endsWith('.pc');
         const cssImportPath = isDirectPc
@@ -1372,8 +1386,11 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
           : `./${path.basename(pcTarget.pcRel)}.css${takeOverride ? `?take=${encodeURIComponent(takeOverride)}` : ''}`;
         const compiled = await activeOverlay.compilePc(pcTarget.pcRel, cssImportPath, true, takeOverride);
         if (!compiled.ok) {
-          // Red-screen immunity: fall back cleanly to disk if draft failed pre-flight.
-          return null;
+          // P1-15: Fail closed on compile/revision failure instead of returning `null` and
+          // falling through to stale disk companions!
+          throw new Error(
+            `Dotwork compile failed for ${pcTarget.pcRel}: ${compiled.error ?? 'compile failed'}`,
+          );
         }
         if (pcTarget.kind === 'css') {
           return compiled.css ?? '';
@@ -1382,7 +1399,7 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
           ? (compiled.js ?? compiled.tsx ?? '')
           : (compiled.tsx ?? '');
         if (!takeOverride) {
-          lastServedJs.set(pcTarget.pcRel, {
+          lastServedJs.set(`${pcTarget.pcDir}|${pcTarget.pcRel}`, {
             hash: hashText(outCode),
             cssImportPath,
             isDirectPc,

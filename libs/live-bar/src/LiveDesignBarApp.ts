@@ -1385,7 +1385,10 @@ export function mountLiveDesignBarApp(
     void dispatchPinTurn(pinId, hit, clean);
   }
 
+  let compareReqSeq = 0;
+
   async function handleToggleCompare() {
+    const reqSeq = ++compareReqSeq;
     const prevMode = compareMode;
     const nextMode: 'draft' | 'disk' = compareMode === 'draft' ? 'disk' : 'draft';
     strategyPrepareSeq += 1;
@@ -1394,17 +1397,30 @@ export function mountLiveDesignBarApp(
     render();
     try {
       const result = await toggleCompareMode(fetch, nextMode);
+      // P2-5: Ignore stale completions from superseded rapid compare toggles!
+      if (destroyed || reqSeq !== compareReqSeq) {
+        return;
+      }
       if (!result.ok) {
         compareMode = prevMode;
-        render();
-        showToast(result.error ?? 'Failed to switch compare mode', 'error');
+        await refreshConfig().catch(() => {});
+        if (!destroyed && reqSeq === compareReqSeq) {
+          render();
+          showToast(result.error ?? 'Failed to switch compare mode', 'error');
+        }
         return;
       }
       showToast(nextMode === 'disk' ? 'Showing original disk files' : 'Showing live state', 'info');
     } catch {
+      if (destroyed || reqSeq !== compareReqSeq) {
+        return;
+      }
       compareMode = prevMode;
-      render();
-      showToast('Failed to switch compare mode', 'error');
+      await refreshConfig().catch(() => {});
+      if (!destroyed && reqSeq === compareReqSeq) {
+        render();
+        showToast('Failed to switch compare mode', 'error');
+      }
     }
   }
 
@@ -1414,6 +1430,9 @@ export function mountLiveDesignBarApp(
     activeSaveOpSeq = keepSeq;
     const keepSessionId = config.sessionId;
     const keepRefName = config.refName;
+    // P1-17: Bind auto-Keep to the exact revision the user actually saw when clicking Keep!
+    const displayedDraftTreeSha = config.manifest?.draftTreeSha256 ?? '';
+    const displayedMainTreeSha = config.manifest?.mainTreeSha256 ?? '';
     const isCurrentKeepContext = () =>
       !destroyed &&
       keepSeq === strategyPrepareSeq &&
@@ -1443,7 +1462,16 @@ export function mountLiveDesignBarApp(
         showToast(prep.error ?? 'Failed to prepare save', 'error');
         return;
       }
-      if (prep.needsReview) {
+      const revisionDrifted =
+        (displayedDraftTreeSha.length > 0 &&
+          typeof prep.payload.draftTreeSha256 === 'string' &&
+          prep.payload.draftTreeSha256.length > 0 &&
+          prep.payload.draftTreeSha256 !== displayedDraftTreeSha) ||
+        (displayedMainTreeSha.length > 0 &&
+          typeof prep.payload.mainTreeSha256 === 'string' &&
+          prep.payload.mainTreeSha256.length > 0 &&
+          prep.payload.mainTreeSha256 !== displayedMainTreeSha);
+      if (prep.needsReview || revisionDrifted) {
         saveState = {
           open: true,
           preparing: false,
@@ -1468,6 +1496,12 @@ export function mountLiveDesignBarApp(
           preparedTreeSha256: prep.payload.draftTreeSha256,
           preparedMainTreeSha256: prep.payload.mainTreeSha256,
         };
+        if (revisionDrifted && !prep.needsReview) {
+          showToast(
+            'Draft changed while preparing — review updated changes before saving',
+            'info',
+          );
+        }
         return;
       }
       const autoBeatId = prep.payload.beatId;

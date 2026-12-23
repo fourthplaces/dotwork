@@ -7,10 +7,10 @@
 //! - Crash recovery [`recover_pending_disk_tx_if_present`] with CAS dir-fsync retry, unconditional
 //!   destination parent-directory fsync (even on retried `Skip` entries), and fail-closed metadata checks.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Barrier, Mutex, OnceLock};
+use std::sync::{Arc, Barrier, Condvar, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -77,24 +77,55 @@ fn write_file_synced_with_mode(
     f.sync_all()
 }
 
+/// Zero-leak in-process exclusive destination lock backed by `Mutex<HashSet<PathBuf>> + Condvar`
+/// (P2-6): immediately removes its key on `Drop` so long-running daemons never accumulate leaked
+/// mutexes across transient workspaces.
+struct InprocDestLockGuard {
+    key: PathBuf,
+}
+
+fn inproc_dest_lock_table() -> &'static (Mutex<HashSet<PathBuf>>, Condvar) {
+    static DEST_LOCKS: OnceLock<(Mutex<HashSet<PathBuf>>, Condvar)> = OnceLock::new();
+    DEST_LOCKS.get_or_init(|| (Mutex::new(HashSet::new()), Condvar::new()))
+}
+
+fn acquire_inproc_dest_lock(canon: &Path) -> InprocDestLockGuard {
+    let (mu, cv) = inproc_dest_lock_table();
+    let mut held = mu.lock().unwrap_or_else(|p| p.into_inner());
+    while held.contains(canon) {
+        held = cv.wait(held).unwrap_or_else(|p| p.into_inner());
+    }
+    let key = canon.to_path_buf();
+    held.insert(key.clone());
+    InprocDestLockGuard { key }
+}
+
+impl Drop for InprocDestLockGuard {
+    fn drop(&mut self) {
+        let (mu, cv) = inproc_dest_lock_table();
+        let mut held = mu.lock().unwrap_or_else(|p| p.into_inner());
+        held.remove(&self.key);
+        cv.notify_all();
+    }
+}
+
 /// Cross-session & cross-process exclusive locks keyed by canonical physical destination path
 /// (acquired strictly in ascending lexicographic order AFTER any `PersistDirLock`), used by BOTH
 /// forward publication AND crash recovery (P0.1 + P0.3) so overlapping single-file and directory
 /// Dotwork sessions NEVER concurrently mutate or roll back the same physical file!
 pub(crate) struct PhysicalDestLocks {
-    _guards: Vec<(std::sync::MutexGuard<'static, ()>, std::fs::File)>,
-}
-
-fn inproc_dest_mutex(canon: &Path) -> &'static Mutex<()> {
-    static DEST_LOCKS: OnceLock<Mutex<HashMap<PathBuf, &'static Mutex<()>>>> = OnceLock::new();
-    let map = DEST_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
-    guard
-        .entry(canon.to_path_buf())
-        .or_insert_with(|| Box::leak(Box::new(Mutex::new(()))))
+    _guards: Vec<(InprocDestLockGuard, std::fs::File)>,
 }
 
 fn physical_dest_lock_dir() -> PathBuf {
+    // Honor `DOTWORK_HISTORY_DIR` sibling when explicitly set (for test/sandbox isolation across
+    // anchors AND child processes), falling back to `$HOME/.dotwork/dest-locks` in production!
+    if let Some(hist) = std::env::var_os("DOTWORK_HISTORY_DIR").filter(|v| !v.is_empty()) {
+        let hist_p = PathBuf::from(hist);
+        if let Some(parent) = hist_p.parent() {
+            return parent.join("dest-locks");
+        }
+    }
     let base = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
@@ -102,20 +133,186 @@ fn physical_dest_lock_dir() -> PathBuf {
     base.join(".dotwork").join("dest-locks")
 }
 
-fn acquire_physical_dest_locks(
+fn dest_owner_record_path(canon: &Path) -> PathBuf {
+    let key_hash = sha256_hex(canon.to_string_lossy().as_bytes());
+    physical_dest_lock_dir().join(format!("dest-{key_hash}.owner.json"))
+}
+
+/// Durable cross-anchor ownership record written alongside `dest-<hash>.lock` while a disk
+/// transaction holds an unresolved `pending.json` journal (P0-1). Lets any separately anchored
+/// Dotwork session (e.g. single-file vs directory) discover unresolved cross-anchor transactions
+/// covering its physical destinations AND lets recovery verify it still owns a mutated file!
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DestActiveTxOwner {
+    tx_id: String,
+    tx_dir: String,
+    canon_dst: String,
+}
+
+fn tx_dir_has_unresolved_journal(tx_dir: &Path) -> Result<bool, String> {
+    for name in ["pending.json", "pending-priors"] {
+        let p = tx_dir.join(name);
+        match std::fs::symlink_metadata(&p) {
+            Ok(_) => return Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "Cannot inspect cross-anchor disk-tx journal {}: {e}",
+                    p.display()
+                ));
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn read_dest_active_owner(canon: &Path) -> Result<Option<DestActiveTxOwner>, String> {
+    let owner_path = dest_owner_record_path(canon);
+    match std::fs::symlink_metadata(&owner_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(m) if m.is_file() => {
+            let raw = std::fs::read(&owner_path).map_err(|e| {
+                format!(
+                    "Read cross-anchor destination ownership record {}: {e}",
+                    owner_path.display()
+                )
+            })?;
+            let owner: DestActiveTxOwner = serde_json::from_slice(&raw).map_err(|e| {
+                format!(
+                    "Corrupt cross-anchor destination ownership record {}: {e}",
+                    owner_path.display()
+                )
+            })?;
+            Ok(Some(owner))
+        }
+        Ok(_) => Err(format!(
+            "Unexpected non-regular cross-anchor ownership record at {}",
+            owner_path.display()
+        )),
+        Err(e) => Err(format!(
+            "Stat cross-anchor destination ownership record {}: {e}",
+            owner_path.display()
+        )),
+    }
+}
+
+/// P0-1 + P1-1: Verify that `canon_dst` is NOT currently owned by an unresolved cross-anchor
+/// disk transaction. Must be called while holding `PhysicalDestLocks` (or during startup scan).
+pub(crate) fn check_no_unresolved_dest_owner(canon_dst: &Path) -> Result<(), String> {
+    let Some(owner) = read_dest_active_owner(canon_dst)? else {
+        return Ok(());
+    };
+    let owner_tx_dir = PathBuf::from(&owner.tx_dir);
+    if tx_dir_has_unresolved_journal(&owner_tx_dir)? {
+        return Err(format!(
+            "Destination `{}` is held by an unresolved disk transaction `{}` at {}; recover that workspace before modifying or loading this file.",
+            canon_dst.display(),
+            owner.tx_id,
+            owner_tx_dir.display()
+        ));
+    }
+    // Stale ownership marker whose journal was already finalized cleanly — remove it.
+    let _ = remove_file_not_found_ok(&dest_owner_record_path(canon_dst));
+    Ok(())
+}
+
+fn next_unique_tx_nonce() -> u128 {
+    static NEXT_NONCE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = NEXT_NONCE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as u128;
+    // Combine wall-clock timestamp with a strictly monotonic in-process counter so concurrent
+    // threads on microsecond-granularity clocks (macOS) NEVER collide on `.tmp` filenames or `tx_id`!
+    (ts << 24) | (seq & 0x00ff_ffff)
+}
+
+fn write_file_synced_exclusive(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+fn write_dest_active_owners(
+    canon_dsts: &BTreeSet<PathBuf>,
+    tx_id: &str,
+    tx_dir: &Path,
+    pid: u32,
+    nonce: u128,
+) -> Result<(), String> {
+    let lock_dir = physical_dest_lock_dir();
+    crate::history_engine::persist::create_dir_all_durable(&lock_dir)
+        .map_err(|e| format!("create destination lock dir {}: {e}", lock_dir.display()))?;
+    let canon_tx_dir = SessionStore::canonical_or_absolute(tx_dir);
+    for (idx, canon_dst) in canon_dsts.iter().enumerate() {
+        let owner_path = dest_owner_record_path(canon_dst);
+        let tmp = lock_dir.join(format!(".owner-{pid}-{nonce}-{idx}.tmp"));
+        let payload = serde_json::to_vec(&DestActiveTxOwner {
+            tx_id: tx_id.to_string(),
+            tx_dir: canon_tx_dir.to_string_lossy().to_string(),
+            canon_dst: canon_dst.to_string_lossy().to_string(),
+        })
+        .map_err(|e| format!("serialize destination owner: {e}"))?;
+        write_file_synced_exclusive(&tmp, &payload)
+            .map_err(|e| format!("write destination owner temp {}: {e}", tmp.display()))?;
+        if let Err(e) = std::fs::rename(&tmp, &owner_path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!(
+                "install destination owner {}: {e}",
+                owner_path.display()
+            ));
+        }
+    }
+    fsync_dir_checked(&lock_dir)
+}
+
+fn clear_dest_active_owners(canon_dsts: &BTreeSet<PathBuf>, expected_tx_id: &str) {
+    if expected_tx_id.is_empty() || canon_dsts.is_empty() {
+        return;
+    }
+    let mut removed_any = false;
+    for canon_dst in canon_dsts {
+        if let Ok(Some(owner)) = read_dest_active_owner(canon_dst) {
+            if owner.tx_id == expected_tx_id {
+                if remove_file_not_found_ok(&dest_owner_record_path(canon_dst)).is_ok() {
+                    removed_any = true;
+                }
+            }
+        }
+    }
+    if removed_any {
+        let _ = fsync_dir_checked(&physical_dest_lock_dir());
+    }
+}
+
+/// P1-2: Explicit `remove_file` treating ONLY `ErrorKind::NotFound` as absent and propagating
+/// every other filesystem error instead of relying on `Path::exists()` / `Path::is_file()`.
+fn remove_file_not_found_ok(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("remove {}: {e}", path.display())),
+    }
+}
+
+pub(crate) fn acquire_physical_dest_locks(
     sorted_canon_dsts: &BTreeSet<PathBuf>,
 ) -> Result<PhysicalDestLocks, String> {
     if sorted_canon_dsts.is_empty() {
         return Ok(PhysicalDestLocks { _guards: Vec::new() });
     }
     let lock_dir = physical_dest_lock_dir();
-    std::fs::create_dir_all(&lock_dir)
+    crate::history_engine::persist::create_dir_all_durable(&lock_dir)
         .map_err(|e| format!("create destination lock dir {}: {e}", lock_dir.display()))?;
     let mut guards = Vec::with_capacity(sorted_canon_dsts.len());
     for canon in sorted_canon_dsts {
-        let inproc = inproc_dest_mutex(canon)
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let inproc = acquire_inproc_dest_lock(canon);
         let key_hash = sha256_hex(canon.to_string_lossy().as_bytes());
         let lock_path = lock_dir.join(format!("dest-{key_hash}.lock"));
         let file = std::fs::OpenOptions::new()
@@ -162,6 +359,8 @@ pub(crate) struct DiskTxCasCommitMarker {
 #[serde(rename_all = "camelCase")]
 struct DiskTxManifest {
     version: u32,
+    #[serde(default)]
+    tx_id: String,
     entries: Vec<DiskTxManifestEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cas_commit: Option<DiskTxCasCommitMarker>,
@@ -236,7 +435,10 @@ fn is_valid_sha256_hex(s: &str) -> bool {
 ///    target file states or running rollback, holding them through parent fsync & journal cleanup!
 /// 5. P0.2: Synchronize EVERY manifest destination's parent directory (including `Skip` entries!)
 ///    BEFORE clearing the journal so retried recovery never discards unconfirmed directory durability.
-pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, String> {
+pub(crate) fn recover_pending_disk_tx_if_present(
+    tx_dir: &Path,
+    allowed_roots: &[PathBuf],
+) -> Result<bool, String> {
     let pending_path = tx_dir.join("pending.json");
     match std::fs::symlink_metadata(&pending_path) {
         Ok(meta) if meta.is_file() => {}
@@ -285,6 +487,63 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
             pending_path.display()
         ));
     }
+    // P0-2: Validate every manifest destination is strictly absolute, unique, and confined to
+    // `allowed_roots` BEFORE acquiring locks or touching the filesystem!
+    let mut conflicts: Vec<String> = Vec::new();
+    let mut seen_indices: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_dsts: BTreeSet<PathBuf> = BTreeSet::new();
+    let canon_allowed_roots: Vec<PathBuf> = allowed_roots
+        .iter()
+        .map(|r| SessionStore::canonical_or_absolute(r))
+        .collect();
+    for entry in &manifest.entries {
+        if !seen_indices.insert(entry.idx) {
+            conflicts.push(format!("duplicate manifest entry idx `{}`", entry.idx));
+            continue;
+        }
+        let raw_dst = Path::new(&entry.dst);
+        if !raw_dst.is_absolute() {
+            conflicts.push(format!(
+                "refusing relative recovery destination `{}` in manifest",
+                entry.dst
+            ));
+            continue;
+        }
+        let canon_dst = SessionStore::canonical_or_absolute(raw_dst);
+        if !canon_allowed_roots.is_empty()
+            && !canon_allowed_roots.iter().any(|root| canon_dst.starts_with(root))
+        {
+            conflicts.push(format!(
+                "recovery destination `{}` is outside authorized workspace roots",
+                canon_dst.display()
+            ));
+            continue;
+        }
+        if !seen_dsts.insert(canon_dst.clone()) {
+            conflicts.push(format!(
+                "duplicate canonical recovery destination `{}`",
+                canon_dst.display()
+            ));
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(format!(
+            "Crash recovery conflict in {} (refusing to use malformed or out-of-root manifest): {}",
+            tx_dir.display(),
+            conflicts.join("; ")
+        ));
+    }
+    let effective_tx_id = if !manifest.tx_id.is_empty() {
+        manifest.tx_id.clone()
+    } else {
+        manifest
+            .cas_commit
+            .as_ref()
+            .map(|m| m.tx_id.clone())
+            .unwrap_or_default()
+    };
+    let _dest_locks = acquire_physical_dest_locks(&seen_dsts)?;
+
     if let Some(ref marker) = manifest.cas_commit {
         let cas_dir = PathBuf::from(&marker.cas_dir);
         let commit_info = crate::history_engine::persist::read_head_commit_info_strict(&cas_dir)?;
@@ -299,37 +558,11 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
                         "Crash recovery finalized CAS head sync, but disk-tx journal directory fsync failed: {warn}"
                     ));
                 }
+                clear_dest_active_owners(&seen_dsts, &effective_tx_id);
                 return Ok(true);
             }
         }
     }
-
-    // P0.1: Pre-validate unique indices/destinations AND acquire sorted cross-session
-    // `PhysicalDestLocks` BEFORE reading ANY destination file state or modifying disk!
-    let mut conflicts: Vec<String> = Vec::new();
-    let mut seen_indices: BTreeSet<usize> = BTreeSet::new();
-    let mut seen_dsts: BTreeSet<PathBuf> = BTreeSet::new();
-    for entry in &manifest.entries {
-        if !seen_indices.insert(entry.idx) {
-            conflicts.push(format!("duplicate manifest entry idx `{}`", entry.idx));
-            continue;
-        }
-        let canon_dst = SessionStore::canonical_or_absolute(Path::new(&entry.dst));
-        if !seen_dsts.insert(canon_dst.clone()) {
-            conflicts.push(format!(
-                "duplicate canonical recovery destination `{}`",
-                canon_dst.display()
-            ));
-        }
-    }
-    if !conflicts.is_empty() {
-        return Err(format!(
-            "Crash recovery conflict in {} (refusing to use malformed manifest): {}",
-            tx_dir.display(),
-            conflicts.join("; ")
-        ));
-    }
-    let _dest_locks = acquire_physical_dest_locks(&seen_dsts)?;
 
     enum RecoveryAction {
         Skip,
@@ -452,6 +685,32 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
             _ => false,
         };
         if matches_after {
+            // P0-1: Verify this transaction still holds durable cross-anchor ownership of `dst`
+            // before rolling back matching bytes (prevents rolling back another Dotwork session's
+            // later commit that independently produced the same bytes!).
+            if !effective_tx_id.is_empty() {
+                let canon_dst = SessionStore::canonical_or_absolute(&dst);
+                match read_dest_active_owner(&canon_dst)? {
+                    Some(owner) if owner.tx_id == effective_tx_id => {}
+                    Some(owner) => {
+                        conflicts.push(format!(
+                            "{}: destination is now owned by a different transaction `{}` (expected `{}`)",
+                            dst.display(),
+                            owner.tx_id,
+                            effective_tx_id
+                        ));
+                        continue;
+                    }
+                    None => {
+                        conflicts.push(format!(
+                            "{}: missing durable destination ownership record for transaction `{}` (refusing to roll back unowned bytes)",
+                            dst.display(),
+                            effective_tx_id
+                        ));
+                        continue;
+                    }
+                }
+            }
             match verified_prior {
                 None => plan.push((entry, RecoveryAction::RollbackToMissing)),
                 Some(orig_bytes) => plan.push((entry, RecoveryAction::RollbackToFile(orig_bytes))),
@@ -476,10 +735,7 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
     }
 
     let pid = std::process::id();
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nonce = next_unique_tx_nonce();
     // P0.2: Collect EVERY manifest entry's parent directory (including `Skip` entries!) so a
     // retried recovery after an earlier post-rename parent-fsync failure STILL confirms every
     // destination parent directory's durability BEFORE clearing `pending.json`!
@@ -493,10 +749,8 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
         match action {
             RecoveryAction::Skip => continue,
             RecoveryAction::RollbackToMissing => {
-                if dst.exists() {
-                    if let Err(e) = std::fs::remove_file(&dst) {
-                        errors.push(format!("remove {}: {e}", dst.display()));
-                    }
+                if let Err(e) = remove_file_not_found_ok(&dst) {
+                    errors.push(e);
                 }
             }
             RecoveryAction::RollbackToFile(orig_bytes) => {
@@ -549,6 +803,7 @@ pub(crate) fn recover_pending_disk_tx_if_present(tx_dir: &Path) -> Result<bool, 
             "Crash recovery rolled back disk, but disk-tx journal directory fsync failed: {warn}"
         ));
     }
+    clear_dest_active_owners(&seen_dsts, &effective_tx_id);
     Ok(true)
 }
 
@@ -565,6 +820,10 @@ pub enum TestDiskBatchFault {
     FailJournalDirSync,
     FailRecoveryParentDirSync,
     BarrierAfterDestLock(Arc<Barrier>),
+    TwoStageDestLockBarrier {
+        arrived: Arc<Barrier>,
+        release: Arc<Barrier>,
+    },
     ExternalEditBeforeRollback {
         after_op: usize,
         target: PathBuf,
@@ -643,18 +902,28 @@ fn maybe_inject_test_recovery_parent_sync_fault() -> Result<(), String> {
 }
 
 fn maybe_trigger_test_dest_lock_barrier() {
-    let barrier = TEST_DISK_BATCH_FAULT.with(|cell| {
+    let maybe_action = TEST_DISK_BATCH_FAULT.with(|cell| {
         let mut slot = cell.borrow_mut();
-        if let Some(TestDiskBatchFault::BarrierAfterDestLock(b)) = slot.as_ref() {
-            let cloned = b.clone();
-            *slot = None;
-            Some(cloned)
-        } else {
-            None
+        match slot.as_ref() {
+            Some(TestDiskBatchFault::BarrierAfterDestLock(b)) => {
+                let cloned = b.clone();
+                *slot = None;
+                Some((cloned, None))
+            }
+            Some(TestDiskBatchFault::TwoStageDestLockBarrier { arrived, release }) => {
+                let a = arrived.clone();
+                let r = release.clone();
+                *slot = None;
+                Some((a, Some(r)))
+            }
+            _ => None,
         }
     });
-    if let Some(b) = barrier {
-        b.wait();
+    if let Some((first, second)) = maybe_action {
+        first.wait();
+        if let Some(rel) = second {
+            rel.wait();
+        }
     }
 }
 
@@ -689,6 +958,8 @@ struct AppliedOpRecord {
 /// - [`PreparedDiskTxCommit::rollback`] (pre-CAS failure: conflict-aware restores before-images).
 pub(crate) struct PreparedDiskTxCommit {
     tx_dir: Option<PathBuf>,
+    tx_id: String,
+    owned_dsts: BTreeSet<PathBuf>,
     records: Vec<AppliedOpRecord>,
     touched_parents: BTreeSet<PathBuf>,
     applied_count: usize,
@@ -705,7 +976,12 @@ impl PreparedDiskTxCommit {
             return Ok(None);
         };
         match finalize_disk_tx_commit(dir) {
-            Ok(warn) => Ok(warn),
+            Ok(warn) => {
+                if warn.is_none() {
+                    clear_dest_active_owners(&self.owned_dsts, &self.tx_id);
+                }
+                Ok(warn)
+            }
             Err(err) => self.rollback(err),
         }
     }
@@ -728,7 +1004,12 @@ impl PreparedDiskTxCommit {
             ));
         }
         match finalize_disk_tx_commit(dir) {
-            Ok(warn) => warn,
+            Ok(warn) => {
+                if warn.is_none() {
+                    clear_dest_active_owners(&self.owned_dsts, &self.tx_id);
+                }
+                warn
+            }
             Err(err) => Some(format!(
                 "Disk + CAS committed, but clearing disk-tx pending.json failed (disk NOT rolled back; recovery will finalize): {err}"
             )),
@@ -740,6 +1021,8 @@ impl PreparedDiskTxCommit {
             &self.records,
             &self.touched_parents,
             self.tx_dir.as_deref(),
+            &self.tx_id,
+            &self.owned_dsts,
             self.applied_count,
             self.pid,
             self.nonce,
@@ -766,6 +1049,8 @@ fn rollback_applied_disk_batch(
     records: &[AppliedOpRecord],
     touched_parents: &BTreeSet<PathBuf>,
     tx_dir: Option<&Path>,
+    tx_id: &str,
+    owned_dsts: &BTreeSet<PathBuf>,
     applied_count: usize,
     pid: u32,
     nonce: u128,
@@ -827,10 +1112,8 @@ fn rollback_applied_disk_batch(
         let rec = &records[ridx];
         match &rec.prior {
             DiskBatchPriorState::Missing => {
-                if rec.dst.exists() {
-                    if let Err(e) = std::fs::remove_file(&rec.dst) {
-                        rollback_errors.push(format!("remove {}: {e}", rec.dst.display()));
-                    }
+                if let Err(e) = remove_file_not_found_ok(&rec.dst) {
+                    rollback_errors.push(e);
                 }
             }
             DiskBatchPriorState::File(orig_bytes) => {
@@ -865,6 +1148,7 @@ fn rollback_applied_disk_batch(
         if let Some(dir) = tx_dir {
             let _ = cleanup_disk_tx_dir(dir);
         }
+        clear_dest_active_owners(owned_dsts, tx_id);
         return Err(err);
     }
     Err(format!(
@@ -883,13 +1167,12 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
     cas_commit: Option<DiskTxCasCommitMarker>,
 ) -> Result<PreparedDiskTxCommit, String> {
     let pid = std::process::id();
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nonce = next_unique_tx_nonce();
     if ops.is_empty() {
         return Ok(PreparedDiskTxCommit {
             tx_dir: None,
+            tx_id: String::new(),
+            owned_dsts: BTreeSet::new(),
             records: Vec::new(),
             touched_parents: BTreeSet::new(),
             applied_count: 0,
@@ -912,6 +1195,17 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
         }
     }
     let dest_locks = acquire_physical_dest_locks(&seen_dsts)?;
+    // P0-1: Check durable cross-anchor active-tx ownership for EVERY destination BEFORE staging or
+    // publishing so a separately anchored session (e.g. single-file vs directory) NEVER writes
+    // into a file owned by an unresolved crash journal!
+    for canon in &seen_dsts {
+        check_no_unresolved_dest_owner(canon)?;
+    }
+    let batch_tx_id = cas_commit
+        .as_ref()
+        .map(|m| m.tx_id.clone())
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| format!("disk-{pid}-{nonce}"));
     if let Some(dir) = tx_dir {
         let pending_p = dir.join("pending.json");
         match std::fs::symlink_metadata(&pending_p) {
@@ -1065,10 +1359,15 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
         }
         let mut entries = Vec::with_capacity(records.len());
         for (idx, rec) in records.iter().enumerate() {
+            // P0-2: ALWAYS persist canonical absolute destination paths in `pending.json` so
+            // crash recovery is completely independent of process working directory!
+            let canon_dst_str = SessionStore::canonical_or_absolute(&rec.dst)
+                .to_string_lossy()
+                .to_string();
             match &rec.prior {
                 DiskBatchPriorState::Missing => entries.push(DiskTxManifestEntry {
                     idx,
-                    dst: rec.dst.to_string_lossy().to_string(),
+                    dst: canon_dst_str,
                     prior_kind: "missing".to_string(),
                     prior_file: None,
                     prior_sha256: None,
@@ -1086,7 +1385,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                     }
                     entries.push(DiskTxManifestEntry {
                         idx,
-                        dst: rec.dst.to_string_lossy().to_string(),
+                        dst: canon_dst_str,
                         prior_kind: "file".to_string(),
                         prior_file: Some(rel_file),
                         prior_sha256: Some(sha256_hex(orig_bytes)),
@@ -1104,6 +1403,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
         }
         let manifest = DiskTxManifest {
             version: 2,
+            tx_id: batch_tx_id.clone(),
             entries,
             cas_commit,
         };
@@ -1125,6 +1425,14 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
         }
         if let Err(e) = fsync_dir_checked(dir) {
             cleanup_tmps(&staged_tmps);
+            let _ = cleanup_disk_tx_dir(dir);
+            return Err(e);
+        }
+        // P0-1: Durably register cross-anchor active ownership for every destination BEFORE
+        // performing any rename/remove so separately anchored sessions see this journal!
+        if let Err(e) = write_dest_active_owners(&seen_dsts, &batch_tx_id, dir, pid, nonce) {
+            cleanup_tmps(&staged_tmps);
+            clear_dest_active_owners(&seen_dsts, &batch_tx_id);
             let _ = cleanup_disk_tx_dir(dir);
             return Err(e);
         }
@@ -1159,6 +1467,8 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                         &records,
                         &touched_parents,
                         tx_dir,
+                        &batch_tx_id,
+                        &seen_dsts,
                         applied_count,
                         pid,
                         nonce,
@@ -1172,6 +1482,8 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                         &records,
                         &touched_parents,
                         tx_dir,
+                        &batch_tx_id,
+                        &seen_dsts,
                         applied_count,
                         pid,
                         nonce,
@@ -1208,6 +1520,8 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                 &records,
                 &touched_parents,
                 tx_dir,
+                &batch_tx_id,
+                &seen_dsts,
                 applied_count,
                 pid,
                 nonce,
@@ -1221,14 +1535,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                 std::fs::rename(tmp, dst)
                     .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), dst.display()))
             }
-            DiskBatchOp::Remove { dst } => {
-                if dst.exists() {
-                    std::fs::remove_file(dst)
-                        .map_err(|e| format!("remove_file {}: {e}", dst.display()))
-                } else {
-                    Ok(())
-                }
-            }
+            DiskBatchOp::Remove { dst } => remove_file_not_found_ok(dst),
         };
         if let Err(err) = step_res {
             cleanup_tmps(&staged_tmps[idx..]);
@@ -1236,6 +1543,8 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                 &records,
                 &touched_parents,
                 tx_dir,
+                &batch_tx_id,
+                &seen_dsts,
                 applied_count,
                 pid,
                 nonce,
@@ -1266,6 +1575,8 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                 &records,
                 &touched_parents,
                 tx_dir,
+                &batch_tx_id,
+                &seen_dsts,
                 applied_count,
                 pid,
                 nonce,
@@ -1276,6 +1587,8 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
     }
     Ok(PreparedDiskTxCommit {
         tx_dir: tx_dir.map(Path::to_path_buf),
+        tx_id: batch_tx_id,
+        owned_dsts: seen_dsts,
         records,
         touched_parents,
         applied_count,

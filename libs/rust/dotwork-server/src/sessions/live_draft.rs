@@ -198,9 +198,9 @@ pub(super) fn diff_tree_paths(base: &TreeView<'_>, draft: &TreeView<'_>) -> Vec<
     out
 }
 
-/// P2.2: Count ALL beats reachable from `ref_name`'s tip (traversing BOTH `parent_id` AND
-/// `merge_parents`) that are NOT reachable from `main`, adding each beat's `compacted_parent_hops`
-/// so displayed unsaved beat counts stay monotonic across auto-compaction and merge commits!
+/// P2.2 + P1-7: Count ALL beats reachable from `ref_name`'s tip (traversing BOTH `parent_id` AND
+/// `merge_parents`) that are NOT reachable from `main`, deduplicating shared `compacted_ancestors`
+/// across diamond DAG paths so displayed unsaved beat counts stay exact across compaction & merges!
 fn count_beats_ahead(h: &GraphHistoryStore, ref_name: &str) -> usize {
     let Some(tip) = h.resolve_ref(ref_name).map(str::to_string) else {
         return 0;
@@ -211,8 +211,9 @@ fn count_beats_ahead(h: &GraphHistoryStore, ref_name: &str) -> usize {
     }
     let main_ancestors = h.reachable_ancestors(main_id);
     let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut compacted_ids: BTreeSet<String> = BTreeSet::new();
+    let mut legacy_extra_hops = 0usize;
     let mut stack: Vec<String> = vec![tip];
-    let mut count = 0usize;
     while let Some(cur_id) = stack.pop() {
         if main_ancestors.contains(&cur_id) || !visited.insert(cur_id.clone()) {
             continue;
@@ -220,7 +221,15 @@ fn count_beats_ahead(h: &GraphHistoryStore, ref_name: &str) -> usize {
         let Some(beat) = h.get_beat(&cur_id) else {
             continue;
         };
-        count = count.saturating_add(1 + beat.compacted_parent_hops);
+        for anc_id in &beat.compacted_ancestors {
+            if !main_ancestors.contains(anc_id) {
+                compacted_ids.insert(anc_id.clone());
+            }
+        }
+        legacy_extra_hops = legacy_extra_hops.saturating_add(
+            beat.compacted_parent_hops
+                .saturating_sub(beat.compacted_ancestors.len()),
+        );
         if let Some(ref parent) = beat.parent_id {
             if !main_ancestors.contains(parent) && !visited.contains(parent) {
                 stack.push(parent.clone());
@@ -232,7 +241,11 @@ fn count_beats_ahead(h: &GraphHistoryStore, ref_name: &str) -> usize {
             }
         }
     }
-    count
+    compacted_ids.retain(|id| !visited.contains(id));
+    visited
+        .len()
+        .saturating_add(compacted_ids.len())
+        .saturating_add(legacy_extra_hops)
 }
 
 fn build_draft_picks(
@@ -937,7 +950,7 @@ pub(super) fn effective_ref_revision_hash(
     compute_review_draft_hash(raw_tree_sha, &pending_dels)
 }
 
-fn compute_review_draft_hash(tree_sha: &str, pending_deletes: &[String]) -> String {
+pub(super) fn compute_review_draft_hash(tree_sha: &str, pending_deletes: &[String]) -> String {
     if pending_deletes.is_empty() {
         return tree_sha.to_string();
     }
@@ -1157,7 +1170,7 @@ pub(super) fn commit_post_publish_disk_images(
     // Seed `prev_main_beat_id` with any already-published non-`.pc` entries from the nearest
     // earlier beat on the undo stack (in case an intervening `.pc`-only beat sat between Keeps).
     if let Some(p_pos) = prev_pos {
-        let mut carried: BTreeMap<String, (PathBuf, Option<Vec<u8>>)> = BTreeMap::new();
+        let mut carried: BTreeMap<String, (PathBuf, Option<std::sync::Arc<[u8]>>)> = BTreeMap::new();
         for earlier_id in stack[..p_pos].iter().rev() {
             if let Some(m) = s.beat_host_disk_images.get(earlier_id) {
                 for (k, v) in m {
@@ -1175,10 +1188,12 @@ pub(super) fn commit_post_publish_disk_images(
     }
 
     for (ws_path, (dst, orig_opt)) in &prev_disk_images {
+        let orig_arc: Option<std::sync::Arc<[u8]>> =
+            orig_opt.as_ref().map(|v| std::sync::Arc::from(v.as_slice()));
         s.beat_host_disk_images
             .entry(prev_main_beat_id.to_string())
             .or_default()
-            .insert(ws_path.clone(), (dst.clone(), orig_opt.clone()));
+            .insert(ws_path.clone(), (dst.clone(), orig_arc.clone()));
         if let Some(p_pos) = prev_pos {
             for earlier_id in &stack[..p_pos] {
                 let already = s
@@ -1202,11 +1217,11 @@ pub(super) fn commit_post_publish_disk_images(
                         continue;
                     }
                     // For all non-memory-only earlier beats (including `b0` loaded from disk and
-                    // intervening `.pc`-only beats), disk held `orig_opt` prior to this publish!
+                    // intervening `.pc`-only beats), disk held `orig_arc` prior to this publish!
                     s.beat_host_disk_images
                         .entry(earlier_id.clone())
                         .or_default()
-                        .insert(ws_path.clone(), (dst.clone(), orig_opt.clone()));
+                        .insert(ws_path.clone(), (dst.clone(), orig_arc.clone()));
                 }
             }
         }
@@ -1218,7 +1233,9 @@ pub(super) fn commit_post_publish_disk_images(
         .cloned()
         .unwrap_or_default();
     for (ws_path, dst, new_opt) in written_non_pc {
-        new_map.insert(ws_path.clone(), (dst.clone(), new_opt.clone()));
+        let new_arc: Option<std::sync::Arc<[u8]>> =
+            new_opt.as_ref().map(|v| std::sync::Arc::from(v.as_slice()));
+        new_map.insert(ws_path.clone(), (dst.clone(), new_arc));
     }
     if !new_map.is_empty() {
         s.beat_host_disk_images
@@ -1387,11 +1404,27 @@ pub(super) fn prepare_companion_disk_ops(
         for ext in ["tsx", "css"] {
             let comp_abs = PathBuf::from(format!("{}.{ext}", pc_abs.display()));
             let canon_comp = SessionStore::canonical_or_absolute(&comp_abs);
+            let exists_on_disk = match std::fs::symlink_metadata(&comp_abs) {
+                Ok(m) if m.is_file() => true,
+                Ok(_) => {
+                    return Err(format!(
+                        "Refusing to remove non-regular companion path: {}",
+                        comp_abs.display()
+                    ));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => {
+                    return Err(format!(
+                        "Failed to inspect companion {} before removal: {e}",
+                        comp_abs.display()
+                    ));
+                }
+            };
             let should_remove = allowed_ok(&canon_comp)
                 && pre_existing_companions
                     .map(|set| set.contains(&canon_comp))
-                    .unwrap_or_else(|| comp_abs.is_file());
-            if should_remove && comp_abs.is_file() {
+                    .unwrap_or(exists_on_disk);
+            if should_remove && exists_on_disk {
                 companion_expected_fps.insert(
                     canon_comp.clone(),
                     expected_companion_fp(rel, ext, &comp_abs, &canon_comp),
@@ -2015,20 +2048,26 @@ impl SessionStore {
             })?;
             (load_draft_baselines(&dir), BTreeMap::new(), legacy_scopes)
         };
+        // P1-4: Reconstruct ALL persisted Takes into cloned temporary state FIRST and commit into
+        // `s` ONLY AFTER every Take succeeds, so a corrupt or failing Nth Take NEVER leaves half-
+        // hydrated Takes or baselines in the live session!
+        let mut tmp_history = s.workspace.history().clone();
+        let mut tmp_baselines = s.draft_disk_baselines.clone();
+        let mut tmp_beat_baselines = s.beat_disk_baselines.clone();
+        let mut tmp_pending_deletes = s.draft_pending_deletes.clone();
+        let mut tmp_scopes = s.draft_requested_scopes.clone();
+
         for (ref_k, map) in loaded_baselines {
-            let dst = s.draft_disk_baselines.entry(ref_k).or_default();
+            let dst = tmp_baselines.entry(ref_k).or_default();
             for (k, v) in map {
                 dst.entry(k).or_insert(v);
             }
         }
         for (ref_k, set) in loaded_pending_deletes {
-            s.draft_pending_deletes
-                .entry(ref_k)
-                .or_default()
-                .extend(set);
+            tmp_pending_deletes.entry(ref_k).or_default().extend(set);
         }
         for (ref_k, scope) in loaded_scopes {
-            s.draft_requested_scopes.entry(ref_k).or_insert(scope);
+            tmp_scopes.entry(ref_k).or_insert(scope);
         }
 
         let persisted_take_refs: Vec<(String, String)> = persisted
@@ -2038,9 +2077,10 @@ impl SessionStore {
             .map(|(name, beat)| (name.clone(), beat.clone()))
             .collect();
 
+        let current_main_meta = s.workspace.meta().clone();
         let mut reconstructed_any = false;
         for (take_ref, persisted_draft_beat) in persisted_take_refs {
-            if s.workspace.history().resolve_ref(&take_ref).is_some() {
+            if tmp_history.resolve_ref(&take_ref).is_some() {
                 continue;
             }
             let persisted_draft_view = persisted.project_ref(&take_ref).ok_or_else(|| {
@@ -2060,15 +2100,14 @@ impl SessionStore {
             let meta_changed = persisted_base_meta != persisted_draft_meta;
             if persisted_diff.is_empty() && !meta_changed {
                 // Preserve empty named Takes across restarts too (e.g. created via `dotwork_take create`).
-                s.workspace
-                    .history_mut()
+                tmp_history
                     .create_take(&take_ref, None)
                     .map_err(|e| format!("Failed to restore empty take `{take_ref}`: {e}"))?;
                 reconstructed_any = true;
                 continue;
             }
 
-            let ref_baselines = s.draft_disk_baselines.entry(take_ref.clone()).or_default();
+            let ref_baselines = tmp_baselines.entry(take_ref.clone()).or_default();
             let mut ops: Vec<DocOp> = Vec::new();
             for item in &persisted_diff {
                 let Some(path) = item.get("path").and_then(Value::as_str) else {
@@ -2090,8 +2129,8 @@ impl SessionStore {
                     // restart after staging deletion of a previously published file), preserve the
                     // deletion intent in `draft_pending_deletes` so Keep still deletes it instead
                     // of collapsing into an empty ancestor no-op!
-                    if s.workspace.history().live_view().effective_doc_ref(path).is_none() {
-                        s.draft_pending_deletes
+                    if tmp_history.live_view().effective_doc_ref(path).is_none() {
+                        tmp_pending_deletes
                             .entry(take_ref.clone())
                             .or_default()
                             .insert(path.to_string());
@@ -2131,32 +2170,36 @@ impl SessionStore {
                 }
             }
             if ops.is_empty() && !meta_changed {
-                s.workspace
-                    .history_mut()
+                tmp_history
                     .create_take(&take_ref, None)
                     .map_err(|e| format!("Failed to restore take `{take_ref}`: {e}"))?;
                 reconstructed_any = true;
                 continue;
             }
-            s.workspace
-                .history_mut()
+            tmp_history
                 .create_take(&take_ref, None)
                 .map_err(|e| format!("Failed to restore take `{take_ref}`: {e}"))?;
             let mut tx = WorkspaceTransaction::new("live-bar", "user", "Restored unsaved draft");
             tx.ops = ops;
             if meta_changed {
-                let (merged_meta, _) = crate::history_engine::compose::three_way_merge_project_meta(
-                    persisted_base_meta,
-                    s.workspace.meta(),
-                    persisted_draft_meta,
-                    &persisted_draft_beat,
-                    persisted.live_beat_id(),
-                );
-                tx.next_meta = Some(merged_meta);
+                let (merged_meta, meta_conflicts) =
+                    crate::history_engine::compose::three_way_merge_project_meta(
+                        persisted_base_meta,
+                        &current_main_meta,
+                        persisted_draft_meta,
+                        &persisted_draft_beat,
+                        persisted.live_beat_id(),
+                    );
+                // P0-3: When both `main` and the persisted Take edited the same metadata key,
+                // NEVER silently overwrite the Take's authored value with `main`! Preserve
+                // `persisted_draft_meta` verbatim on the Take so unsaved metadata survives restart!
+                tx.next_meta = Some(if meta_conflicts.is_empty() {
+                    merged_meta
+                } else {
+                    persisted_draft_meta.clone()
+                });
             }
-            let commit_out = s
-                .workspace
-                .history_mut()
+            let commit_out = tmp_history
                 .commit_tx_on(
                     &take_ref,
                     tx,
@@ -2168,12 +2211,17 @@ impl SessionStore {
                 )
                 .map_err(|e| format!("Failed to commit restored take `{take_ref}`: {e}"))?;
             if let Some(ref bid) = commit_out.beat_id {
-                if let Some(map) = s.draft_disk_baselines.get(&take_ref).cloned() {
-                    s.beat_disk_baselines.insert(bid.clone(), map);
+                if let Some(map) = tmp_baselines.get(&take_ref).cloned() {
+                    tmp_beat_baselines.insert(bid.clone(), map);
                 }
             }
             reconstructed_any = true;
         }
+        *s.workspace.history_mut() = tmp_history;
+        s.draft_disk_baselines = tmp_baselines;
+        s.beat_disk_baselines = tmp_beat_baselines;
+        s.draft_pending_deletes = tmp_pending_deletes;
+        s.draft_requested_scopes = tmp_scopes;
         s.persisted_drafts_hydrated = true;
         s.persisted_draft_generation = loaded_gen;
         s.persisted_draft_head_exists = true;
@@ -2212,7 +2260,7 @@ impl SessionStore {
             .get(ref_key)
             .map(|set| set.iter().cloned().collect())
             .unwrap_or_default();
-        let (has_draft, draft_beat_id, draft_tree_sha, changed_paths, unsaved_beats) =
+        let (has_draft, meta_changed, draft_beat_id, draft_tree_sha, changed_paths, unsaved_beats) =
             if let Some(draft_beat) = h.resolve_ref(ref_key).map(str::to_string) {
                 if let Some(draft_view) = h.project_ref(ref_key) {
                     let raw_sha = draft_view.tree_snapshot().compute_hash();
@@ -2237,17 +2285,29 @@ impl SessionStore {
                             }));
                         }
                     }
+                    // P1-14: Metadata-only Takes (`next_meta` edits without doc diffs) MUST be
+                    // visible as active drafts in the manifest and Live Design Bar!
+                    let meta_changed = !is_ancestor
+                        && draft_view.tree_snapshot().meta != main_view.tree_snapshot().meta;
+                    let has_any_draft = !changes.is_empty() || meta_changed;
                     let ahead = if is_ancestor {
                         if changes.is_empty() { 0 } else { 1 }
                     } else {
                         count_beats_ahead(h, ref_key)
                     };
-                    (!changes.is_empty(), Some(draft_beat), Some(sha), changes, ahead)
+                    (
+                        has_any_draft,
+                        meta_changed,
+                        Some(draft_beat),
+                        Some(sha),
+                        changes,
+                        ahead,
+                    )
                 } else {
-                    (false, None, None, Vec::new(), 0)
+                    (false, false, None, None, Vec::new(), 0)
                 }
             } else {
-                (false, None, None, Vec::new(), 0)
+                (false, false, None, None, Vec::new(), 0)
             };
 
         let pc_files = main_view.list_pc_rel_paths();
@@ -2272,6 +2332,7 @@ impl SessionStore {
             "sessionId": session_id,
             "refName": ref_key,
             "hasDraft": has_draft,
+            "metaChanged": meta_changed,
             "unsavedBeats": unsaved_beats,
             "mainBeatId": main_beat_id,
             "mainTreeSha256": main_tree_sha,
@@ -2713,7 +2774,7 @@ impl SessionStore {
                     return Err(format!("Failed to persist live draft to disk: {err}"));
                 }
             };
-            s.workspace.history_mut().maybe_auto_compact();
+            s.maybe_auto_compact_and_prune();
 
             // 5. Build Layer-1 instant CSS patch map + Blast-Radius gate & gallery preview.
             let h = s.workspace.history();
@@ -3488,10 +3549,15 @@ impl SessionStore {
             let prev_undo = s.workspace.history().undo_snapshot();
             let prev_main_beat_id = s.workspace.history().live_beat_id().to_string();
             let prev_disk_images = capture_pre_publish_disk_images(s, &planned_changed_paths)?;
-            // Capture original Take authored paths BEFORE mutating `main` so a scoped Keep can
-            // construct a clean residual Take against the NEW `main` without pulling in unrelated
-            // main-only edits or resurrecting already-published files on restart! (P1-6)
-            let pre_keep_take_authored_paths: BTreeSet<String> = if !is_full_graph_save {
+            // Capture original Take authored paths AND metadata BEFORE mutating `main` so a scoped
+            // Keep can construct a clean residual Take against the NEW `main` without pulling in
+            // unrelated main-only edits, resurrecting already-published files, OR dropping residual
+            // Take metadata (`P0-4`, `P1-6`)!
+            let (pre_keep_take_authored_paths, pre_keep_lca_meta, pre_keep_draft_meta): (
+                BTreeSet<String>,
+                Option<crate::workspace_store::ProjectMetaState>,
+                Option<crate::workspace_store::ProjectMetaState>,
+            ) = if !is_full_graph_save {
                 let h = s.workspace.history();
                 if let (Some(draft_beat), Some(draft_view)) =
                     (h.resolve_ref(&ref_key), h.project_ref(&ref_key))
@@ -3500,15 +3566,20 @@ impl SessionStore {
                         .lca_beat(&prev_main_beat_id, draft_beat)
                         .and_then(|lca| h.project_beat(&lca))
                         .unwrap_or_else(|| h.live_view());
-                    diff_tree_paths(&base_view, &draft_view)
+                    let paths = diff_tree_paths(&base_view, &draft_view)
                         .into_iter()
                         .filter_map(|v| v.get("path").and_then(Value::as_str).map(str::to_string))
-                        .collect()
+                        .collect();
+                    (
+                        paths,
+                        Some(base_view.tree_snapshot().meta.clone()),
+                        Some(draft_view.tree_snapshot().meta.clone()),
+                    )
                 } else {
-                    BTreeSet::new()
+                    (BTreeSet::new(), None, None)
                 }
             } else {
-                BTreeSet::new()
+                (BTreeSet::new(), None, None)
             };
             let prev_take_abort = s.workspace.history().take_abort_snapshot(&ref_key);
             let prev_draft_baselines = s.draft_disk_baselines.clone();
@@ -3540,7 +3611,7 @@ impl SessionStore {
                     ) {
                         Ok(o) => o,
                         Err(err) => {
-                            s.workspace.history_mut().maybe_auto_compact();
+                            s.maybe_auto_compact_and_prune();
                             return Err(err);
                         }
                     };
@@ -3552,7 +3623,7 @@ impl SessionStore {
                         ) {
                             Ok(o) => o,
                             Err(err) => {
-                                s.workspace.history_mut().maybe_auto_compact();
+                                s.maybe_auto_compact_and_prune();
                                 return Err(err);
                             }
                         };
@@ -3572,7 +3643,7 @@ impl SessionStore {
                 ) {
                     Ok(o) => o,
                     Err(err) => {
-                        s.workspace.history_mut().maybe_auto_compact();
+                        s.maybe_auto_compact_and_prune();
                         return Err(err);
                     }
                 },
@@ -3596,7 +3667,7 @@ impl SessionStore {
                     s.beat_disk_baselines = prev_beat_baselines;
                     s.draft_pending_deletes = prev_pending_deletes;
                     s.draft_requested_scopes = prev_scopes;
-                    s.workspace.history_mut().maybe_auto_compact();
+                    s.maybe_auto_compact_and_prune();
                 };
 
             if res.mutated {
@@ -3665,7 +3736,35 @@ impl SessionStore {
                                 remaining_unsaved_paths.push(dp.clone());
                             }
                         }
-                        if remaining_unsaved_paths.is_empty() {
+                        // P0-4: Preserve unpublished Take metadata changes on the residual Take
+                        // after a scoped Keep (even when no residual document paths remain!).
+                        let residual_meta: Option<crate::workspace_store::ProjectMetaState> =
+                            match (&pre_keep_lca_meta, &pre_keep_draft_meta) {
+                                (Some(lca_m), Some(draft_m)) if lca_m != draft_m => {
+                                    let new_main_view = s.workspace.history().live_view();
+                                    let new_main_meta = &new_main_view.tree_snapshot().meta;
+                                    let (merged, conflicts) =
+                                        crate::history_engine::compose::three_way_merge_project_meta(
+                                            lca_m,
+                                            new_main_meta,
+                                            draft_m,
+                                            &ref_key,
+                                            MAIN_REF,
+                                        );
+                                    let candidate = if conflicts.is_empty() {
+                                        merged
+                                    } else {
+                                        draft_m.clone()
+                                    };
+                                    if &candidate != new_main_meta {
+                                        Some(candidate)
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => None,
+                            };
+                        if remaining_unsaved_paths.is_empty() && residual_meta.is_none() {
                             s.draft_disk_baselines.remove(&ref_key);
                             s.draft_pending_deletes.remove(&ref_key);
                             s.draft_requested_scopes.remove(&ref_key);
@@ -3694,13 +3793,14 @@ impl SessionStore {
                             }
                             // P0-6: NEVER discard `create_take` or residual `commit_tx_on` errors!
                             s.workspace.history_mut().create_take(&ref_key, None)?;
-                            if !residual_ops.is_empty() {
+                            if !residual_ops.is_empty() || residual_meta.is_some() {
                                 let mut residual_tx = WorkspaceTransaction::new(
                                     author,
                                     "user",
                                     "Residual unsaved edits after scoped Keep",
                                 );
                                 residual_tx.ops = residual_ops;
+                                residual_tx.next_meta = residual_meta;
                                 s.workspace.history_mut().commit_tx_on(
                                     &ref_key,
                                     residual_tx,
@@ -3889,7 +3989,7 @@ impl SessionStore {
                 }
 
                 // Run deferred compaction ONLY AFTER both disk flush AND CAS head persistence finish!
-                s.workspace.history_mut().maybe_auto_compact();
+                s.maybe_auto_compact_and_prune();
 
                 let next_meta = s.workspace.meta().clone();
                 s.apply_meta(&next_meta);
@@ -3970,7 +4070,7 @@ impl SessionStore {
                 } else {
                     None
                 };
-                s.workspace.history_mut().maybe_auto_compact();
+                s.maybe_auto_compact_and_prune();
                 let durability_warnings: Vec<String> = persistence_warning.iter().cloned().collect();
                 let out = json!({
                     "ok": true,

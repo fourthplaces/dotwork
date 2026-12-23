@@ -915,3 +915,178 @@ test('M24 P1.12 + P1.7: overlapping disjoint HMR updates coalesce both files and
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('M25 P1-15 + P1-18: load() fails closed on compile failure and multi-dir pcDirs invalidates secondary directory modules', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-m25-multidir-'));
+  const dirA = path.join(work, 'src', 'designA');
+  const dirB = path.join(work, 'src', 'designB');
+  fs.mkdirSync(dirA, { recursive: true });
+  fs.mkdirSync(dirB, { recursive: true });
+  fs.writeFileSync(
+    path.join(work, 'project.json'),
+    JSON.stringify({ format: 'dotwork.project', version: 1, id: 'm25-md', title: 'M25', engine: 'html', designs: [] }),
+  );
+  fs.writeFileSync(
+    path.join(work, 'dotwork.toml'),
+    '[paperclip]\ndirs = ["src/designA", "src/designB"]\n',
+    'utf8',
+  );
+  const aAbs = path.join(dirA, 'a.pc');
+  const bAbs = path.join(dirB, 'widget.pc');
+  fs.writeFileSync(aAbs, 'target html\npublic component A { render div { text "a" } }\n', 'utf8');
+  fs.writeFileSync(bAbs, 'target html\npublic component Widget { render div { text "w1" } }\n', 'utf8');
+
+  let currentTree = 'tree-1';
+  let failNextCompile = false;
+  const sseChunks: Array<(chunk: string) => void> = [];
+  const sseServer = http.createServer((req, res) => {
+    const url = req.url ?? '';
+    if (url.includes('/api/dotwork/health')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (url.endsWith('/api/dotwork/sessions') && req.method === 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ sessionId: 's-m25-vite' }));
+      return;
+    }
+    if (url.includes('/events')) {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      sseChunks.push((chunk) => res.write(chunk));
+      return;
+    }
+    if (url.includes('/draft/manifest')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          sessionId: 's-m25-vite',
+          refName: 'take/live-bar/default',
+          hasDraft: true,
+          unsavedBeats: 1,
+          mainBeatId: 'b-0',
+          mainTreeSha256: 'main-0',
+          draftBeatId: 'b-1',
+          draftTreeSha256: currentTree,
+          changedPaths: [{ path: 'pc/widget.pc', changeKind: 'modified' }],
+          pcFiles: ['a.pc', 'widget.pc'],
+          designerReady: true,
+          designerProvider: 'mock',
+          designerModel: 'mock',
+        }),
+      );
+      return;
+    }
+    if (url.includes('/draft/compile-pc')) {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(Buffer.from(c)));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { pcPath?: string };
+        if (failNextCompile) {
+          failNextCompile = false;
+          res.writeHead(500, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Injected revision mismatch' }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            pcPath: body.pcPath,
+            refName: 'take/live-bar/default',
+            treeSha256: currentTree,
+            js: `export const w = "${currentTree}";`,
+            tsx: `export const w = "${currentTree}";`,
+            css: `.w { content: "${currentTree}"; }`,
+          }),
+        );
+      });
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((resolve) => sseServer.listen(0, '127.0.0.1', resolve));
+  const ssePort = (sseServer.address() as { port: number }).port;
+
+  const watchedDirs: string[] = [];
+  const wsSent: Array<Record<string, unknown>> = [];
+  const httpCloseEmitter = new EventEmitter();
+  try {
+    const plugin = dotworkServe({
+      endpoint: `http://127.0.0.1:${ssePort}`,
+      sessionId: 's-m25-vite',
+      projectRoot: work,
+      liveBar: false,
+      stage: false,
+    });
+    const widgetJs = {
+      id: bAbs,
+      file: bAbs,
+      url: '/src/designB/widget.pc',
+      type: 'js' as const,
+      isSelfAccepting: true,
+      importers: new Set<never>(),
+    };
+    const widgetCss = {
+      id: `${bAbs}?dotwork-pc.css`,
+      file: bAbs,
+      url: '/src/designB/widget.pc?dotwork-pc.css',
+      type: 'css' as const,
+      isSelfAccepting: true,
+      importers: new Set<never>(),
+    };
+    const mockServer = {
+      config: { root: work },
+      httpServer: httpCloseEmitter,
+      watcher: { add: (d: string) => watchedDirs.push(d) },
+      middlewares: { use: () => {} },
+      moduleGraph: {
+        idToModuleMap: new Map([
+          [widgetJs.id, widgetJs],
+          [widgetCss.id, widgetCss],
+        ]),
+        getModuleById: (id: string) => [widgetJs, widgetCss].find((m) => m.id === id),
+        getModulesByFile: (f: string) => (f === bAbs ? new Set([widgetJs, widgetCss]) : undefined),
+        invalidateModule: () => {},
+      },
+      ws: { send: (payload: Record<string, unknown>) => wsSent.push(payload) },
+    };
+
+    await plugin.configureServer?.(mockServer as never);
+    assert.equal(watchedDirs.length, 2, `P1-18: configureServer must watch ALL pcDirs, got: ${JSON.stringify(watchedDirs)}`);
+
+    const loaded = await plugin.load?.(bAbs);
+    assert.ok(typeof loaded === 'string' && loaded.includes('tree-1'));
+    await new Promise((r) => setTimeout(r, 40));
+
+    currentTree = 'tree-2';
+    sseChunks[0](
+      `data: ${JSON.stringify({
+        eventType: 'live_draft_updated',
+        payload: { refName: 'take/live-bar/default', treeSha256: 'tree-2', changedPaths: ['pc/widget.pc'] },
+      })}\n\n`,
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    const updateUrls = wsSent
+      .filter((e) => e.type === 'update')
+      .flatMap((f) => ((f.updates as Array<{ path: string }>) ?? []).map((u) => u.path));
+    assert.ok(
+      updateUrls.some((u) => u.includes('/src/designB/widget.pc')),
+      `P1-18: multi-dir HMR must invalidate secondary pcDir module, got: ${JSON.stringify(updateUrls)}`,
+    );
+
+    currentTree = 'tree-3';
+    failNextCompile = true;
+    await assert.rejects(
+      () => Promise.resolve(plugin.load?.(`${bAbs}?take=missing-ref`)),
+      /Dotwork compile failed/,
+      'P1-15: load() must fail closed when compilePc fails',
+    );
+  } finally {
+    httpCloseEmitter.emit('close');
+    sseServer.closeAllConnections?.();
+    await new Promise<void>((resolve) => sseServer.close(() => resolve()));
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});

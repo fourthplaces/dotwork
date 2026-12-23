@@ -395,7 +395,7 @@ pub struct Session {
     ///   published destination path (including intervening IDE edits, `allowDiskOverwrite`, and
     ///   tree-loaded earlier beats).
     /// - Intentional deletions (`None`) stay deleted on Redo/Restore and never resurrect V1.
-    pub beat_host_disk_images: BTreeMap<String, BTreeMap<String, (PathBuf, Option<Vec<u8>>)>>,
+    pub beat_host_disk_images: BTreeMap<String, BTreeMap<String, (PathBuf, Option<Arc<[u8]>>)>>,
     /// Session-resident record of paired `.pc.tsx`/`.pc.css` companions removed when a `.pc` source
     /// was deleted (`pc_rel -> {"tsx", "css"}`) so Undo restores deleted companions alongside `.pc`!
     pub removed_pc_companions: BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -894,7 +894,10 @@ pub struct SessionStore {
     server_mode: RwLock<String>,
     studio_ui_dir: RwLock<Option<PathBuf>>,
     mcp_clients: Mutex<HashMap<String, String>>,
-    mcp_issued_sessions: Mutex<std::collections::HashSet<String>>,
+    /// Maps server-issued private `mcp-session-id` transport tokens -> public actor slugs (`actor-N`)
+    /// so public awareness/Room/FieldLock identifiers can NEVER be replayed as bearer session IDs (P0-6).
+    mcp_issued_sessions: Mutex<HashMap<String, String>>,
+    next_mcp_actor_id: AtomicU64,
     mcp_channel_sessions: Mutex<HashMap<(String, String), String>>,
     surface_host_bindings: Mutex<HashMap<String, String>>,
     managed_web_stages: Mutex<HashMap<PathBuf, std::sync::Weak<dotwork_env::ManagedWebStage>>>,
@@ -958,7 +961,8 @@ impl SessionStore {
             server_mode: RwLock::new("standalone".to_string()),
             studio_ui_dir: RwLock::new(None),
             mcp_clients: Mutex::new(HashMap::new()),
-            mcp_issued_sessions: Mutex::new(std::collections::HashSet::new()),
+            mcp_issued_sessions: Mutex::new(HashMap::new()),
+            next_mcp_actor_id: AtomicU64::new(1),
             mcp_channel_sessions: Mutex::new(HashMap::new()),
             surface_host_bindings: Mutex::new(HashMap::new()),
             managed_web_stages: Mutex::new(HashMap::new()),
@@ -1146,26 +1150,45 @@ impl SessionStore {
             .map(|base| format!("{base}/studio/?session={session_id}&layout=slim"))
     }
 
-    /// Register a server-issued Streamable HTTP MCP session ID (and optional `clientInfo.name`).
-    pub fn register_mcp_session(&self, mcp_session_id: String, client_name: Option<String>) {
+    /// Register a server-issued Streamable HTTP MCP private session token (and optional
+    /// `clientInfo.name`), returning its distinct public actor slug (`actor-N`).
+    ///
+    /// Keeping the private `mcp-session-id` header separate from the public actor slug prevents
+    /// any observer of `awareness`, `FieldLock`, Room messages, or history events from replaying
+    /// a public actor identifier as a valid `mcp-session-id` credential (P0-6).
+    pub fn register_mcp_session(&self, mcp_session_id: String, client_name: Option<String>) -> String {
         const MAX_MCP_CLIENTS: usize = 1024;
-        {
+        let public_actor_slug = {
             let mut issued = self.mcp_issued_sessions.lock();
-            if !issued.contains(&mcp_session_id) && issued.len() >= MAX_MCP_CLIENTS {
-                if let Some(evict_key) = issued.iter().next().cloned() {
-                    issued.remove(&evict_key);
+            if let Some(existing) = issued.get(&mcp_session_id) {
+                existing.clone()
+            } else {
+                if issued.len() >= MAX_MCP_CLIENTS {
+                    if let Some(evict_key) = issued.keys().next().cloned() {
+                        issued.remove(&evict_key);
+                        self.mcp_clients.lock().remove(&evict_key);
+                    }
                 }
+                let slug = format!("actor-{}", self.next_mcp_actor_id.fetch_add(1, Ordering::Relaxed));
+                issued.insert(mcp_session_id.clone(), slug.clone());
+                slug
             }
-            issued.insert(mcp_session_id.clone());
-        }
+        };
         if let Some(name) = client_name {
             self.register_mcp_client(mcp_session_id, name);
         }
+        public_actor_slug
+    }
+
+    /// Resolve a server-issued private `mcp-session-id` token to its public actor slug (`actor-N`).
+    /// Returns `None` for missing, forged, or public-actor-slug replay inputs.
+    pub fn mcp_public_actor_for_session(&self, mcp_session_id: &str) -> Option<String> {
+        self.mcp_issued_sessions.lock().get(mcp_session_id).cloned()
     }
 
     /// True ONLY when `mcp_session_id` was legitimately issued by this server during `initialize`.
     pub fn is_registered_mcp_session(&self, mcp_session_id: &str) -> bool {
-        self.mcp_issued_sessions.lock().contains(mcp_session_id)
+        self.mcp_issued_sessions.lock().contains_key(mcp_session_id)
     }
 
     /// Register a Streamable HTTP MCP session's client display name (from `initialize.params.clientInfo.name`).
@@ -1599,9 +1622,13 @@ impl SessionStore {
                 .as_ref()
                 .is_some_and(|b| !b.is_empty());
 
-        if let Some(ref src_path) = input.source_path {
-            self.check_path_allowed(src_path)?;
-        }
+        // P0-2: Retain the canonical/absolute path returned by `check_path_allowed` so relative
+        // `source_path` inputs NEVER leak relative destinations into `project_root` or `pending.json`!
+        let allowed_source_path = if let Some(ref src_path) = input.source_path {
+            Some(self.check_path_allowed(src_path)?)
+        } else {
+            None
+        };
 
         let id = match input.session_id.clone() {
             Some(want) => {
@@ -1652,13 +1679,15 @@ impl SessionStore {
         let mut pc_root_dir: Option<PathBuf> = None;
         let mut code_root_dir: Option<PathBuf> = None;
         let mut engines_root_dir: Option<PathBuf> = None;
-        let normalized_source_path = input.source_path.clone().map(|p| {
-            if p.is_file()
-                && p.file_name().and_then(OsStr::to_str) == Some(paperclip::DOTWORK_CONFIG_FILENAME)
+        let normalized_source_path = allowed_source_path.map(|p| {
+            let abs = Self::canonical_or_absolute(&p);
+            if abs.is_file()
+                && abs.file_name().and_then(OsStr::to_str)
+                    == Some(paperclip::DOTWORK_CONFIG_FILENAME)
             {
-                p.parent().map(Path::to_path_buf).unwrap_or(p)
+                abs.parent().map(Path::to_path_buf).unwrap_or(abs)
             } else {
-                p
+                abs
             }
         });
         let session_source_path = if has_inline_bytes {
@@ -1667,10 +1696,11 @@ impl SessionStore {
             normalized_source_path.clone()
         };
         let is_inline_archive = has_inline_bytes;
+        let allowed_roots_for_open = self.allowed_roots();
 
-        // Before reading any project files from disk, reconcile any unfinished `disk-tx` batch
-        // left behind by a prior mid-flush process crash so the workspace opens cleanly!
-        if !has_inline_bytes {
+        // P1-1: Acquire and hold `_startup_persist_lock` across BOTH crash recovery AND initial
+        // project/file loading so startup never reads a mixed half-published generation!
+        let _startup_persist_lock = if !has_inline_bytes {
             if let Some(ref src_path) = normalized_source_path {
                 let is_archive_file = src_path.is_file()
                     && matches!(
@@ -1680,9 +1710,13 @@ impl SessionStore {
                 if !is_archive_file {
                     let persist_dir = live_draft::live_draft_persist_dir(src_path);
                     let tx_dir = persist_dir.join("disk-tx");
-                    // P1.9 + P1.10: Enter locked recovery whenever EITHER `pending.json` OR
-                    // `pending-priors` is not proven `NotFound` (never collapsing stat errors into
-                    // absence or skipping retained `pending-priors/` cleanup!).
+                    // Only create/lock `persist_dir` eagerly when either `persist_dir` exists OR
+                    // recovery markers are not proven absent; when `persist_dir` exists, hold the
+                    // lock across recovery + initial disk snapshot load!
+                    let persist_dir_exists_or_err = !matches!(
+                        std::fs::symlink_metadata(&persist_dir),
+                        Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+                    );
                     let needs_recovery = !matches!(
                         std::fs::symlink_metadata(tx_dir.join("pending.json")),
                         Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
@@ -1690,14 +1724,23 @@ impl SessionStore {
                         std::fs::symlink_metadata(tx_dir.join("pending-priors")),
                         Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
                     );
-                    if needs_recovery {
-                        let _lock =
+                    if persist_dir_exists_or_err || needs_recovery {
+                        let lock =
                             crate::history_engine::persist::acquire_persist_lock(&persist_dir)?;
-                        recover_pending_disk_tx_if_present(&tx_dir)?;
+                        recover_pending_disk_tx_if_present(&tx_dir, &allowed_roots_for_open)?;
+                        Some(lock)
+                    } else {
+                        None
                     }
+                } else {
+                    None
                 }
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
 
         let loaded_proj: Option<DotprojArchive> = if let Some(proj_bytes) =
             input.dotproj_bytes.filter(|b| !b.is_empty())
@@ -2340,6 +2383,12 @@ impl SessionStore {
             session.source_path.as_deref().or(session.project_root.as_deref()),
         );
         let initial_pc_files = session.workspace.text_map_under("pc/");
+        if let Some(pc_base) = session.pc_disk_base_dir() {
+            for rel in initial_pc_files.keys() {
+                let canon_pc = Self::canonical_or_absolute(&pc_base.join(rel));
+                disk_tx::check_no_unresolved_dest_owner(&canon_pc)?;
+            }
+        }
         for (rel, src) in initial_pc_files {
             let sha = sha256_hex(src.as_bytes());
             session.last_flushed_disk_pc.insert(
@@ -2362,6 +2411,8 @@ impl SessionStore {
         session.workspace.set_meta_silent(initial_meta);
         // Register the session BEFORE spawning a managed web stage so Vite's `configureServer`
         // can attach directly to `DOTWORK_SESSION_ID` instead of opening a duplicate session!
+        // Release startup persist lock now that recovery + initial snapshot + baselines completed.
+        drop(_startup_persist_lock);
         self.sessions.insert(id.clone(), session);
 
         let managed_web_stage_res: Result<Option<Arc<dotwork_env::ManagedWebStage>>, String> =
@@ -2850,8 +2901,21 @@ impl Session {
                     dst.display()
                 ));
             }
-            if dst.is_file() {
-                ops.push(DiskBatchOp::Remove { dst });
+            match std::fs::symlink_metadata(&dst) {
+                Ok(m) if m.is_file() => ops.push(DiskBatchOp::Remove { dst }),
+                Ok(_) => {
+                    return Err(format!(
+                        "Refusing to remove non-regular .pc path: {}",
+                        dst.display()
+                    ));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(format!(
+                        "Failed to inspect .pc path {} before removal: {e}",
+                        dst.display()
+                    ));
+                }
             }
             persisted_removed.push(clean.clone());
             persisted_paths.push(clean.clone());
@@ -2899,6 +2963,22 @@ impl Session {
         }
     }
 
+    /// Prune beat-keyed session maps (`beat_disk_baselines`, `beat_host_disk_images`) of beat IDs
+    /// that were removed by history compaction so memory remains strictly bounded (`P1-8`).
+    pub(crate) fn prune_compacted_beat_maps(&mut self) {
+        let h = self.workspace.history();
+        self.beat_disk_baselines
+            .retain(|beat_id, _| h.get_beat(beat_id).is_some());
+        self.beat_host_disk_images
+            .retain(|beat_id, _| h.get_beat(beat_id).is_some());
+    }
+
+    /// Run deferred auto-compaction and prune stale beat-keyed session maps (`P1-8`).
+    pub(crate) fn maybe_auto_compact_and_prune(&mut self) {
+        self.workspace.history_mut().maybe_auto_compact();
+        self.prune_compacted_beat_maps();
+    }
+
     /// Resolve the published disk state (`Some((dst, Some(bytes)))` = file bytes, `Some((dst, None))`
     /// = missing/deleted) for a non-`.pc` path at `target_beat_id`. Returns `None` if
     /// `target_beat_id` only mutated `ws_path` in memory (never published to disk) or has no
@@ -2908,12 +2988,12 @@ impl Session {
         target_beat_id: &str,
         ws_path: &str,
     ) -> Option<(PathBuf, Option<Vec<u8>>)> {
-        if let Some(entry) = self
+        if let Some((dst, bytes)) = self
             .beat_host_disk_images
             .get(target_beat_id)
             .and_then(|m| m.get(ws_path))
         {
-            return Some(entry.clone());
+            return Some((dst.clone(), bytes.as_ref().map(|b| b.to_vec())));
         }
         let h = self.workspace.history();
         // If `target_beat_id` itself directly modified `ws_path` without recording a published
@@ -2933,12 +3013,12 @@ impl Session {
         let stack = h.undo_stack();
         if let Some(pos) = stack.iter().rposition(|id| id == target_beat_id) {
             for earlier_id in stack[..pos].iter().rev() {
-                if let Some(entry) = self
+                if let Some((dst, bytes)) = self
                     .beat_host_disk_images
                     .get(earlier_id)
                     .and_then(|m| m.get(ws_path))
                 {
-                    return Some(entry.clone());
+                    return Some((dst.clone(), bytes.as_ref().map(|b| b.to_vec())));
                 }
             }
         }
@@ -4089,7 +4169,8 @@ pub use disk_tx::{
     TestDiskBatchFault, TestDiskBatchFaultGuard, __test_install_disk_batch_fault,
 };
 pub(crate) use disk_tx::{
-    apply_disk_batch_atomic_two_phase, apply_disk_batch_atomic_with_journal_checked,
+    acquire_physical_dest_locks, apply_disk_batch_atomic_two_phase,
+    apply_disk_batch_atomic_with_journal_checked, check_no_unresolved_dest_owner,
     maybe_inject_test_cas_dir_sync_fault, maybe_inject_test_cas_pre_rename_fault,
     recover_pending_disk_tx_if_present, DiskBatchOp, DiskTxCasCommitMarker, PreparedDiskTxCommit,
 };

@@ -524,6 +524,45 @@ impl SessionStore {
             return Err(format!("Invalid .pc path \"{rel_path}\"."));
         }
         let incoming_hash = crate::dotproj::sha256_hex(content.as_bytes());
+        // P1-11: For disk-backed sessions, serialize watcher admission on the canonical physical
+        // destination lock and revalidate that disk STILL matches `content` BEFORE admitting it
+        // (preventing a stale watcher snapshot from overwriting a newer internal Studio publish!).
+        let disk_pc_abs: Option<PathBuf> = {
+            let guard = self.read_session(session_id)?;
+            if guard.is_archive_session() {
+                None
+            } else {
+                guard.pc_disk_base_dir().map(|base| base.join(clean))
+            }
+        };
+        let _held_dest_lock = if let Some(ref abs_path) = disk_pc_abs {
+            let mut set = std::collections::BTreeSet::new();
+            let canon = Self::canonical_or_absolute(abs_path);
+            set.insert(canon.clone());
+            let lock = acquire_physical_dest_locks(&set)?;
+            check_no_unresolved_dest_owner(&canon)?;
+            // Re-read current disk bytes under `PhysicalDestLocks`: if a newer internal publish or
+            // newer external edit already changed the file on disk, discard this stale observation!
+            match std::fs::read(abs_path) {
+                Ok(current_bytes) => {
+                    if crate::dotproj::sha256_hex(&current_bytes) != incoming_hash {
+                        return Ok(None);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "Re-read disk .pc file {} during watcher admission: {e}",
+                        abs_path.display()
+                    ));
+                }
+            }
+            Some(lock)
+        } else {
+            None
+        };
         let is_echo_or_stale = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;

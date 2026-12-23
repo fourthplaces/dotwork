@@ -373,7 +373,7 @@ impl SessionStore {
         let now_ms = now_epoch_ms();
         let disk_actor = Actor::new("p:filesystem", ParticipantKind::Tool, "Disk");
 
-        let (outcome, epoch_bumped, reactor_events, durability_warning) = {
+        let (outcome, epoch_bumped, reactor_events, durability_warning, lock_override_warnings) = {
             let mut guard = self.write_session(workspace_id)?;
             let s = &mut *guard;
             let full = format!("pc/{clean}");
@@ -535,20 +535,41 @@ impl SessionStore {
                 retention: Some(RetentionPolicy::Versioned),
             }];
             disk_tx.next_meta = Some(s.capture_meta());
+
+            // P1-12: Explicit semantics separating Dotwork-generated 3-way merge publications
+            // from authoritative external disk observations:
+            // - Dotwork-generated merge (`merged_with_studio_head == true`): enforce foreign
+            //   FieldLocks BEFORE mutating anything, stage & commit `disk_tx` in-memory FIRST with
+            //   deferred compaction, then flush merged bytes to disk — rolling back `s.workspace`
+            //   cleanly if disk publication fails so disk and memory NEVER diverge!
+            // - Authoritative external disk observation (`merged_with_studio_head == false`): disk
+            //   already changed outside Dotwork, so record the observation and emit explicit
+            //   `lock_override_warnings` for any active FieldLocks affected by the external write.
+            let active_foreign_locks: Vec<_> = s
+                .reconciler
+                .active_locks()
+                .into_iter()
+                .filter(|l| l.owner.as_deref() != Some(disk_actor.id.as_str()))
+                .map(|l| l.path)
+                .collect();
+            let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
+                std::slice::from_ref(&full),
+                &active_foreign_locks,
+            );
             let mut durability_warning: Option<String> = None;
-            if merged_with_studio_head {
-                // Push merged hash FIRST so the file watcher suppresses self-echo, then flush
-                // `merged_doc` atomically to disk BEFORE advancing `s.workspace` or collaboration
-                // remaps so a disk write error fails closed with ZERO mutated collaboration state!
-                let merged_hash = sha256_hex(normalized_text.as_bytes());
-                let hist = s
-                    .recent_studio_pc_hashes
-                    .entry(clean.to_string())
-                    .or_default();
-                hist.push_back(merged_hash.clone());
-                while hist.len() > 16 {
-                    hist.pop_front();
+            let lock_override_warnings: Vec<String> = if merged_with_studio_head {
+                if !lock_hits.is_empty() {
+                    return Err(format!(
+                        "Disk 3-way merge publication blocked by active FieldLock(s): {}",
+                        lock_hits.join(", ")
+                    ));
                 }
+                Vec::new()
+            } else {
+                lock_hits
+            };
+
+            let commit = if merged_with_studio_head {
                 let _held_persist_lock = if let Some(root) =
                     s.draft_persist_anchor().map(std::path::Path::to_path_buf)
                 {
@@ -566,7 +587,26 @@ impl SessionStore {
                     m
                 });
                 let allowed = self.allowed_roots();
+                let prev_rev = s.workspace.history().rev();
+                let prev_undo = s.workspace.history().undo_snapshot();
                 let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
+                s.workspace.history_mut().begin_deferred_compaction();
+                let commit = match s.workspace.commit(disk_tx) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        s.maybe_auto_compact_and_prune();
+                        return Err(err);
+                    }
+                };
+                let merged_hash = sha256_hex(normalized_text.as_bytes());
+                let hist = s
+                    .recent_studio_pc_hashes
+                    .entry(clean.to_string())
+                    .or_default();
+                hist.push_back(merged_hash.clone());
+                while hist.len() > 16 {
+                    hist.pop_front();
+                }
                 match s.persist_pc_changes_to_disk_checked(
                     &[(clean.to_string(), normalized_text.clone())],
                     &[],
@@ -576,6 +616,8 @@ impl SessionStore {
                 ) {
                     Ok((_, warn)) => {
                         durability_warning = warn;
+                        s.maybe_auto_compact_and_prune();
+                        commit
                     }
                     Err(err) => {
                         if let Some(h) = s.recent_studio_pc_hashes.get_mut(clean) {
@@ -583,12 +625,18 @@ impl SessionStore {
                                 h.pop_back();
                             }
                         }
+                        let _ = s
+                            .workspace
+                            .history_mut()
+                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                        s.maybe_auto_compact_and_prune();
                         return Err(err);
                     }
                 }
-            }
-
-            let commit = s.workspace.commit(disk_tx)?;
+            } else {
+                s.workspace.commit(disk_tx)?
+            };
+            let _ = &durability_warning;
             // P1.7: Apply epoch bump, lease revocation, roster/reconciler ID remaps, and anchor
             // reattachment strictly AFTER both disk publication AND workspace commit succeed!
             let mut revoked_lease_count = 0usize;
@@ -666,6 +714,7 @@ impl SessionStore {
                 is_gross_rewrite,
                 reactor_report.events,
                 durability_warning,
+                lock_override_warnings,
             )
         };
 
@@ -675,6 +724,18 @@ impl SessionStore {
                 "durability_warning",
                 outcome.rev,
                 json!({ "warning": warn, "source": "disk_ingest_merge" }),
+            );
+        }
+        if !lock_override_warnings.is_empty() {
+            self.emit(
+                workspace_id,
+                "disk_lock_override",
+                outcome.rev,
+                json!({
+                    "rev": outcome.rev,
+                    "source": "external_disk_observation",
+                    "lockedPaths": lock_override_warnings,
+                }),
             );
         }
 

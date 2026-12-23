@@ -37,6 +37,38 @@ pub struct LoadedHistoryWithMeta {
     pub had_embedded_meta: bool,
 }
 
+/// Zero-leak in-process exclusive path lock backed by `Mutex<HashSet<PathBuf>> + Condvar` (P2-6).
+/// Removes its entry immediately on `Drop`, guaranteeing bounded memory across arbitrary workspaces.
+struct InprocPathLockGuard {
+    key: PathBuf,
+}
+
+fn inproc_persist_lock_table() -> &'static (Mutex<std::collections::HashSet<PathBuf>>, std::sync::Condvar) {
+    static LOCKS: OnceLock<(Mutex<std::collections::HashSet<PathBuf>>, std::sync::Condvar)> =
+        OnceLock::new();
+    LOCKS.get_or_init(|| (Mutex::new(std::collections::HashSet::new()), std::sync::Condvar::new()))
+}
+
+fn acquire_inproc_persist_lock(canon: &Path) -> InprocPathLockGuard {
+    let (mu, cv) = inproc_persist_lock_table();
+    let mut held = mu.lock().unwrap_or_else(|p| p.into_inner());
+    while held.contains(canon) {
+        held = cv.wait(held).unwrap_or_else(|p| p.into_inner());
+    }
+    let key = canon.to_path_buf();
+    held.insert(key.clone());
+    InprocPathLockGuard { key }
+}
+
+impl Drop for InprocPathLockGuard {
+    fn drop(&mut self) {
+        let (mu, cv) = inproc_persist_lock_table();
+        let mut held = mu.lock().unwrap_or_else(|p| p.into_inner());
+        held.remove(&self.key);
+        cv.notify_all();
+    }
+}
+
 /// Serializes generation check + journal/head publication across both threads (in-process) and
 /// separate OS processes (via OS-backed exclusive `File::lock()`, automatically released by the
 /// kernel on crash with zero age-based reclamation race).
@@ -45,7 +77,7 @@ pub struct LoadedHistoryWithMeta {
 /// if a caller passes a lock acquired for a different directory.
 pub struct PersistDirLock {
     canon_dir: PathBuf,
-    _inproc: std::sync::MutexGuard<'static, ()>,
+    _inproc: InprocPathLockGuard,
     _lock_file: fs::File,
 }
 
@@ -63,23 +95,11 @@ impl PersistDirLock {
     }
 }
 
-fn inproc_dir_mutex(dir: &Path) -> &'static Mutex<()> {
-    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, &'static Mutex<()>>>> = OnceLock::new();
-    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
-    guard
-        .entry(key)
-        .or_insert_with(|| Box::leak(Box::new(Mutex::new(()))))
-}
-
 pub fn acquire_persist_lock(dir: &Path) -> Result<PersistDirLock, String> {
     create_dir_all_durable(dir)
         .map_err(|e| format!("create persist dir {}: {e}", dir.display()))?;
     let canon_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let inproc = inproc_dir_mutex(&canon_dir)
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let inproc = acquire_inproc_persist_lock(&canon_dir);
     let lock_path = canon_dir.join(".dotwork-persist.lock");
     let file = fs::OpenOptions::new()
         .read(true)
@@ -113,28 +133,76 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 /// Durably create `dir` and every missing ancestor, then `fsync` every containing directory from
 /// the deepest pre-existing ancestor down through `dir` so newly created directory entries survive
 /// power loss!
+///
+/// P1-3: Uses fail-closed `symlink_metadata` (never collapsing metadata errors via `.exists()` /
+/// `.is_dir()`), and tracks durably confirmed directories ONLY AFTER `sync_dir` succeeds so retries
+/// after an earlier ancestor sync failure STILL fsync every unconfirmed ancestor!
 pub(crate) fn create_dir_all_durable(dir: &Path) -> std::io::Result<()> {
+    static CONFIRMED_SYNCED_DIRS: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> =
+        OnceLock::new();
+    let confirmed =
+        CONFIRMED_SYNCED_DIRS.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+
     let mut missing: Vec<PathBuf> = Vec::new();
     let mut cur = dir;
-    while !cur.exists() {
-        missing.push(cur.to_path_buf());
-        match cur.parent() {
-            Some(p) if !p.as_os_str().is_empty() && p != cur => cur = p,
-            _ => break,
+    loop {
+        match fs::symlink_metadata(cur) {
+            Ok(meta) => {
+                if !meta.is_dir() {
+                    // Follow symlinks (e.g. macOS `/var -> /private/var`) via `fs::metadata`
+                    let target_meta = fs::metadata(cur)?;
+                    if !target_meta.is_dir() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::NotADirectory,
+                            format!("{} exists and is not a directory", cur.display()),
+                        ));
+                    }
+                }
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(cur.to_path_buf());
+                match cur.parent() {
+                    Some(p) if !p.as_os_str().is_empty() && p != cur => cur = p,
+                    _ => break,
+                }
+            }
+            Err(e) => return Err(e),
         }
     }
-    if missing.is_empty() {
-        return Ok(());
+    if !missing.is_empty() {
+        fs::create_dir_all(dir)?;
     }
-    let existing_anchor = cur.to_path_buf();
-    fs::create_dir_all(dir)?;
-    if existing_anchor.is_dir() {
-        sync_dir(&existing_anchor)?;
-    }
-    for created in missing.into_iter().rev() {
-        if created.is_dir() {
-            sync_dir(&created)?;
+
+    // Collect every unconfirmed directory from `dir` upward up to the first confirmed ancestor
+    // (or `existing_anchor` + its parent), then sync strictly top-down and record each ONLY AFTER
+    // `sync_dir` succeeds!
+    let canon_leaf = fs::canonicalize(dir)?;
+    let mut to_sync: Vec<PathBuf> = Vec::new();
+    {
+        let guard = confirmed.lock().unwrap_or_else(|p| p.into_inner());
+        let mut walk: Option<&Path> = Some(&canon_leaf);
+        let max_ancestors = missing.len().saturating_add(4);
+        let mut steps = 0usize;
+        while let Some(p) = walk {
+            if guard.contains(p) {
+                break;
+            }
+            to_sync.push(p.to_path_buf());
+            steps += 1;
+            if steps > max_ancestors {
+                break;
+            }
+            walk = p.parent().filter(|parent| !parent.as_os_str().is_empty() && *parent != p);
         }
+    }
+    for d in to_sync.into_iter().rev() {
+        sync_dir(&d)?;
+        let mut guard = confirmed.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.len() > 2048 {
+            guard.clear();
+        }
+        guard.insert(d);
     }
     Ok(())
 }

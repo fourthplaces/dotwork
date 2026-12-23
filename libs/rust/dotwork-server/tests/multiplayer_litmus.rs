@@ -1603,7 +1603,7 @@ async fn l12_security_grants_policy_matrix_and_untrusted_query_rejection() {
 
 #[tokio::test]
 async fn l13_live_disk_watcher_p_filesystem_self_echo_hmr_and_room_wait_cancel() {
-    let (store, ws_id, _tmp) = make_multi_file_store();
+    let (store, ws_id, tmp) = make_multi_file_store();
     let mut rx = store.subscribe();
 
     // 1. Editor commits via WorkspaceChannel -> records SHA-256 frontier & emits `pc_updated` for Studio HMR.
@@ -1659,6 +1659,7 @@ async fn l13_live_disk_watcher_p_filesystem_self_echo_hmr_and_room_wait_cancel()
         .unwrap()
         .unwrap()
         .replace("12px", "28px");
+    std::fs::write(tmp.path().join("pc/tokens.pc"), &tokens_edited).unwrap();
     let ext = store
         .ingest_external_pc_change(&ws_id, "tokens.pc", &tokens_edited)
         .unwrap();
