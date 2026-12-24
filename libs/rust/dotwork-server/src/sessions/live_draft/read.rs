@@ -24,13 +24,13 @@ use serde_json::{json, Value};
 use crate::history_engine::{TreeView, MAIN_REF};
 use crate::workspace_store::WorkspaceReader;
 
-use super::live_draft::{
+use super::{
     collect_effective_take_unresolved_conflicts, compute_review_draft_hash, count_beats_ahead,
     diff_tree_paths, effective_ref_revision_hash, infer_token_prefix_from_view,
     is_publishable_non_pc_path, normalize_ws_path_for_draft, resolve_ws_path_on_disk_checked,
     LIVE_BAR_DEFAULT_REF,
 };
-use super::SessionStore;
+use crate::sessions::SessionStore;
 
 /// Typed error returned by strict draft compile (`?strictRef=1`) so routes distinguish
 /// `404 RefNotFound` from `400 Bad Request` cleanly.
@@ -370,7 +370,7 @@ impl SessionStore {
         }))
     }
 
-    pub(super) fn ensure_persisted_drafts_hydrated_for_ref(
+    pub(crate) fn ensure_persisted_drafts_hydrated_for_ref(
         &self,
         session_id: &str,
         ref_name: Option<&str>,

@@ -2309,6 +2309,60 @@ for (const pcFile of studioPcFiles) {
   }
 }
 
+// Wall 31 (Phase 7 — Incremental Shrink-Only LOC Ratchet across Decomposed Server & Client Organs):
+// Locks hard line-count ceilings on physically decomposed organ modules so monoliths
+// (`sessions/mod.rs` 6,074 LOC, `sessions/live_draft.rs` 5,926 LOC, `libs/vite/src/index.ts` 1,727 LOC)
+// can never silently regrow.
+{
+  const retiredLiveDraftFile = join(root, 'libs/rust/dotwork-server/src/sessions/live_draft.rs');
+  if (existsSync(retiredLiveDraftFile)) {
+    fail(
+      31,
+      { rel: 'libs/rust/dotwork-server/src/sessions/live_draft.rs' },
+      'retired monolith sessions/live_draft.rs must not be reintroduced (use sessions/live_draft/{mod,read,hydrate,disk,keep}.rs)',
+    );
+  }
+  const WALL_31_LOC_CEILINGS = {
+    'libs/rust/dotwork-server/src/sessions/mod.rs': 1500,
+    'libs/rust/dotwork-server/src/sessions/types.rs': 1250,
+    'libs/rust/dotwork-server/src/sessions/open.rs': 1250,
+    'libs/rust/dotwork-server/src/sessions/disk_sync.rs': 1550,
+    'libs/rust/dotwork-server/src/sessions/snapshot.rs': 1000,
+    'libs/rust/dotwork-server/src/sessions/live_draft/mod.rs': 1300,
+    'libs/rust/dotwork-server/src/sessions/live_draft/read.rs': 750,
+    'libs/rust/dotwork-server/src/sessions/live_draft/hydrate.rs': 1100,
+    'libs/rust/dotwork-server/src/sessions/live_draft/disk.rs': 1700,
+    'libs/rust/dotwork-server/src/sessions/live_draft/keep.rs': 1850,
+    'libs/rust/dotwork-server/src/projection/surfaces.rs': 350,
+    'libs/rust/dotwork-server/src/projection/outbox.rs': 450,
+    'libs/rust/dotwork-server/src/projection/graph_view.rs': 150,
+    'libs/rust/dotwork-server/src/mutation/coordinator.rs': 450,
+    'libs/rust/dotwork-server/src/mutation/planners.rs': 450,
+    'libs/vite/src/index.ts': 560,
+    'libs/vite/src/hmrRouter.ts': 500,
+    'libs/vite/src/overlayBridge.ts': 380,
+    'libs/vite/src/htmlInjector.ts': 300,
+    'libs/vite/src/moduleCompiler.ts': 280,
+    'libs/vite/src/depGraph.ts': 150,
+    'libs/vite/src/stage.ts': 520,
+    'libs/bundler-core/src/sseTransport.ts': 200,
+    'libs/live-bar/src/liveBarState.ts': 150,
+    'libs/studio/src/session/stagingProjector.ts': 340,
+  };
+  for (const [relPath, maxLoc] of Object.entries(WALL_31_LOC_CEILINGS)) {
+    const absPath = join(root, relPath);
+    if (!existsSync(absPath)) continue;
+    const loc = readFileSync(absPath, 'utf8').split('\n').length;
+    if (loc > maxLoc) {
+      fail(
+        31,
+        { rel: relPath },
+        `exceeds Wall 31 shrink-only LOC ceiling (${loc} > ${maxLoc} LOC) — keep organ modules decomposed`,
+      );
+    }
+  }
+}
+
 if (broken.length > 0) {
   console.error(
     `The walls are broken in ${broken.length} place${broken.length === 1 ? '' : 's'}:\n` +
@@ -2317,4 +2371,4 @@ if (broken.length > 0) {
   process.exit(1);
 }
 
-console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–27, 29–30).`);
+console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–27, 29–31).`);

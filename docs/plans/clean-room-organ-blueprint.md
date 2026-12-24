@@ -1,7 +1,7 @@
 # Active Plan: Clean-Room Organ & Seam Refactor (Phases 0–7)
 
 > **Status:** `SHIP THE PLAN` (`9.0 / 11` independent blind audit at baseline `f46bbeb4` — 0 P0, 0 blocking P1).
-> **Current Phase:** **Phase 6 Complete — Ready for Phase 7 (Client Authority, Vite 7-Module Split, Physical Server Split, Wall 31, Full Gates & Blind Audit)**.
+> **Current Phase:** **Phases 0–7 Implemented — Running Final Verification & Independent Blind Cross-Model Audit**.
 > **Rule:** Keep **one installed live authority** at every phase boundary. Every phase exits `0` on `RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm check:all`. Remove this file and the `AGENTS.md` pointer once all seams graduate to `.fractal/FLOOR.md` and `contracts/`.
 
 ---

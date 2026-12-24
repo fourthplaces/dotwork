@@ -144,8 +144,45 @@ export class DraftOverlayController {
     return this.stateMachine.views.state();
   }
 
+  private static hasOwn<T>(rec: Readonly<Record<string, T>>, key: string): boolean {
+    return Object.prototype.hasOwnProperty.call(rec, key);
+  }
+
   private static own<T>(rec: Readonly<Record<string, T>>, key: string): T | undefined {
     return Object.prototype.hasOwnProperty.call(rec, key) ? rec[key] : undefined;
+  }
+
+  /**
+   * Scoped `(authorityInstanceId, sessionIncarnation, resolvedRef)` manifest version fence (Gate B13).
+   * Rejects stale delayed responses when `incoming.manifestVersion < current.manifestVersion` (or equal
+   * with `incoming.projectionGen < current.projectionGen`) within the same authority & incarnation.
+   */
+  private shouldAcceptVersionedManifest(
+    current: LiveDraftManifest | null | undefined,
+    incoming: LiveDraftManifest,
+  ): boolean {
+    if (!current) return true;
+    if (
+      typeof incoming.authorityInstanceId !== 'string' ||
+      typeof current.authorityInstanceId !== 'string' ||
+      typeof incoming.manifestVersion !== 'number' ||
+      typeof current.manifestVersion !== 'number'
+    ) {
+      return true;
+    }
+    if (
+      incoming.authorityInstanceId !== current.authorityInstanceId ||
+      String(incoming.sessionIncarnation ?? '') !== String(current.sessionIncarnation ?? '')
+    ) {
+      // Authority restart or session reopen starts a fresh epoch; always accept and clear cache.
+      this.compileCache.clear();
+      return true;
+    }
+    if (incoming.manifestVersion > current.manifestVersion) return true;
+    if (incoming.manifestVersion < current.manifestVersion) return false;
+    const inProj = typeof incoming.projectionGen === 'number' ? incoming.projectionGen : 0;
+    const curProj = typeof current.projectionGen === 'number' ? current.projectionGen : 0;
+    return inProj >= curProj;
   }
 
   private currentOverrideSubGen(refName: string): number {
@@ -233,6 +270,9 @@ export class DraftOverlayController {
       throw new Error(`Failed to fetch draft manifest (${res.status})`);
     }
     const next = (await res.json()) as LiveDraftManifest;
+    if (!this.shouldAcceptVersionedManifest(this.getManifest(), next)) {
+      return (this.getManifest() ?? next) as LiveDraftManifest;
+    }
     this.stateMachine.in.commitMainManifest({ seq, manifest: next });
     return (this.getManifest() ?? next) as LiveDraftManifest;
   }
@@ -280,6 +320,31 @@ export class DraftOverlayController {
       ? this.currentOverrideSubGen(cleanRef)
       : this.recordSubscribedOverrideRef(cleanRef);
 
+    // Gate G18: Strict non-throwing capacity refusal with ZERO fetch when 512 refs are in-flight!
+    if (startSubGen === 0 && cleanRef !== 'main' && cleanRef !== this.refName) {
+      return {
+        manifest: (this.getManifest() ?? {
+          sessionId: this.daemon.sessionId,
+          refName: cleanRef,
+          hasDraft: false,
+          unsavedBeats: 0,
+          mainBeatId: '',
+          mainTreeSha256: '',
+          draftBeatId: '',
+          draftTreeSha256: '',
+          changedPaths: [],
+          pcFiles: [],
+          designerReady: false,
+          designerProvider: '',
+          designerModel: '',
+        }) as LiveDraftManifest,
+        treeSha256: '',
+        changedPaths: [],
+        superseded: true,
+        retired: true,
+      };
+    }
+
     this.stateMachine.in.beginOverrideOp({ refName: cleanRef, bumpReqSeq: true });
     const seq = DraftOverlayController.own(this.stateMachine.views.state().overrideReqSeq, cleanRef) ?? 0;
 
@@ -312,8 +377,20 @@ export class DraftOverlayController {
         };
       }
 
+      const stBeforeCommit = this.stateMachine.views.state();
+      const prevCachedManifest = DraftOverlayController.own(stBeforeCommit.overrideCache, cleanRef)?.manifest;
+      if (!this.shouldAcceptVersionedManifest(prevCachedManifest, next)) {
+        const current = DraftOverlayController.own(stBeforeCommit.overrideCache, cleanRef);
+        const lastAccepted = DraftOverlayController.own(stBeforeCommit.overrideLastAccepted, cleanRef);
+        return {
+          manifest: (current?.manifest ?? lastAccepted?.manifest ?? next) as LiveDraftManifest,
+          treeSha256: current?.treeSha256 ?? lastAccepted?.treeSha256 ?? treeSha256,
+          changedPaths: [...(current?.changedPaths ?? lastAccepted?.changedPaths ?? changedPaths)],
+          superseded: true,
+        };
+      }
       const appliedBefore =
-        DraftOverlayController.own(this.stateMachine.views.state().overrideAppliedSeq, cleanRef) ?? 0;
+        DraftOverlayController.own(stBeforeCommit.overrideAppliedSeq, cleanRef) ?? 0;
       const knownPaths = Array.from(
         new Set([...changedPaths, ...this.toWorkspacePcPaths(next.pcFiles)].filter(Boolean)),
       );
@@ -520,6 +597,18 @@ export class DraftOverlayController {
       isExplicitForeignOverride && trimmedOverride
         ? this.recordSubscribedOverrideRef(trimmedOverride)
         : 0;
+    // Gate G18: If all 512 override slots are simultaneously in-flight and this is a 513th foreign
+    // ref, fail closed immediately with `{ ok: false, reason: 'capacity_exceeded' }` and ZERO fetch!
+    if (isExplicitForeignOverride && trimmedOverride && compileSubGen === 0) {
+      return {
+        ok: false,
+        reason: 'capacity_exceeded',
+        pcPath: pcRel,
+        refName: trimmedOverride,
+        treeSha256: '',
+        error: `Override subscription capacity exceeded (512 active) for ${trimmedOverride}`,
+      };
+    }
     const isOverrideRetired = (): boolean => {
       if (isExplicitMain) {
         const st = this.stateMachine.views.state();
@@ -551,7 +640,8 @@ export class DraftOverlayController {
           return retiredCompileResult();
         }
       }
-      const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/compile-pc`;
+      const baseCompileUrl = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/compile-pc`;
+      const url = isExplicitForeignOverride ? `${baseCompileUrl}?strictRef=1` : baseCompileUrl;
       const fetchCompiled = async (targetRef: string): Promise<CompiledPcModule> => {
         const res = await fetch(url, {
           method: 'POST',
@@ -573,6 +663,7 @@ export class DraftOverlayController {
         if (!res.ok) {
           return {
             ok: false,
+            reason: res.status === 404 ? 'ref_not_found' : undefined,
             pcPath: pcRel,
             refName: typeof body?.refName === 'string' ? body.refName : '',
             treeSha256: typeof body?.treeSha256 === 'string' ? body.treeSha256 : '',
@@ -606,7 +697,7 @@ export class DraftOverlayController {
 
       if (isExplicitForeignOverride && trimmedOverride) {
         const st = this.stateMachine.views.state();
-        if (!(trimmedOverride in st.overrideCache)) {
+        if (!DraftOverlayController.hasOwn(st.overrideCache, trimmedOverride)) {
           const fallbackSeq = DraftOverlayController.own(st.overrideReqSeq, trimmedOverride) ?? 0;
           try {
             const initialRefresh = await this.refreshManifestForRef(trimmedOverride, {
@@ -653,7 +744,23 @@ export class DraftOverlayController {
         );
       };
       const treeSha = trimmedOverride ? expectedOverrideTree() : this.effectiveTreeSha();
-      const cacheKey = `${pcRel}|${refName}|${treeSha || `override:${refName}`}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
+      const makeCompileCacheKey = (
+        targetRef: string,
+        targetTree: string,
+        meta?: {
+          authorityInstanceId?: string;
+          sessionIncarnation?: number | string;
+          projectionGen?: number;
+        },
+      ): string => {
+        const m = this.getManifest();
+        const authId = meta?.authorityInstanceId ?? m?.authorityInstanceId ?? '';
+        const incId = String(meta?.sessionIncarnation ?? m?.sessionIncarnation ?? '');
+        const projGen = String(meta?.projectionGen ?? m?.projectionGen ?? 0);
+        // Gate B15: Complete 9-tuple client compile cache key!
+        return `${authId}|${incId}|${pcRel}|${targetRef}|${targetTree || `override:${targetRef}`}|${projGen}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}|${this.tokenPrefix ?? ''}`;
+      };
+      const cacheKey = makeCompileCacheKey(refName, treeSha);
       if (!trimmedOverride || treeSha) {
         const hit = this.compileCache.get(cacheKey);
         if (hit) {
@@ -681,7 +788,7 @@ export class DraftOverlayController {
         };
       }
 
-      const returnedKey = `${pcRel}|${compiled.refName}|${compiled.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
+      const returnedKey = makeCompileCacheKey(compiled.refName, compiled.treeSha256, compiled);
       const preFetchRefMatches = compiled.refName === refName;
       const preFetchTreeMatches = !treeSha || compiled.treeSha256 === treeSha;
       const liveRefNow = trimmedOverride ? refName : this.effectiveRefName();
@@ -733,7 +840,7 @@ export class DraftOverlayController {
             error: 'Daemon returned retry compile result without revision identity',
           };
         }
-        const retryKey = `${pcRel}|${retry.refName}|${retry.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
+        const retryKey = makeCompileCacheKey(retry.refName, retry.treeSha256, retry);
         storeCache(retry, retryKey);
         const postRetryTree = expectedOverrideTree();
         if (
@@ -771,7 +878,7 @@ export class DraftOverlayController {
           error: 'Daemon returned retry compile result without revision identity',
         };
       }
-      const retryKey = `${pcRel}|${retry.refName}|${retry.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
+      const retryKey = makeCompileCacheKey(retry.refName, retry.treeSha256, retry);
       storeCache(retry, retryKey);
       const postRetryLiveRef = this.effectiveRefName();
       const postRetryLiveTree = this.effectiveTreeSha();
@@ -995,7 +1102,10 @@ export class DraftOverlayController {
         const activeOverrideRefs = new Set<string>([...st.subscribedRefs, ...st.cachedRefs]);
         for (const oRef of activeOverrideRefs) {
           const curSt = this.stateMachine.views.state();
-          if (!(oRef in curSt.overrideSubs) && !(oRef in curSt.overrideCache)) {
+          if (
+            !DraftOverlayController.hasOwn(curSt.overrideSubs, oRef) &&
+            !DraftOverlayController.hasOwn(curSt.overrideCache, oRef)
+          ) {
             continue;
           }
           const gapSubGen = this.currentOverrideSubGen(oRef);
@@ -1206,7 +1316,10 @@ export class DraftOverlayController {
                         sessionId: this.daemon.sessionId,
                       });
                     }
-                    if (!(evRef in stNow.overrideSubs) && !(evRef in stNow.overrideCache)) {
+                    if (
+                      !DraftOverlayController.hasOwn(stNow.overrideSubs, evRef) &&
+                      !DraftOverlayController.hasOwn(stNow.overrideCache, evRef)
+                    ) {
                       continue;
                     }
                     if (

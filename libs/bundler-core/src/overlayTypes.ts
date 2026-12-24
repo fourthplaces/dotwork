@@ -1,5 +1,18 @@
 export type OverlayViewMode = 'draft' | 'disk';
 
+/** Four-identity mount discrimination propagated end-to-end across bundler-core & Vite HMR (Contract 5.2). */
+export type MountRefIdentity =
+  | 'implicit-default'
+  | 'explicit-main'
+  | 'explicit-default-take'
+  | 'foreign-take';
+
+export interface LiveDraftCapabilities {
+  liveView: boolean;
+  legacyEvents: boolean;
+  foreignTakeLiveView: boolean;
+}
+
 export interface LiveDraftChangedPath {
   path: string;
   changeKind: 'added' | 'modified' | 'removed';
@@ -10,8 +23,14 @@ export interface LiveDraftChangedPath {
 }
 
 export interface LiveDraftManifest {
+  authorityInstanceId?: string;
   sessionId: string;
+  sessionIncarnation?: number | string;
+  manifestVersion?: number;
+  projectionGen?: number;
   refName: string;
+  refExists?: boolean;
+  capabilities?: LiveDraftCapabilities;
   hasDraft: boolean;
   unsavedBeats: number;
   mainBeatId: string;
@@ -32,6 +51,11 @@ export type LiveDraftManifestVal = LiveDraftManifest;
 
 export interface CompiledPcModule {
   ok: boolean;
+  reason?: 'capacity_exceeded' | 'ref_not_found' | 'retired';
+  authorityInstanceId?: string;
+  sessionIncarnation?: number | string;
+  projectionGen?: number;
+  refExists?: boolean;
   pcPath: string;
   refName: string;
   treeSha256: string;
@@ -40,6 +64,9 @@ export interface CompiledPcModule {
   css?: string;
   dts?: string;
   components?: Array<{ name: string; variants: string[] }>;
+  /** Compiler-resolved transitive `.pc` dependencies from Paperclip `PcGraph` (Contract 5.2). */
+  dependencies?: string[];
+  globalStyles?: string[];
   error?: string;
 }
 
@@ -50,5 +77,7 @@ export interface OverlayUpdateEvent {
   changedPaths: string[];
   liveCssPatch?: Record<string, string>;
   refName?: string;
+  resolvedRef?: string;
+  mountIdentity?: MountRefIdentity;
   sessionId?: string;
 }

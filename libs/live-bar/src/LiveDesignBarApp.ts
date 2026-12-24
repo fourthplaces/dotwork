@@ -1,3 +1,4 @@
+import { createLiveBarCoreState, reduceLiveBarCore, shouldAcceptLiveBarManifest } from './liveBarState.ts';
 import {
   createIconArrowUpRight,
   createIconClose,
@@ -1097,6 +1098,8 @@ export function mountLiveDesignBarApp(
     return cfg.manifest?.draftTreeSha256 ?? cfg.manifest?.mainTreeSha256 ?? '';
   }
 
+  let coreState = createLiveBarCoreState();
+
   async function refreshConfig(): Promise<boolean> {
     const reqSeq = ++configReqSeq;
     try {
@@ -1104,6 +1107,39 @@ export function mountLiveDesignBarApp(
       if (!res.ok || destroyed || reqSeq < appliedConfigReqSeq) return false;
       const data = (await res.json()) as BarConfigResponse;
       if (destroyed || reqSeq < appliedConfigReqSeq) return false;
+      const incomingManifest = data.manifest as
+        | {
+            authorityInstanceId?: string;
+            sessionIncarnation?: number | string;
+            manifestVersion?: number;
+            projectionGen?: number;
+            refName?: string;
+          }
+        | undefined;
+      if (
+        incomingManifest &&
+        !shouldAcceptLiveBarManifest(coreState.lastManifestFence, {
+          authorityInstanceId: incomingManifest.authorityInstanceId,
+          sessionIncarnation: incomingManifest.sessionIncarnation,
+          manifestVersion: incomingManifest.manifestVersion,
+          projectionGen: incomingManifest.projectionGen,
+          refName: incomingManifest.refName ?? data.refName,
+        })
+      ) {
+        return false;
+      }
+      if (incomingManifest) {
+        coreState = reduceLiveBarCore(coreState, {
+          type: 'accept_manifest',
+          fence: {
+            authorityInstanceId: incomingManifest.authorityInstanceId,
+            sessionIncarnation: incomingManifest.sessionIncarnation,
+            manifestVersion: incomingManifest.manifestVersion,
+            projectionGen: incomingManifest.projectionGen,
+            refName: incomingManifest.refName ?? data.refName,
+          },
+        });
+      }
       appliedConfigReqSeq = reqSeq;
       const prevSessionId = config?.sessionId;
       const prevRefName = config?.refName;
@@ -2004,6 +2040,7 @@ export function mountLiveDesignBarApp(
         // C7 (`P1-01`, `P2-03`): Rust `live-view` serializes frames with `#[serde(tag = "type")]`.
         // Advance `liveManifestCursor` ONLY AFTER `refreshConfig()` succeeds (or on `unchanged`).
         if (frame.type === 'revoke') {
+          coreState = reduceLiveBarCore(coreState, { type: 'revoke' });
           es.close();
           if (liveManifestSource === es) liveManifestSource = null;
           return;
@@ -2028,7 +2065,7 @@ export function mountLiveDesignBarApp(
     };
     es.onerror = () => {
       es.close();
-      if (liveManifestSource !== es || destroyed) return;
+      if (liveManifestSource !== es || destroyed || coreState.revoked) return;
       liveManifestSource = null;
       // Reconnect with the latest HMAC-signed `?since=<cursor>` (or fresh stream before first
       // cursor) for gapless resumption — using real `config?.sessionId` (kills C6 audit P1-12!).

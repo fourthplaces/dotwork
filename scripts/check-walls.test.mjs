@@ -795,3 +795,21 @@ test('wall 30 enforces 27-surface privacy projection boundaries across routes, M
   });
   assert.equal(good.status, 0, good.output);
 });
+
+test('wall 31 enforces shrink-only LOC ceilings across decomposed server and client modules', () => {
+  const bad = check({
+    'libs/rust/dotwork-server/src/sessions/live_draft.rs': 'pub fn monolith() {}\n',
+    'libs/vite/src/depGraph.ts': `${'// line\n'.repeat(160)}export const x = 1;\n`,
+    'libs/rust/dotwork-server/src/sessions/mod.rs': `${'// line\n'.repeat(1520)}pub struct S;\n`,
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /wall 31 .*sessions\/live_draft\.rs/, bad.output);
+  assert.match(bad.output, /wall 31 .*libs\/vite\/src\/depGraph\.ts.*150 LOC/, bad.output);
+  assert.match(bad.output, /wall 31 .*sessions\/mod\.rs.*1500 LOC/, bad.output);
+
+  const good = check({
+    'libs/vite/src/depGraph.ts': 'export class PcDepGraph {}\n',
+    'libs/rust/dotwork-server/src/sessions/mod.rs': 'pub struct S;\n',
+  });
+  assert.equal(good.status, 0, good.output);
+});
