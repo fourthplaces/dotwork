@@ -819,12 +819,14 @@ pub(super) async fn get_live_draft_manifest_stream(
         .since
         .filter(|s| !s.trim().is_empty())
         .map(live_view::Cursor);
+    let session_incarnation = store.session_incarnation(&id);
     let view = crate::live_views::draft_manifest_live_view(store);
     crate::live_views::deliver_live_view(
         view,
         crate::live_views::DraftManifestQuery {
             session_id: id,
             ref_name,
+            session_incarnation,
         },
         since,
         &headers,

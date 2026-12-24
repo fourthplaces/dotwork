@@ -270,7 +270,17 @@ impl PcIncarnationHistory {
     fn push_entry(&mut self, path: &PcRelPath, entry: PcRevEntry) {
         let ring = self.rings.entry(path.clone()).or_default();
         if let Some(last) = ring.back_mut() {
-            if last.rev == entry.rev {
+            // Only coalesce same-rev entries when BOTH are present with the SAME incarnation or
+            // BOTH are tombstones. NEVER overwrite a deletion tombstone (`None`) with a newly
+            // created incarnation (`Some`) at the same rev — a delete+recreate inside ONE
+            // transaction MUST preserve the tombstone so `had_absence_between` &
+            // `find_in_current_incarnation` refuse cross-incarnation ancestors!
+            let same_kind = match (&last.state, &entry.state) {
+                (None, None) => true,
+                (Some((inc_a, _)), Some((inc_b, _))) => inc_a == inc_b,
+                _ => false,
+            };
+            if last.rev == entry.rev && same_kind {
                 last.state = entry.state;
                 return;
             }
@@ -292,26 +302,44 @@ impl PcIncarnationHistory {
     }
 
     /// True if `path` recorded an explicit deletion tombstone strictly after `after_rev` and at or
-    /// before `up_to_rev` (forbidding ancestor-based 3-way merge across a delete+recreate boundary).
+    /// before `up_to_rev`, OR transitioned to a different [`IncarnationId`] across `(after_rev, up_to_rev]`
+    /// (forbidding ancestor-based 3-way merge across ANY delete+recreate boundary, including inside
+    /// a single transaction!).
     pub fn had_absence_between(&self, path: &PcRelPath, after_rev: u64, up_to_rev: u64) -> bool {
-        self.rings.get(path).is_some_and(|ring| {
-            ring.iter()
-                .any(|e| e.rev > after_rev && e.rev <= up_to_rev && e.state.is_none())
-        })
+        let Some(ring) = self.rings.get(path) else {
+            return false;
+        };
+        if ring
+            .iter()
+            .any(|e| e.rev > after_rev && e.rev <= up_to_rev && e.state.is_none())
+        {
+            return true;
+        }
+        let inc_at_after = self.source_at_rev(path, after_rev).map(|(inc, _)| inc);
+        let inc_at_end = self.source_at_rev(path, up_to_rev).map(|(inc, _)| inc);
+        match (inc_at_after, inc_at_end) {
+            (Some(a), Some(b)) => a != b,
+            _ => false,
+        }
     }
 
     /// Centralized incarnation-bounded ancestor lookup shared by 3-way AST merge, cooperating disk
     /// merge, and HTML lens merge: scans backwards from newest and **STOPS IMMEDIATELY** at the
-    /// newest deletion tombstone (`None`) so an earlier incarnation can NEVER match!
+    /// newest deletion tombstone (`None`) OR any earlier [`IncarnationId`] so a previous
+    /// incarnation can NEVER match!
     pub fn find_in_current_incarnation<F>(&self, path: &PcRelPath, mut predicate: F) -> Option<&str>
     where
         F: FnMut(u64, &str) -> bool,
     {
+        let cur_inc = self.current_incarnation(path)?;
         let ring = self.rings.get(path)?;
         for entry in ring.iter().rev() {
             match &entry.state {
                 None => break,
-                Some((_, src)) => {
+                Some((inc, src)) => {
+                    if *inc != cur_inc {
+                        break;
+                    }
                     if predicate(entry.rev, src.as_str()) {
                         return Some(src.as_str());
                     }

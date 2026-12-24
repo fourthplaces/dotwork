@@ -591,7 +591,8 @@ export class DraftOverlayController {
         typeof m.treeSha256 === 'string' &&
         m.treeSha256.trim().length > 0;
       const storeCache = (compiled: CompiledPcModule, key: string) => {
-        if (this.compileCache.size > 256) {
+        // C6 (`P2-02`): Strict 256-entry cap (evict before inserting when at capacity).
+        if (!this.compileCache.has(key) && this.compileCache.size >= 256) {
           const firstKey = this.compileCache.keys().next().value;
           if (firstKey !== undefined) this.compileCache.delete(firstKey);
         }
@@ -632,7 +633,12 @@ export class DraftOverlayController {
       const expectedOverrideTree = (): string => {
         if (!trimmedOverride) return '';
         if (trimmedOverride === 'main') return this.getManifest()?.mainTreeSha256 ?? '';
-        if (trimmedOverride === this.refName) return this.effectiveTreeSha();
+        // C6 (`P1-13`): An explicit `?take=<defaultRef>` MUST compare against that Take's own tree
+        // SHA (never falling back to `effectiveTreeSha()`, which returns `main` in global `disk` mode!).
+        if (trimmedOverride === this.refName) {
+          const m = this.getManifest();
+          return m?.hasDraft && m.draftTreeSha256 ? m.draftTreeSha256 : (m?.mainTreeSha256 ?? '');
+        }
         const stNow = this.stateMachine.views.state();
         return (
           stNow.overrideCache[trimmedOverride]?.treeSha256 ||
@@ -1201,6 +1207,7 @@ export class DraftOverlayController {
                       typeof payload.treeSha256 === 'string' ? payload.treeSha256 : '';
                     let refreshedOverridePaths: string[] = [];
                     let refreshedOverridePcPaths: string[] = [];
+                    let refreshedStillHasDraft: boolean | null = null;
                     const sseFallbackSeq = stNow.overrideReqSeq[evRef] ?? 0;
                     const sseSubGen = this.currentOverrideSubGen(evRef);
 
@@ -1214,6 +1221,7 @@ export class DraftOverlayController {
                       if (refreshed.treeSha256) overrideTree = refreshed.treeSha256;
                       refreshedOverridePaths = refreshed.changedPaths;
                       refreshedOverridePcPaths = this.toWorkspacePcPaths(refreshed.manifest.pcFiles);
+                      refreshedStillHasDraft = refreshed.manifest.hasDraft;
                     } catch {
                       if (this.currentOverrideSubGen(evRef) !== sseSubGen) {
                         continue;
@@ -1270,7 +1278,10 @@ export class DraftOverlayController {
                       refName: evRef,
                       sessionId: this.daemon.sessionId,
                     });
-                    if (evType === 'live_draft_discarded') {
+                    // C6 (`P1-11`): A delayed `live_draft_discarded` event MUST NOT retire an
+                    // override subscription if the authoritative refresh just proved the Take was
+                    // already recreated (`refreshedStillHasDraft === true`)!
+                    if (evType === 'live_draft_discarded' && refreshedStillHasDraft !== true) {
                       this.unsubscribeOverrideRef(evRef);
                     }
                     continue;
@@ -1345,6 +1356,113 @@ export class DraftOverlayController {
       }
       if (this.sseAbort === ctrl) {
         this.sseAbort = null;
+      }
+    })();
+
+    // C6 (`P1-10`): Also open the cursor-resumable `@fourthplaces/live-view` SSE stream
+    // (`/draft/live-manifest?ref=...&since=<cursor>`) for authoritative HMAC-signed manifest
+    // resumption across connection interruptions and session-incarnation revocation!
+    (async () => {
+      let cursor = '';
+      let lvBackoffMs = 250;
+      const baseLiveUrl = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/live-manifest?ref=${encodeURIComponent(this.refName)}`;
+      while (!ctrl.signal.aborted) {
+        try {
+          const liveUrl = cursor ? `${baseLiveUrl}&since=${encodeURIComponent(cursor)}` : baseLiveUrl;
+          const res = await fetch(liveUrl, { headers, signal: ctrl.signal });
+          if (res.status === 404 || res.status === 405) {
+            // Legacy or mock server without `/draft/live-manifest`: cleanly exit companion loop.
+            break;
+          }
+          if (!res.ok || !res.body) {
+            throw new Error(`LiveView SSE HTTP ${res.status}`);
+          }
+          lvBackoffMs = 250;
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          let revoked = false;
+          while (!ctrl.signal.aborted) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const lines = buf.split('\n');
+            buf = lines.pop() ?? '';
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line.startsWith('data:')) continue;
+              const jsonStr = line.slice(5).trim();
+              if (!jsonStr) continue;
+              let frame: {
+                kind?: string;
+                cursor?: string;
+                value?: LiveDraftManifest;
+              };
+              try {
+                frame = JSON.parse(jsonStr) as {
+                  kind?: string;
+                  cursor?: string;
+                  value?: LiveDraftManifest;
+                };
+              } catch {
+                continue;
+              }
+              if (frame.kind === 'revoke') {
+                revoked = true;
+                break;
+              }
+              if (typeof frame.cursor === 'string' && frame.cursor.length > 0) {
+                cursor = frame.cursor;
+              }
+              if (frame.kind === 'replace' && frame.value && typeof frame.value === 'object') {
+                const prevTree = this.effectiveTreeSha();
+                const prevPaths = (this.getManifest()?.changedPaths ?? []).map((c) => c.path);
+                const prevMainPcPaths = this.toWorkspacePcPaths(this.getManifest()?.pcFiles);
+                this.stateMachine.in.beginMainFetch();
+                const seq = this.stateMachine.views.state().manifestReqSeq;
+                this.stateMachine.in.commitMainManifest({ seq, manifest: frame.value });
+                const nextTree = this.effectiveTreeSha();
+                const nextPaths = (frame.value.changedPaths ?? []).map((c) => c.path);
+                const nextMainPcPaths = this.toWorkspacePcPaths(frame.value.pcFiles);
+                if (nextTree !== prevTree) {
+                  this.compileCache.clear();
+                  const mergedPaths = Array.from(
+                    new Set(
+                      [...prevPaths, ...nextPaths, ...prevMainPcPaths, ...nextMainPcPaths].filter(
+                        Boolean,
+                      ),
+                    ),
+                  );
+                  this.notify({
+                    kind: 'draft_updated',
+                    treeSha256: nextTree,
+                    mode: this.getMode(),
+                    changedPaths: mergedPaths,
+                    refName: this.refName,
+                    sessionId: this.daemon.sessionId,
+                  });
+                }
+              }
+            }
+            if (revoked) break;
+          }
+          if (revoked) break;
+        } catch {
+          if (ctrl.signal.aborted) break;
+        }
+        if (ctrl.signal.aborted) break;
+        await new Promise<void>((resolve) => {
+          const onAbort = () => {
+            clearTimeout(t);
+            resolve();
+          };
+          const t = setTimeout(() => {
+            ctrl.signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, lvBackoffMs);
+          ctrl.signal.addEventListener('abort', onAbort, { once: true });
+        });
+        lvBackoffMs = Math.min(lvBackoffMs * 2, 5000);
       }
     })();
   }

@@ -620,6 +620,35 @@ impl SessionStore {
             } else {
                 None
             };
+            // C6 (`P1-03`): Record any `.pc` paths explicitly deleted or overwritten via `Move`
+            // inside THIS transaction BEFORE committing so even a single-transaction
+            // delete+recreate or move-over-existing allocates a fresh `IncarnationId`!
+            let mut tx_pc_incarnation_breaks: std::collections::BTreeSet<String> =
+                std::collections::BTreeSet::new();
+            for op in &tx.ops {
+                match op {
+                    DocOp::Delete { path } => {
+                        if let Ok(norm) = crate::workspace_store::normalize_doc_path(path) {
+                            if let Some(clean) = norm.strip_prefix("pc/") {
+                                tx_pc_incarnation_breaks.insert(clean.to_string());
+                            }
+                        }
+                    }
+                    DocOp::Move { from, to } => {
+                        if let Ok(nf) = crate::workspace_store::normalize_doc_path(from) {
+                            if let Some(clean) = nf.strip_prefix("pc/") {
+                                tx_pc_incarnation_breaks.insert(clean.to_string());
+                            }
+                        }
+                        if let Ok(nt) = crate::workspace_store::normalize_doc_path(to) {
+                            if let Some(clean) = nt.strip_prefix("pc/") {
+                                tx_pc_incarnation_breaks.insert(clean.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
             let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
@@ -674,16 +703,37 @@ impl SessionStore {
             }
             s.maybe_auto_compact_and_prune();
             s.rev = s.workspace.rev();
+            let pre_reactor_meta = s.workspace.meta().clone();
             let mut report = s.run_reactors(
                 &self.reactors,
                 &commit.changed_paths,
                 WorkspaceChangeReason::Commit,
             );
-            // M34/M35 (`P0-03`, `P1-05`): Ensure `.pc` rev history captures the post-commit
-            // revision (including deletion tombstones & archive sessions) AND record all touched
-            // workspace + post-reactor metadata paths in `s.reconciler` concurrency history so
-            // stale `base_rev` batches detect both document AND reactor-induced metadata changes!
+            // C6 (`P1-06`): If reactors updated `pc_entries`, `engine`, or skin params after the
+            // initial disk write, persist the finalized metadata delta to `project.json` so disk,
+            // history, and session mirror stay 100% identical!
+            if commit.mutated && !s.is_archive_session() && s.workspace.meta() != &pre_reactor_meta {
+                if let Ok((_, Some(warn))) = s.persist_changed_workspace_pc_to_disk_checked(
+                    &[],
+                    &allowed_roots,
+                    None,
+                    &pre_mutation_tree_sha,
+                    Some(&pre_reactor_meta),
+                    held_persist_lock.as_ref(),
+                ) {
+                    if durability_warning.is_none() {
+                        durability_warning = Some(warn);
+                    }
+                }
+            }
+            // M34/M35 (`P0-03`, `P1-05`) + C6 (`P1-03`): Ensure `.pc` rev history records
+            // incarnation breaks for same-transaction delete+recreate / move-over-existing BEFORE
+            // snapshotting the final post-commit content, AND record all touched workspace +
+            // post-reactor metadata paths in `s.reconciler` concurrency history!
             if commit.mutated {
+                for broken in &tx_pc_incarnation_breaks {
+                    s.record_pc_rev_absence(broken, s.rev);
+                }
                 let pc_clean_paths: Vec<String> = commit
                     .changed_paths
                     .iter()
@@ -1108,6 +1158,35 @@ impl SessionStore {
             } else {
                 None
             };
+            // C6 (`P1-03`): Record any `.pc` paths explicitly deleted or overwritten via `Move`
+            // inside THIS transaction BEFORE committing so even a single-transaction
+            // delete+recreate or move-over-existing allocates a fresh `IncarnationId`!
+            let mut tx_pc_incarnation_breaks: std::collections::BTreeSet<String> =
+                std::collections::BTreeSet::new();
+            for op in &tx.ops {
+                match op {
+                    DocOp::Delete { path } => {
+                        if let Ok(norm) = crate::workspace_store::normalize_doc_path(path) {
+                            if let Some(clean) = norm.strip_prefix("pc/") {
+                                tx_pc_incarnation_breaks.insert(clean.to_string());
+                            }
+                        }
+                    }
+                    DocOp::Move { from, to } => {
+                        if let Ok(nf) = crate::workspace_store::normalize_doc_path(from) {
+                            if let Some(clean) = nf.strip_prefix("pc/") {
+                                tx_pc_incarnation_breaks.insert(clean.to_string());
+                            }
+                        }
+                        if let Ok(nt) = crate::workspace_store::normalize_doc_path(to) {
+                            if let Some(clean) = nt.strip_prefix("pc/") {
+                                tx_pc_incarnation_breaks.insert(clean.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
             let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
@@ -1182,9 +1261,12 @@ impl SessionStore {
             s.record_room_legacy_message(MAIN_THREAD_ID, msg);
 
             if !synth.staged_variations.is_empty() {
+                let next_seq = s.staging.next_staged_seq.saturating_add(1);
                 s.staging = StagingSet {
                     proposals: synth.staged_variations.clone(),
                     previewing_id: None,
+                    next_staged_seq: next_seq,
+                    ..Default::default()
                 };
             } else {
                 s.staging.proposals.clear();

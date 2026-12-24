@@ -420,6 +420,17 @@ pub struct StagingSet {
     pub proposals: Vec<VariationProposal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previewing_id: Option<String>,
+    /// Server-owned monotonic revision counter stamped on every staged proposal upsert so
+    /// concurrent replacement (`V1 -> V2`) or discard between locks can NEVER be clobbered by an
+    /// in-flight `apply` (kills C4 audit P0-02).
+    #[serde(skip)]
+    pub next_staged_seq: u64,
+    #[serde(skip)]
+    pub staged_seqs: BTreeMap<String, u64>,
+    /// Unforgeable `dotwork-workspace-core` (`attest`) staged draft receipts bound to each
+    /// staged proposal's `base_rev` and target `.pc` `IncarnationId`s at admission time.
+    #[serde(skip)]
+    pub staged_receipts: BTreeMap<String, dotwork_workspace_core::SerializedReceipt>,
 }
 
 impl StagingSet {

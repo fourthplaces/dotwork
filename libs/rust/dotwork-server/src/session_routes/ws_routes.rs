@@ -463,10 +463,22 @@ pub(super) async fn drive_bridge_ws(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                let base_rev = req
-                    .get("baseRev")
-                    .and_then(Value::as_u64)
-                    .filter(|v| *v > 0);
+                let parsed_base_rev: Result<Option<u64>, &'static str> = match req.get("baseRev") {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => match v.as_u64() {
+                        Some(n) if n > 0 => Ok(Some(n)),
+                        _ => Err("Invalid `baseRev`: must be a positive integer."),
+                    },
+                };
+                if let Err(err) = parsed_base_rev {
+                    json!({
+                        "type": "stream_pc_ack",
+                        "id": req_id,
+                        "ok": false,
+                        "error": err,
+                    })
+                } else {
+                let base_rev = parsed_base_rev.unwrap();
                 let include_snapshot = req
                     .get("includeSnapshot")
                     .and_then(Value::as_bool)
@@ -536,6 +548,7 @@ pub(super) async fn drive_bridge_ws(
                         "ok": false,
                         "error": e.to_string(),
                     }),
+                }
                 }
                 }
             }

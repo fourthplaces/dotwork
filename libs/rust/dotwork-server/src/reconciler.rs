@@ -744,7 +744,8 @@ impl SessionReconciler {
         if id_remap.is_empty() {
             return;
         }
-        let clean = rel_file.trim_start_matches('/').trim_start_matches("pc/");
+        let trimmed = rel_file.trim_start_matches('/');
+        let clean = trimmed.strip_prefix("pc/").unwrap_or(trimmed);
         let remap_fp = |fp: &mut FieldPath| {
             if fp.0.len() >= 4 && fp.0[0] == "pc" && fp.0[1] == clean && fp.0[2] == "el" {
                 if let Some(next) = id_remap.get(&fp.0[3]) {
@@ -1109,6 +1110,23 @@ impl SessionReconciler {
         }
 
         // 3. Path-level commutative reconciliation against commits since `base_rev`
+        if policy != ConflictPolicy::LastWriteWins {
+            if let Some(br) = base_rev.filter(|&r| r > current_rev) {
+                for p in &paths {
+                    conflicts.push(FieldConflict {
+                        path: p.display(),
+                        detail: ConflictReason::ConcurrentWrite {
+                            conflicting_rev: current_rev,
+                            by_actor: "system:reconciler-rev".to_string(),
+                            conflicting_path: format!(
+                                "base_rev {br} exceeds current workspace rev {current_rev}"
+                            ),
+                        },
+                    });
+                }
+                return ReconcileDecision::Blocked { conflicts };
+            }
+        }
         let merged_over_revs = match base_rev.filter(|&r| r > 0 && r < current_rev) {
             Some(base) => {
                 if policy != ConflictPolicy::LastWriteWins {

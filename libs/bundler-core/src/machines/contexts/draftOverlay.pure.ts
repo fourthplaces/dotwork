@@ -80,6 +80,13 @@ function setCacheEntry(
       }
     }
     nextOrder.push(refName);
+  } else {
+    // C6 (`P2-01`): True LRU — promote refreshed existing entries to the most-recently-used tail!
+    const existingIdx = nextOrder.indexOf(refName);
+    if (existingIdx >= 0) {
+      nextOrder.splice(existingIdx, 1);
+    }
+    nextOrder.push(refName);
   }
   nextCache[refName] = entry;
   data.overrideCache = nextCache;

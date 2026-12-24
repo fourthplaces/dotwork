@@ -596,7 +596,16 @@ pub(super) fn commit_validated_state_ops(
             .collect();
         let touches_brushwork = changed_full_paths
             .iter()
-            .any(|p| p.starts_with("brushwork/") || p.ends_with(".dwpt"));
+            .any(|p| p.starts_with("brushwork/") || p.ends_with(".dwpt"))
+            || written_pc_files.iter().any(|(_, src)| {
+                src.lines().any(|line| {
+                    let t = line.trim();
+                    t == "target brushwork"
+                        || t == "target dotwork/brushwork"
+                        || t.starts_with("target brushwork ")
+                        || t.starts_with("target dotwork/brushwork ")
+                })
+            });
         if touches_brushwork && candidate_meta.engine.as_deref() != Some("particle") {
             let eng_fp = crate::reconciler::FieldPath::parse("design/meta/engine");
             if !actual_meta_fps.contains(&eng_fp) {
@@ -631,6 +640,7 @@ pub(super) fn commit_validated_state_ops(
     };
     let prev_designs = staged_designs.map(|next| std::mem::replace(&mut s.designs, next));
     let prev_pc_entries = staged_pc_entries.map(|next| std::mem::replace(&mut s.pc_entries, next));
+    let prev_engine = s.engine.clone();
     let prev_rev = s.rev;
     s.rev = commit.rev;
     let rev = s.rev;
@@ -696,6 +706,44 @@ pub(super) fn commit_validated_state_ops(
     } else {
         s.run_reactors(reactors, &changed_full_paths, WorkspaceChangeReason::Commit)
     };
+    // C6 (`P1-05`): Enforce locks & leases over ALL post-reactor induced metadata changes
+    // (`inferred_engine`, `skin_param_updates`, `pc_entries`) so NO reactor-derived mutation can
+    // bypass lock/lease admission! If blocked, roll back the reactor-induced metadata fields and
+    // commit cleanly.
+    if !is_external_fs {
+        let post_reactor_fps: Vec<crate::reconciler::FieldPath> =
+            crate::history_engine::compose::collect_meta_changed_field_paths(
+                &pre_commit_meta,
+                s.workspace.meta(),
+            )
+            .into_iter()
+            .map(|p| crate::reconciler::FieldPath::parse(&p))
+            .collect();
+        if !post_reactor_fps.is_empty() {
+            if let Err(conflicts) = s.reconciler.check_locks_and_leases_for_paths(
+                actor,
+                caller_session_id,
+                &post_reactor_fps,
+                now_ms,
+            ) {
+                // Revert reactor-induced metadata mutations so locked engine/params are NEVER changed!
+                s.engine = prev_engine;
+                if let Some(orig) = prev_designs {
+                    s.designs = orig;
+                }
+                if let Some(orig) = prev_pc_entries {
+                    s.pc_entries = orig;
+                }
+                let restored_meta = s.capture_meta();
+                s.workspace.update_current_meta(restored_meta);
+                let paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
+                return Err(format!(
+                    "Blocked by lock or lease on reactor-induced metadata path(s): {}",
+                    paths.join(", ")
+                ));
+            }
+        }
+    }
     if let Some(warn) = durability_warning {
         reactor_report.events.push(crate::workspace_reactors::ReactorEvent {
             event_type: "durability_warning".to_string(),

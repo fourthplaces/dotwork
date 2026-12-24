@@ -82,6 +82,11 @@ pub struct PcTreeQuery {
 pub struct DraftManifestQuery {
     pub session_id: String,
     pub ref_name: Option<String>,
+    /// Session incarnation captured when the stream/query starts so closing and reopening a
+    /// caller-chosen session ID revokes the stale subscription instead of silently crossing
+    /// session lifetimes (kills C4 audit P1-09).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_incarnation: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -166,8 +171,10 @@ fn is_draft_manifest_topic(event_type: &str) -> bool {
             | "pc_files_changed"
             | "undo"
             | "redo"
+            | "project_restored"
             | "session_opened"
             | "session_restored"
+            | "session_closed"
     )
 }
 
@@ -176,17 +183,40 @@ fn session_wakeups_for(
     session_id: String,
     matches_topic: fn(&str) -> bool,
 ) -> Wakeups {
+    session_wakeups_for_incarnation(store, session_id, None, matches_topic)
+}
+
+fn session_wakeups_for_incarnation(
+    store: Arc<SessionStore>,
+    session_id: String,
+    expected_incarnation: Option<u64>,
+    matches_topic: fn(&str) -> bool,
+) -> Wakeups {
     let rx = store.subscribe();
+    let pinned_incarnation = expected_incarnation.or_else(|| store.session_incarnation(&session_id));
     Box::pin(futures_util::stream::unfold(
-        (rx, session_id, matches_topic),
-        |(mut rx, sid, topic)| async move {
+        (rx, store, session_id, pinned_incarnation, matches_topic),
+        |(mut rx, st, sid, pinned, topic)| async move {
             loop {
                 match rx.recv().await {
-                    Ok(ev) if ev.session_id == sid && topic(ev.event_type.as_str()) => {
-                        return Some((Wakeup::Changed, (rx, sid, topic)));
+                    Ok(ev) if ev.session_id == sid => {
+                        if ev.event_type == "session_closed" {
+                            // Wake once so `read` observes revocation and emits `Frame::Revoke`!
+                            return Some((Wakeup::Changed, (rx, st, sid, pinned, topic)));
+                        }
+                        if let Some(exp) = pinned {
+                            if st.session_incarnation(&sid) != Some(exp) {
+                                return Some((Wakeup::Changed, (rx, st, sid, pinned, topic)));
+                            }
+                        }
+                        if topic(ev.event_type.as_str()) {
+                            return Some((Wakeup::Changed, (rx, st, sid, pinned, topic)));
+                        }
                     }
                     Ok(_) => continue,
-                    Err(RecvError::Lagged(_)) => return Some((Wakeup::CatchUp, (rx, sid, topic))),
+                    Err(RecvError::Lagged(_)) => {
+                        return Some((Wakeup::CatchUp, (rx, st, sid, pinned, topic)));
+                    }
                     Err(RecvError::Closed) => return None,
                 }
             }
@@ -357,14 +387,28 @@ pub fn draft_manifest_live_view(
         move |q: DraftManifestQuery| {
             let st = read_store.clone();
             Box::pin(async move {
-                st.live_draft_manifest(&q.session_id, q.ref_name.as_deref())
-                    .map_err(|_| ReadError::Revoked)
+                if let Some(exp_inc) = q.session_incarnation {
+                    if st.session_incarnation(&q.session_id) != Some(exp_inc) {
+                        return Err(ReadError::Revoked);
+                    }
+                }
+                let mut manifest = st
+                    .live_draft_manifest(&q.session_id, q.ref_name.as_deref())
+                    .map_err(|_| ReadError::Revoked)?;
+                if let (Some(obj), Some(inc)) = (
+                    manifest.as_object_mut(),
+                    st.session_incarnation(&q.session_id),
+                ) {
+                    obj.insert("sessionIncarnation".to_string(), serde_json::json!(inc));
+                }
+                Ok(manifest)
             })
         },
         move |q: &DraftManifestQuery| {
-            session_wakeups_for(
+            session_wakeups_for_incarnation(
                 topic_store.clone(),
                 q.session_id.clone(),
+                q.session_incarnation,
                 is_draft_manifest_topic,
             )
         },

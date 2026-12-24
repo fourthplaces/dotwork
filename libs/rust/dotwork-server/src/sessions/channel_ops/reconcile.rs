@@ -26,6 +26,23 @@ pub(in crate::sessions) fn sanitize_workspace_write_path(raw: &str, allow_code: 
     Ok(clean.to_string())
 }
 
+/// Atomic write-lock guard carried from `apply_channel_draft` into
+/// `reconcile_channel_batch_with_epoch_inner` so staged proposal identity, replacement/discard
+/// races, `attest` incarnation receipts, and post-commit staging cleanup ALL execute inside ONE
+/// session write lock (kills C4 audit P0-02 + wires `dotwork-workspace-core` receipts live!).
+pub(super) struct StagedProposalApplyGuard<'a> {
+    pub variation_id: &'a str,
+    pub expected_seq: Option<u64>,
+    pub is_private: bool,
+    pub public_snapshot_ids: std::collections::BTreeSet<String>,
+    pub force: bool,
+    pub expected_pc_existed: &'a std::collections::BTreeMap<String, bool>,
+    pub expected_pc_incarnations: &'a std::collections::BTreeMap<String, Option<u64>>,
+    pub attest_receipt: Option<dotwork_workspace_core::SerializedReceipt>,
+    pub proposal_base_rev: u64,
+    pub proposal_for_basis: &'a crate::observe::VariationProposal,
+}
+
 impl SessionStore {
     /// Execute a multi-file atomic `StateOp` batch for a channel `Session`:
     /// - Strictly binary `Committed | Rejected` (NO server-side `Deferred`).
@@ -95,10 +112,7 @@ impl SessionStore {
         tx_group_id: Option<String>,
         thread_id: Option<String>,
         pc_paths_normalized: bool,
-        expected_pc_targets: Option<(
-            &std::collections::BTreeMap<String, bool>,
-            &std::collections::BTreeMap<String, Option<u64>>,
-        )>,
+        staged_guard: Option<StagedProposalApplyGuard<'_>>,
     ) -> Result<ChannelBatchOutcome, String> {
         if ops.is_empty() {
             return Err("reconcile_channel_batch requires at least one StateOp.".to_string());
@@ -147,20 +161,72 @@ impl SessionStore {
                 }
             }
 
-            // M35 (`P1-02`): Validate staged `.pc` target existence AND per-file `IncarnationId`
-            // ATOMICALLY under the write lock immediately before staging/publication!
-            if let Some((expected_existed, expected_incarnations)) = expected_pc_targets {
-                let target_drift = super::staging::detect_staged_target_existence_drift_maps(
-                    s,
-                    expected_existed,
-                    expected_incarnations,
-                );
-                if !target_drift.is_empty() {
+            // C6 (`P0-02` + `P1-01`): Validate staged proposal identity (rejecting any concurrent
+            // replacement `V1 -> V2` or discard between locks!), target existence, per-file
+            // `IncarnationId`, AND `dotwork-workspace-core` (`attest`) receipt ATOMICALLY under
+            // the write lock immediately before staging/publication!
+            if let Some(ref sg) = staged_guard {
+                let current_prop = s.staging.find(sg.variation_id);
+                let live_seq = s.staging.staged_seqs.get(sg.variation_id).copied();
+                let identity_matches = current_prop
+                    .is_some_and(|p| p.private == sg.is_private)
+                    && live_seq == sg.expected_seq;
+                if !identity_matches {
                     return Ok(ChannelBatchOutcome::Rejected {
                         epoch: s.epoch,
                         rev: s.rev,
-                        conflicts: target_drift,
+                        conflicts: vec![FieldConflict {
+                            path: format!("staging/{}", sg.variation_id),
+                            detail: crate::reconciler::ConflictReason::ConcurrentWrite {
+                                conflicting_rev: s.rev,
+                                by_actor: "staging".to_string(),
+                                conflicting_path: format!(
+                                    "staged proposal `{}` was updated or discarded before apply",
+                                    sg.variation_id
+                                ),
+                            },
+                        }],
                     });
+                }
+                if !sg.force {
+                    let target_drift = super::staging::detect_staged_target_existence_drift_maps(
+                        s,
+                        sg.expected_pc_existed,
+                        sg.expected_pc_incarnations,
+                    );
+                    if !target_drift.is_empty() {
+                        return Ok(ChannelBatchOutcome::Rejected {
+                            epoch: s.epoch,
+                            rev: s.rev,
+                            conflicts: target_drift,
+                        });
+                    }
+                    if let Some(ref receipt) = sg.attest_receipt {
+                        if let Some(live_basis) = super::staging::build_live_staged_proposal_basis(
+                            workspace_id,
+                            s,
+                            sg.proposal_for_basis,
+                            sg.proposal_base_rev,
+                        ) {
+                            if let Err(err) = dotwork_workspace_core::verify_staged_draft_receipt(
+                                receipt,
+                                &live_basis,
+                            ) {
+                                return Ok(ChannelBatchOutcome::Rejected {
+                                    epoch: s.epoch,
+                                    rev: s.rev,
+                                    conflicts: vec![FieldConflict {
+                                        path: format!("staging/{}", sg.variation_id),
+                                        detail: crate::reconciler::ConflictReason::ConcurrentWrite {
+                                            conflicting_rev: s.rev,
+                                            by_actor: "workspace:attest".to_string(),
+                                            conflicting_path: err.to_string(),
+                                        },
+                                    }],
+                                });
+                            }
+                        }
+                    }
                 }
             }
 
@@ -368,6 +434,32 @@ impl SessionStore {
                     if !minted.is_empty() {
                         if let Some(ref sp) = s.source_path {
                             let _ = s.room.persist_to_dotproj_dir(sp);
+                        }
+                    }
+
+                    // C6 (`P0-02`): Clean up ONLY the exact verified proposal (or exact snapshotted
+                    // public proposals) INSIDE THE SAME WRITE LOCK so no concurrent replacement
+                    // (`V1 -> V2`) or newly submitted public proposal can ever be deleted!
+                    if let Some(ref sg) = staged_guard {
+                        if sg.is_private {
+                            s.staging.proposals.retain(|p| p.id != sg.variation_id);
+                            s.staging.staged_seqs.remove(sg.variation_id);
+                            s.staging.staged_receipts.remove(sg.variation_id);
+                        } else {
+                            s.staging
+                                .proposals
+                                .retain(|p| p.private || !sg.public_snapshot_ids.contains(&p.id));
+                            for removed_id in &sg.public_snapshot_ids {
+                                s.staging.staged_seqs.remove(removed_id);
+                                s.staging.staged_receipts.remove(removed_id);
+                            }
+                        }
+                        if s.staging.previewing_id.as_deref() == Some(sg.variation_id)
+                            || !s.staging.proposals.iter().any(|p| {
+                                Some(p.id.as_str()) == s.staging.previewing_id.as_deref()
+                            })
+                        {
+                            s.staging.previewing_id = None;
                         }
                     }
 

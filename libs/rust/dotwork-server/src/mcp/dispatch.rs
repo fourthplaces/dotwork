@@ -747,7 +747,13 @@ pub async fn dispatch_session_tool(
                 .get("label")
                 .and_then(Value::as_str)
                 .unwrap_or("Edit");
-            let base_rev = args.get("baseRev").and_then(Value::as_u64);
+            let base_rev = match args.get("baseRev") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_u64() {
+                    Some(n) if n > 0 => Some(n),
+                    _ => return Err("Invalid `baseRev`: must be a positive integer.".to_string()),
+                },
+            };
             let tx_group_id = args
                 .get("txGroupId")
                 .and_then(Value::as_str)
@@ -1318,9 +1324,14 @@ pub async fn dispatch_session_tool(
                 },
                 Some(300_000),
             );
-            let base_rev = ctx
-                .expected_rev
-                .or_else(|| args.get("baseRev").and_then(Value::as_u64));
+            let parsed_arg_base_rev = match args.get("baseRev") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_u64() {
+                    Some(n) if n > 0 => Some(n),
+                    _ => return Err("Invalid `baseRev`: must be a positive integer.".to_string()),
+                },
+            };
+            let base_rev = ctx.expected_rev.or(parsed_arg_base_rev);
             let policy = if base_rev.is_some() {
                 crate::reconciler::ConflictPolicy::RejectOnConflict
             } else {
@@ -2051,21 +2062,72 @@ pub async fn dispatch_session_tool(
                     )
                 }
             }
+            // C6 (`P1-07`): Support `pickGuards` identically to HTTP AND key inline pick
+            // `expectedTreeSha256` by `pick_guard_key(pick)` so two picks sharing a beatId with
+            // distinct ref-specific pending deletions never collide!
+            match args.get("pickGuards") {
+                None | Some(Value::Null) => {}
+                Some(Value::Array(arr)) => {
+                    has_expected_pick_trees = true;
+                    for item in arr {
+                        let Some(obj) = item.as_object() else {
+                            return Err("`pickGuards` entries must be objects.".to_string());
+                        };
+                        let beat_id = obj
+                            .get("beatId")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                "`pickGuards` entries require a non-empty `beatId` string."
+                                    .to_string()
+                            })?;
+                        let source_ref = obj
+                            .get("sourceRef")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let sha = obj
+                            .get("expectedTreeSha256")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                "`pickGuards` entries require a non-empty `expectedTreeSha256` string."
+                                    .to_string()
+                            })?;
+                        let guard_key = match source_ref {
+                            Some(sr) => format!("{sr}@{beat_id}"),
+                            None => beat_id.to_string(),
+                        };
+                        if let Some(prev) = expected_pick_trees.get(&guard_key) {
+                            if prev != sha {
+                                return Err(format!(
+                                    "Conflicting `expectedTreeSha256` for `{guard_key}` (`{prev}` vs `{sha}`)."
+                                ));
+                            }
+                        }
+                        expected_pick_trees.insert(guard_key, sha.to_string());
+                    }
+                }
+                Some(_) => return Err("`pickGuards` must be an array.".to_string()),
+            }
             if let Some(arr) = raw_picks_val.as_array() {
                 for (item, pick) in arr.iter().zip(picks.iter()) {
                     match item.get("expectedTreeSha256") {
                         None | Some(Value::Null) => {}
                         Some(Value::String(s)) => {
                             has_expected_pick_trees = true;
-                            if let Some(prev) = expected_pick_trees.get(&pick.beat_id) {
+                            let guard_key = crate::sessions::history::pick_guard_key(pick);
+                            if let Some(prev) = expected_pick_trees.get(&guard_key) {
                                 if prev != s {
                                     return Err(format!(
-                                        "Conflicting `expectedTreeSha256` for beat `{}` between `expectedPickTrees` (`{prev}`) and pick entry (`{s}`).",
-                                        pick.beat_id
+                                        "Conflicting `expectedTreeSha256` for `{guard_key}` (`{prev}` vs `{s}`)."
                                     ));
                                 }
                             }
-                            expected_pick_trees.insert(pick.beat_id.clone(), s.clone());
+                            expected_pick_trees.insert(guard_key, s.clone());
                         }
                         Some(_) => {
                             return Err(
@@ -2260,9 +2322,14 @@ pub async fn dispatch_session_tool(
             let mode = str_arg("mode")?;
             let chunk = args.get("chunk").and_then(Value::as_str).unwrap_or("");
             let stream_id = args.get("streamId").and_then(Value::as_str);
-            let base_rev = ctx
-                .expected_rev
-                .or_else(|| args.get("baseRev").and_then(Value::as_u64));
+            let parsed_arg_base_rev = match args.get("baseRev") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_u64() {
+                    Some(n) if n > 0 => Some(n),
+                    _ => return Err("Invalid `baseRev`: must be a positive integer.".to_string()),
+                },
+            };
+            let base_rev = ctx.expected_rev.or(parsed_arg_base_rev);
             let active_target = extract_last_component_name(chunk).unwrap_or_else(|| path.clone());
             let activity_label = match mode.as_str() {
                 "commit" => format!("Committed {active_target}"),
@@ -2314,9 +2381,14 @@ pub async fn dispatch_session_tool(
             let pc_ops: Vec<paperclip::MutationOp> = serde_json::from_value(ops.clone())
                 .map_err(|e| format!("Invalid dotwork_pc_mutate ops: {e}"))?;
             let label = args.get("label").and_then(Value::as_str);
-            let base_rev = ctx
-                .expected_rev
-                .or_else(|| args.get("baseRev").and_then(Value::as_u64));
+            let parsed_arg_base_rev = match args.get("baseRev") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_u64() {
+                    Some(n) if n > 0 => Some(n),
+                    _ => return Err("Invalid `baseRev`: must be a positive integer.".to_string()),
+                },
+            };
+            let base_rev = ctx.expected_rev.or(parsed_arg_base_rev);
             let include_snapshot = args
                 .get("includeSnapshot")
                 .and_then(Value::as_bool)
@@ -2415,9 +2487,14 @@ pub async fn dispatch_session_tool(
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err("`dryRun` must be a boolean.".to_string()),
             };
-            let base_rev = ctx
-                .expected_rev
-                .or_else(|| args.get("baseRev").and_then(Value::as_u64));
+            let parsed_arg_base_rev = match args.get("baseRev") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_u64() {
+                    Some(n) if n > 0 => Some(n),
+                    _ => return Err("Invalid `baseRev`: must be a positive integer.".to_string()),
+                },
+            };
+            let base_rev = ctx.expected_rev.or(parsed_arg_base_rev);
             let policy = args
                 .get("policy")
                 .and_then(|v| {
@@ -2673,7 +2750,17 @@ pub async fn dispatch_session_tool(
                     .get("planOnly")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
-                base_rev: args.get("baseRev").and_then(Value::as_u64),
+                base_rev: match args.get("baseRev") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => match v.as_u64() {
+                        Some(n) if n > 0 => Some(n),
+                        _ => {
+                            return Err(
+                                "Invalid `baseRev`: must be a positive integer.".to_string()
+                            )
+                        }
+                    },
+                },
                 context: args
                     .get("context")
                     .and_then(Value::as_str)
@@ -2822,9 +2909,14 @@ pub async fn dispatch_session_tool(
             let default_file = args.get("file").and_then(Value::as_str);
             let default_target = args.get("target").and_then(Value::as_str);
             let tokens_file = args.get("tokensFile").and_then(Value::as_str);
-            let base_rev = ctx
-                .expected_rev
-                .or_else(|| args.get("baseRev").and_then(Value::as_u64));
+            let parsed_arg_base_rev = match args.get("baseRev") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_u64() {
+                    Some(n) if n > 0 => Some(n),
+                    _ => return Err("Invalid `baseRev`: must be a positive integer.".to_string()),
+                },
+            };
+            let base_rev = ctx.expected_rev.or(parsed_arg_base_rev);
             let take_id: Option<&str> = match args.get("takeId") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(raw)) => {
@@ -3134,9 +3226,14 @@ pub async fn dispatch_session_tool(
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err("`dryRun` must be a boolean.".to_string()),
             };
-            let base_rev = ctx
-                .expected_rev
-                .or_else(|| args.get("baseRev").and_then(Value::as_u64));
+            let parsed_arg_base_rev = match args.get("baseRev") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_u64() {
+                    Some(n) if n > 0 => Some(n),
+                    _ => return Err("Invalid `baseRev`: must be a positive integer.".to_string()),
+                },
+            };
+            let base_rev = ctx.expected_rev.or(parsed_arg_base_rev);
             let policy = args
                 .get("policy")
                 .and_then(|v| {

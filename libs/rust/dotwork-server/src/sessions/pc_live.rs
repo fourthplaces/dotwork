@@ -1203,6 +1203,16 @@ impl SessionStore {
                 tx.next_meta = Some(s.capture_meta());
                 let commit = s.commit_workspace_preserving_provenance(tx)?;
                 s.rev = commit.rev;
+                // C6 (`P0-03`): Record the invalid external `.pc` save through the single
+                // reconciler + incarnation publication finalizer so delayed stale replacements
+                // cannot silently overwrite the user's half-written file!
+                s.record_workspace_publication(
+                    s.rev,
+                    "p:filesystem",
+                    format!("Disk edit (invalid .pc): {clean}"),
+                    std::slice::from_ref(&full),
+                    &[],
+                );
                 s.recent_studio_pc_hashes.remove(clean);
                 s.last_flushed_disk_pc.insert(
                     clean.to_string(),

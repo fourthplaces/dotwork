@@ -869,6 +869,22 @@ pub(super) fn resolve_stale_pc_replace_ops(
     let Some(br) = base_rev else {
         return Ok((ops, base_rev));
     };
+    // C6 (`P1-08`): A future `baseRev > current_rev` (e.g. client holding a pre-restart revision
+    // after workspace reopen) MUST fail closed under guarded reconciliation instead of being
+    // treated as up-to-date!
+    if br > s.rev && policy != ConflictPolicy::LastWriteWins {
+        return Err(vec![FieldConflict {
+            path: "workspace.rev".to_string(),
+            detail: crate::reconciler::ConflictReason::ConcurrentWrite {
+                conflicting_rev: s.rev,
+                by_actor: "system:reconciler-rev".to_string(),
+                conflicting_path: format!(
+                    "base_rev {br} exceeds current workspace rev {}",
+                    s.rev
+                ),
+            },
+        }]);
+    }
     if br >= s.rev || !ops.iter().any(|o| matches!(o, StateOp::PcReplace { .. })) {
         return Ok((ops, base_rev));
     }
@@ -889,8 +905,24 @@ pub(super) fn resolve_stale_pc_replace_ops(
                 };
                 let full = format!("pc/{clean}");
                 if s.pc_had_absence_between(&clean, br, s.rev) {
-                    // M35 (`P1-05`): Never 3-way merge across an intervening deletion + recreation!
+                    // M35 (`P1-05`) + C6 (`P0-04`): Never 3-way merge across an intervening
+                    // deletion + recreation, AND terminate guarded reconciliation immediately so
+                    // even same-session delayed replacements cannot silently clobber the new
+                    // incarnation!
                     all_resolved = false;
+                    if policy != ConflictPolicy::LastWriteWins {
+                        conflicts_out.push(FieldConflict {
+                            path: full.clone(),
+                            detail: crate::reconciler::ConflictReason::ConcurrentWrite {
+                                conflicting_rev: s.rev,
+                                by_actor: "workspace:incarnation".to_string(),
+                                conflicting_path: format!(
+                                    "`{full}` was deleted or recreated between rev {br} and rev {}",
+                                    s.rev
+                                ),
+                            },
+                        });
+                    }
                     out_ops.push(StateOp::PcReplace { path, content });
                     continue;
                 }
@@ -1919,6 +1951,12 @@ impl SessionStore {
 
     pub(super) fn try_write_session(&self, session_id: &str) -> Option<SessionWriteGuard> {
         self.sessions.get_arc(session_id).map(|c| c.write_arc())
+    }
+
+    /// Return the monotonic runtime incarnation of `session_id` so LiveView subscriptions can
+    /// fence against closing and reopening a caller-chosen session ID (kills C4 audit P1-09).
+    pub fn session_incarnation(&self, session_id: &str) -> Option<u64> {
+        self.try_read_session(session_id).map(|s| s.incarnation)
     }
 
     fn emit(&self, session_id: &str, event_type: &str, rev: u64, payload: Value) {
@@ -4321,6 +4359,16 @@ impl Session {
         preserve_redo_stack: bool,
     ) -> Result<(Vec<String>, Option<String>), String> {
         if self.is_archive_session() {
+            // C6 (`P1-04`): Archive sessions skip loose-file host disk writes, but MUST still
+            // record `.pc` snapshots/tombstones in `pc_incarnations` so archive Undo/Redo/Restore
+            // never loses incarnation boundaries!
+            let archive_clean: Vec<String> = changed_paths
+                .iter()
+                .filter_map(|p| p.strip_prefix("pc/").map(str::to_string))
+                .collect();
+            if !archive_clean.is_empty() {
+                self.snapshot_pc_files_at_current_rev(&archive_clean);
+            }
             return Ok((Vec::new(), None));
         }
         let mut written: Vec<(String, String)> = Vec::new();
@@ -5167,7 +5215,12 @@ impl Session {
                 meta_dirty = true;
             }
         }
-        if meta_dirty && reason == WorkspaceChangeReason::Commit {
+        if meta_dirty
+            && matches!(
+                reason,
+                WorkspaceChangeReason::Commit | WorkspaceChangeReason::Restore
+            )
+        {
             let updated_meta = self.capture_meta();
             self.workspace.update_current_meta(updated_meta);
         }

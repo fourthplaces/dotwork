@@ -2419,3 +2419,173 @@ test('C4 P2-01 + P2-02: same-name re-subscribe generation distinctness, cache-ev
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('C6 P1-10 + P1-11 + P1-13 + P2-01 + P2-02: live-manifest SSE cursor resumption, delayed discard after recreate, disk-mode explicit default-Take compile, true LRU, and 256 compileCache cap', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-c6-overlay-'));
+  const origFetch = globalThis.fetch;
+  try {
+    let seenLiveManifestSince: string[] = [];
+    let liveManifestCalls = 0;
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/draft/live-manifest')) {
+        liveManifestCalls += 1;
+        const since = new URL(url).searchParams.get('since') ?? '';
+        seenLiveManifestSince.push(since);
+        const enc = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (liveManifestCalls === 1) {
+              const frame = JSON.stringify({
+                kind: 'replace',
+                cursor: 'hmac-cur-1',
+                value: {
+                  sessionId: 'sess-c6',
+                  refName: 'take/live-bar/default',
+                  hasDraft: true,
+                  unsavedBeats: 1,
+                  mainBeatId: 'b-main',
+                  mainTreeSha256: 'tree-main-1',
+                  draftBeatId: 'b-lv-1',
+                  draftTreeSha256: 'tree-lv-1',
+                  changedPaths: [{ path: 'pc/card.pc', changeKind: 'modified', sha256: 'tree-lv-1' }],
+                  pcFiles: ['card.pc'],
+                  designerReady: true,
+                  designerProvider: 'local',
+                  designerModel: 'none',
+                },
+              });
+              controller.enqueue(enc.encode(`data: ${frame}\n\n`));
+              // Close stream to force cursor-resumed reconnect with `?since=hmac-cur-1`!
+              controller.close();
+            } else {
+              controller.enqueue(enc.encode(`data: ${JSON.stringify({ kind: 'revoke' })}\n\n`));
+              controller.close();
+            }
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      if (url.includes('/events')) {
+        const enc = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            // Delayed discard for take/reborn while manifest already reports hasDraft=true!
+            controller.enqueue(
+              enc.encode(
+                `event: live_draft_discarded\ndata: ${JSON.stringify({
+                  eventType: 'live_draft_discarded',
+                  payload: { refName: 'take/reborn', treeSha256: 'tree-old' },
+                })}\n\n`,
+              ),
+            );
+            // Keep open briefly until aborted
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      if (url.includes('/draft/manifest')) {
+        const ref = new URL(url).searchParams.get('ref') ?? 'take/live-bar/default';
+        return new Response(
+          JSON.stringify({
+            sessionId: 'sess-c6',
+            refName: ref,
+            hasDraft: true,
+            unsavedBeats: 1,
+            mainBeatId: 'b-main',
+            mainTreeSha256: 'tree-main-1',
+            draftBeatId: `b-${ref}`,
+            draftTreeSha256: `tree-${ref}`,
+            changedPaths: [{ path: 'pc/card.pc', changeKind: 'modified', sha256: `tree-${ref}` }],
+            pcFiles: ['card.pc'],
+            designerReady: true,
+            designerProvider: 'local',
+            designerModel: 'none',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/draft/compile-pc')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { refName: string; pcPath: string };
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            pcPath: body.pcPath,
+            refName: body.refName,
+            treeSha256: `tree-${body.refName}`,
+            js: `export const X = "${body.pcPath}";`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      daemon: {
+        endpoint: 'http://127.0.0.1:41997',
+        sessionId: 'sess-c6',
+        projectRoot: work,
+        repoRoot: work,
+        token: 'tok-c6',
+        spawned: false,
+        close: async () => {},
+      },
+    });
+    await ctrl.refreshManifest();
+
+    // 1. C6 P1-13: Global mode is 'disk', explicit `?take=take/live-bar/default` MUST still compile
+    //    against the Take's own tree SHA instead of main's tree SHA!
+    await ctrl.setCompareMode('disk');
+    const explicitDefaultComp = await ctrl.compilePc('card.pc', undefined, true, 'take/live-bar/default');
+    assert.equal(explicitDefaultComp.ok, true, `P1-13 failed: ${explicitDefaultComp.error}`);
+    assert.equal(explicitDefaultComp.treeSha256, 'tree-take/live-bar/default');
+
+    // 2. C6 P2-01: True LRU — populate 32 refs (`take/lru-0`..`take/lru-31`), refresh `take/lru-0`,
+    //    add `take/lru-32` -> `take/lru-1` (oldest untouched) MUST evict, `take/lru-0` MUST stay!
+    for (let i = 0; i < 32; i++) {
+      await ctrl.refreshManifestForRef(`take/lru-${i}`);
+    }
+    await ctrl.refreshManifestForRef('take/lru-0');
+    await ctrl.refreshManifestForRef('take/lru-32');
+    const lruCached = ctrl.getStateSnapshot().cachedRefs;
+    assert.ok(lruCached.includes('take/lru-0'), 'P2-01: refreshed take/lru-0 MUST be promoted and retained by true LRU!');
+    assert.ok(!lruCached.includes('take/lru-1'), 'P2-01: oldest untouched take/lru-1 MUST be evicted!');
+
+    // 3. C6 P2-02: Compile 260 distinct files -> internal compileCache MUST cap strictly at 256!
+    await ctrl.setCompareMode('draft');
+    for (let i = 0; i < 260; i++) {
+      const r = await ctrl.compilePc(`file_${i}.pc`, undefined, true, 'take/live-bar/default');
+      assert.equal(r.ok, true);
+    }
+    const cacheSize = ((ctrl as unknown) as { compileCache: Map<string, unknown> }).compileCache.size;
+    assert.equal(cacheSize, 256, `P2-02: compileCache must cap strictly at 256, got ${cacheSize}`);
+
+    // 4. C6 P1-10 + P1-11: Start event stream -> `/draft/live-manifest` applies `replace` and
+    //    reconnects with `?since=hmac-cur-1`, AND delayed `live_draft_discarded` for recreated
+    //    `take/reborn` (which still has `hasDraft: true`) MUST keep `take/reborn` subscribed!
+    await ctrl.refreshManifestForRef('take/reborn');
+    ctrl.startEventStream();
+    await new Promise((r) => setTimeout(r, 450));
+    ctrl.stopEventStream();
+
+    assert.ok(
+      seenLiveManifestSince.includes('hmac-cur-1'),
+      `P1-10: expected cursor-resumed /draft/live-manifest reconnect with since=hmac-cur-1, saw ${JSON.stringify(seenLiveManifestSince)}`,
+    );
+    assert.ok(
+      ctrl.getStateSnapshot().subscribedRefs.includes('take/reborn'),
+      'P1-11: delayed live_draft_discarded MUST NOT unsubscribe a recreated Take whose fresh manifest has hasDraft=true!',
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});

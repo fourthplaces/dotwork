@@ -1201,7 +1201,7 @@ impl GraphHistoryStore {
             }
             let (bef, aft) = beat_transition(b);
             if bef != aft {
-                post = super::compose::project_authored_meta_delta(&post, aft, bef);
+                post = super::compose::project_authored_meta_delta_preserving_peer(&post, aft, bef);
             }
         }
         for b in fwd_chain {
@@ -1210,7 +1210,7 @@ impl GraphHistoryStore {
             }
             let (bef, aft) = beat_transition(b);
             if bef != aft {
-                post = super::compose::project_authored_meta_delta(&post, bef, aft);
+                post = super::compose::project_authored_meta_delta_preserving_peer(&post, bef, aft);
             }
         }
         (pre, post)

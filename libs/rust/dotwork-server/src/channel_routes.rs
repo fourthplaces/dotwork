@@ -970,8 +970,30 @@ async fn handle_channel_command(
                 .get("label")
                 .and_then(Value::as_str)
                 .unwrap_or("Edit");
-            let base_rev = params.get("baseRev").and_then(Value::as_u64);
-            let base_epoch = params.get("baseEpoch").and_then(Value::as_u64);
+            let base_rev = match params.get("baseRev") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_u64() {
+                    Some(n) if n > 0 => Some(n),
+                    _ => {
+                        return Err((
+                            StatusCode::BAD_REQUEST,
+                            "Invalid `baseRev`: must be a positive integer.".to_string(),
+                        ))
+                    }
+                },
+            };
+            let base_epoch = match params.get("baseEpoch") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_u64() {
+                    Some(n) if n > 0 => Some(n),
+                    _ => {
+                        return Err((
+                            StatusCode::BAD_REQUEST,
+                            "Invalid `baseEpoch`: must be a positive integer.".to_string(),
+                        ))
+                    }
+                },
+            };
             let tx_group_id = params
                 .get("txGroupId")
                 .and_then(Value::as_str)

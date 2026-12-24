@@ -1969,10 +1969,69 @@ export function mountLiveDesignBarApp(
     }
   }
 
-  // ── SSE subscription ──
+  // ── SSE subscription (events + cursor-resumable `/draft/live-manifest` LiveView) ──
   let eventSource: EventSource | null = null;
+  let liveManifestSource: EventSource | null = null;
+  let liveManifestCursor = '';
+  let liveManifestReconnectTimer: number | null = null;
+
+  function connectLiveManifestSse(sessionId: string) {
+    liveManifestSource?.close();
+    liveManifestSource = null;
+    if (liveManifestReconnectTimer !== null) {
+      window.clearTimeout(liveManifestReconnectTimer);
+      liveManifestReconnectTimer = null;
+    }
+    const qs = new URLSearchParams();
+    if (config?.refName) qs.set('ref', config.refName);
+    if (liveManifestCursor) qs.set('since', liveManifestCursor);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const es = new EventSource(
+      `/__dotwork/api/sessions/${encodeURIComponent(sessionId)}/draft/live-manifest${suffix}`,
+    );
+    es.onmessage = (ev: MessageEvent<string>) => {
+      try {
+        const frame = JSON.parse(ev.data) as {
+          kind?: string;
+          cursor?: string;
+        };
+        if (frame.kind === 'revoke') {
+          es.close();
+          if (liveManifestSource === es) liveManifestSource = null;
+          return;
+        }
+        if (typeof frame.cursor === 'string' && frame.cursor.length > 0) {
+          liveManifestCursor = frame.cursor;
+        }
+        if (frame.kind === 'replace') {
+          dropFlightCss();
+          void refreshConfig();
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    };
+    es.onerror = () => {
+      es.close();
+      if (liveManifestSource !== es || destroyed) return;
+      liveManifestSource = null;
+      // Reconnect with the latest HMAC-signed `?since=<cursor>` for gapless resumption!
+      if (liveManifestCursor && liveManifestReconnectTimer === null) {
+        liveManifestReconnectTimer = window.setTimeout(() => {
+          liveManifestReconnectTimer = null;
+          if (!destroyed && activeSessionId === sessionId) {
+            connectLiveManifestSse(sessionId);
+          }
+        }, 500);
+      }
+    };
+    liveManifestSource = es;
+  }
+
   function connectSse(sessionId: string) {
     eventSource?.close();
+    liveManifestCursor = '';
+    connectLiveManifestSse(sessionId);
     const es = new EventSource(
       `/__dotwork/api/sessions/${encodeURIComponent(sessionId)}/events`,
     );
@@ -2185,6 +2244,7 @@ export function mountLiveDesignBarApp(
       if (detail.generation < lastSettledHmrGen) return;
       if (
         detail.generation === lastSettledHmrGen &&
+        lastSettledTreeSha !== null &&
         lastSettledTreeSha.length > 0 &&
         settledTree !== lastSettledTreeSha
       ) {
@@ -2356,6 +2416,12 @@ export function mountLiveDesignBarApp(
       cancelAnimationFrame(hoverRaf);
       eventSource?.close();
       eventSource = null;
+      liveManifestSource?.close();
+      liveManifestSource = null;
+      if (liveManifestReconnectTimer !== null) {
+        window.clearTimeout(liveManifestReconnectTimer);
+        liveManifestReconnectTimer = null;
+      }
 
       targeting = false;
       syncTargetingListeners();

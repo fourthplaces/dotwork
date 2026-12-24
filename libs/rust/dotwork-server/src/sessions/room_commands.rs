@@ -1057,9 +1057,12 @@ fn check_direct_metadata_locks(
                             proposals.push(p);
                         }
                     }
+                    let next_seq = s.staging.next_staged_seq.saturating_add(1);
                     s.staging = StagingSet {
                         proposals,
                         previewing_id: None,
+                        next_staged_seq: next_seq,
+                        ..Default::default()
                     };
                 }
                 "variations.upsert" => {

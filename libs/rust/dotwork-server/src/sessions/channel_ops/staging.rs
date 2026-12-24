@@ -15,6 +15,59 @@ use crate::observe::{StagingSet, VariationProposal};
 use crate::reconciler::{DesignFieldOp, StateOp};
 use crate::sessions::channel_ops::reconcile::sanitize_workspace_write_path;
 
+/// Build an unforgeable `dotwork-workspace-core` (`attest`) staged-draft receipt bound to the
+/// proposal's `base_rev`, canonical `.pc` targets, and captured `IncarnationId`s at admission time.
+pub(super) fn build_staged_proposal_attest_receipt(
+    workspace_id: &str,
+    proposal: &VariationProposal,
+) -> Option<dotwork_workspace_core::SerializedReceipt> {
+    let mut touched_paths = Vec::new();
+    let mut pc_incarnations = BTreeMap::new();
+    for (rel, inc) in &proposal.staged_pc_target_incarnations {
+        let Ok(pc_rel) = dotwork_workspace_core::PcRelPath::from_canonical(rel) else {
+            continue;
+        };
+        touched_paths.push(pc_rel.to_workspace_path());
+        pc_incarnations.insert(pc_rel, inc.map(dotwork_workspace_core::IncarnationId));
+    }
+    let basis = dotwork_workspace_core::StagedDraftBasis::new(
+        workspace_id,
+        &proposal.id,
+        proposal.base_rev.unwrap_or(0),
+        touched_paths,
+        pc_incarnations,
+    )
+    .ok()?;
+    dotwork_workspace_core::issue_staged_draft_receipt(&basis).ok()
+}
+
+/// Build the live `dotwork-workspace-core::StagedDraftBasis` under the write lock to verify the
+/// proposal's `attest` receipt against LIVE `.pc` incarnations!
+pub(super) fn build_live_staged_proposal_basis(
+    workspace_id: &str,
+    s: &Session,
+    proposal: &VariationProposal,
+    base_rev: u64,
+) -> Option<dotwork_workspace_core::StagedDraftBasis> {
+    let mut touched_paths = Vec::new();
+    let mut pc_incarnations = BTreeMap::new();
+    for rel in proposal.staged_pc_target_incarnations.keys() {
+        let Ok(pc_rel) = dotwork_workspace_core::PcRelPath::from_canonical(rel) else {
+            continue;
+        };
+        touched_paths.push(pc_rel.to_workspace_path());
+        pc_incarnations.insert(pc_rel, s.pc_current_incarnation(rel));
+    }
+    dotwork_workspace_core::StagedDraftBasis::new(
+        workspace_id,
+        &proposal.id,
+        base_rev,
+        touched_paths,
+        pc_incarnations,
+    )
+    .ok()
+}
+
 /// Lower a [`VariationProposal`] into canonical, algebraically invertible [`StateOp`]s
 /// after strictly validating every path and `BlobStore` reference upfront (zero partial mutation!).
 fn lower_variation_to_state_ops(
@@ -301,6 +354,7 @@ impl SessionStore {
         Ok(StagingSet {
             proposals,
             previewing_id,
+            ..Default::default()
         })
     }
 
@@ -433,6 +487,21 @@ impl SessionStore {
             proposal.pc_paths_normalized = true;
             proposal.staged_pc_target_existed = target_existed;
             proposal.staged_pc_target_incarnations = target_incarnations;
+
+            // C6 (`P0-02` + `P1-01`): Stamp a server-owned monotonic `staged_seq` AND issue an
+            // unforgeable `dotwork-workspace-core` (`attest`) receipt bound to `(workspace_id,
+            // proposal.id, base_rev, touched_paths, pc_incarnations)` so concurrent replacement
+            // (`V1 -> V2`), discard, or delete+recreate drift can NEVER be clobbered by an in-flight apply!
+            s.staging.next_staged_seq = s.staging.next_staged_seq.saturating_add(1);
+            let seq = s.staging.next_staged_seq;
+            s.staging.staged_seqs.insert(proposal.id.clone(), seq);
+            if let Some(receipt) =
+                build_staged_proposal_attest_receipt(workspace_id, &proposal)
+            {
+                s.staging.staged_receipts.insert(proposal.id.clone(), receipt);
+            } else {
+                s.staging.staged_receipts.remove(&proposal.id);
+            }
 
             if let Some(existing) = s.staging.proposals.iter_mut().find(|p| p.id == proposal.id) {
                 *existing = proposal.clone();
@@ -784,7 +853,17 @@ impl SessionStore {
         force: bool,
     ) -> Result<ChannelBatchOutcome, String> {
         let now_ms = now_epoch_ms();
-        let (proposal, ops, effective_base_rev, effective_thread, effective_tx_group, is_private) = {
+        let (
+            proposal,
+            ops,
+            effective_base_rev,
+            effective_thread,
+            effective_tx_group,
+            is_private,
+            expected_seq,
+            public_snapshot_ids,
+            attest_receipt,
+        ) = {
             let guard = self.read_session(workspace_id)?;
             let s = &*guard;
             let sess = s
@@ -826,7 +905,29 @@ impl SessionStore {
                 .or_else(|| proposal.tx_group_id.clone())
                 .unwrap_or_else(|| format!("draft-{variation_id}-{now_ms}"));
             let is_private = proposal.private;
-            (proposal, ops, base_rev, thread, tx_group, is_private)
+            let expected_seq = s.staging.staged_seqs.get(variation_id).copied();
+            let public_snapshot_ids: std::collections::BTreeSet<String> = if is_private {
+                std::collections::BTreeSet::new()
+            } else {
+                s.staging
+                    .proposals
+                    .iter()
+                    .filter(|p| !p.private)
+                    .map(|p| p.id.clone())
+                    .collect()
+            };
+            let attest_receipt = s.staging.staged_receipts.get(variation_id).cloned();
+            (
+                proposal,
+                ops,
+                base_rev,
+                thread,
+                tx_group,
+                is_private,
+                expected_seq,
+                public_snapshot_ids,
+                attest_receipt,
+            )
         };
 
         let label = if proposal.label.trim().is_empty() {
@@ -835,15 +936,20 @@ impl SessionStore {
             format!("Apply: {}", proposal.label.trim())
         };
 
-        // Route through the ONE canonical reconciler kernel (preserving already-canonical paths
-        // AND passing staged target existence + incarnation maps into the write lock — M35 P1-02!).
-        let expected_targets = if force {
-            None
-        } else {
-            Some((
-                &proposal.staged_pc_target_existed,
-                &proposal.staged_pc_target_incarnations,
-            ))
+        // Route through the ONE canonical reconciler kernel passing BOTH staged proposal identity
+        // (`expected_seq`, `public_snapshot_ids`, `attest_receipt`) AND staged target existence +
+        // incarnation maps into the SINGLE write lock — killing C4 audit P0-02!
+        let apply_guard = super::reconcile::StagedProposalApplyGuard {
+            variation_id,
+            expected_seq,
+            is_private,
+            public_snapshot_ids,
+            force,
+            expected_pc_existed: &proposal.staged_pc_target_existed,
+            expected_pc_incarnations: &proposal.staged_pc_target_incarnations,
+            attest_receipt,
+            proposal_base_rev: proposal.base_rev.unwrap_or(0),
+            proposal_for_basis: &proposal,
         };
         let outcome = self.reconcile_channel_batch_with_epoch_inner(
             workspace_id,
@@ -855,26 +961,10 @@ impl SessionStore {
             Some(effective_tx_group),
             effective_thread,
             true,
-            expected_targets,
+            Some(apply_guard),
         )?;
 
-        // ONLY remove from staging on Committed — preserve other participants' concurrent private drafts!
         if let ChannelBatchOutcome::Committed { rev, .. } = &outcome {
-            {
-                if let Some(mut s) = self.try_write_session(workspace_id) {
-                    if is_private {
-                        s.staging.proposals.retain(|p| p.id != variation_id);
-                    } else {
-                        // Keep ALL private drafts intact; clear public proposals from the applied choice tray.
-                        s.staging.proposals.retain(|p| p.private);
-                    }
-                    if s.staging.previewing_id.as_deref() == Some(variation_id)
-                        || !s.staging.proposals.iter().any(|p| Some(p.id.as_str()) == s.staging.previewing_id.as_deref())
-                    {
-                        s.staging.previewing_id = None;
-                    }
-                }
-            }
             if let Ok(staging) = self.list_channel_staging(workspace_id, session_id, false) {
                 self.emit(
                     workspace_id,
@@ -921,10 +1011,16 @@ impl SessionStore {
                     }
                 }
                 s.staging.proposals.retain(|p| p.id != vid);
+                s.staging.staged_seqs.remove(vid);
+                s.staging.staged_receipts.remove(vid);
             } else {
                 s.staging
                     .proposals
                     .retain(|p| p.private && p.origin != principal_id);
+                let live_ids: std::collections::BTreeSet<String> =
+                    s.staging.proposals.iter().map(|p| p.id.clone()).collect();
+                s.staging.staged_seqs.retain(|k, _| live_ids.contains(k));
+                s.staging.staged_receipts.retain(|k, _| live_ids.contains(k));
             }
             if !s
                 .staging

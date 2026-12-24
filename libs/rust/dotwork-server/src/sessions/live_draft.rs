@@ -139,11 +139,6 @@ fn normalize_ws_path_for_draft(raw: &str) -> Result<String, String> {
     normalize_doc_path(&with_prefix)
 }
 
-fn normalize_pc_rel(raw: &str) -> String {
-    let clean = raw.trim().trim_start_matches('/').replace('\\', "/");
-    clean.strip_prefix("pc/").unwrap_or(&clean).to_string()
-}
-
 fn infer_token_prefix_from_view(view: &TreeView<'_>) -> Option<String> {
     if let Some(toml_str) = view.read_text("dotwork.toml") {
         for line in toml_str.lines() {
@@ -390,12 +385,12 @@ fn compile_pc_from_view(
     extra_fonts: &[paperclip::FontConfig],
     global_styles: &[String],
 ) -> Result<Value, String> {
-    let raw_trimmed = pc_path.trim().trim_start_matches('/').replace('\\', "/");
-    let clean_pc = if view.read_text(&format!("pc/{raw_trimmed}")).is_some() {
-        raw_trimmed
-    } else {
-        normalize_pc_rel(pc_path)
-    };
+    let clean_pc = pc_path.trim().trim_start_matches('/').replace('\\', "/");
+    if clean_pc.is_empty() || view.read_text(&format!("pc/{clean_pc}")).is_none() {
+        return Err(format!(
+            "Compile `{clean_pc}` failed: document `pc/{clean_pc}` not found in selected view."
+        ));
+    }
     let graph = PcGraph::load(&clean_pc, view)
         .map_err(|e| format!("Compile `{clean_pc}` failed: {e}"))?;
     let inferred_prefix = infer_token_prefix_from_view(view);
@@ -1631,6 +1626,18 @@ pub(super) fn prevalidate_main_disk_destinations(
                 ));
             };
             let canon_dst = SessionStore::canonical_or_absolute(&dst);
+            // C6 (`P1-01`): Enforce symlink- and traversal-safe host destination checks through
+            // `dotwork-workspace-store`'s canonical `resolve_safe_host_path` gate when inside `root`.
+            if let Ok(rel_in_root) = dst.strip_prefix(root).or_else(|_| canon_dst.strip_prefix(&canon_root)) {
+                let rel_str = rel_in_root.to_string_lossy().replace('\\', "/");
+                if !rel_str.is_empty() {
+                    if let Err(err) = dotwork_workspace_store::resolve_safe_host_path(&canon_root, &rel_str) {
+                        return Err(format!(
+                            "Refusing unsafe host destination for `{ws_path}`: {err}"
+                        ));
+                    }
+                }
+            }
             let inside_root = canon_dst.starts_with(&canon_root)
                 || (ws_path.starts_with("engines/")
                     && s.engines_root_dir.as_ref().is_some_and(|er| {
@@ -2526,13 +2533,38 @@ impl SessionStore {
         // P1-4: Reconstruct ALL persisted Takes into cloned temporary state FIRST and commit into
         // `s` ONLY AFTER every Take succeeds, so a corrupt or failing Nth Take NEVER leaves half-
         // hydrated Takes or baselines in the live session!
-        let mut tmp_history = s.workspace.history().clone();
         let mut tmp_baselines = s.draft_disk_baselines.clone();
         let mut tmp_beat_baselines = s.beat_disk_baselines.clone();
         let mut tmp_pending_deletes = s.draft_pending_deletes.clone();
         let mut tmp_scopes = s.draft_requested_scopes.clone();
         let mut tmp_hydrated_meta_conflicts = s.draft_hydrated_meta_conflicts.clone();
         let mut tmp_beat_hydrated_meta_conflicts = s.beat_hydrated_meta_conflicts.clone();
+
+        // C6 (`P1-02`): When reopening a disk-backed project whose working tree matches the
+        // persisted `main` snapshot bit-for-bit, RESUME the persisted `GraphHistoryStore` directly
+        // (preserving `main`'s full Undo/Redo stack, beat IDs, bookmarks, and Take LCA parentage!)
+        // instead of throwing away `main` history and reconstructing Takes onto fresh beat IDs!
+        let can_resume_persisted_graph = s.workspace.history().beats().len() == 1
+            && persisted.undo_stack().len() > 1
+            && persisted.live_view().tree_snapshot().compute_hash()
+                == s.workspace.history().live_view().tree_snapshot().compute_hash();
+
+        let mut tmp_history = if can_resume_persisted_graph {
+            for (bid, map) in loaded.draft_meta.beat_disk_baselines {
+                let dst = tmp_beat_baselines.entry(bid).or_default();
+                for (k, v) in map {
+                    dst.entry(k).or_insert(v);
+                }
+            }
+            for (bid, conflicts) in &loaded_beat_hydrated_conflicts {
+                tmp_beat_hydrated_meta_conflicts
+                    .entry(bid.clone())
+                    .or_insert_with(|| conflicts.clone());
+            }
+            persisted.clone()
+        } else {
+            s.workspace.history().clone()
+        };
 
         for (ref_k, map) in loaded_baselines {
             let dst = tmp_baselines.entry(ref_k).or_default();
@@ -2587,6 +2619,11 @@ impl SessionStore {
 
         let current_main_meta = s.workspace.meta().clone();
         let mut reconstructed_any = false;
+        let persisted_take_refs = if can_resume_persisted_graph {
+            Vec::new()
+        } else {
+            persisted_take_refs
+        };
         for (take_ref, persisted_draft_beat) in persisted_take_refs {
             if tmp_history.resolve_ref(&take_ref).is_some() {
                 continue;
@@ -2816,6 +2853,11 @@ impl SessionStore {
             }
         }
         *s.workspace.history_mut() = tmp_history;
+        if can_resume_persisted_graph {
+            s.rev = s.workspace.rev();
+            let resumed_meta = s.workspace.meta().clone();
+            s.apply_meta(&resumed_meta);
+        }
         s.draft_disk_baselines = tmp_baselines;
         s.beat_disk_baselines = tmp_beat_baselines;
         s.draft_pending_deletes = tmp_pending_deletes;
@@ -4721,11 +4763,27 @@ impl SessionStore {
                 let final_beat_id = Some(s.workspace.history().live_beat_id().to_string());
                 let final_tree_sha = s.workspace.history().live_tree_sha256().to_string();
                 s.rev = final_rev;
+                let pre_restore_reactor_meta = s.workspace.meta().clone();
                 let report = s.run_reactors(
                     &self.reactors,
                     &res.changed_paths,
                     WorkspaceChangeReason::Restore,
                 );
+                // C6 (`P1-06`): If Restore reactors updated `pc_entries` (e.g. removing deleted
+                // active entry A and activating remaining entry B), sync the finalized metadata
+                // back to `project.json` on disk so disk, history, and session mirror stay 100%
+                // consistent!
+                if !s.is_archive_session() && s.workspace.meta() != &pre_restore_reactor_meta {
+                    let allowed_roots = self.allowed_roots();
+                    let _ = s.persist_changed_workspace_pc_to_disk_checked(
+                        &[],
+                        &allowed_roots,
+                        None,
+                        &final_tree_sha,
+                        Some(&pre_restore_reactor_meta),
+                        None,
+                    );
+                }
                 // M35 (`P0-02`): Route Keep through the single session publication finalizer so
                 // reconciler concurrency history + `pc_incarnations` snapshots/tombstones ALWAYS
                 // record kept files and metadata at `final_rev`!

@@ -476,3 +476,418 @@ async fn c4_clean_break_release_gate_invariants() {
         std::env::remove_var("DOTWORK_HISTORY_DIR");
     }
 }
+
+#[tokio::test]
+async fn c6_server_audit_p0_and_p1_regression_gates() {
+    use dotwork_server::channel::{HelloRequest, Principal};
+    use dotwork_server::ChannelBatchOutcome;
+    use serde_json::json;
+
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev_hist = std::env::var("DOTWORK_HISTORY_DIR").ok();
+    let prev_locks = std::env::var("DOTWORK_DEST_LOCKS_DIR").ok();
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().to_path_buf();
+    std::env::set_var("DOTWORK_HISTORY_DIR", base.join("hist-c6"));
+    std::env::set_var("DOTWORK_DEST_LOCKS_DIR", base.join("locks-c6"));
+
+    // -----------------------------------------------------------------------
+    // 1. C6 P0-01: Second Undo MUST NOT clobber peer's absorbed metadata `M2`!
+    //    A edits M0 -> M1, A makes doc-only commit, Peer writes disk M2,
+    //    A undoes doc-only (absorbing M2), A undoes M0 -> M1 -> M2 MUST SURVIVE!
+    // -----------------------------------------------------------------------
+    {
+        let proj = base.join("p0_01_second_undo_peer");
+        let pc_dir = proj.join("pc");
+        fs::create_dir_all(&pc_dir).unwrap();
+        fs::write(
+            pc_dir.join("card.pc"),
+            "public component Card {\n  render div {\n    text \"v0\"\n  }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            proj.join("project.json"),
+            serde_json::to_string_pretty(&json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "p0-01",
+                "title": "P0-01",
+                "engine": "html",
+                "renderModuleId": "M0",
+                "activeDesignId": "d1",
+                "designs": [],
+                "pcEntries": [{ "id": "e1", "path": "card.pc", "target": "html", "label": "Card", "active": true }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let store = make_store(vec![base.clone()]);
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+
+        let meta_with = |rmid: &str| ProjectMetaState {
+            engine: Some("html".into()),
+            render_module_id: Some(rmid.into()),
+            active_design_id: "d1".into(),
+            pc_entries: vec![make_entry("card.pc", "Card", true)],
+            design_states: BTreeMap::new(),
+            last_style_id: None,
+        };
+
+        // Step 1: A changes renderModuleId M0 -> M1
+        let mut tx1 = WorkspaceTransaction::new("studio", "user", "A meta M0 -> M1");
+        tx1.next_meta = Some(meta_with("M1"));
+        store.apply_workspace_transaction(&sid, tx1).unwrap();
+
+        // Step 2: A makes doc-only commit on card.pc
+        let mut tx2 = WorkspaceTransaction::new("studio", "user", "A doc only");
+        tx2.ops.push(DocOp::PutText {
+            path: "pc/card.pc".into(),
+            content: "public component Card {\n  render div {\n    text \"v1\"\n  }\n}\n".into(),
+            media_type: Some("text/x-paperclip".into()),
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        store.apply_workspace_transaction(&sid, tx2).unwrap();
+
+        // Step 3: Peer B changes disk project.json M1 -> M2
+        let mut disk_json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(proj.join("project.json")).unwrap()).unwrap();
+        disk_json["renderModuleId"] = json!("M2");
+        fs::write(
+            proj.join("project.json"),
+            serde_json::to_string_pretty(&disk_json).unwrap(),
+        )
+        .unwrap();
+
+        // Step 4: A undoes doc-only commit (absorbs peer's M2)
+        store.undo(&sid).unwrap();
+        let after_undo1: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(proj.join("project.json")).unwrap()).unwrap();
+        assert_eq!(after_undo1["renderModuleId"], json!("M2"));
+
+        // Step 5: A undoes original M0 -> M1 commit -> Peer's M2 MUST STILL SURVIVE!
+        store.undo(&sid).unwrap();
+        let after_undo2: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(proj.join("project.json")).unwrap()).unwrap();
+        assert_eq!(
+            after_undo2["renderModuleId"],
+            json!("M2"),
+            "C6 P0-01: second Undo MUST preserve peer's absorbed M2 instead of overwriting with M0!"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. C6 P0-03 (invalid external .pc save blocks stale replace) +
+    //    C6 P0-04 (same-session delete+recreate blocks delayed same-session replace) +
+    //    C6 P1-03 (single-tx delete+recreate bumps IncarnationId) +
+    //    C6 P1-08 (future baseRev > current_rev rejected) +
+    //    C6 P1-12 (nested pc/pc/card.pc deleted on Take fails closed instead of compiling pc/card.pc)
+    // -----------------------------------------------------------------------
+    {
+        let proj = base.join("p0_03_04_p1_03_08_12");
+        let pc_dir = proj.join("pc");
+        fs::create_dir_all(pc_dir.join("pc")).unwrap();
+        fs::write(
+            pc_dir.join("card.pc"),
+            "public component RootCard {\n  render div {\n    text \"root\"\n  }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            pc_dir.join("pc").join("card.pc"),
+            "public component NestedCard {\n  render div {\n    text \"nested\"\n  }\n}\n",
+        )
+        .unwrap();
+
+        let store = make_store(vec![base.clone()]);
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+        let hello: HelloRequest = serde_json::from_value(json!({
+            "workspaceId": sid
+        }))
+        .unwrap();
+        let ch_sess = store
+            .join_channel(&sid, Principal::local_owner("p:owner"), &hello)
+            .unwrap()
+            .session_id;
+
+        // C6 P1-12: Delete ONLY nested `pc/pc/card.pc` in a Take -> compiling `pc/card.pc` on
+        // that Take MUST fail closed (NOT silently strip `pc/` again and compile `RootCard`!).
+        store
+            .live_draft_stage_files(
+                &sid,
+                Some("take/del-nested"),
+                vec![],
+                vec!["pc/pc/card.pc".into()],
+                "user",
+                "Delete nested pc/pc/card.pc",
+                None,
+            )
+            .unwrap();
+        let compiled_nested = store
+            .live_draft_compile_pc(
+                &sid,
+                "pc/card.pc",
+                Some("take/del-nested"),
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            compiled_nested["ok"],
+            json!(false),
+            "C6 P1-12: deleted nested pc/pc/card.pc MUST NOT fall back to compiling pc/card.pc: {compiled_nested}"
+        );
+
+        // C6 P0-03: Ingest syntactically invalid external `.pc` save at rev R+1; stale write based
+        // on R MUST be rejected (never silently overwrite the half-written external file!).
+        let rev_before_invalid = store.snapshot(&sid).unwrap().0;
+        let invalid_src = "public component RootCard { render div { BROKEN SYNTAX";
+        fs::write(pc_dir.join("card.pc"), invalid_src).unwrap();
+        let ingested = store.ingest_external_pc_path(&pc_dir.join("card.pc")).unwrap();
+        assert!(ingested, "expected watcher ingest to record invalid .pc save");
+        let stale_over_invalid = store
+            .reconcile_channel_batch(
+                &sid,
+                &ch_sess,
+                "stale overwrite invalid",
+                Some(rev_before_invalid),
+                vec![StateOp::PcReplace {
+                    path: "card.pc".into(),
+                    content: "public component RootCard { render div { text \"clobber\" } }\n".into(),
+                }],
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            matches!(stale_over_invalid, ChannelBatchOutcome::Rejected { .. }),
+            "C6 P0-03: stale PcReplace MUST NOT overwrite an invalid external .pc save!"
+        );
+
+        // Restore valid card.pc so we can test P0-04 + P1-03 + P1-08 cleanly.
+        let valid_v1 = "public component RootCard {\n  render div {\n    text \"valid1\"\n  }\n}\n";
+        store
+            .write_pc_file_reconciled(
+                &sid,
+                "card.pc",
+                valid_v1,
+                Actor::from_origin("studio"),
+                None,
+                ConflictPolicy::LastWriteWins,
+            )
+            .unwrap();
+        let rev_before_del = store.snapshot(&sid).unwrap().0;
+
+        // C6 P0-04: SAME session deletes and recreates `card.pc`, then sends delayed replacement
+        // based on `rev_before_del` -> MUST be Rejected even for same session!
+        store
+            .reconcile_channel_batch(
+                &sid,
+                &ch_sess,
+                "same-session delete",
+                None,
+                vec![StateOp::PcRemove {
+                    path: "card.pc".into(),
+                }],
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .reconcile_channel_batch(
+                &sid,
+                &ch_sess,
+                "same-session recreate",
+                None,
+                vec![StateOp::PcReplace {
+                    path: "card.pc".into(),
+                    content: "public component RootCard {\n  render div {\n    text \"reborn\"\n  }\n}\n".into(),
+                }],
+                None,
+                None,
+            )
+            .unwrap();
+        let same_sess_stale = store
+            .reconcile_channel_batch(
+                &sid,
+                &ch_sess,
+                "delayed same-session replace across tombstone",
+                Some(rev_before_del),
+                vec![StateOp::PcReplace {
+                    path: "card.pc".into(),
+                    content: "public component RootCard {\n  render div {\n    text \"ghost\"\n  }\n}\n".into(),
+                }],
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            matches!(same_sess_stale, ChannelBatchOutcome::Rejected { .. }),
+            "C6 P0-04: same-session delayed replacement across delete+recreate MUST be Rejected!"
+        );
+
+        // C6 P1-03: Delete AND recreate `pc/card.pc` inside ONE generic transaction -> stale
+        // replacement based on pre-tx rev MUST be Rejected!
+        let rev_before_single_tx = store.snapshot(&sid).unwrap().0;
+        let mut tx_del_recreate =
+            WorkspaceTransaction::new("studio", "user", "Single-tx delete+recreate");
+        tx_del_recreate.ops.push(DocOp::Delete {
+            path: "pc/card.pc".into(),
+        });
+        tx_del_recreate.ops.push(DocOp::PutText {
+            path: "pc/card.pc".into(),
+            content: "public component RootCard {\n  render div {\n    text \"single-tx-new\"\n  }\n}\n".into(),
+            media_type: Some("text/x-paperclip".into()),
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        store
+            .apply_workspace_transaction(&sid, tx_del_recreate)
+            .unwrap();
+        let stale_across_single_tx = store
+            .reconcile_channel_batch(
+                &sid,
+                &ch_sess,
+                "stale across single-tx delete+recreate",
+                Some(rev_before_single_tx),
+                vec![StateOp::PcReplace {
+                    path: "card.pc".into(),
+                    content: "public component RootCard {\n  render div {\n    text \"stale\"\n  }\n}\n".into(),
+                }],
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            matches!(stale_across_single_tx, ChannelBatchOutcome::Rejected { .. }),
+            "C6 P1-03: single-transaction delete+recreate MUST break incarnation and reject stale replace!"
+        );
+
+        // C6 P1-08: Future `baseRev > current_rev` MUST be Rejected under RejectOnConflict!
+        let future_res = store
+            .reconcile_channel_batch(
+                &sid,
+                &ch_sess,
+                "future baseRev",
+                Some(999_999),
+                vec![StateOp::PcReplace {
+                    path: "card.pc".into(),
+                    content: "public component RootCard {\n  render div {\n    text \"future\"\n  }\n}\n".into(),
+                }],
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            matches!(future_res, ChannelBatchOutcome::Rejected { .. }),
+            "C6 P1-08: future baseRev > current_rev MUST be rejected instead of bypassing stale detection!"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. C6 P0-05 + P1-09: HTTP/Channel malformed `baseRev:"42"` rejected (400),
+    //    AND `/draft/live-manifest` bumps `sessionIncarnation` on close + reopen with same ID!
+    // -----------------------------------------------------------------------
+    {
+        let store = make_store(vec![base.clone()]);
+        let app = dotwork_server::session_routes::standalone_session_router(store.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::new();
+
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                session_id: Some("reused-id-c6".into()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+        let owner = store
+            .issue_channel_grant(&sid, Principal::local_owner("p:owner"), None)
+            .unwrap();
+        // Malformed string `"baseRev": "42"` over live WS Channel `doc.mutate` MUST fail closed!
+        let mut cfg = dotwork_server::channel_client::ChannelClientConfig::new(
+            format!("http://{addr}"),
+            &sid,
+            "Owner",
+        );
+        cfg.grant_token = Some(owner.token.clone());
+        let ch_client = dotwork_server::channel_client::ChannelClient::connect(cfg)
+            .await
+            .unwrap();
+        let bad_base_rev = ch_client
+            .command(
+                "doc.mutate",
+                json!({
+                    "baseRev": "42",
+                    "ops": []
+                }),
+            )
+            .await;
+        assert!(
+            bad_base_rev.is_err(),
+            "C6 P0-05: string baseRev over WS Channel MUST be rejected instead of downgrading to LastWriteWins: {bad_base_rev:?}"
+        );
+        ch_client.close();
+
+        // Live-view manifest includes `sessionIncarnation` and bumps on close + reopen with same ID!
+        let lv1 = client
+            .get(format!(
+                "http://{addr}/api/dotwork/sessions/{sid}/draft/live-manifest"
+            ))
+            .header("accept", "application/json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(lv1.status(), reqwest::StatusCode::OK);
+        let lv1_body: serde_json::Value = lv1.json().await.unwrap();
+        let inc1 = lv1_body["value"]["sessionIncarnation"].as_u64().unwrap();
+
+        let _ = store.close_session(&sid);
+        let (sid2, _, _) = store
+            .open_session(OpenSessionInput {
+                session_id: Some("reused-id-c6".into()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+        assert_eq!(sid2, sid);
+
+        let lv2 = client
+            .get(format!(
+                "http://{addr}/api/dotwork/sessions/{sid}/draft/live-manifest"
+            ))
+            .header("accept", "application/json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(lv2.status(), reqwest::StatusCode::OK);
+        let lv2_body: serde_json::Value = lv2.json().await.unwrap();
+        let inc2 = lv2_body["value"]["sessionIncarnation"].as_u64().unwrap();
+        assert!(
+            inc2 > inc1,
+            "C6 P1-09: reopening same caller-chosen sessionId MUST allocate strictly higher sessionIncarnation ({inc1} -> {inc2})"
+        );
+    }
+
+    if let Some(prev) = prev_locks {
+        std::env::set_var("DOTWORK_DEST_LOCKS_DIR", prev);
+    } else {
+        std::env::remove_var("DOTWORK_DEST_LOCKS_DIR");
+    }
+    if let Some(prev) = prev_hist {
+        std::env::set_var("DOTWORK_HISTORY_DIR", prev);
+    } else {
+        std::env::remove_var("DOTWORK_HISTORY_DIR");
+    }
+}

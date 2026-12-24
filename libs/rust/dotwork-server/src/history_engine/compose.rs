@@ -295,6 +295,30 @@ pub(crate) fn project_authored_meta_delta(
     .0
 }
 
+/// Clean-break (`P0-01`): Reverse or replay an authored metadata transition `(authored_from ->
+/// authored_to)` onto `current_head` while PRESERVING any field where `current_head` diverged
+/// from `authored_from` due to an absorbed peer edit (`prefer_take_on_conflict: false`).
+/// - When `current_head == authored_from` on a field (no peer moved it after this beat), the
+///   authored transition applies cleanly (`M1 -> M2` undoes to `M1`, `M1 -> M0` undoes to `M1`).
+/// - When `current_head != authored_from` AND `authored_to != authored_from` (a peer moved that
+///   field AFTER this beat and an intervening Undo absorbed the peer's value), `current_head`
+///   (the peer's value) is preserved instead of silently clobbered!
+pub(crate) fn project_authored_meta_delta_preserving_peer(
+    current_head: &ProjectMetaState,
+    authored_from: &ProjectMetaState,
+    authored_to: &ProjectMetaState,
+) -> ProjectMetaState {
+    three_way_merge_project_meta_inner(
+        authored_from,
+        current_head,
+        authored_to,
+        "authored-nav",
+        "nav-base",
+        false,
+    )
+    .0
+}
+
 /// P1.5 + M26 (`P0-6`, `P0-7`): Three-way merge `ProjectMetaState` (`lca`, `head`, `take`) across
 /// top-level scalar fields, `pc_entries` (keyed by stable `path`), and per-design `params`,
 /// `roles`, `scene`, and `active_trigger`.
