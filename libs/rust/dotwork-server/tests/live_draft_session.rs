@@ -754,11 +754,12 @@ fn p1_3_multifile_disk_save_rolls_back_first_file_when_second_fails() {
 #[test]
 fn p1_5_draft_stage_fails_closed_when_cas_persistence_fails() {
     let project_dir = make_temp_project("cas_persist_failure");
-    // Point DOTWORK_HISTORY_DIR at a path that does not yet exist during `open_session` (so
-    // fail-closed `symlink_metadata` sees proven `NotFound`), then replace it with a regular file
-    // before `live_draft_stage_files` so CAS directory creation / beat append fails closed!
-    let blocking_file = project_dir.join("_history_is_a_file");
-    let _env_guard = lock_history_dir(&blocking_file);
+    // Phase 3 (Gate B1, Behavioral Migration Ledger): `open_session` always locks `persist_dir`
+    // via `.dotwork-persist.lock`, so inject the persistence failure *below* the lock directory
+    // (placing a regular file at `<persist_dir>/blobs`) after `open_session` so CAS directory
+    // creation / beat append fails closed while preserving every rollback & failed-stage assertion!
+    let hist_root = project_dir.join("_history_root");
+    let _env_guard = lock_history_dir(&hist_root);
 
     let button_v1 = fs::read_to_string(project_dir.join("pc/button.pc")).unwrap();
     let store = SessionStore::new(
@@ -772,7 +773,14 @@ fn p1_5_draft_stage_fails_closed_when_cas_persistence_fails() {
             ..OpenSessionInput::default()
         })
         .expect("open project");
-    fs::write(&blocking_file, b"not a dir").unwrap();
+    // Locate the created `<hist_root>/<hash>/live-draft` directory and block `blobs/` creation.
+    let live_draft_dir = fs::read_dir(&hist_root)
+        .expect("read hist_root")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path().join("live-draft"))
+        .find(|p| p.is_dir())
+        .expect("always-locked open_session must create live-draft persist dir");
+    fs::write(live_draft_dir.join("blobs"), b"not a dir").unwrap();
 
     let button_draft = button_v1.replace("#2563eb", "#f43f5e");
     let err = store
@@ -3634,7 +3642,14 @@ fn m11_expected_tree_sha_catches_reconstructed_beat_id_collision_across_restart(
         .expect("stage v3");
     drop(store1);
 
-    // 3. Restart server: reconstructed single Take gets sequential `b-2` again, with v3's contents!
+    // 3. Offline disk change triggers `ReconstructedOfflineDisk` on restart so the reconstructed
+    //    single Take gets sequential `b-2` again with v3's contents (testing content-addressed
+    //    `expectedTreeSha256` collision detection even after Phase 3 Gate A1 exact stage-only resume!).
+    fs::write(
+        project_dir.join("pc/unrelated.pc"),
+        "target html\npublic component Unrelated { render div { text \"offline\" } }\n",
+    )
+    .unwrap();
     let store2 = SessionStore::new(
         LlmDesignerProvider::from_env(),
         AutoVisionProvider::disabled(),
@@ -11889,9 +11904,15 @@ fn m26_authority_consolidation_invariants() {
                 None,
             )
             .unwrap();
-        // Reopen & hydrate: `take/ref-a` now sits on `b-1` (`main`) carrying its pending disk
-        // deletion, while a fresh `take/ref-b` created from `main` ALSO sits on `b-1` with NO
-        // pending deletions -> exact real-world `P1-10` ambiguity!
+        // Offline disk addition triggers `ReconstructedOfflineDisk` on reopen so `take/ref-a` is
+        // reconstructed onto `b-1` (`main`) carrying its pending disk deletion, while a fresh
+        // `take/ref-b` created from `main` ALSO sits on `b-1` with NO pending deletions -> exact
+        // real-world `P1-10` ambiguity even with Phase 3 Gate A1 exact stage-only resume!
+        fs::write(
+            hist_proj.join("pc/p110_offline.pc"),
+            "target html\npublic component OfflineA { render div { text \"offline\" } }\n",
+        )
+        .unwrap();
         let store_amb2 = make_store();
         let sid_amb2 = open_path(&store_amb2, &hist_proj);
         let ref_a_manifest = store_amb2
@@ -14590,6 +14611,14 @@ fn m29_authority2_and_3_locks_conflicts_paths_watchers_and_dag_invariants() {
                 None,
             )
             .unwrap();
+        // Offline disk addition triggers `ReconstructedOfflineDisk` on reopen so `take/a` is
+        // reconstructed onto `main` beat carrying its pending delete while fresh `take/b` shares
+        // the EXACT same beat with NO pending delete -> exact `P1-11` ambiguity!
+        fs::write(
+            p.join("pc/p111_offline.pc"),
+            "target html\npublic component OfflineB { render div { text \"offline\" } }\n",
+        )
+        .unwrap();
         let store_re = make_store(vec![base.clone()]);
         let (sid_re, _, _) = store_re
             .open_session(OpenSessionInput {
@@ -14601,7 +14630,9 @@ fn m29_authority2_and_3_locks_conflicts_paths_watchers_and_dag_invariants() {
             .live_draft_manifest(&sid_re, Some("take/a"))
             .unwrap();
         let shared_beat = ref_a_manifest["draftBeatId"].as_str().unwrap().to_string();
-        store_re.history_create_take(&sid_re, "take/b", None).unwrap();
+        store_re
+            .history_create_take(&sid_re, "take/b", None)
+            .unwrap();
         // Beat-only pick without sourceRef MUST fail closed!
         let ambig = store_re.history_prepare(
             &sid_re,

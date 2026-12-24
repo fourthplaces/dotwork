@@ -539,6 +539,8 @@ pub struct Session {
     /// ID preserves conflict ancestry even after the original Take advances or is deleted.
     pub beat_hydrated_meta_conflicts:
         BTreeMap<String, Vec<crate::history_engine::CompositionConflict>>,
+    /// Explicit startup disposition installed by `open_session` (Contract 3.2).
+    pub startup_disposition: dotwork_workspace_store::StartupDisposition,
     /// True once all persisted Takes in `~/.dotwork/history/<project>/live-draft/` have been
     /// hydrated into memory for this session (only set AFTER load succeeds).
     pub persisted_drafts_hydrated: bool,
@@ -2284,9 +2286,11 @@ impl SessionStore {
         let is_inline_archive = has_inline_bytes;
         let allowed_roots_for_open = self.allowed_roots();
 
-        // P1-1: Acquire and hold `_startup_persist_lock` across BOTH crash recovery AND initial
-        // project/file loading so startup never reads a mixed half-published generation!
-        let _startup_persist_lock = if !has_inline_bytes {
+        // Phase 3 (Contract 3.2): ALWAYS acquire and hold `_startup_persist_lock` across crash
+        // recovery, initial project/file loading, AND `open_session`-only startup classification
+        // whenever a non-archive disk backing has a persist anchor (zero race with concurrent first
+        // publishers — Gate A2!).
+        let mut startup_persist_lock = if !has_inline_bytes {
             if let Some(ref src_path) = normalized_source_path {
                 let is_archive_file = src_path.is_file()
                     && matches!(
@@ -2296,28 +2300,10 @@ impl SessionStore {
                 if !is_archive_file {
                     let persist_dir = live_draft::live_draft_persist_dir(src_path);
                     let tx_dir = persist_dir.join("disk-tx");
-                    // Only create/lock `persist_dir` eagerly when either `persist_dir` exists OR
-                    // recovery markers are not proven absent; when `persist_dir` exists, hold the
-                    // lock across recovery + initial disk snapshot load!
-                    let persist_dir_exists_or_err = !matches!(
-                        std::fs::symlink_metadata(&persist_dir),
-                        Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
-                    );
-                    let needs_recovery = !matches!(
-                        std::fs::symlink_metadata(tx_dir.join("pending.json")),
-                        Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
-                    ) || !matches!(
-                        std::fs::symlink_metadata(tx_dir.join("pending-priors")),
-                        Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
-                    );
-                    if persist_dir_exists_or_err || needs_recovery {
-                        let lock =
-                            crate::history_engine::persist::acquire_persist_lock(&persist_dir)?;
-                        recover_pending_disk_tx_if_present(&tx_dir, &allowed_roots_for_open)?;
-                        Some(lock)
-                    } else {
-                        None
-                    }
+                    let lock =
+                        crate::history_engine::persist::acquire_persist_lock(&persist_dir)?;
+                    recover_pending_disk_tx_if_present(&tx_dir, &allowed_roots_for_open)?;
+                    Some(lock)
                 } else {
                     None
                 }
@@ -3036,6 +3022,7 @@ impl SessionStore {
             draft_requested_scopes: BTreeMap::new(),
             draft_hydrated_meta_conflicts: BTreeMap::new(),
             beat_hydrated_meta_conflicts: BTreeMap::new(),
+            startup_disposition: dotwork_workspace_store::StartupDisposition::FreshNoHead,
             persisted_drafts_hydrated: false,
             persisted_draft_needs_full_rewrite: false,
             persisted_draft_generation: 0,
@@ -3217,26 +3204,33 @@ impl SessionStore {
             initial_meta.design_states.entry(did).or_insert(ds);
         }
         session.workspace.set_meta_silent(initial_meta);
-        // Register the session BEFORE spawning a managed web stage so Vite's `configureServer`
-        // can attach directly to `DOTWORK_SESSION_ID` instead of opening a duplicate session!
-        // Release startup persist lock now that recovery + initial snapshot + baselines completed.
-        drop(_startup_persist_lock);
-        // C9 (`P0-01`): When a persisted history head already exists on disk, eagerly hydrate it
-        // BEFORE exposing the reopened session to any mutation so authoritative `rev`, history DAG,
-        // and reconciler floor are active from the very first request! If no head exists yet on a
-        // fresh project, keep `persisted_drafts_hydrated = false` so sibling sessions opening
-        // concurrently can still hydrate once the first head is created; if the existing head is
-        // corrupt/unreadable, `persisted_drafts_hydrated` also stays `false` to fail closed.
-        let has_existing_persisted_head = session
-            .draft_persist_anchor()
-            .map(super::sessions::live_draft::live_draft_persist_dir)
-            .is_some_and(|dir| dir.join("head.json").is_file());
-        if has_existing_persisted_head {
-            let _ = self.hydrate_persisted_live_draft_if_present(
-                &mut session,
-                crate::history_engine::MAIN_REF,
-            );
+        // Phase 3 (Contract 3.2): Run the `open_session`-ONLY startup classifier WHILE STILL
+        // HOLDING `_startup_persist_lock` (zero gap between crash recovery, disk snapshot load,
+        // and `head.json` inspection!).
+        if let Some(anchor) = session.draft_persist_anchor().map(Path::to_path_buf) {
+            let persist_dir = super::sessions::live_draft::live_draft_persist_dir(&anchor);
+            let canon_persist = Self::canonical_or_absolute(&persist_dir);
+            match startup_persist_lock.take() {
+                Some(lock) if lock.dir() == canon_persist => {
+                    session.startup_disposition =
+                        self.classify_and_hydrate_startup_locked(&mut session, &persist_dir, &lock);
+                    drop(lock);
+                }
+                other => {
+                    drop(other);
+                    if let Ok(lock2) =
+                        crate::history_engine::persist::acquire_persist_lock(&persist_dir)
+                    {
+                        session.startup_disposition = self.classify_and_hydrate_startup_locked(
+                            &mut session,
+                            &persist_dir,
+                            &lock2,
+                        );
+                    }
+                }
+            }
         }
+        drop(startup_persist_lock);
         let initial_rev = session.rev;
         id_reservation.commit(session);
 
@@ -3329,6 +3323,16 @@ impl SessionStore {
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         Ok((s.rev, s.snapshot_json()))
+    }
+
+    /// Inspect the explicit `open_session`-classified startup disposition for this session.
+    pub fn session_startup_disposition(
+        &self,
+        session_id: &str,
+    ) -> Option<dotwork_workspace_store::StartupDisposition> {
+        self.read_session(session_id)
+            .ok()
+            .map(|s| s.startup_disposition.clone())
     }
 
     /// Record a dev-only browser/HMR/console/WebGL runtime error onto the session's bounded ring

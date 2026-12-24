@@ -2536,6 +2536,91 @@ impl SessionStore {
         Ok(head_sync_warn)
     }
 
+    /// Field-by-field semantic tree equivalence for **`open_session`-ONLY startup classification**
+    /// (Contract 3.2): compares host-backed documents (`pc/*`, `code/*`, `assets/*`, `shaders/*`,
+    /// `brushwork/*`, `dotwork.toml`, authored `preview.png`) and host-observable `project.json`
+    /// metadata while ignoring immutable `sources/*`, `derived/*`, absent ephemeral `preview.png`,
+    /// and `DesignMembership::LegacyUnspecified` vs `Explicit` wrappers.
+    ///
+    /// NEVER called during Phase 0.5 live-session hydration (which compares exact `compute_hash()`
+    /// strictly against in-memory `main`).
+    pub(super) fn trees_semantically_equivalent_for_startup(
+        persisted: &crate::history_engine::TreeSnapshot,
+        disk_fresh: &crate::history_engine::TreeSnapshot,
+    ) -> bool {
+        fn is_host_backed_startup_doc(path: &str) -> bool {
+            path.starts_with("pc/")
+                || path.starts_with("code/")
+                || path.starts_with("assets/")
+                || path.starts_with("shaders/")
+                || path.starts_with("brushwork/")
+                || path == "dotwork.toml"
+                || path == "preview.png"
+        }
+        fn collect_host_docs<'a>(
+            snap: &'a crate::history_engine::TreeSnapshot,
+        ) -> Vec<(&'a str, &'a str, crate::workspace_store::DocKind)> {
+            snap.docs
+                .iter()
+                .filter(|(k, _)| is_host_backed_startup_doc(k))
+                .map(|(k, v)| (k.as_str(), v.sha256.as_str(), v.kind))
+                .collect()
+        }
+        let mut p_docs = collect_host_docs(persisted);
+        let d_docs = collect_host_docs(disk_fresh);
+        // Ignore retired ephemeral `preview.png` noise if persisted has it but disk does not.
+        if !disk_fresh.docs.contains_key("preview.png") {
+            p_docs.retain(|(k, _, _)| *k != "preview.png");
+        }
+        if p_docs != d_docs {
+            return false;
+        }
+        // Compare host-observable `project.json` metadata fields (ignoring `last_style_id` and
+        // `design_membership` wrapper differences on v1 trees).
+        persisted.meta.engine == disk_fresh.meta.engine
+            && persisted.meta.render_module_id == disk_fresh.meta.render_module_id
+            && persisted.meta.active_design_id == disk_fresh.meta.active_design_id
+            && persisted.meta.pc_entries == disk_fresh.meta.pc_entries
+            && persisted.meta.design_states == disk_fresh.meta.design_states
+    }
+
+    /// **`open_session`-ONLY** startup classifier (Contract 3.2): called while holding the startup
+    /// `PersistDirLock` continuously from crash recovery through initial disk load so no concurrent
+    /// publisher can race startup.
+    ///
+    /// Classifies persisted CAS state into one of the four explicit [`StartupDisposition`] states:
+    /// - `FreshNoHead`: no `head.json` on disk (`persisted_drafts_hydrated` stays `false` for Phase 0.5).
+    /// - `CorruptStore`: `head.json` or reachable CAS blobs/trees corrupt/missing (`open_session`
+    ///   succeeds `Ok`, while `persisted_drafts_hydrated` stays `false` so writes & non-`main` reads
+    ///   fail closed).
+    /// - `ResumedExact`: valid `head.json` semantically equivalent to fresh disk for ANY
+    ///   `undo_stack.len() >= 1` (including stage-only Take workspaces! Gate A1).
+    /// - `ReconstructedOfflineDisk`: valid `head.json` diverged from offline disk -> grafts
+    ///   surviving Takes preserving visibility/author/label/notes (Gate F1b), bumps `rev` past
+    ///   `persisted.rev`, and marks `persisted_draft_needs_full_rewrite = true`.
+    pub(super) fn classify_and_hydrate_startup_locked(
+        &self,
+        s: &mut super::Session,
+        dir: &Path,
+        lock: &crate::history_engine::persist::PersistDirLock,
+    ) -> dotwork_workspace_store::StartupDisposition {
+        if let Err(err) = lock.assert_matches(dir) {
+            return dotwork_workspace_store::StartupDisposition::CorruptStore { error: err };
+        }
+        if !dir.join("head.json").is_file() {
+            s.persisted_drafts_hydrated = false;
+            s.persisted_draft_head_exists = false;
+            return dotwork_workspace_store::StartupDisposition::FreshNoHead;
+        }
+        match self.hydrate_persisted_live_draft_inner(s, dir, Some(lock), true) {
+            Ok(disp) => disp,
+            Err(err) => {
+                s.persisted_drafts_hydrated = false;
+                dotwork_workspace_store::StartupDisposition::CorruptStore { error: err }
+            }
+        }
+    }
+
     /// Rehydrate ALL previously persisted unsaved Takes from `~/.dotwork/history/<project_hash>/live-draft/`
     /// once per session so touching one Take after a restart never erases sibling Takes in `head.json`.
     /// Fails closed on corrupt/unreadable stores or dangling refs without marking hydration complete,
@@ -2558,14 +2643,33 @@ impl SessionStore {
             s.persisted_draft_head_exists = false;
             return Ok(());
         }
+        let _ = self.hydrate_persisted_live_draft_inner(s, &dir, None, false)?;
+        Ok(())
+    }
+
+    fn hydrate_persisted_live_draft_inner(
+        &self,
+        s: &mut super::Session,
+        dir: &Path,
+        held_lock: Option<&crate::history_engine::persist::PersistDirLock>,
+        is_startup_classifier: bool,
+    ) -> Result<dotwork_workspace_store::StartupDisposition, String> {
         // Hold the OS directory lock across `head.json` + journal selection/loading so a
         // concurrent writer publishing a new generation and pruning older journals cannot race
         // this reader!
-        let _persist_lock = crate::history_engine::persist::acquire_persist_lock(&dir)?;
+        let _owned_lock = match held_lock {
+            Some(lock) => {
+                lock.assert_matches(dir)?;
+                None
+            }
+            None => Some(crate::history_engine::persist::acquire_persist_lock(dir)?),
+        };
         if !dir.join("head.json").is_file() {
-            s.persisted_drafts_hydrated = true;
+            if !is_startup_classifier {
+                s.persisted_drafts_hydrated = true;
+            }
             s.persisted_draft_head_exists = false;
-            return Ok(());
+            return Ok(dotwork_workspace_store::StartupDisposition::FreshNoHead);
         }
         let loaded = GraphHistoryStore::load_from_dir_with_meta(&dir).map_err(|err| {
             format!(
@@ -2616,14 +2720,27 @@ impl SessionStore {
         let mut tmp_beat_host_disk_images = s.beat_host_disk_images.clone();
         let mut tmp_last_disk_flushed_non_pc = s.last_disk_flushed_non_pc.clone();
 
-        // C6 (`P1-02`, `P1-01`): When reopening a disk-backed project whose working tree matches the
-        // persisted `main` snapshot bit-for-bit, RESUME the persisted `GraphHistoryStore` directly
-        // AND restore its durable `beat_host_disk_images` + `last_disk_flushed_non_pc` provenance
-        // so Undo/Redo after restart updates host files with exact prior images!
-        let can_resume_persisted_graph = s.workspace.history().beats().len() == 1
-            && persisted.undo_stack().len() > 1
-            && persisted.live_view().tree_snapshot().compute_hash()
-                == s.workspace.history().live_view().tree_snapshot().compute_hash();
+        // Contract 3.2 vs Phase 0.5:
+        // - During `open_session` startup (`is_startup_classifier == true`), resume wholesale for
+        //   ANY `undo_stack.len() >= 1` (including stage-only Take workspaces! Gate A1) whenever
+        //   `trees_semantically_equivalent_for_startup` holds!
+        // - During Phase 0.5 live-session hydration (`is_startup_classifier == false`), resume
+        //   wholesale ONLY when `beats().len() == 1`, `undo_stack().len() > 1`, AND exact
+        //   `compute_hash()` matches in-memory `main` (preserving in-place attachments & leases!).
+        let persisted_rev = persisted.rev();
+        let can_resume_persisted_graph = if is_startup_classifier {
+            s.workspace.history().beats().len() == 1
+                && !persisted.undo_stack().is_empty()
+                && Self::trees_semantically_equivalent_for_startup(
+                    persisted.live_view().tree_snapshot(),
+                    s.workspace.history().live_view().tree_snapshot(),
+                )
+        } else {
+            s.workspace.history().beats().len() == 1
+                && persisted.undo_stack().len() > 1
+                && persisted.live_view().tree_snapshot().compute_hash()
+                    == s.workspace.history().live_view().tree_snapshot().compute_hash()
+        };
 
         let mut tmp_history = if can_resume_persisted_graph {
             for (bid, map) in loaded.draft_meta.beat_disk_baselines {
@@ -2999,9 +3116,15 @@ impl SessionStore {
                 }
             }
         }
+        let grafted_take_refs: Vec<String> = tmp_history
+            .refs()
+            .keys()
+            .filter(|k| k.as_str() != MAIN_REF)
+            .cloned()
+            .collect();
         *s.workspace.history_mut() = tmp_history;
-        if can_resume_persisted_graph {
-            s.rev = s.workspace.rev();
+        let disposition = if can_resume_persisted_graph {
+            s.rev = s.rev.max(s.workspace.rev());
             let resumed_meta = s.workspace.meta().clone();
             s.apply_meta(&resumed_meta);
             s.beat_host_disk_images = tmp_beat_host_disk_images;
@@ -3016,7 +3139,31 @@ impl SessionStore {
                 .into_keys()
                 .collect();
             s.snapshot_pc_files_at_current_rev(&live_pc_rels);
-        }
+            dotwork_workspace_store::StartupDisposition::ResumedExact {
+                generation: loaded_gen,
+            }
+        } else {
+            if is_startup_classifier {
+                // Contract 3.2: ReconstructedOfflineDisk advances `main_rev = persisted.rev + 1`
+                // on BOTH `s.rev` and `s.workspace.history()` (one single authoritative `main_rev`!)
+                // and raises `retained_rev_floor` so stale pre-restart `baseRev` never bypasses
+                // reconciliation against the diverged offline disk!
+                let target_rev = s.rev.max(persisted_rev.saturating_add(1));
+                s.workspace.history_mut().raise_rev_floor(target_rev);
+                s.rev = s.workspace.rev();
+                s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
+                let live_pc_rels: Vec<String> = s
+                    .workspace
+                    .text_map_under("pc/")
+                    .into_keys()
+                    .collect();
+                s.snapshot_pc_files_at_current_rev(&live_pc_rels);
+            }
+            dotwork_workspace_store::StartupDisposition::ReconstructedOfflineDisk {
+                persisted_generation: loaded_gen,
+                grafted_take_refs,
+            }
+        };
         s.draft_disk_baselines = tmp_baselines;
         s.beat_disk_baselines = tmp_beat_baselines;
         s.draft_pending_deletes = tmp_pending_deletes;
@@ -3029,13 +3176,13 @@ impl SessionStore {
         s.persisted_drafts_hydrated = true;
         s.persisted_draft_generation = loaded_gen;
         s.persisted_draft_head_exists = true;
-        if reconstructed_any {
+        if reconstructed_any || (is_startup_classifier && !can_resume_persisted_graph) {
             // Reconstructed Take beats carry fresh sequential IDs in this process, so force a
             // clean full-generation journal publication on the next persist before allowing
             // incremental appends!
             s.persisted_draft_needs_full_rewrite = true;
         }
-        Ok(())
+        Ok(disposition)
     }
 
     /// Snapshot of the live-bar Draft Take vs. disk `main` (auto-hydrating any saved local draft).

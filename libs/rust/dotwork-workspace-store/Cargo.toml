@@ -5,10 +5,14 @@ edition.workspace = true
 license.workspace = true
 rust-version = "1.89"
 publish = false
-description = "OS-boundary symlink-free host path containment for Dotwork"
+description = "OS-boundary host-global locks, symlink-free path containment, 2PC journal & CAS publication for Dotwork"
 
 [dependencies]
 dotwork-workspace-core.workspace = true
+hex = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
 thiserror = "2"
 
 [dev-dependencies]

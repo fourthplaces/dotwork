@@ -1121,6 +1121,15 @@ impl GraphHistoryStore {
         self.rev
     }
 
+    /// Monotonically raise the graph's authoritative `main` revision floor (used during
+    /// `ReconstructedOfflineDisk` startup so `Session.rev` and `GraphHistoryStore.rev` never
+    /// diverge!).
+    pub fn raise_rev_floor(&mut self, min_rev: u64) {
+        if min_rev > self.rev {
+            self.rev = min_rev;
+        }
+    }
+
     pub fn spilled_blob_count(&self) -> usize {
         self.blobs.spilled_count()
     }

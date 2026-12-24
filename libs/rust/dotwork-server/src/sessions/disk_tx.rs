@@ -7,11 +7,28 @@
 //! - Crash recovery [`recover_pending_disk_tx_if_present`] with CAS dir-fsync retry, unconditional
 //!   destination parent-directory fsync (even on retried `Skip` entries), and fail-closed metadata checks.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Barrier, Condvar, Mutex, OnceLock};
 
+use dotwork_workspace_store::{
+    acquire_physical_dest_locks as store_acquire_physical_dest_locks,
+    clear_dest_active_owners, dest_owner_record_path, fsync_dir_checked,
+    fsync_parent_dir_fail_closed, maybe_inject_crash_after_first_op,
+    maybe_inject_pre_op_disk_fault, maybe_inject_test_journal_dir_sync_fault,
+    maybe_inject_test_pending_unlink_after_cas_fault as maybe_inject_test_pending_unlink_fault,
+    maybe_inject_test_recovery_parent_sync_fault, read_dest_active_owner,
+    remove_file_not_found_ok, write_dest_active_owners, write_file_synced,
+    write_file_synced_with_mode,
+};
+pub use dotwork_workspace_store::{
+    __test_install_disk_batch_fault, resolve_physical_dest_lock_dir, TestDiskBatchFault,
+    TestDiskBatchFaultGuard,
+};
+pub(crate) use dotwork_workspace_store::{
+    maybe_inject_test_cas_dir_sync_fault, maybe_inject_test_cas_pre_rename_fault,
+    SortedPhysicalDestGuards as PhysicalDestLocks,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::dotproj::sha256_hex;
@@ -22,360 +39,6 @@ use super::SessionStore;
 pub(crate) enum DiskBatchOp {
     Write { dst: PathBuf, bytes: Vec<u8> },
     Remove { dst: PathBuf },
-}
-
-#[cfg(unix)]
-fn fsync_dir_checked(dir: &Path) -> Result<(), String> {
-    let f = std::fs::File::open(dir)
-        .map_err(|e| format!("open dir {} for fsync: {e}", dir.display()))?;
-    f.sync_all()
-        .map_err(|e| format!("fsync dir {}: {e}", dir.display()))
-}
-
-#[cfg(not(unix))]
-fn fsync_dir_checked(_dir: &Path) -> Result<(), String> {
-    Ok(())
-}
-
-/// P1.3: Fail-closed parent-directory fsync (NEVER collapses metadata errors via `.is_dir()`!).
-/// Skips ONLY when the directory is proven absent (`ErrorKind::NotFound`).
-fn fsync_parent_dir_fail_closed(dir: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(dir) {
-        Ok(meta) if meta.is_dir() => fsync_dir_checked(dir),
-        Ok(_) => Err(format!(
-            "cannot fsync parent {}: path is not a directory",
-            dir.display()
-        )),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("stat parent dir {} for fsync: {e}", dir.display())),
-    }
-}
-
-fn write_file_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_file_synced_with_mode(path, bytes, None)
-}
-
-fn write_file_synced_with_mode(
-    path: &Path,
-    bytes: &[u8],
-    mode: Option<u32>,
-) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)?;
-    f.write_all(bytes)?;
-    #[cfg(unix)]
-    if let Some(m) = mode {
-        use std::os::unix::fs::PermissionsExt;
-        f.set_permissions(std::fs::Permissions::from_mode(m))?;
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
-    f.sync_all()
-}
-
-/// Zero-leak in-process exclusive destination lock backed by `Mutex<HashSet<PathBuf>> + Condvar`
-/// (P2-6): immediately removes its key on `Drop` so long-running daemons never accumulate leaked
-/// mutexes across transient workspaces.
-struct InprocDestLockGuard {
-    key: PathBuf,
-}
-
-fn inproc_dest_lock_table() -> &'static (Mutex<HashSet<PathBuf>>, Condvar) {
-    static DEST_LOCKS: OnceLock<(Mutex<HashSet<PathBuf>>, Condvar)> = OnceLock::new();
-    DEST_LOCKS.get_or_init(|| (Mutex::new(HashSet::new()), Condvar::new()))
-}
-
-fn acquire_inproc_dest_lock(
-    canon: &Path,
-    deadline: std::time::Instant,
-) -> Result<InprocDestLockGuard, String> {
-    let (mu, cv) = inproc_dest_lock_table();
-    let mut held = mu.lock().unwrap_or_else(|p| p.into_inner());
-    while held.contains(canon) {
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            return Err(format!(
-                "Timed out waiting for in-process destination lock on `{}`.",
-                canon.display()
-            ));
-        }
-        let wait_for = deadline.saturating_duration_since(now);
-        let (next, _) = cv
-            .wait_timeout(held, wait_for)
-            .unwrap_or_else(|p| p.into_inner());
-        held = next;
-    }
-    let key = canon.to_path_buf();
-    held.insert(key.clone());
-    Ok(InprocDestLockGuard { key })
-}
-
-impl Drop for InprocDestLockGuard {
-    fn drop(&mut self) {
-        let (mu, cv) = inproc_dest_lock_table();
-        let mut held = mu.lock().unwrap_or_else(|p| p.into_inner());
-        held.remove(&self.key);
-        cv.notify_all();
-    }
-}
-
-/// Cross-session & cross-process exclusive locks keyed by canonical physical destination path
-/// (acquired strictly in ascending lexicographic order AFTER any `PersistDirLock`), used by BOTH
-/// forward publication AND crash recovery (P0.1 + P0.3) so overlapping single-file and directory
-/// Dotwork sessions NEVER concurrently mutate or roll back the same physical file!
-pub(crate) struct PhysicalDestLocks {
-    _guards: Vec<(InprocDestLockGuard, std::fs::File)>,
-}
-
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-const UNIX_O_NOFOLLOW: i32 = 0x0100;
-
-#[cfg(target_os = "linux")]
-const UNIX_O_NOFOLLOW: i32 = 0x20000;
-
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux"
-    ))
-))]
-const UNIX_O_NOFOLLOW: i32 = 0;
-
-/// M29 (`P0-06`): Resolve the persistent, non-`/tmp` destination lock & ownership coordination
-/// directory. Never uses `/tmp` (so durable `dest-*.owner.json` records survive reboots alongside
-/// journals) and never applies `chmod 0o1777`.
-///
-/// Priority:
-/// 1. Explicit `DOTWORK_DEST_LOCKS_DIR` (for admin-provisioned cross-user/cross-`$HOME` setups)
-/// 2. `$XDG_STATE_HOME/dotwork/dest-locks`
-/// 3. `$HOME/.dotwork/dest-locks` (Unix) / `%LOCALAPPDATA%\dotwork\dest-locks` (Windows)
-/// Fails closed if no persistent directory can be established.
-pub fn resolve_physical_dest_lock_dir() -> Result<PathBuf, String> {
-    if let Some(explicit) = std::env::var_os("DOTWORK_DEST_LOCKS_DIR").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(explicit));
-    }
-    if let Some(xdg) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(xdg).join("dotwork").join("dest-locks"));
-    }
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(home).join(".dotwork").join("dest-locks"));
-    }
-    #[cfg(windows)]
-    if let Some(local_app) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(local_app).join("dotwork").join("dest-locks"));
-    }
-    Err(
-        "Cannot establish persistent destination lock namespace: set DOTWORK_DEST_LOCKS_DIR, XDG_STATE_HOME, or HOME."
-            .to_string(),
-    )
-}
-
-/// M29 (`P0-06`): Validate (and optionally create with `0o700`) the persistent destination lock
-/// directory without ever following symlinks or relaxing permissions to world-writable modes.
-fn ensure_safe_dest_lock_dir(create: bool) -> Result<PathBuf, String> {
-    let dir = resolve_physical_dest_lock_dir()?;
-    // Reject symlinks on the target path itself BEFORE any directory creation or file open.
-    match std::fs::symlink_metadata(&dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(format!(
-                    "Refusing symlink destination coordination directory `{}`.",
-                    dir.display()
-                ));
-            }
-            if !meta.is_dir() {
-                return Err(format!(
-                    "Destination coordination path `{}` is not a directory.",
-                    dir.display()
-                ));
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let mode = meta.permissions().mode();
-                if (mode & 0o002) != 0 {
-                    return Err(format!(
-                        "Refusing world-writable destination coordination directory `{}` (mode {:o}).",
-                        dir.display(),
-                        mode & 0o7777
-                    ));
-                }
-            }
-            Ok(dir)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if !create {
-                return Ok(dir);
-            }
-            // Walk ancestors to verify no existing path component is a symlink pointing away.
-            let mut cur = dir.parent();
-            while let Some(anc) = cur {
-                match std::fs::symlink_metadata(anc) {
-                    Ok(m) => {
-                        if m.file_type().is_symlink() {
-                            // Allow canonical OS root symlinks like macOS `/var -> /private/var`,
-                            // only reject symlinks inside user/explicit tail segments by checking
-                            // the direct parent of `dest-locks`.
-                            if anc == dir.parent().unwrap_or(anc) {
-                                return Err(format!(
-                                    "Refusing symlink parent `{}` for destination coordination directory.",
-                                    anc.display()
-                                ));
-                            }
-                        }
-                        break;
-                    }
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        cur = anc.parent();
-                    }
-                    Err(err) => {
-                        return Err(format!(
-                            "Cannot inspect destination coordination parent `{}`: {err}",
-                            anc.display()
-                        ));
-                    }
-                }
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt as _;
-                // M30 (`P1-08`): Combine restrictive `0o700` Unix directory permissions with
-                // durable parent-directory `fsync` for EVERY newly created path component!
-                let mut missing: Vec<PathBuf> = Vec::new();
-                let mut cur = dir.as_path();
-                loop {
-                    match std::fs::symlink_metadata(cur) {
-                        Ok(meta) => {
-                            if meta.file_type().is_symlink() || !meta.is_dir() {
-                                return Err(format!(
-                                    "Destination coordination ancestor `{}` is not a regular directory.",
-                                    cur.display()
-                                ));
-                            }
-                            break;
-                        }
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                            missing.push(cur.to_path_buf());
-                            match cur.parent() {
-                                Some(p) if !p.as_os_str().is_empty() && p != cur => cur = p,
-                                _ => break,
-                            }
-                        }
-                        Err(err) => {
-                            return Err(format!(
-                                "Cannot inspect destination coordination path `{}`: {err}",
-                                cur.display()
-                            ));
-                        }
-                    }
-                }
-                for to_create in missing.into_iter().rev() {
-                    let mut builder = std::fs::DirBuilder::new();
-                    builder.mode(0o700);
-                    match builder.create(&to_create) {
-                        Ok(()) => {}
-                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                        Err(err) => {
-                            return Err(format!(
-                                "create persistent destination coordination dir {}: {err}",
-                                to_create.display()
-                            ));
-                        }
-                    }
-                    if let Some(parent) = to_create.parent() {
-                        if !parent.as_os_str().is_empty() {
-                            fsync_dir_checked(parent).map_err(|err| {
-                                format!(
-                                    "fsync parent of destination coordination dir {}: {err}",
-                                    to_create.display()
-                                )
-                            })?;
-                        }
-                    }
-                }
-                fsync_dir_checked(&dir).map_err(|err| {
-                    format!(
-                        "fsync destination coordination dir {}: {err}",
-                        dir.display()
-                    )
-                })?;
-            }
-            #[cfg(not(unix))]
-            {
-                crate::history_engine::persist::create_dir_all_durable(&dir).map_err(|err| {
-                    format!(
-                        "create persistent destination coordination dir {}: {err}",
-                        dir.display()
-                    )
-                })?;
-            }
-            // Re-verify post-create that the directory is a real, non-symlink, non-world-writable dir.
-            let meta = std::fs::symlink_metadata(&dir).map_err(|err| {
-                format!(
-                    "verify persistent destination coordination dir {}: {err}",
-                    dir.display()
-                )
-            })?;
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(format!(
-                    "Destination coordination path `{}` is not a regular directory.",
-                    dir.display()
-                ));
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let mode = meta.permissions().mode();
-                if (mode & 0o002) != 0 {
-                    return Err(format!(
-                        "Refusing world-writable destination coordination directory `{}` (mode {:o}).",
-                        dir.display(),
-                        mode & 0o7777
-                    ));
-                }
-            }
-            Ok(dir)
-        }
-        Err(e) => Err(format!(
-            "Cannot inspect destination coordination directory `{}`: {e}",
-            dir.display()
-        )),
-    }
-}
-
-fn dest_owner_record_path(canon: &Path) -> Result<PathBuf, String> {
-    let dir = ensure_safe_dest_lock_dir(false)?;
-    let key_hash = sha256_hex(canon.to_string_lossy().as_bytes());
-    Ok(dir.join(format!("dest-{key_hash}.owner.json")))
-}
-
-/// Durable cross-anchor ownership record written alongside `dest-<hash>.lock` while a disk
-/// transaction holds an unresolved `pending.json` journal (P0-1). Lets any separately anchored
-/// Dotwork session (e.g. single-file vs directory) discover unresolved cross-anchor transactions
-/// covering its physical destinations AND lets recovery verify it still owns a mutated file!
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DestActiveTxOwner {
-    tx_id: String,
-    tx_dir: String,
-    canon_dst: String,
 }
 
 fn tx_dir_has_unresolved_journal(tx_dir: &Path) -> Result<bool, String> {
@@ -393,57 +56,6 @@ fn tx_dir_has_unresolved_journal(tx_dir: &Path) -> Result<bool, String> {
         }
     }
     Ok(false)
-}
-
-fn read_dest_active_owner(canon: &Path) -> Result<Option<DestActiveTxOwner>, String> {
-    let owner_path = dest_owner_record_path(canon)?;
-    match std::fs::symlink_metadata(&owner_path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Ok(m) if m.file_type().is_symlink() => Err(format!(
-            "Refusing symlink cross-anchor ownership record at {}",
-            owner_path.display()
-        )),
-        Ok(m) if m.is_file() => {
-            use std::io::Read as _;
-            let mut opts = std::fs::OpenOptions::new();
-            opts.read(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                if UNIX_O_NOFOLLOW != 0 {
-                    opts.custom_flags(UNIX_O_NOFOLLOW);
-                }
-            }
-            let mut f = opts.open(&owner_path).map_err(|e| {
-                format!(
-                    "Open cross-anchor destination ownership record {}: {e}",
-                    owner_path.display()
-                )
-            })?;
-            let mut raw = Vec::new();
-            f.read_to_end(&mut raw).map_err(|e| {
-                format!(
-                    "Read cross-anchor destination ownership record {}: {e}",
-                    owner_path.display()
-                )
-            })?;
-            let owner: DestActiveTxOwner = serde_json::from_slice(&raw).map_err(|e| {
-                format!(
-                    "Corrupt cross-anchor destination ownership record {}: {e}",
-                    owner_path.display()
-                )
-            })?;
-            Ok(Some(owner))
-        }
-        Ok(_) => Err(format!(
-            "Unexpected non-regular cross-anchor ownership record at {}",
-            owner_path.display()
-        )),
-        Err(e) => Err(format!(
-            "Stat cross-anchor destination ownership record {}: {e}",
-            owner_path.display()
-        )),
-    }
 }
 
 /// P0-1: Validate a physical mutation destination ONCE so locking, ownership markers, prior
@@ -542,170 +154,10 @@ fn next_unique_tx_nonce() -> u128 {
     (ts << 24) | (seq & 0x00ff_ffff)
 }
 
-fn write_file_synced_exclusive(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        if UNIX_O_NOFOLLOW != 0 {
-            opts.custom_flags(UNIX_O_NOFOLLOW);
-        }
-    }
-    let mut f = opts.open(path)?;
-    f.write_all(bytes)?;
-    f.sync_all()
-}
-
-fn write_dest_active_owners(
-    canon_dsts: &BTreeSet<PathBuf>,
-    tx_id: &str,
-    tx_dir: &Path,
-    pid: u32,
-    nonce: u128,
-) -> Result<(), String> {
-    let lock_dir = ensure_safe_dest_lock_dir(true)?;
-    let canon_tx_dir = SessionStore::canonical_or_absolute(tx_dir);
-    for (idx, canon_dst) in canon_dsts.iter().enumerate() {
-        let owner_path = dest_owner_record_path(canon_dst)?;
-        if let Ok(m) = std::fs::symlink_metadata(&owner_path) {
-            if m.file_type().is_symlink() {
-                return Err(format!(
-                    "Refusing to overwrite symlink destination owner record {}",
-                    owner_path.display()
-                ));
-            }
-        }
-        let tmp = lock_dir.join(format!(".owner-{pid}-{nonce}-{idx}.tmp"));
-        let payload = serde_json::to_vec(&DestActiveTxOwner {
-            tx_id: tx_id.to_string(),
-            tx_dir: canon_tx_dir.to_string_lossy().to_string(),
-            canon_dst: canon_dst.to_string_lossy().to_string(),
-        })
-        .map_err(|e| format!("serialize destination owner: {e}"))?;
-        write_file_synced_exclusive(&tmp, &payload)
-            .map_err(|e| format!("write destination owner temp {}: {e}", tmp.display()))?;
-        if let Err(e) = std::fs::rename(&tmp, &owner_path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!(
-                "install destination owner {}: {e}",
-                owner_path.display()
-            ));
-        }
-    }
-    fsync_dir_checked(&lock_dir)
-}
-
-fn clear_dest_active_owners(canon_dsts: &BTreeSet<PathBuf>, expected_tx_id: &str) {
-    if expected_tx_id.is_empty() || canon_dsts.is_empty() {
-        return;
-    }
-    let mut removed_any = false;
-    for canon_dst in canon_dsts {
-        if let Ok(Some(owner)) = read_dest_active_owner(canon_dst) {
-            if owner.tx_id == expected_tx_id {
-                if let Ok(owner_path) = dest_owner_record_path(canon_dst) {
-                    if remove_file_not_found_ok(&owner_path).is_ok() {
-                        removed_any = true;
-                    }
-                }
-            }
-        }
-    }
-    if removed_any {
-        if let Ok(lock_dir) = ensure_safe_dest_lock_dir(false) {
-            let _ = fsync_dir_checked(&lock_dir);
-        }
-    }
-}
-
-/// P1-2: Explicit `remove_file` treating ONLY `ErrorKind::NotFound` as absent and propagating
-/// every other filesystem error instead of relying on `Path::exists()` / `Path::is_file()`.
-fn remove_file_not_found_ok(path: &Path) -> Result<(), String> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("remove {}: {e}", path.display())),
-    }
-}
-
 pub(crate) fn acquire_physical_dest_locks(
     sorted_canon_dsts: &BTreeSet<PathBuf>,
 ) -> Result<PhysicalDestLocks, String> {
-    acquire_physical_dest_locks_with_timeout(
-        sorted_canon_dsts,
-        crate::history_engine::persist::lock_acquire_timeout(),
-    )
-}
-
-/// M30 (`P1-07`): Acquire sorted destination locks with a shared bounded deadline across both
-/// in-process condvar waits and OS file locks (`try_lock` + short backoff). On timeout, dropping
-/// `guards` atomically releases every partially acquired lock.
-pub(crate) fn acquire_physical_dest_locks_with_timeout(
-    sorted_canon_dsts: &BTreeSet<PathBuf>,
-    timeout: std::time::Duration,
-) -> Result<PhysicalDestLocks, String> {
-    if sorted_canon_dsts.is_empty() {
-        return Ok(PhysicalDestLocks { _guards: Vec::new() });
-    }
-    let deadline = std::time::Instant::now() + timeout;
-    let lock_dir = ensure_safe_dest_lock_dir(true)?;
-    let mut guards = Vec::with_capacity(sorted_canon_dsts.len());
-    for canon in sorted_canon_dsts {
-        let inproc = acquire_inproc_dest_lock(canon, deadline)?;
-        let key_hash = sha256_hex(canon.to_string_lossy().as_bytes());
-        let lock_path = lock_dir.join(format!("dest-{key_hash}.lock"));
-        if let Ok(m) = std::fs::symlink_metadata(&lock_path) {
-            if m.file_type().is_symlink() {
-                return Err(format!(
-                    "Refusing symlink destination lock file `{}`.",
-                    lock_path.display()
-                ));
-            }
-        }
-        let mut opts = std::fs::OpenOptions::new();
-        opts.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600);
-            if UNIX_O_NOFOLLOW != 0 {
-                opts.custom_flags(UNIX_O_NOFOLLOW);
-            }
-        }
-        let file = opts
-            .open(&lock_path)
-            .map_err(|e| format!("open destination lock {}: {e}", lock_path.display()))?;
-        let mut backoff_ms: u64 = 1;
-        loop {
-            match file.try_lock() {
-                Ok(()) => break,
-                Err(std::fs::TryLockError::WouldBlock) => {
-                    let now = std::time::Instant::now();
-                    if now >= deadline {
-                        return Err(format!(
-                            "Timed out waiting for OS destination lock `{}`.",
-                            lock_path.display()
-                        ));
-                    }
-                    let sleep_dur = std::time::Duration::from_millis(backoff_ms)
-                        .min(deadline.saturating_duration_since(now));
-                    std::thread::sleep(sleep_dur);
-                    backoff_ms = (backoff_ms * 2).min(10);
-                }
-                Err(std::fs::TryLockError::Error(e)) => {
-                    return Err(format!(
-                        "acquire OS destination lock {}: {e}",
-                        lock_path.display()
-                    ));
-                }
-            }
-        }
-        guards.push((inproc, file));
-    }
-    maybe_trigger_test_dest_lock_barrier();
-    Ok(PhysicalDestLocks { _guards: guards })
+    store_acquire_physical_dest_locks(sorted_canon_dsts)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1272,136 +724,7 @@ pub(crate) fn recover_pending_disk_tx_if_present(
     Ok(true)
 }
 
-/// Thread-local deterministic fault-injection actions for testing 2PC rollback, CAS-transition
-/// crash safety, directory-fsync durability, recovery retry, and barrier-synchronized destination locks.
-#[doc(hidden)]
-#[derive(Debug, Clone)]
-pub enum TestDiskBatchFault {
-    FailAfterDiskOp(usize),
-    SimulateCrashAfterFirstOp,
-    FailBeforeCasRename,
-    FailCasDirSync,
-    FailPendingUnlinkAfterCas,
-    FailJournalDirSync,
-    FailRecoveryParentDirSync,
-    BarrierAfterDestLock(Arc<Barrier>),
-    TwoStageDestLockBarrier {
-        arrived: Arc<Barrier>,
-        release: Arc<Barrier>,
-    },
-    ExternalEditBeforeRollback {
-        after_op: usize,
-        target: PathBuf,
-        bytes: Vec<u8>,
-    },
-}
-
-std::thread_local! {
-    static TEST_DISK_BATCH_FAULT: std::cell::RefCell<Option<TestDiskBatchFault>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// RAII guard that installs a thread-local fault for the current test scope and clears it on drop
-/// (even if the test panics), preventing cross-thread or cross-test contamination.
-#[doc(hidden)]
-pub struct TestDiskBatchFaultGuard;
-
-impl Drop for TestDiskBatchFaultGuard {
-    fn drop(&mut self) {
-        TEST_DISK_BATCH_FAULT.with(|cell| {
-            *cell.borrow_mut() = None;
-        });
-    }
-}
-
-#[doc(hidden)]
-pub fn __test_install_disk_batch_fault(fault: TestDiskBatchFault) -> TestDiskBatchFaultGuard {
-    TEST_DISK_BATCH_FAULT.with(|cell| {
-        *cell.borrow_mut() = Some(fault);
-    });
-    TestDiskBatchFaultGuard
-}
-
-pub(crate) fn maybe_inject_test_cas_pre_rename_fault() -> Result<(), String> {
-    TEST_DISK_BATCH_FAULT.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        if matches!(&*slot, Some(TestDiskBatchFault::FailBeforeCasRename)) {
-            *slot = None;
-            return Err("Injected test failure before CAS head rename".to_string());
-        }
-        Ok(())
-    })
-}
-
-pub(crate) fn maybe_inject_test_cas_dir_sync_fault() -> Result<(), String> {
-    TEST_DISK_BATCH_FAULT.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        if matches!(&*slot, Some(TestDiskBatchFault::FailCasDirSync)) {
-            *slot = None;
-            return Err("Injected test failure on CAS directory fsync".to_string());
-        }
-        Ok(())
-    })
-}
-
-fn maybe_inject_test_journal_dir_sync_fault() -> Result<(), String> {
-    TEST_DISK_BATCH_FAULT.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        if matches!(&*slot, Some(TestDiskBatchFault::FailJournalDirSync)) {
-            *slot = None;
-            return Err("Injected test failure on disk-tx journal directory fsync".to_string());
-        }
-        Ok(())
-    })
-}
-
-fn maybe_inject_test_recovery_parent_sync_fault() -> Result<(), String> {
-    TEST_DISK_BATCH_FAULT.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        if matches!(&*slot, Some(TestDiskBatchFault::FailRecoveryParentDirSync)) {
-            *slot = None;
-            return Err("Injected test failure on recovery destination parent fsync".to_string());
-        }
-        Ok(())
-    })
-}
-
-fn maybe_trigger_test_dest_lock_barrier() {
-    let maybe_action = TEST_DISK_BATCH_FAULT.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        match slot.as_ref() {
-            Some(TestDiskBatchFault::BarrierAfterDestLock(b)) => {
-                let cloned = b.clone();
-                *slot = None;
-                Some((cloned, None))
-            }
-            Some(TestDiskBatchFault::TwoStageDestLockBarrier { arrived, release }) => {
-                let a = arrived.clone();
-                let r = release.clone();
-                *slot = None;
-                Some((a, Some(r)))
-            }
-            _ => None,
-        }
-    });
-    if let Some((first, second)) = maybe_action {
-        first.wait();
-        if let Some(rel) = second {
-            rel.wait();
-        }
-    }
-}
-
-fn maybe_inject_test_pending_unlink_fault() -> Result<(), String> {
-    TEST_DISK_BATCH_FAULT.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        if matches!(&*slot, Some(TestDiskBatchFault::FailPendingUnlinkAfterCas)) {
-            *slot = None;
-            return Err("Injected test failure unlinking pending.json after CAS commit".to_string());
-        }
-        Ok(())
-    })
-}
+// Fault-injection hooks live in `dotwork_workspace_store::faults` (re-exported at top of module).
 
 enum DiskBatchPriorState {
     Missing,
@@ -1678,7 +1001,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
             applied_count: 0,
             pid,
             nonce,
-            _dest_locks: PhysicalDestLocks { _guards: Vec::new() },
+            _dest_locks: PhysicalDestLocks::empty(),
         });
     }
     // P0-1: Validate every destination ONCE (rejecting leaf symlinks via `symlink_metadata` and
@@ -2010,27 +1333,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
                 }
             }
         }
-        let injected_err: Option<String> = TEST_DISK_BATCH_FAULT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            match slot.as_ref() {
-                Some(TestDiskBatchFault::FailAfterDiskOp(target)) if *target == applied_count => {
-                    *slot = None;
-                    Some(format!("Injected test failure after op #{applied_count}"))
-                }
-                Some(TestDiskBatchFault::ExternalEditBeforeRollback {
-                    after_op,
-                    target,
-                    bytes,
-                }) if *after_op == applied_count => {
-                    let _ = std::fs::write(target, bytes);
-                    *slot = None;
-                    Some(format!(
-                        "Injected test failure with external post-rename edit after op #{applied_count}"
-                    ))
-                }
-                _ => None,
-            }
-        });
+        let injected_err = maybe_inject_pre_op_disk_fault(applied_count);
         if let Some(err) = injected_err {
             cleanup_tmps(&staged_tmps[idx..]);
             rollback_applied_disk_batch(
@@ -2070,17 +1373,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
             unreachable!();
         }
         applied_count += 1;
-        if applied_count == 1
-            && TEST_DISK_BATCH_FAULT.with(|cell| {
-                let mut slot = cell.borrow_mut();
-                if matches!(&*slot, Some(TestDiskBatchFault::SimulateCrashAfterFirstOp)) {
-                    *slot = None;
-                    true
-                } else {
-                    false
-                }
-            })
-        {
+        if applied_count == 1 && maybe_inject_crash_after_first_op() {
             cleanup_tmps(&staged_tmps[(idx + 1)..]);
             return Err("Simulated process crash after first disk op (journal retained)".to_string());
         }
