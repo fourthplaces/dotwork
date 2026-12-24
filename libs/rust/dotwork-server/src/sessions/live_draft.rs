@@ -97,7 +97,7 @@ pub struct LiveDraftStrategyInput {
     pub include_shared_tokens: Option<bool>,
 }
 
-pub(super) fn live_draft_persist_dir(project_root: &Path) -> PathBuf {
+pub(crate) fn live_draft_persist_dir(project_root: &Path) -> PathBuf {
     let base = std::env::var_os("DOTWORK_HISTORY_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -2459,6 +2459,7 @@ impl SessionStore {
         };
         s.persisted_draft_generation = new_gen;
         s.persisted_draft_head_exists = true;
+        s.persisted_drafts_hydrated = true;
         Ok(head_sync_warn)
     }
 
@@ -2487,6 +2488,7 @@ impl SessionStore {
         s.persisted_draft_needs_full_rewrite = false;
         s.persisted_draft_generation = new_gen;
         s.persisted_draft_head_exists = true;
+        s.persisted_drafts_hydrated = true;
         Ok(head_sync_warn)
     }
 
@@ -2533,6 +2535,7 @@ impl SessionStore {
         };
         s.persisted_draft_generation = new_gen;
         s.persisted_draft_head_exists = true;
+        s.persisted_drafts_hydrated = true;
         Ok(head_sync_warn)
     }
 
@@ -2621,6 +2624,28 @@ impl SessionStore {
         }
     }
 
+    /// Phase 0.5 coordinator entry hook: runs in-memory exact-hash sibling hydration under an
+    /// already-held `SessionWriteGuard` and returns the explicit [`StartupDisposition`] so the
+    /// coordinator can enqueue `Invalidation::RefChanged` and wake `OutboxDispatcher` post-lock.
+    pub(crate) fn run_phase05_sibling_hydration(
+        &self,
+        s: &mut super::Session,
+        _target_ref: &str,
+    ) -> Result<dotwork_workspace_store::StartupDisposition, String> {
+        if s.persisted_drafts_hydrated || s.persisted_draft_head_exists {
+            return Ok(dotwork_workspace_store::StartupDisposition::FreshNoHead);
+        }
+        let Some(root) = s.draft_persist_anchor().map(Path::to_path_buf) else {
+            s.persisted_drafts_hydrated = true;
+            return Ok(dotwork_workspace_store::StartupDisposition::FreshNoHead);
+        };
+        let dir = live_draft_persist_dir(&root);
+        if !dir.is_dir() {
+            return Ok(dotwork_workspace_store::StartupDisposition::FreshNoHead);
+        }
+        self.hydrate_persisted_live_draft_inner(s, &dir, None, false)
+    }
+
     /// Rehydrate ALL previously persisted unsaved Takes from `~/.dotwork/history/<project_hash>/live-draft/`
     /// once per session so touching one Take after a restart never erases sibling Takes in `head.json`.
     /// Fails closed on corrupt/unreadable stores or dangling refs without marking hydration complete,
@@ -2630,7 +2655,12 @@ impl SessionStore {
         s: &mut super::Session,
         _ref_name: &str,
     ) -> Result<(), String> {
-        if s.persisted_drafts_hydrated {
+        if let dotwork_workspace_store::StartupDisposition::CorruptStore { ref error } =
+            s.startup_disposition
+        {
+            return Err(error.clone());
+        }
+        if s.persisted_drafts_hydrated || s.persisted_draft_head_exists {
             return Ok(());
         }
         let Some(root) = s.draft_persist_anchor().map(Path::to_path_buf) else {
@@ -2638,8 +2668,9 @@ impl SessionStore {
             return Ok(());
         };
         let dir = live_draft_persist_dir(&root);
-        if !dir.is_dir() {
-            s.persisted_drafts_hydrated = true;
+        if !dir.is_dir() || !dir.join("head.json").is_file() {
+            // Keep `persisted_drafts_hydrated = false` while no `head.json` exists yet so a
+            // sibling session writing gen 1 is picked up cleanly by Phase 0.5!
             s.persisted_draft_head_exists = false;
             return Ok(());
         }
@@ -2665,9 +2696,8 @@ impl SessionStore {
             None => Some(crate::history_engine::persist::acquire_persist_lock(dir)?),
         };
         if !dir.join("head.json").is_file() {
-            if !is_startup_classifier {
-                s.persisted_drafts_hydrated = true;
-            }
+            // Leave `persisted_drafts_hydrated = false` until a `head.json` actually exists or
+            // is written by this session so peer sessions creating gen 1 are always discovered!
             s.persisted_draft_head_exists = false;
             return Ok(dotwork_workspace_store::StartupDisposition::FreshNoHead);
         }
@@ -3124,7 +3154,15 @@ impl SessionStore {
             .collect();
         *s.workspace.history_mut() = tmp_history;
         let disposition = if can_resume_persisted_graph {
-            s.rev = s.rev.max(s.workspace.rev());
+            if is_startup_classifier {
+                s.rev = s.rev.max(s.workspace.rev());
+            } else {
+                // Gate E5b: Phase 0.5 wholesale resume NEVER regresses `main_rev` (e.g. after
+                // `title.set` / `driver.set`) and guarantees a strictly monotonic jump past both!
+                let next_rev = s.rev.max(s.workspace.rev()).saturating_add(1);
+                s.workspace.history_mut().raise_rev_floor(next_rev);
+                s.rev = s.workspace.rev();
+            }
             let resumed_meta = s.workspace.meta().clone();
             s.apply_meta(&resumed_meta);
             s.beat_host_disk_images = tmp_beat_host_disk_images;
@@ -3378,14 +3416,7 @@ impl SessionStore {
         if target_ref == MAIN_REF {
             return Ok(());
         }
-        let needs_hydrate = {
-            let guard = self.read_session(session_id)?;
-            !guard.persisted_drafts_hydrated
-        };
-        if needs_hydrate {
-            let mut guard = self.write_session(session_id)?;
-            self.hydrate_persisted_live_draft_if_present(&mut guard, target_ref)?;
-        }
+        let _ = crate::mutation::ensure_hydrated(self, session_id, Some(target_ref))?;
         Ok(())
     }
 
@@ -4219,8 +4250,43 @@ impl SessionStore {
     /// Phase 2 Explicit Save with full review-to-save identity binding: `expected_beat_id`,
     /// `expected_tree_sha256` (draft tree), AND `expected_main_tree_sha256` (target `main` tree
     /// so a concurrent `main` advance cannot silently recompose after review!).
+    ///
+    /// Phase 4 Vertical Slice: routes through `crate::mutation::execute_keep_take` (`KeepTakePlan`).
     #[allow(clippy::too_many_arguments)]
     pub fn live_draft_save_with_full_guards(
+        &self,
+        session_id: &str,
+        ref_name: Option<&str>,
+        strategy: Option<&LiveDraftStrategyInput>,
+        allow_warnings: bool,
+        allow_disk_overwrite: bool,
+        regenerate_compiled: bool,
+        expected_beat_id: Option<&str>,
+        expected_tree_sha256: Option<&str>,
+        expected_main_tree_sha256: Option<&str>,
+        author: &str,
+        label: &str,
+    ) -> Result<Value, String> {
+        crate::mutation::execute_keep_take(
+            self,
+            session_id,
+            crate::mutation::KeepTakePlan::LiveDraftSave {
+                ref_name,
+                strategy,
+                allow_warnings,
+                allow_disk_overwrite,
+                regenerate_compiled,
+                expected_beat_id,
+                expected_tree_sha256,
+                expected_main_tree_sha256,
+                author,
+                label,
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn live_draft_save_with_full_guards_inner(
         &self,
         session_id: &str,
         ref_name: Option<&str>,

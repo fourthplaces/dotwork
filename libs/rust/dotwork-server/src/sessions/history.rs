@@ -1343,6 +1343,48 @@ impl SessionStore {
         expected_target_tree_sha256: Option<&str>,
     ) -> Result<Value, String> {
         let tgt = target_ref.unwrap_or(MAIN_REF).trim();
+        if tgt == MAIN_REF {
+            return crate::mutation::execute_keep_take(
+                self,
+                session_id,
+                crate::mutation::KeepTakePlan::HistoryApplyMain {
+                    picks,
+                    author,
+                    label,
+                    allow_warnings,
+                    allow_disk_overwrite,
+                    expected_pick_trees,
+                    expected_target_tree_sha256,
+                },
+            );
+        }
+        self.history_apply_with_guards_inner(
+            session_id,
+            target_ref,
+            picks,
+            author,
+            label,
+            allow_warnings,
+            allow_disk_overwrite,
+            expected_pick_trees,
+            expected_target_tree_sha256,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn history_apply_with_guards_inner(
+        &self,
+        session_id: &str,
+        target_ref: Option<&str>,
+        picks: &[DraftPick],
+        author: &str,
+        label: &str,
+        allow_warnings: bool,
+        allow_disk_overwrite: bool,
+        expected_pick_trees: Option<&std::collections::BTreeMap<String, String>>,
+        expected_target_tree_sha256: Option<&str>,
+    ) -> Result<Value, String> {
+        let tgt = target_ref.unwrap_or(MAIN_REF).trim();
         if tgt.is_empty() {
             return Err("`targetRef` must not be empty or whitespace.".to_string());
         }

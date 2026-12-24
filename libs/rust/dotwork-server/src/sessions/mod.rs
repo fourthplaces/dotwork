@@ -28,7 +28,7 @@ use tokio::sync::broadcast;
 
 use crate::channel::{
     AvatarStore, BlobStore, ChannelGrant, ChannelGrantRegistry, ChannelSecurityConfig, Principal,
-    RateLimiter, SessionRoster, SurfaceFeatures, MAX_DURABLE_REPLAY_EVENTS,
+    RateLimiter, SessionRoster, SurfaceFeatures,
 };
 use crate::designer::{DesignerCapabilities, DesignerPatch, DesignerProvider, DesignerTurnInput, DesignerTurnOutput};
 use crate::dotproj::{
@@ -475,14 +475,10 @@ pub struct Session {
     pub last_flushed_disk_pc: BTreeMap<String, DiskFlushedSnapshot>,
     /// Last observed `.git/HEAD` content for Litmus L7 branch-switch detection.
     pub last_git_head: Option<String>,
-    /// Monotonic workspace-scoped sequence counter for durable events in `durable_log`
-    /// (isolated from ephemeral broadcasts and sibling sessions so `Hello` replay cursors
-    /// remain contiguous per workspace).
-    pub next_durable_seq: CloneableMutex<u64>,
-    /// Bounded ring buffer of durable `SessionEvent`s emitted on this workspace for zero-drop
-    /// `Hello` cursor replay across brief disconnects. Decoupled behind its own `Mutex` so
-    /// `SessionStore::emit` only needs `sessions.read()`.
-    pub durable_log: CloneableMutex<std::collections::VecDeque<SessionEvent>>,
+    /// Per-incarnation single-emitter ordered durable outbox (`Arc<OutboxDispatcher>`), replacing
+    /// raw `next_durable_seq` + `durable_log` so BOTH Coordinator Phase 7 and transitional `emit()`
+    /// share ONE ordered sequence stream and strictly post-lock drain (Contract 4.3).
+    pub outbox: Arc<crate::projection::OutboxDispatcher>,
     /// Bounded ring buffer (last 20) of dev-only browser/HMR/console/WebGL runtime errors.
     pub runtime_errors: std::collections::VecDeque<RuntimeErrorEntry>,
     /// Baseline disk fingerprints (`Missing` or SHA-256) keyed by `(take_ref -> ws_path -> fp)`
@@ -1369,6 +1365,7 @@ impl SessionTable {
 }
 
 pub struct SessionStore {
+    authority_instance_id: String,
     self_weak: std::sync::Weak<SessionStore>,
     sessions: SessionTable,
     next_id: AtomicU64,
@@ -1432,7 +1429,17 @@ impl SessionStore {
     ) -> Arc<Self> {
         let (events, _) = broadcast::channel(1024);
         let (volatile_events, _) = broadcast::channel(256);
+        let authority_instance_id = {
+            static AUTH_SEQ: AtomicU64 = AtomicU64::new(1);
+            let n = AUTH_SEQ.fetch_add(1, Ordering::Relaxed);
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            format!("auth-{}-{ts}-{n}", std::process::id())
+        };
         Arc::new_cyclic(|weak| Self {
+            authority_instance_id,
             self_weak: weak.clone(),
             sessions: SessionTable::new(),
             next_id: AtomicU64::new(1),
@@ -2048,46 +2055,38 @@ impl SessionStore {
         self.sessions.get_arc(session_id).map(|c| c.write_arc())
     }
 
+    /// Boot-unique authority instance identifier for scoped manifest fences & replay cursors.
+    pub fn authority_instance_id(&self) -> &str {
+        &self.authority_instance_id
+    }
+
     /// Return the monotonic runtime incarnation of `session_id` so LiveView subscriptions can
     /// fence against closing and reopening a caller-chosen session ID (kills C4 audit P1-09).
     pub fn session_incarnation(&self, session_id: &str) -> Option<u64> {
         self.try_read_session(session_id).map(|s| s.incarnation)
     }
 
+    /// Access the single-emitter per-incarnation [`OutboxDispatcher`] for `session_id`.
+    pub fn session_outbox(&self, session_id: &str) -> Option<Arc<crate::projection::OutboxDispatcher>> {
+        self.try_read_session(session_id).map(|s| s.outbox.clone())
+    }
+
     fn emit(&self, session_id: &str, event_type: &str, rev: u64, payload: Value) {
-        let ev = {
-            if let Some(s) = self.try_read_session(session_id) {
-                let mut log = s.durable_log.lock();
-                let mut seq_guard = s.next_durable_seq.lock();
-                *seq_guard = seq_guard.saturating_add(1);
-                let seq = *seq_guard;
-                drop(seq_guard);
-                let ev = SessionEvent {
-                    seq,
-                    session_id: session_id.to_string(),
-                    event_type: event_type.to_string(),
-                    rev,
-                    payload,
-                    ephemeral: false,
-                };
-                log.push_back(ev.clone());
-                while log.len() > MAX_DURABLE_REPLAY_EVENTS {
-                    log.pop_front();
-                }
-                ev
-            } else {
-                let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-                SessionEvent {
-                    seq,
-                    session_id: session_id.to_string(),
-                    event_type: event_type.to_string(),
-                    rev,
-                    payload,
-                    ephemeral: false,
-                }
-            }
-        };
-        let _ = self.events.send(ev);
+        let outbox = self.try_read_session(session_id).map(|s| s.outbox.clone());
+        if let Some(outbox) = outbox {
+            // Single-emitter post-lock drain: session read guard is ALREADY dropped!
+            let _ = outbox.enqueue_and_drain(event_type, rev, payload);
+        } else {
+            let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+            let _ = self.events.send(SessionEvent {
+                seq,
+                session_id: session_id.to_string(),
+                event_type: event_type.to_string(),
+                rev,
+                payload,
+                ephemeral: false,
+            });
+        }
     }
 
     /// Emit an ephemeral session event on `self.events` WITHOUT acquiring `self.sessions.write()`,
@@ -3005,8 +3004,12 @@ impl SessionStore {
             pc_incarnations: dotwork_workspace_core::PcIncarnationHistory::new(),
             last_flushed_disk_pc: BTreeMap::new(),
             last_git_head: None,
-            next_durable_seq: CloneableMutex::new(0),
-            durable_log: CloneableMutex::new(std::collections::VecDeque::new()),
+            outbox: Arc::new(crate::projection::OutboxDispatcher::new(
+                self.authority_instance_id.clone(),
+                id.clone(),
+                incarnation,
+                self.events.clone(),
+            )),
             runtime_errors: std::collections::VecDeque::new(),
             draft_disk_baselines: BTreeMap::new(),
             beat_disk_baselines: BTreeMap::new(),
@@ -3300,6 +3303,9 @@ impl SessionStore {
     }
 
     pub fn close_session(&self, session_id: &str) -> Result<(), String> {
+        // Clone `Arc<OutboxDispatcher>` BEFORE removing the session so `session_closed` +
+        // `Invalidation::SessionClosed` are ordered strictly after all prior durable frames!
+        let outbox = self.try_read_session(session_id).map(|s| s.outbox.clone());
         let removed = self.sessions.remove(session_id);
         if removed.is_none() {
             return Err(format!("Session \"{session_id}\" not found."));
@@ -3315,14 +3321,79 @@ impl SessionStore {
             .lock()
             .clear_prefix(&format!("{session_id}:"));
         crate::surface_runner::close_session_runners(session_id);
-        self.emit(session_id, "session_closed", 0, json!({ "sessionId": session_id }));
+        if let Some(outbox) = outbox {
+            let _ = outbox.retire_with_session_closed();
+        } else {
+            self.emit(session_id, "session_closed", 0, json!({ "sessionId": session_id }));
+        }
         Ok(())
+    }
+
+    /// Unified Deadline Timer sweep (Contract 4.3): sweeps expired leases/deferred batches
+    /// (bridging `coordination.rs:312` until Phase 5 flips replay to `ReconcilePlan`) and
+    /// expired streaming buffers, emitting typed `Invalidation`s post-lock!
+    pub fn drive_expired_deadlines(
+        &self,
+        session_id: &str,
+        now_ms: u64,
+    ) -> Result<crate::projection::DeadlineSweepReport, String> {
+        let mut report = crate::projection::DeadlineSweepReport::default();
+        let (expired_deferred, outbox) = {
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
+            let deferred = s.reconciler.take_pending_deferred(now_ms);
+            if !deferred.is_empty() {
+                s.outbox
+                    .enqueue_invalidation(dotwork_workspace_core::Invalidation::LeaseExpired);
+            }
+            let before_streams = s.streaming_pc_buffers.len();
+            const STREAM_IDLE_TTL_MS: u64 = 120_000;
+            s.streaming_pc_buffers
+                .retain(|_, buf| now_ms.saturating_sub(buf.updated_at_ms) < STREAM_IDLE_TTL_MS);
+            let pruned_streams = before_streams.saturating_sub(s.streaming_pc_buffers.len());
+            if pruned_streams > 0 {
+                if s.streaming_pc_buffers.is_empty() {
+                    s.live_html_cache = None;
+                }
+                report.expired_streams_pruned = pruned_streams;
+                s.outbox
+                    .enqueue_invalidation(dotwork_workspace_core::Invalidation::StreamExpired {
+                        audience_key: "public".to_string(),
+                    });
+            }
+            (deferred, s.outbox.clone())
+        };
+        // Drain sweep invalidations strictly post-lock BEFORE replay so they are delivered in
+        // exact causal order (LeaseExpired -> replayed batch events)!
+        let (_, invs) = outbox.drain();
+        report.invalidations_emitted = invs;
+        if !expired_deferred.is_empty() {
+            report.replayed_deferred_batches = expired_deferred.len();
+            let _ = self.replay_deferred_batches(session_id, expired_deferred);
+        }
+        Ok(report)
     }
 
     pub fn snapshot(&self, session_id: &str) -> Result<(u64, Value), String> {
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         Ok((s.rev, s.snapshot_json()))
+    }
+
+    /// Atomic Phase 7 Bucket 1 (`InstalledWorkspace`) + Bucket 3 (`CollaborationDelta`) swap
+    /// under ONE `SessionWriteGuard`.
+    pub fn apply_installed_workspace_with_delta(
+        &self,
+        session_id: &str,
+        transform: impl FnOnce(
+            &mut crate::mutation::InstalledWorkspace,
+        ) -> Option<crate::mutation::CollaborationDelta>,
+    ) -> Result<(), String> {
+        let mut guard = self.write_session(session_id)?;
+        let mut snap = crate::mutation::InstalledWorkspace::capture_from_session(&guard);
+        let delta = transform(&mut snap);
+        snap.install_into_session(&mut guard, delta);
+        Ok(())
     }
 
     /// Inspect the explicit `open_session`-classified startup disposition for this session.
@@ -4740,6 +4811,14 @@ impl Session {
 
     /// Record updated companion fingerprints into `tracked_companion_disk_fps` after a disk batch
     /// succeeds, so subsequent updates detect any post-flush manual edits to `.pc.tsx`/`.pc.css`.
+    pub(crate) fn last_style_id(&self) -> Option<&str> {
+        self.last_style_id.as_deref()
+    }
+
+    pub(crate) fn set_last_style_id(&mut self, id: Option<String>) {
+        self.last_style_id = id;
+    }
+
     pub(crate) fn record_persisted_companion_fps(&mut self, ops: &[DiskBatchOp]) {
         for op in ops {
             match op {
@@ -5748,6 +5827,8 @@ pub struct PaintAssetResult {
     #[serde(skip_serializing)]
     pub png_bytes: Vec<u8>,
 }
+
+pub(crate) use live_draft::live_draft_persist_dir as live_draft_persist_dir_pub;
 
 /// One file operation inside an all-or-nothing transactional disk batch.
 pub use disk_tx::{

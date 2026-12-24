@@ -309,7 +309,7 @@ impl SessionStore {
         })
     }
 
-    fn replay_deferred_batches(
+    pub(super) fn replay_deferred_batches(
         &self,
         session_id: &str,
         deferred: Vec<crate::reconciler::DeferredBatch>,
@@ -376,6 +376,15 @@ impl SessionStore {
             let _ = self.replay_deferred_batches(session_id, expired_deferred);
         }
         Ok(lease)
+    }
+
+    /// Inspect currently active leases on `session_id`.
+    pub fn list_active_leases(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<crate::reconciler::FieldLease>, String> {
+        let guard = self.read_session(session_id)?;
+        Ok(guard.reconciler.active_leases())
     }
 
     /// Release an active lease and automatically replay any deferred batches queued against it!

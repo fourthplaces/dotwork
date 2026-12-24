@@ -29,6 +29,7 @@ pub mod mutation;
 pub mod native_preview;
 pub mod observe;
 pub mod pc_stream_projector;
+pub mod projection;
 pub mod reconciler;
 pub mod room;
 mod routes;

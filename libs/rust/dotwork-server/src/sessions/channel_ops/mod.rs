@@ -372,39 +372,48 @@ impl SessionStore {
                 .keys()
                 .map(|k| format!("pc/{k}"))
                 .collect();
-            let (durable_seq, missed_events, resync_required) = {
-                let durable_log = s.durable_log.lock();
-                let durable_seq = durable_log.back().map(|e| e.seq).unwrap_or(0);
-                let subscribed_set: HashSet<FeedTopic> = if hello.topics.is_empty() {
-                    [FeedTopic::Docs, FeedTopic::Threads, FeedTopic::Presence]
-                        .into_iter()
-                        .collect()
-                } else {
-                    hello.topics.iter().copied().collect()
-                };
-                let client_epoch = hello
-                    .cursors
-                    .get("epoch")
-                    .and_then(|v| v.parse::<u64>().ok());
-                let client_seq = hello
-                    .cursors
-                    .get("durable")
-                    .and_then(|v| v.parse::<u64>().ok());
-                let (missed_events, resync_required) = if let Some(ce) = client_epoch {
-                    if ce != s.epoch {
-                        (Vec::new(), true)
+            let (durable_seq, missed_events, resync_required) =
+                s.outbox.with_durable_log(|durable_log, durable_seq| {
+                    let subscribed_set: HashSet<FeedTopic> = if hello.topics.is_empty() {
+                        [FeedTopic::Docs, FeedTopic::Threads, FeedTopic::Presence]
+                            .into_iter()
+                            .collect()
+                    } else {
+                        hello.topics.iter().copied().collect()
+                    };
+                    let client_epoch = hello
+                        .cursors
+                        .get("epoch")
+                        .and_then(|v| v.parse::<u64>().ok());
+                    let client_seq = hello
+                        .cursors
+                        .get("durable")
+                        .and_then(|v| v.parse::<u64>().ok());
+                    let (missed_events, resync_required) = if let Some(ce) = client_epoch {
+                        if ce != s.epoch {
+                            (Vec::new(), true)
+                        } else if let Some(last_seq) = client_seq {
+                            compute_durable_replay(
+                                durable_log,
+                                last_seq,
+                                durable_seq,
+                                &subscribed_set,
+                            )
+                        } else {
+                            (Vec::new(), false)
+                        }
                     } else if let Some(last_seq) = client_seq {
-                        compute_durable_replay(&durable_log, last_seq, durable_seq, &subscribed_set)
+                        compute_durable_replay(
+                            durable_log,
+                            last_seq,
+                            durable_seq,
+                            &subscribed_set,
+                        )
                     } else {
                         (Vec::new(), false)
-                    }
-                } else if let Some(last_seq) = client_seq {
-                    compute_durable_replay(&durable_log, last_seq, durable_seq, &subscribed_set)
-                } else {
-                    (Vec::new(), false)
-                };
-                (durable_seq, missed_events, resync_required)
-            };
+                    };
+                    (durable_seq, missed_events, resync_required)
+                });
             let welcome = WelcomeResponse {
                 protocol_version: CHANNEL_PROTOCOL_VERSION,
                 principal: joined.session.principal.clone(),
