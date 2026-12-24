@@ -131,33 +131,29 @@ impl ExplorationArtifactStore {
 
         if let Some(root) = self.persist_root.read().clone() {
             let dir = root.join("blobs").join(sanitize_path_segment(workspace_id));
-            if std::fs::create_dir_all(&dir).is_ok() {
-                let bin_path = dir.join(format!("{digest}.bin"));
-                let meta_path = dir.join(format!("{digest}.meta.json"));
-                if !bin_path.exists() {
-                    let tmp_bin = dir.join(format!("{digest}.bin.tmp"));
-                    if std::fs::write(&tmp_bin, bytes).is_ok() {
-                        let _ = std::fs::rename(&tmp_bin, &bin_path);
-                    }
+            let bin_path = dir.join(format!("{digest}.bin"));
+            let meta_path = dir.join(format!("{digest}.meta.json"));
+            let mut to_write = Vec::new();
+            if !bin_path.exists() {
+                to_write.push((bin_path, bytes.to_vec()));
+            }
+            if !meta_path.exists() {
+                let meta = StoredArtifactMeta {
+                    workspace_id: workspace_id.to_string(),
+                    digest: digest.clone(),
+                    filename: filename.to_string(),
+                    media_type: media_type.to_string(),
+                    role,
+                    format: format.to_string(),
+                    format_version,
+                    requires,
+                };
+                if let Ok(meta_bytes) = serde_json::to_vec(&meta) {
+                    to_write.push((meta_path, meta_bytes));
                 }
-                if !meta_path.exists() {
-                    let meta = StoredArtifactMeta {
-                        workspace_id: workspace_id.to_string(),
-                        digest: digest.clone(),
-                        filename: filename.to_string(),
-                        media_type: media_type.to_string(),
-                        role,
-                        format: format.to_string(),
-                        format_version,
-                        requires,
-                    };
-                    if let Ok(meta_bytes) = serde_json::to_vec(&meta) {
-                        let tmp_meta = dir.join(format!("{digest}.meta.json.tmp"));
-                        if std::fs::write(&tmp_meta, &meta_bytes).is_ok() {
-                            let _ = std::fs::rename(&tmp_meta, &meta_path);
-                        }
-                    }
-                }
+            }
+            if !to_write.is_empty() {
+                let _ = crate::mutation::write_artifact_files_locked(&to_write);
             }
         }
 

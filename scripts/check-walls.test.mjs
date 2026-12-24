@@ -743,3 +743,25 @@ test('wall 15g keeps dotwork-workspace-store free of axum, dotwork-server, and G
   assert.match(bad.output, /wall 15 .*dotwork-workspace-store\/Cargo\.toml.*wgpu/, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-store\/Cargo\.toml.*paperclip-html/, bad.output);
 });
+
+test('wall 29 forbids retired sessions/disk_tx.rs, escape hatch, set_preview_png_silent, and export.rs designs.push bypass (with #[cfg(test)] exemption)', () => {
+  const bad = check({
+    'libs/rust/dotwork-server/src/sessions/disk_tx.rs': 'pub fn legacy() {}\n',
+    'libs/rust/dotwork-server/src/sessions/bad_escape.rs':
+      'pub fn f(w: &mut W) { w.legacy_installed_mut_escape_hatch(); s.set_preview_png_silent(&[]); }\n',
+    'libs/rust/dotwork-server/src/sessions/export.rs':
+      'pub fn imp(s: &mut S, d: D) { s.designs.push(d); }\n',
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /wall 29 .*sessions\/disk_tx\.rs/, bad.output);
+  assert.match(bad.output, /wall 29 .*bad_escape\.rs.*legacy_installed_mut_escape_hatch/, bad.output);
+  assert.match(bad.output, /wall 29 .*bad_escape\.rs.*set_preview_png_silent/, bad.output);
+  assert.match(bad.output, /wall 29 .*export\.rs.*designs\.push/, bad.output);
+
+  // Positive control: #[cfg(test)] modules are explicitly exempted.
+  const good = check({
+    'libs/rust/dotwork-server/src/sessions/ok_test_only.rs':
+      'pub fn ok() {}\n#[cfg(test)]\nmod tests { fn t() { /* legacy_installed_mut_escape_hatch */ } }\n',
+  });
+  assert.equal(good.status, 0, good.output);
+});

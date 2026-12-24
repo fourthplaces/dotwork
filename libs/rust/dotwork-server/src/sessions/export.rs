@@ -11,35 +11,9 @@ impl SessionStore {
         let stem = filename
             .and_then(|f| Path::new(f).file_stem().and_then(OsStr::to_str))
             .unwrap_or("imported");
-        let mut design = design_from_dotwork_bytes(bytes, Some(stem), None)?;
-
-        let (rev, snap, design_id) = {
-            let mut guard = self.write_session(session_id)?;
-            let s = &mut *guard;
-            // Ensure unique id inside this session if importing another copy.
-            if s.designs.iter().any(|d| d.id == design.id) {
-                let mut idx = 2usize;
-                let base = design.id.clone();
-                while s.designs.iter().any(|d| d.id == format!("{base}-{idx}")) {
-                    idx += 1;
-                }
-                design.id = format!("{base}-{idx}");
-            }
-            let design_id = design.id.clone();
-            s.designs.push(design);
-            if activate || s.active_design_id.is_empty() {
-                s.active_design_id = design_id.clone();
-            }
-            s.rev += 1;
-            (s.rev, s.snapshot_json(), design_id)
-        };
-
-        self.emit(
-            session_id,
-            "dotwork_imported",
-            rev,
-            json!({ "designId": design_id, "rev": rev }),
-        );
+        let design = design_from_dotwork_bytes(bytes, Some(stem), None)?;
+        let (rev, snap, _design_id) =
+            crate::mutation::execute_design_catalog_import(self, session_id, design, activate)?;
         Ok((rev, snap))
     }
 

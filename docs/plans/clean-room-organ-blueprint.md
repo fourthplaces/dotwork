@@ -1,7 +1,7 @@
 # Active Plan: Clean-Room Organ & Seam Refactor (Phases 0–7)
 
 > **Status:** `SHIP THE PLAN` (`9.0 / 11` independent blind audit at baseline `f46bbeb4` — 0 P0, 0 blocking P1).
-> **Current Phase:** **Phase 4 Complete — Ready for Phase 5 (Remaining 12 Planners, `PreviewCache`, `session.refresh_from_cas`, Legacy Funnel Deletion & Wall 29)**.
+> **Current Phase:** **Phase 5 Complete — Ready for Phase 6 (27-Surface `ReaderAuthorizedGraphView` + Wall 30, Studio Projector, Versioned Wire & Compile Cache Keys)**.
 > **Rule:** Keep **one installed live authority** at every phase boundary. Every phase exits `0` on `RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm check:all`. Remove this file and the `AGENTS.md` pointer once all seams graduate to `.fractal/FLOOR.md` and `contracts/`.
 
 ---
@@ -136,9 +136,9 @@ Every field on `Session` (`73 pub` + `1` private `last_style_id` = `74` total) b
 |---|---|---|---|
 | **Always-locked `open_session` fixture** | `tests/live_draft_session.rs:757–775` | Migrated in Phase 3 to inject persistence failure *below* the lock directory (`<persist_dir>/blobs`) while preserving every rollback & failed-stage assertion (Gate B1). | Phase 3 (Done) |
 | **Stage-only 1-entry `ResumedExact` fixtures** | `tests/live_draft_session.rs:3645,11907,14611` | Gate A1 preserves exact stage-only Take beat IDs on clean restart instead of collapsing onto `b-1`/`b-2`. `m11`, `m26`, and `m29` add an offline `.pc` file before restart to trigger `ReconstructedOfflineDisk` so they continue exercising reconstructed `b-2` tree-SHA collision (`m11`) and `P1-10`/`P1-11` shared-beat pending-delete ambiguity (`m26`/`m29`). | Phase 3 (Done) |
-| **Stale-CAS `NavigateMainPlan` fail-closed + `session.refresh_from_cas`** | `src/sessions/room_commands.rs:1960–1966` | Intentional hardening: when an already-hydrated session has `observed_cas_gen != disk_cas_gen`, fail closed BEFORE mutating host files (eliminating split-brain host-write + warning), paired with explicit non-clobbering `session.refresh_from_cas` recovery. | Phase 5 |
+| **Stale-CAS `NavigateMainPlan` fail-closed + `session.refresh_from_cas`** | `src/sessions/room_commands.rs:1880` | Landed in Phase 5: when an already-hydrated session has `observed_cas_gen != disk_cas_gen`, fails closed BEFORE mutating host files (eliminating split-brain host-write + warning), paired with explicit non-clobbering `SessionStore::refresh_from_cas`. | Phase 5 (Done) |
 | **v1 `refs` corruption tests vs v2 `refsV2`** | `tests/live_draft_session.rs:2169,2815–2852,3029–3048` | Ordinary `.pc`-only Keeps stay v1 `refs` format (`DesignMembership::Explicit` mints ONLY on explicit design-catalog writes; `CompanionFileState::Absent` is omitted), preserving these tests untouched; add matching v2 `refsV2`-corruption & mutual-exclusion tests alongside them. | Phase 2 |
-| **`disk_tx.rs` fault-injection test hooks (~20 sites)** | `tests/live_draft_session.rs:7616,7999,8031,8127,8470,8497,8544,9158,9502,9597,9635,9718,9738,9751,10205,10446,11175` | Re-export compatible `TestDiskBatchFault`, `TestDiskBatchFaultGuard`, and `__test_install_disk_batch_fault` wrappers from `dotwork-workspace-store` in Phase 3 before deleting `sessions/disk_tx.rs` in Phase 5. | Phases 3 & 5 |
+| **`disk_tx.rs` fault-injection test hooks (~20 sites)** | `tests/live_draft_session.rs:7616,7999,...` | Completed in Phases 3 & 5: re-exported compatible `TestDiskBatchFault`, `TestDiskBatchFaultGuard`, and `__test_install_disk_batch_fault` from `dotwork-workspace-store`, moved 2PC `disk_tx` to Organ 2, and deleted `sessions/disk_tx.rs` (enforced by Wall 29). | Phases 3 & 5 (Done) |
 | **`LiveBar` `MockEventSource` tests** | `libs/live-bar/test/liveBar.test.ts:837,920` | Migrate to shared `fetch`-SSE stream mocks in the same phase that switches `LiveBar` from browser `EventSource` to shared `fetch`-SSE. | Phase 7 |
 | **`bundler-core` `overrideSubs` direct index** | `libs/bundler-core/test/bundlerCore.test.ts:2379,2382` | Preserve decoded public `overrideSubs` view (stripping `"r:"` prefix at view boundary) or migrate assertions in the same Phase 7 commit. | Phase 7 |
 

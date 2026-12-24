@@ -2327,7 +2327,7 @@ impl SessionStore {
         Ok(Some(disk_baseline_fingerprint(&dst)?))
     }
 
-    fn verify_persisted_generation_for_write(
+    pub(super) fn verify_persisted_generation_for_write(
         &self,
         s: &super::Session,
         dir: &Path,
@@ -2622,6 +2622,17 @@ impl SessionStore {
                 dotwork_workspace_store::StartupDisposition::CorruptStore { error: err }
             }
         }
+    }
+
+    /// Phase 5 (`session.refresh_from_cas`): reload locked `head.json` under an already-held
+    /// `PersistDirLock` without clobbering unsaved host files.
+    pub(crate) fn run_phase05_refresh_locked(
+        &self,
+        s: &mut super::Session,
+        dir: &Path,
+        lock: &crate::history_engine::persist::PersistDirLock,
+    ) -> Result<dotwork_workspace_store::StartupDisposition, String> {
+        self.hydrate_persisted_live_draft_inner(s, dir, Some(lock), false)
     }
 
     /// Phase 0.5 coordinator entry hook: runs in-memory exact-hash sibling hydration under an

@@ -417,7 +417,7 @@ fn p4_reader_graph_view_installed_workspace_swap_and_unified_deadline_timer() {
         .unwrap();
     store
         .apply_installed_workspace_with_delta(&sid, |snap| {
-            snap.legacy_installed_mut_escape_hatch().title = "Atomic Swapped Title".into();
+            snap.title = "Atomic Swapped Title".into();
             Some(CollaborationDelta {
                 revoke_lease_ids: vec![lease2.id.clone()],
                 ..Default::default()

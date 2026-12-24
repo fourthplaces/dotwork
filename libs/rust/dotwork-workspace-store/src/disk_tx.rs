@@ -11,32 +11,105 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use dotwork_workspace_store::{
-    acquire_physical_dest_locks as store_acquire_physical_dest_locks,
-    clear_dest_active_owners, dest_owner_record_path, fsync_dir_checked,
-    fsync_parent_dir_fail_closed, maybe_inject_crash_after_first_op,
-    maybe_inject_pre_op_disk_fault, maybe_inject_test_journal_dir_sync_fault,
-    maybe_inject_test_pending_unlink_after_cas_fault as maybe_inject_test_pending_unlink_fault,
-    maybe_inject_test_recovery_parent_sync_fault, read_dest_active_owner,
-    remove_file_not_found_ok, write_dest_active_owners, write_file_synced,
-    write_file_synced_with_mode,
-};
-pub use dotwork_workspace_store::{
-    __test_install_disk_batch_fault, resolve_physical_dest_lock_dir, TestDiskBatchFault,
-    TestDiskBatchFaultGuard,
-};
-pub(crate) use dotwork_workspace_store::{
-    maybe_inject_test_cas_dir_sync_fault, maybe_inject_test_cas_pre_rename_fault,
-    SortedPhysicalDestGuards as PhysicalDestLocks,
-};
+use dotwork_workspace_core::RefEntryV2;
 use serde::{Deserialize, Serialize};
 
-use crate::dotproj::sha256_hex;
+use crate::faults::{
+    maybe_inject_crash_after_first_op, maybe_inject_pre_op_disk_fault,
+    maybe_inject_test_cas_dir_sync_fault, maybe_inject_test_journal_dir_sync_fault,
+    maybe_inject_test_pending_unlink_after_cas_fault as maybe_inject_test_pending_unlink_fault,
+    maybe_inject_test_recovery_parent_sync_fault,
+};
+use crate::fs_durable::{
+    canonical_or_absolute, create_dir_all_durable, fsync_dir_checked,
+    fsync_parent_dir_fail_closed, remove_file_not_found_ok, sha256_hex, write_file_synced,
+    write_file_synced_with_mode,
+};
+use crate::locks::{
+    acquire_physical_dest_locks as store_acquire_physical_dest_locks, clear_dest_active_owners,
+    dest_owner_record_path, read_dest_active_owner, write_dest_active_owners, PersistDirGuard,
+    SortedPhysicalDestGuards as PhysicalDestLocks,
+};
 
-use super::SessionStore;
+fn read_head_commit_info_strict_for_recovery(
+    dir: &Path,
+) -> Result<Option<(u64, Option<String>, Vec<String>)>, String> {
+    #[derive(Deserialize)]
+    struct HeadGenCheck {
+        #[serde(default)]
+        generation: u64,
+        live_beat_id: String,
+        live_tree_sha256: String,
+        #[serde(default)]
+        refs: Option<BTreeMap<String, String>>,
+        #[serde(default, rename = "refsV2")]
+        refs_v2: Option<BTreeMap<String, RefEntryV2>>,
+        #[serde(default)]
+        last_committed_tx_id: Option<String>,
+        #[serde(default)]
+        committed_tx_ids: Vec<String>,
+    }
+    let path = dir.join("head.json");
+    match std::fs::read(&path) {
+        Ok(raw) => {
+            let parsed: HeadGenCheck = serde_json::from_slice(&raw)
+                .map_err(|e| format!("corrupt head.json at {}: {e}", path.display()))?;
+            if parsed.live_beat_id.trim().is_empty() || parsed.live_tree_sha256.trim().is_empty() {
+                return Err(format!(
+                    "corrupt head.json at {}: missing live beat or tree identity",
+                    path.display()
+                ));
+            }
+            if parsed.refs.is_some() && parsed.refs_v2.is_some() {
+                return Err(format!(
+                    "corrupt head.json at {}: contains BOTH legacy `refs` and structural v2 `refsV2`",
+                    path.display()
+                ));
+            }
+            let main_beat = match (&parsed.refs, &parsed.refs_v2) {
+                (Some(r1), None) => r1.get("main").map(String::as_str),
+                (None, Some(r2)) => r2.get("main").map(|e| e.beat_id.as_str()),
+                (None, None) if parsed.generation > 0 => {
+                    return Err(format!(
+                        "corrupt head.json at {}: missing required `refs` (or `refsV2`) map on generation-stamped head",
+                        path.display()
+                    ));
+                }
+                _ => None,
+            };
+            if let Some(mb) = main_beat {
+                if mb != parsed.live_beat_id {
+                    return Err(format!(
+                        "corrupt head.json at {}: main ref (`{mb}`) disagrees with live_beat_id (`{}`)",
+                        path.display(),
+                        parsed.live_beat_id
+                    ));
+                }
+            } else if parsed.generation > 0 {
+                return Err(format!(
+                    "corrupt head.json at {}: modern `refs` map is missing required `main` entry",
+                    path.display()
+                ));
+            }
+            Ok(Some((
+                parsed.generation,
+                parsed.last_committed_tx_id,
+                parsed.committed_tx_ids,
+            )))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("read {}: {e}", path.display())),
+    }
+}
 
 /// One file operation inside an all-or-nothing transactional disk batch.
-pub(crate) enum DiskBatchOp {
+
+fn sync_cas_dir_with_fault(dir: &Path) -> Result<(), String> {
+    maybe_inject_test_cas_dir_sync_fault()?;
+    fsync_dir_checked(dir)
+}
+
+pub enum DiskBatchOp {
     Write { dst: PathBuf, bytes: Vec<u8> },
     Remove { dst: PathBuf },
 }
@@ -93,14 +166,14 @@ fn validate_mutation_dest_not_symlink(dst: &Path) -> Result<PathBuf, String> {
             dst.display()
         )
     })?;
-    let canon_parent = SessionStore::canonical_or_absolute(parent);
+    let canon_parent = canonical_or_absolute(parent);
     Ok(canon_parent.join(file_name))
 }
 
 /// P0-1 + P1-3: Read-only check that `canon_dst` is NOT currently owned by an unresolved
 /// cross-anchor disk transaction. Safe to call without holding `PhysicalDestLocks` (e.g. startup
 /// inspection) because it NEVER deletes any ownership marker file!
-pub(crate) fn check_no_unresolved_dest_owner_readonly(canon_dst: &Path) -> Result<(), String> {
+pub fn check_no_unresolved_dest_owner_readonly(canon_dst: &Path) -> Result<(), String> {
     let Some(owner) = read_dest_active_owner(canon_dst)? else {
         return Ok(());
     };
@@ -119,7 +192,7 @@ pub(crate) fn check_no_unresolved_dest_owner_readonly(canon_dst: &Path) -> Resul
 /// P0-1 + P1-3: Verify that `canon_dst` is NOT currently owned by an unresolved cross-anchor
 /// disk transaction. MUST ONLY be called while holding `PhysicalDestLocks` on `canon_dst`;
 /// revalidates `owner.tx_id` before removing any stale finalized ownership marker!
-pub(crate) fn check_no_unresolved_dest_owner_locked(canon_dst: &Path) -> Result<(), String> {
+pub fn check_no_unresolved_dest_owner_locked(canon_dst: &Path) -> Result<(), String> {
     let Some(owner) = read_dest_active_owner(canon_dst)? else {
         return Ok(());
     };
@@ -154,7 +227,7 @@ fn next_unique_tx_nonce() -> u128 {
     (ts << 24) | (seq & 0x00ff_ffff)
 }
 
-pub(crate) fn acquire_physical_dest_locks(
+pub fn acquire_physical_dest_locks(
     sorted_canon_dsts: &BTreeSet<PathBuf>,
 ) -> Result<PhysicalDestLocks, String> {
     store_acquire_physical_dest_locks(sorted_canon_dsts)
@@ -179,7 +252,7 @@ struct DiskTxManifestEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DiskTxCasCommitMarker {
+pub struct DiskTxCasCommitMarker {
     pub cas_dir: String,
     pub target_generation: u64,
     pub tx_id: String,
@@ -265,7 +338,7 @@ fn is_valid_sha256_hex(s: &str) -> bool {
 ///    target file states or running rollback, holding them through parent fsync & journal cleanup!
 /// 5. P0.2: Synchronize EVERY manifest destination's parent directory (including `Skip` entries!)
 ///    BEFORE clearing the journal so retried recovery never discards unconfirmed directory durability.
-pub(crate) fn recover_pending_disk_tx_if_present(
+pub fn recover_pending_disk_tx_if_present(
     tx_dir: &Path,
     allowed_roots: &[PathBuf],
 ) -> Result<bool, String> {
@@ -359,7 +432,7 @@ pub(crate) fn recover_pending_disk_tx_if_present(
     let mut validated_dsts: BTreeMap<usize, PathBuf> = BTreeMap::new();
     let canon_allowed_roots: Vec<PathBuf> = allowed_roots
         .iter()
-        .map(|r| SessionStore::canonical_or_absolute(r))
+        .map(|r| canonical_or_absolute(r))
         .collect();
     for entry in &manifest.entries {
         if !seen_indices.insert(entry.idx) {
@@ -426,8 +499,8 @@ pub(crate) fn recover_pending_disk_tx_if_present(
                 tx_dir.display()
             )
         })?;
-        let canon_marker_dir = SessionStore::canonical_or_absolute(&cas_dir);
-        let canon_owner_dir = SessionStore::canonical_or_absolute(expected_owner_dir);
+        let canon_marker_dir = canonical_or_absolute(&cas_dir);
+        let canon_owner_dir = canonical_or_absolute(expected_owner_dir);
         if canon_marker_dir != canon_owner_dir {
             return Err(format!(
                 "Crash recovery refused in {}: CAS commit marker `{}` does not match owning persistence directory `{}`.",
@@ -437,13 +510,13 @@ pub(crate) fn recover_pending_disk_tx_if_present(
             ));
         }
         let commit_info =
-            crate::history_engine::persist::read_head_commit_info_strict(&canon_marker_dir)?;
+            read_head_commit_info_strict_for_recovery(&canon_marker_dir)?;
         if let Some((cas_gen, head_tx_id, committed_tx_ids)) = commit_info {
             let tx_recorded = !marker.tx_id.is_empty()
                 && (head_tx_id.as_deref() == Some(marker.tx_id.as_str())
                     || committed_tx_ids.iter().any(|id| id == &marker.tx_id));
             if cas_gen >= marker.target_generation && tx_recorded {
-                crate::history_engine::persist::sync_dir_checked(&canon_marker_dir)?;
+                sync_cas_dir_with_fault(&canon_marker_dir)?;
                 if let Some(warn) = finalize_disk_tx_commit(tx_dir)? {
                     return Err(format!(
                         "Crash recovery finalized CAS head sync, but disk-tx journal directory fsync failed: {warn}"
@@ -595,7 +668,7 @@ pub(crate) fn recover_pending_disk_tx_if_present(
             // P0-1 + P1-6 + M27 (`P1-2`): For version >= 3 manifests, strictly require matching
             // durable cross-anchor ownership (`dest-*.owner.json`) agreeing on `tx_id`, `tx_dir`,
             // and `canon_dst` before rolling back matching bytes!
-            let canon_tx_dir_str = SessionStore::canonical_or_absolute(tx_dir)
+            let canon_tx_dir_str = canonical_or_absolute(tx_dir)
                 .to_string_lossy()
                 .to_string();
             let canon_dst_str = canon_dst.to_string_lossy().to_string();
@@ -603,7 +676,7 @@ pub(crate) fn recover_pending_disk_tx_if_present(
                 Some(owner)
                     if !effective_tx_id.is_empty()
                         && owner.tx_id == effective_tx_id
-                        && SessionStore::canonical_or_absolute(Path::new(&owner.tx_dir))
+                        && canonical_or_absolute(Path::new(&owner.tx_dir))
                             .to_string_lossy()
                             == canon_tx_dir_str
                         && owner.canon_dst == canon_dst_str => {}
@@ -672,7 +745,7 @@ pub(crate) fn recover_pending_disk_tx_if_present(
             }
             RecoveryAction::RollbackToFile(orig_bytes) => {
                 if let Some(parent) = dst.parent() {
-                    if let Err(e) = crate::history_engine::persist::create_dir_all_durable(parent) {
+                    if let Err(e) = create_dir_all_durable(parent) {
                         errors.push(format!("create_dir_all_durable {}: {e}", parent.display()));
                         continue;
                     }
@@ -744,7 +817,7 @@ struct AppliedOpRecord {
 /// CAS head installation while `tx_dir/pending.json` remains on disk until either:
 /// - [`PreparedDiskTxCommit::finalize_after_cas_commit`] (IRREVERSIBLE — NEVER rolls back!), OR
 /// - [`PreparedDiskTxCommit::rollback`] (pre-CAS failure: conflict-aware restores before-images).
-pub(crate) struct PreparedDiskTxCommit {
+pub struct PreparedDiskTxCommit {
     tx_dir: Option<PathBuf>,
     tx_id: String,
     owned_dsts: BTreeSet<PathBuf>,
@@ -759,7 +832,7 @@ pub(crate) struct PreparedDiskTxCommit {
 impl PreparedDiskTxCommit {
     /// P0-2: Return the exact before-images captured UNDER `PhysicalDestLocks` during Phase 1,
     /// keyed by validated canonical destination path (`None` = file did not exist prior to batch).
-    pub(crate) fn verified_priors(&self) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    pub fn verified_priors(&self) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
         let mut out = BTreeMap::new();
         for rec in &self.records {
             let bytes = match &rec.prior {
@@ -773,7 +846,7 @@ impl PreparedDiskTxCommit {
 
     /// Finalize a standalone disk-only batch (no paired CAS commit): if unlinking `pending.json`
     /// fails while `pending.json` is still on disk, performs conflict-aware rollback.
-    pub(crate) fn finalize_disk_only(self) -> Result<Option<String>, String> {
+    pub fn finalize_disk_only(self) -> Result<Option<String>, String> {
         let Some(ref dir) = self.tx_dir else {
             return Ok(None);
         };
@@ -790,7 +863,7 @@ impl PreparedDiskTxCommit {
 
     /// Irreversible post-CAS finalizer! Once CAS `head.json` has been installed, cleanup MUST
     /// NEVER roll back already-committed disk files.
-    pub(crate) fn finalize_after_cas_commit(self, cas_dir_synced: bool) -> Option<String> {
+    pub fn finalize_after_cas_commit(self, cas_dir_synced: bool) -> Option<String> {
         let Some(ref dir) = self.tx_dir else {
             return None;
         };
@@ -818,7 +891,7 @@ impl PreparedDiskTxCommit {
         }
     }
 
-    pub(crate) fn rollback(self, err: String) -> Result<Option<String>, String> {
+    pub fn rollback(self, err: String) -> Result<Option<String>, String> {
         rollback_applied_disk_batch(
             &self.records,
             &self.touched_parents,
@@ -979,9 +1052,9 @@ fn rollback_applied_disk_batch(
 /// Apply a multi-file disk batch through Phase 1 (sorted physical destination locking, complete
 /// prior fingerprint verification, before-image + CAS 2PC journal, immediate re-verification,
 /// permission-preserving rename/remove, and fail-closed parent fsync).
-pub(crate) fn apply_disk_batch_atomic_two_phase(
+pub fn apply_disk_batch_atomic_two_phase(
     ops: &[DiskBatchOp],
-    tx_journal: Option<(&Path, &crate::history_engine::persist::PersistDirLock)>,
+    tx_journal: Option<(&Path, &PersistDirGuard)>,
     expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
     cas_commit: Option<DiskTxCasCommitMarker>,
 ) -> Result<PreparedDiskTxCommit, String> {
@@ -1130,7 +1203,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
             let expected_fp = exp_map
                 .get(dst)
                 .or_else(|| exp_map.get(raw_dst))
-                .or_else(|| exp_map.get(&SessionStore::canonical_or_absolute(raw_dst)));
+                .or_else(|| exp_map.get(&canonical_or_absolute(raw_dst)));
             let Some(expected_fp) = expected_fp else {
                 cleanup_tmps(&staged_tmps);
                 return Err(format!(
@@ -1164,7 +1237,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
         match op {
             DiskBatchOp::Write { bytes, .. } => {
                 if let Some(parent) = dst.parent() {
-                    if let Err(e) = crate::history_engine::persist::create_dir_all_durable(parent) {
+                    if let Err(e) = create_dir_all_durable(parent) {
                         cleanup_tmps(&staged_tmps);
                         return Err(format!("create_dir_all_durable {}: {e}", parent.display()));
                     }
@@ -1191,7 +1264,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
 
     if let Some(dir) = tx_dir {
         let priors_dir = dir.join("pending-priors");
-        if let Err(e) = crate::history_engine::persist::create_dir_all_durable(&priors_dir) {
+        if let Err(e) = create_dir_all_durable(&priors_dir) {
             cleanup_tmps(&staged_tmps);
             return Err(format!("create disk-tx priors dir {}: {e}", priors_dir.display()));
         }
@@ -1199,7 +1272,7 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
         for (idx, rec) in records.iter().enumerate() {
             // P0-2: ALWAYS persist canonical absolute destination paths in `pending.json` so
             // crash recovery is completely independent of process working directory!
-            let canon_dst_str = SessionStore::canonical_or_absolute(&rec.dst)
+            let canon_dst_str = canonical_or_absolute(&rec.dst)
                 .to_string_lossy()
                 .to_string();
             match &rec.prior {
@@ -1410,9 +1483,9 @@ pub(crate) fn apply_disk_batch_atomic_two_phase(
 
 /// Apply a standalone multi-file disk batch with complete prior fingerprint verification,
 /// guard-backed durable recovery journal (`P0-2`), and immediate disk-only finalization.
-pub(crate) fn apply_disk_batch_atomic_with_journal_checked(
+pub fn apply_disk_batch_atomic_with_journal_checked(
     ops: &[DiskBatchOp],
-    tx_journal: Option<(&Path, &crate::history_engine::persist::PersistDirLock)>,
+    tx_journal: Option<(&Path, &PersistDirGuard)>,
     expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
 ) -> Result<Option<String>, String> {
     let guard = apply_disk_batch_atomic_two_phase(ops, tx_journal, expected_prior_fps, None)?;

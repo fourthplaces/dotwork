@@ -2179,6 +2179,55 @@ for (const pcFile of studioPcFiles) {
   }
 }
 
+// Wall 29 (Phase 5 — Atomic InstalledWorkspace, Organ 2 disk_tx Ownership & Two-Class Preview Separation):
+// Enforces:
+// 1. `libs/rust/dotwork-server/src/sessions/disk_tx.rs` MUST NOT be reintroduced (all 2PC host
+//    journal & crash recovery lives in Organ 2 `dotwork-workspace-store`).
+// 2. `legacy_installed_mut_escape_hatch` MUST NOT exist in production `dotwork-server/src/`.
+// 3. Retired `set_preview_png_silent` (which mutated Merkle `live_docs` on runtime viewport
+//    heartbeats) MUST NOT be reintroduced — Class B runtime captures live in `PreviewCache`.
+// 4. Direct `s.designs.push(` bypasses in `sessions/export.rs` MUST stay routed through
+//    `crate::mutation::execute_design_catalog_import` (with `#[cfg(test)]` files exempted).
+{
+  const legacyDiskTx = join(root, 'libs/rust/dotwork-server/src/sessions/disk_tx.rs');
+  if (existsSync(legacyDiskTx)) {
+    fail(
+      29,
+      { rel: 'libs/rust/dotwork-server/src/sessions/disk_tx.rs' },
+      'retired sessions/disk_tx.rs must not exist (2PC host journal & recovery belong in Organ 2 dotwork-workspace-store)',
+    );
+  }
+  for (const f of all) {
+    if (!f.rel.startsWith('libs/rust/dotwork-server/src/') || !f.rel.endsWith('.rs')) continue;
+    // Explicit #[cfg(test)] harness exemption (e.g. sessions/tests.rs)
+    if (f.rel.endsWith('/tests.rs') || f.rel.includes('/tests/')) continue;
+    const stripped = stripCommentsPreservingStrings(f.text);
+    // Strip inline `#[cfg(test)] mod tests { ... }` tail if present.
+    const prodCode = stripped.split(/#\[\s*cfg\s*\(\s*test\s*\)\s*\]/)[0];
+    if (/\blegacy_installed_mut_escape_hatch\b/.test(prodCode)) {
+      fail(
+        29,
+        f,
+        'retired Phase 4 escape hatch `legacy_installed_mut_escape_hatch` is forbidden under Wall 29',
+      );
+    }
+    if (/\bset_preview_png_silent\b/.test(prodCode)) {
+      fail(
+        29,
+        f,
+        'retired `set_preview_png_silent` is forbidden (Class B runtime captures must use Organ 6 PreviewCache, never mutating Merkle live_docs)',
+      );
+    }
+    if (f.rel === 'libs/rust/dotwork-server/src/sessions/export.rs' && /\bs\.designs\.push\s*\(/.test(prodCode)) {
+      fail(
+        29,
+        f,
+        'direct `s.designs.push(...)` bypass in sessions/export.rs is forbidden (route through crate::mutation::execute_design_catalog_import)',
+      );
+    }
+  }
+}
+
 if (broken.length > 0) {
   console.error(
     `The walls are broken in ${broken.length} place${broken.length === 1 ? '' : 's'}:\n` +
@@ -2187,4 +2236,4 @@ if (broken.length > 0) {
   process.exit(1);
 }
 
-console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–27).`);
+console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–27, 29).`);

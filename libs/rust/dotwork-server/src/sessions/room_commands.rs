@@ -956,9 +956,16 @@ fn check_direct_metadata_locks(
                     if let Some(b64) = params.get("pngBase64").and_then(Value::as_str) {
                         let clean = b64.split(',').next_back().unwrap_or(b64);
                         if let Ok(bytes) = B64.decode(clean) {
-                            s.set_preview_png_silent(&bytes);
+                            s.set_runtime_preview_png(
+                                "public",
+                                crate::history_engine::MAIN_REF,
+                                &bytes,
+                            );
                         }
                     }
+                    // Gate A5 & B7: Class B ephemeral runtime captures live in PreviewCache and
+                    // NEVER mutate `live_tree_sha256` or bump `main_rev`!
+                    return Ok((s.rev, s.snapshot_json()));
                 }
                 "context.sync" => {
                     let parsed_focus = params
@@ -1023,7 +1030,11 @@ fn check_direct_metadata_locks(
                     if let Some(b64) = params.get("previewPngBase64").and_then(Value::as_str) {
                         let clean = b64.split(',').next_back().unwrap_or(b64);
                         if let Ok(bytes) = B64.decode(clean) {
-                            s.set_preview_png_silent(&bytes);
+                            s.set_runtime_preview_png(
+                                "public",
+                                crate::history_engine::MAIN_REF,
+                                &bytes,
+                            );
                         }
                     }
                     // Context heartbeats stay silent on rev/broadcast to avoid feedback loops.
@@ -1864,7 +1875,13 @@ fn check_direct_metadata_locks(
                 s.draft_persist_anchor().map(std::path::Path::to_path_buf)
             {
                 let dir = super::live_draft::live_draft_persist_dir(&root);
-                Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
+                let lock = crate::history_engine::persist::acquire_persist_lock(&dir)?;
+                // Phase 5 (Contract 2.2 Rule 2 — Behavioral Migration Ledger ruling):
+                // If an already-hydrated session has `observed_cas_gen != disk_cas_gen`, fail
+                // closed BEFORE mutating host files (eliminating split-brain host-write + warning).
+                // Callers explicitly reload via `SessionStore::refresh_from_cas`.
+                self.verify_persisted_generation_for_write(s, &dir)?;
+                Some(lock)
             } else {
                 None
             };

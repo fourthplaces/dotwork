@@ -37,6 +37,7 @@ pub mod runners;
 mod server;
 pub mod session_routes;
 pub mod sessions;
+pub mod streaming;
 pub mod surface_html;
 pub mod surface_runner;
 pub mod synthesis;

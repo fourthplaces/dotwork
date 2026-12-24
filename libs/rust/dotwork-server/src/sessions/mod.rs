@@ -68,8 +68,7 @@ mod channel_ops;
 mod commit_pipeline;
 mod coordination;
 mod designer;
-mod disk_tx;
-pub use disk_tx::resolve_physical_dest_lock_dir;
+pub use dotwork_workspace_store::resolve_physical_dest_lock_dir;
 mod exploration;
 mod export;
 mod helpers;
@@ -475,6 +474,9 @@ pub struct Session {
     pub last_flushed_disk_pc: BTreeMap<String, DiskFlushedSnapshot>,
     /// Last observed `.git/HEAD` content for Litmus L7 branch-switch detection.
     pub last_git_head: Option<String>,
+    /// Organ 6 audience-scoped ephemeral runtime `PreviewCache` (Class B captures — NEVER
+    /// mutates `live_docs`, `live_tree_sha256`, or `main_rev`; Gates A5 & B7).
+    pub preview_cache: crate::streaming::PreviewCache,
     /// Per-incarnation single-emitter ordered durable outbox (`Arc<OutboxDispatcher>`), replacing
     /// raw `next_durable_seq` + `durable_log` so BOTH Coordinator Phase 7 and transitional `emit()`
     /// share ONE ordered sequence stream and strictly post-lock drain (Contract 4.3).
@@ -3004,6 +3006,7 @@ impl SessionStore {
             pc_incarnations: dotwork_workspace_core::PcIncarnationHistory::new(),
             last_flushed_disk_pc: BTreeMap::new(),
             last_git_head: None,
+            preview_cache: crate::streaming::PreviewCache::new(),
             outbox: Arc::new(crate::projection::OutboxDispatcher::new(
                 self.authority_instance_id.clone(),
                 id.clone(),
@@ -3094,11 +3097,11 @@ impl SessionStore {
                     }
                 }
             }
-            let _startup_dest_locks = disk_tx::acquire_physical_dest_locks(&startup_dsts)?;
+            let _startup_dest_locks = dotwork_workspace_store::acquire_physical_dest_locks(&startup_dsts)?;
             let mut refresh_ops: Vec<DocOp> = Vec::new();
             let mut next_initial_pc = initial_pc_files.clone();
             for (rel, canon_pc) in &rel_to_canon {
-                disk_tx::check_no_unresolved_dest_owner_readonly(canon_pc)?;
+                dotwork_workspace_store::check_no_unresolved_dest_owner_readonly(canon_pc)?;
                 match std::fs::symlink_metadata(canon_pc) {
                     Ok(meta) if meta.file_type().is_symlink() => {
                         return Err(format!(
@@ -3368,10 +3371,22 @@ impl SessionStore {
         let (_, invs) = outbox.drain();
         report.invalidations_emitted = invs;
         if !expired_deferred.is_empty() {
-            report.replayed_deferred_batches = expired_deferred.len();
-            let _ = self.replay_deferred_batches(session_id, expired_deferred);
+            report.replayed_deferred_batches =
+                crate::mutation::replay_deferred_via_reconcile_plan(
+                    self,
+                    session_id,
+                    expired_deferred,
+                )
+                .unwrap_or(0);
         }
         Ok(report)
+    }
+
+    /// Planner #5 paired recovery (`session.refresh_from_cas` — Contract 2.2 Rule 1, Gate E2):
+    /// explicitly reloads locked CAS `head.json` generation & Takes without closing/reopening
+    /// or clobbering host edits.
+    pub fn refresh_from_cas(&self, session_id: &str) -> Result<Value, String> {
+        crate::mutation::execute_refresh_from_cas(self, session_id)
     }
 
     pub fn snapshot(&self, session_id: &str) -> Result<(u64, Value), String> {
@@ -5315,14 +5330,41 @@ impl Session {
             .ok_or_else(|| "No design loaded in this session.".to_string())
     }
 
-    fn preview_png(&self) -> Option<Vec<u8>> {
+    /// Class A authored/imported `preview.png` document inside the versioned Merkle tree.
+    pub(crate) fn authored_preview_png(&self) -> Option<Vec<u8>> {
         self.workspace.read_bytes("preview.png").map(|b| b.to_vec())
     }
 
-    fn set_preview_png_silent(&mut self, bytes: &[u8]) {
-        let _ = self
+    /// Resolve effective preview PNG for public observation/export: checks Class B audience-scoped
+    /// runtime `PreviewCache` for the current `live_tree_sha256` first, then falls back to Class A
+    /// authored `preview.png` (and latest public runtime capture if offline).
+    pub(crate) fn preview_png(&self) -> Option<Vec<u8>> {
+        let tree_sha = self.workspace.history().live_tree_sha256();
+        self.preview_cache
+            .get(self.incarnation, "public", crate::history_engine::MAIN_REF, tree_sha)
+            .or_else(|| self.authored_preview_png())
+            .or_else(|| {
+                self.preview_cache.get_latest_for_audience(
+                    self.incarnation,
+                    "public",
+                    crate::history_engine::MAIN_REF,
+                )
+            })
+    }
+
+    /// Store a Class B ephemeral runtime viewport PNG strictly inside audience-scoped
+    /// [`PreviewCache`] — ZERO mutation to `live_docs`, `live_tree_sha256`, or `main_rev`
+    /// (Gates A5 & B7!).
+    pub(crate) fn set_runtime_preview_png(&self, audience_key: &str, ref_name: &str, bytes: &[u8]) {
+        let tree_sha = self
             .workspace
-            .put_derived_blob("preview.png", bytes, Some("image/png"), false);
+            .history()
+            .resolve_ref(ref_name)
+            .and_then(|bid| self.workspace.history().get_beat(bid))
+            .map(|b| b.tree_sha256.as_str())
+            .unwrap_or_else(|| self.workspace.history().live_tree_sha256());
+        self.preview_cache
+            .put(self.incarnation, audience_key, ref_name, tree_sha, bytes);
     }
 
     fn capture_meta(&self) -> ProjectMetaState {
@@ -5830,14 +5872,14 @@ pub struct PaintAssetResult {
 
 pub(crate) use live_draft::live_draft_persist_dir as live_draft_persist_dir_pub;
 
-/// One file operation inside an all-or-nothing transactional disk batch.
-pub use disk_tx::{
+/// Re-exported OS-boundary 2PC disk-tx & fault-injection primitives from Organ 2
+/// (`dotwork-workspace-store` — `sessions/disk_tx.rs` deleted in Phase 5!).
+pub use dotwork_workspace_store::{
     TestDiskBatchFault, TestDiskBatchFaultGuard, __test_install_disk_batch_fault,
 };
-pub(crate) use disk_tx::{
+pub(crate) use dotwork_workspace_store::{
     acquire_physical_dest_locks, apply_disk_batch_atomic_two_phase,
     apply_disk_batch_atomic_with_journal_checked, check_no_unresolved_dest_owner_locked,
-    maybe_inject_test_cas_dir_sync_fault,
-    maybe_inject_test_cas_pre_rename_fault, recover_pending_disk_tx_if_present, DiskBatchOp,
-    DiskTxCasCommitMarker, PreparedDiskTxCommit,
+    maybe_inject_test_cas_dir_sync_fault, maybe_inject_test_cas_pre_rename_fault,
+    recover_pending_disk_tx_if_present, DiskBatchOp, DiskTxCasCommitMarker, PreparedDiskTxCommit,
 };

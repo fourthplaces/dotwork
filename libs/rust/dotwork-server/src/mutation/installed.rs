@@ -213,10 +213,4 @@ impl InstalledWorkspace {
             }
         }
     }
-
-    /// Temporary Phase 4 escape hatch for unmigrated writers (deleted in Phase 5 when Wall 29
-    /// activates).
-    pub fn legacy_installed_mut_escape_hatch(&mut self) -> &mut Self {
-        self
-    }
 }

@@ -250,11 +250,6 @@ fn write_file_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
-pub(crate) fn sync_dir_checked(dir: &Path) -> Result<(), String> {
-    crate::sessions::maybe_inject_test_cas_dir_sync_fault()?;
-    sync_dir(dir).map_err(|e| format!("fsync CAS directory {}: {e}", dir.display()))
-}
-
 /// Atomically install `head.json`: returns `Err` ONLY if temp write or `rename` fails (before
 /// `head.json` changes on disk). Once `fs::rename` succeeds, `head.json` IS installed at the new
 /// generation; if the subsequent parent-directory `sync_dir` fails, returns `Ok(Some(warning))`

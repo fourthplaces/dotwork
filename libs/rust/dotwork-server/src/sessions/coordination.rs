@@ -309,6 +309,14 @@ impl SessionStore {
         })
     }
 
+    pub(crate) fn replay_deferred_batches_pub(
+        &self,
+        session_id: &str,
+        deferred: Vec<crate::reconciler::DeferredBatch>,
+    ) -> Result<Vec<ReconcileOutcome>, String> {
+        self.replay_deferred_batches(session_id, deferred)
+    }
+
     pub(super) fn replay_deferred_batches(
         &self,
         session_id: &str,

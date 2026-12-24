@@ -70,7 +70,7 @@ impl SessionStore {
             // with `live_view()` (protecting Take LCAs) and we flush changed `.pc` files to disk.
             tx.record_history = false;
             tx.replace_sources = replace;
-            let mut staged_preview_png = !replace && s.preview_png().is_some();
+            let mut staged_preview_png = !replace && s.authored_preview_png().is_some();
             for item in ingested {
                 if let Some(existing) = s.sources.iter().find(|e| e.sha256 == item.item.sha256) {
                     added.push(existing.clone());

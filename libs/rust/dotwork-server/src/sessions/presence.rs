@@ -122,7 +122,7 @@ impl SessionStore {
                 }
             }
             if let Some(png) = preview_png {
-                s.set_preview_png_silent(&png);
+                s.set_runtime_preview_png("public", crate::history_engine::MAIN_REF, &png);
             }
             let roster = s.roster.get_mut();
             let upserted = roster.upsert_participant_presence(presence, now);
@@ -722,8 +722,12 @@ impl SessionStore {
                         }
                     ) && !has_pc_overrides
                     {
-                        if let Some(mut s) = self.try_write_session(session_id) {
-                            s.set_preview_png_silent(&first.png_bytes);
+                        if let Some(s) = self.try_read_session(session_id) {
+                            s.set_runtime_preview_png(
+                                "public",
+                                crate::history_engine::MAIN_REF,
+                                &first.png_bytes,
+                            );
                         }
                     }
                 }
