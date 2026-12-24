@@ -186,6 +186,242 @@ impl fmt::Display for PcRelPath {
     }
 }
 
+/// Typed canonical `code/*` workspace asset path (stores the relative path *inside* `code/`,
+/// e.g. `"app.ts"` or `"code/nested.ts"`, so `to_workspace_path()` yields `"code/app.ts"` or
+/// `"code/code/nested.ts"` without ever heuristically collapsing nested `code/` segments).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CodeAssetPath(String);
+
+impl CodeAssetPath {
+    /// Construct from an already-canonical relative path inside `code/` (validates path safety
+    /// WITHOUT stripping any `code/` prefix!).
+    pub fn from_canonical(raw: &str) -> Result<Self, PathError> {
+        let wp = WorkspacePath::parse(raw)?;
+        Ok(Self(wp.0))
+    }
+
+    /// Direction-sensitive conversion from a raw compiler import spelling (`"./app.ts"`, `"/app.ts"`,
+    /// `"code/app.ts"`, or `"code/code/nested.ts"`). Strips at most ONE leading `./` or `/` and
+    /// at most ONE leading `code/` prefix — NEVER loops stripping nested `code/` directories!
+    pub fn from_raw_compiler_import(raw: &str) -> Result<Self, PathError> {
+        let trimmed = raw.trim().replace('\\', "/");
+        let without_dot = trimmed
+            .strip_prefix("./")
+            .or_else(|| trimmed.strip_prefix('/'))
+            .unwrap_or(&trimmed);
+        let without_code_once = without_dot.strip_prefix("code/").unwrap_or(without_dot);
+        Self::from_canonical(without_code_once)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
+
+    pub fn to_workspace_path(&self) -> WorkspacePath {
+        WorkspacePath(format!("code/{}", self.0))
+    }
+}
+
+impl TryFrom<String> for CodeAssetPath {
+    type Error = PathError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::from_canonical(&value)
+    }
+}
+
+impl From<CodeAssetPath> for String {
+    fn from(p: CodeAssetPath) -> Self {
+        p.0
+    }
+}
+
+impl fmt::Display for CodeAssetPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Complete internal namespace classification for [`WorkspaceDocKey`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DocNamespace {
+    Pc,
+    Code,
+    Assets,
+    Designs,
+    Engines,
+    Shaders,
+    Brushwork,
+    Derived,
+    Sources,
+    DotworkToml,
+    ProjectManifest,
+    AuthoredPreview,
+    NativeCompanion,
+    Other,
+}
+
+/// Already-canonical workspace document key (NEVER heuristically re-normalized on read/write).
+/// Partitions internal workspace keys from client-authorable keys and semantic-only manifest ops.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct WorkspaceDocKey(WorkspacePath);
+
+impl WorkspaceDocKey {
+    pub fn from_canonical(raw: &str) -> Result<Self, PathError> {
+        Ok(Self(WorkspacePath::parse(raw)?))
+    }
+
+    pub fn from_workspace_path(wp: WorkspacePath) -> Self {
+        Self(wp)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    pub fn as_workspace_path(&self) -> &WorkspacePath {
+        &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0.into_string()
+    }
+
+    pub fn namespace(&self) -> DocNamespace {
+        let s = self.0.as_str();
+        if s == "project.json" {
+            DocNamespace::ProjectManifest
+        } else if s == "dotwork.toml" {
+            DocNamespace::DotworkToml
+        } else if s == "preview.png" {
+            DocNamespace::AuthoredPreview
+        } else if s.starts_with("pc/") || s.ends_with(".pc") {
+            DocNamespace::Pc
+        } else if s.starts_with("code/") {
+            DocNamespace::Code
+        } else if s.starts_with("assets/") {
+            DocNamespace::Assets
+        } else if s.starts_with("designs/") {
+            DocNamespace::Designs
+        } else if s.starts_with("engines/") {
+            DocNamespace::Engines
+        } else if s.starts_with("shaders/") {
+            DocNamespace::Shaders
+        } else if s.starts_with("brushwork/") {
+            DocNamespace::Brushwork
+        } else if s.starts_with("derived/") {
+            DocNamespace::Derived
+        } else if s.starts_with("sources/") {
+            DocNamespace::Sources
+        } else if s.ends_with(".swift") || s.ends_with(".kt") {
+            DocNamespace::NativeCompanion
+        } else {
+            DocNamespace::Other
+        }
+    }
+
+    /// True if ordinary clients may author this key directly (excludes immutable `sources/*`,
+    /// ephemeral `derived/*`, and semantic-only `project.json`).
+    pub fn is_client_authorable(&self) -> bool {
+        !matches!(
+            self.namespace(),
+            DocNamespace::Sources | DocNamespace::Derived | DocNamespace::ProjectManifest
+        )
+    }
+
+    /// True if this key represents the semantic-only `project.json` manifest (never raw-byte
+    /// overwritten through ordinary document ops).
+    pub fn is_semantic_manifest(&self) -> bool {
+        self.namespace() == DocNamespace::ProjectManifest
+    }
+}
+
+impl TryFrom<String> for WorkspaceDocKey {
+    type Error = PathError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::from_canonical(&value)
+    }
+}
+
+impl From<WorkspaceDocKey> for String {
+    fn from(k: WorkspaceDocKey) -> Self {
+        k.0.into_string()
+    }
+}
+
+impl fmt::Display for WorkspaceDocKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0.as_str())
+    }
+}
+
+/// 64-bit FNV-1a digest skipping `\r` bytes (16 lowercase hex chars), matching
+/// `paperclip_html::lens::source_hash` so `AncestorSelector::ByLensHash16` stays pure & zero-dep.
+pub fn fnv1a_64_lf_hex16(src: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in src.bytes() {
+        if byte == b'\r' {
+            continue;
+        }
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Proof of file incarnation identity supplied alongside hash-based ancestor queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IncarnationProof {
+    /// Caller presented an explicit incarnation token bound to its original projection or receipt.
+    Verified(IncarnationId),
+    /// Legacy hash-only caller (no incarnation token). Succeeds ONLY if the file has NEVER
+    /// experienced a deletion or gross-rewrite incarnation break; otherwise fails conservatively!
+    LegacyHashOnly,
+}
+
+/// Typed ancestor selector eliminating hash-domain collapse between revision, exact disk SHA-256,
+/// and Paperclip HTML Lens 16-hex FNV-1a digests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AncestorSelector {
+    ByRev {
+        rev: u64,
+        required_incarnation: Option<IncarnationId>,
+    },
+    ByExactDiskSha256 {
+        sha256: String,
+        proof: IncarnationProof,
+    },
+    ByLensHash16 {
+        fnv1a_lf_hex16: String,
+        proof: IncarnationProof,
+    },
+}
+
+/// Explicit failure reasons from [`PcIncarnationHistory::ancestor_for_merge`].
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum AncestorUnavailable {
+    #[error("file `{0}` is currently absent or has no recorded history")]
+    Absent(String),
+    #[error("file `{path}` incarnation mismatch (expected {expected:?}, current {current:?})")]
+    IncarnationMismatch {
+        path: String,
+        expected: IncarnationId,
+        current: IncarnationId,
+    },
+    #[error("file `{0}` experienced a deletion or rewrite break; hash-only ancestor lookup requires a verified incarnation token")]
+    IncarnationBreakRequiresToken(String),
+    #[error("requested ancestor for `{0}` was not found in the active incarnation history")]
+    NotFoundInActiveIncarnation(String),
+}
+
 /// Workspace `.pc` directory layout configuration used ONLY at the API edge by [`PcRelPath::parse_client_input`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PcPathConfig {
@@ -397,5 +633,110 @@ impl PcIncarnationHistory {
             }
         }
         None
+    }
+
+    /// True if `path` has EVER experienced a deletion tombstone or gross-rewrite incarnation break.
+    /// Permanent O(1)-per-file watermark that survives bounded ring eviction.
+    pub fn has_ever_broken_incarnation(&self, path: &PcRelPath) -> bool {
+        self.last_deletion_rev.contains_key(path)
+    }
+
+    /// Single authoritative merge-ancestor oracle shared across 3-way AST merge, cooperating disk
+    /// merge, and HTML lens merge.
+    ///
+    /// Enforces distinct hash domains AND incarnation boundaries:
+    /// - `IncarnationProof::Verified(id)` requires `id == current_incarnation(path)`.
+    /// - `IncarnationProof::LegacyHashOnly` succeeds ONLY if `path` has never experienced a
+    ///   deletion/recreate or gross-rewrite break; after ANY break, identical recreated bytes
+    ///   fail conservatively with [`AncestorUnavailable::IncarnationBreakRequiresToken`].
+    pub fn ancestor_for_merge(
+        &self,
+        path: &PcRelPath,
+        selector: &AncestorSelector,
+    ) -> Result<&str, AncestorUnavailable> {
+        let Some(cur_inc) = self.current_incarnation(path) else {
+            return Err(AncestorUnavailable::Absent(path.to_string()));
+        };
+        match selector {
+            AncestorSelector::ByRev {
+                rev,
+                required_incarnation,
+            } => {
+                if let Some(req) = required_incarnation {
+                    if *req != cur_inc {
+                        return Err(AncestorUnavailable::IncarnationMismatch {
+                            path: path.to_string(),
+                            expected: *req,
+                            current: cur_inc,
+                        });
+                    }
+                }
+                if let Some(&start_rev) = self.incarnation_start_rev.get(path) {
+                    if *rev < start_rev {
+                        return Err(AncestorUnavailable::IncarnationBreakRequiresToken(
+                            path.to_string(),
+                        ));
+                    }
+                }
+                let Some((inc, src)) = self.source_at_rev(path, *rev) else {
+                    return Err(AncestorUnavailable::NotFoundInActiveIncarnation(
+                        path.to_string(),
+                    ));
+                };
+                if inc != cur_inc {
+                    return Err(AncestorUnavailable::IncarnationMismatch {
+                        path: path.to_string(),
+                        expected: inc,
+                        current: cur_inc,
+                    });
+                }
+                Ok(src)
+            }
+            AncestorSelector::ByExactDiskSha256 { sha256, proof } => {
+                self.check_incarnation_proof(path, cur_inc, *proof)?;
+                self.find_in_current_incarnation(path, |_rev, src| {
+                    crate::sha256_hex(src.as_bytes()) == *sha256
+                })
+                .ok_or_else(|| AncestorUnavailable::NotFoundInActiveIncarnation(path.to_string()))
+            }
+            AncestorSelector::ByLensHash16 {
+                fnv1a_lf_hex16,
+                proof,
+            } => {
+                self.check_incarnation_proof(path, cur_inc, *proof)?;
+                self.find_in_current_incarnation(path, |_rev, src| {
+                    fnv1a_64_lf_hex16(src) == *fnv1a_lf_hex16
+                })
+                .ok_or_else(|| AncestorUnavailable::NotFoundInActiveIncarnation(path.to_string()))
+            }
+        }
+    }
+
+    fn check_incarnation_proof(
+        &self,
+        path: &PcRelPath,
+        cur_inc: IncarnationId,
+        proof: IncarnationProof,
+    ) -> Result<(), AncestorUnavailable> {
+        match proof {
+            IncarnationProof::Verified(expected) => {
+                if expected != cur_inc {
+                    return Err(AncestorUnavailable::IncarnationMismatch {
+                        path: path.to_string(),
+                        expected,
+                        current: cur_inc,
+                    });
+                }
+                Ok(())
+            }
+            IncarnationProof::LegacyHashOnly => {
+                if self.has_ever_broken_incarnation(path) {
+                    return Err(AncestorUnavailable::IncarnationBreakRequiresToken(
+                        path.to_string(),
+                    ));
+                }
+                Ok(())
+            }
+        }
     }
 }

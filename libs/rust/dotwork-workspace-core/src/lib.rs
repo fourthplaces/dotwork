@@ -1,5 +1,6 @@
 //! Pure, zero-I/O canonical workspace paths, `.pc` incarnation history, `attest` receipts,
-//! and revision validation shared by `dotwork-server` and `dotwork-workspace-store`.
+//! domain contracts, reader authorization, and closed invalidation algebra shared by
+//! `dotwork-server` and `dotwork-workspace-store`.
 //!
 //! Enforced by Wall 15f (`scripts/check-walls.mjs`):
 //! - `#![forbid(unsafe_code)]`
@@ -7,14 +8,27 @@
 
 #![forbid(unsafe_code)]
 
+pub mod auth;
+pub mod contracts;
 pub mod paths;
 pub mod receipts;
 
 use sha2::{Digest, Sha256};
 
+pub use auth::{
+    ChannelPolicy, Invalidation, ReaderAuth, ReaderContext, ReplayCursor, VisibilityUnion,
+};
+pub use contracts::{
+    AuthoritativeCounters, AuthorizedReachability, BeatVisibility, CompanionFileState,
+    DeclassifiedDescriptions, DesignAssetStatus, DesignMemberRef, DesignMembership,
+    DiskExpectation, EdgeDisclosure, PrivateAuditAttachment, PublicStepDto, ReachableBlobs,
+    RefEntryV2, RefVisibility, SlotAssetRef, WorkspaceBacking, INITIAL_EPOCH, INITIAL_MAIN_REV,
+    INITIAL_RETAINED_REV_FLOOR,
+};
 pub use paths::{
-    IncarnationId, PathError, PcIncarnationHistory, PcPathConfig, PcRelPath, WorkspacePath,
-    MAX_PC_REV_HISTORY,
+    fnv1a_64_lf_hex16, AncestorSelector, AncestorUnavailable, CodeAssetPath, DocNamespace,
+    IncarnationId, IncarnationProof, PathError, PcIncarnationHistory, PcPathConfig, PcRelPath,
+    WorkspaceDocKey, WorkspacePath, MAX_PC_REV_HISTORY,
 };
 pub use receipts::{
     issue_staged_draft_receipt, verify_staged_draft_receipt, ReceiptError, SerializedReceipt,
