@@ -18,6 +18,123 @@ const REGEX_PREV_KEYWORDS = new Set([
   'return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'await', 'yield', 'new', 'else',
 ]);
 
+function stripTomlComment(line) {
+  let quote = '';
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (quote === '"' && ch === '\\' && i + 1 < line.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '#') {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function splitTomlKeyPath(raw) {
+  const parts = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      if (quote === '"' && ch === '\\' && i + 1 < raw.length) {
+        cur += raw[i + 1];
+        i += 1;
+        continue;
+      }
+      if (ch === quote) {
+        quote = '';
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '.') {
+      const seg = cur.trim();
+      if (seg) parts.push(seg);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  const tail = cur.trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function isCargoDepSection(parts) {
+  if (parts.length === 0) return { isDep: false, depName: null };
+  const depTables = new Set(['dependencies', 'dev-dependencies', 'build-dependencies']);
+  if (depTables.has(parts[0])) {
+    return { isDep: true, depName: parts.length >= 2 ? parts[1] : null };
+  }
+  if (parts[0] === 'target' && parts.length >= 3 && depTables.has(parts[2])) {
+    return { isDep: true, depName: parts.length >= 4 ? parts[3] : null };
+  }
+  return { isDep: false, depName: null };
+}
+
+/**
+ * Parse a Cargo.toml dependency inventory (sections, dotted keys, target tables,
+ * subtables, and aliased `package = "..."` entries) while ignoring comments and
+ * non-dependency sections like `[package]` or `[features]`.
+ */
+function parseCargoDependencyPackages(tomlText) {
+  const pkgs = new Set();
+  let inDepTable = false;
+  let inNamedDepSubtable = false;
+  for (const rawLine of tomlText.split(/\r?\n/)) {
+    const line = stripTomlComment(rawLine).trim();
+    if (!line) continue;
+    if (line.startsWith('[') && !line.startsWith('[[')) {
+      const closeIdx = line.lastIndexOf(']');
+      if (closeIdx > 0) {
+        const header = line.slice(1, closeIdx).trim();
+        const parts = splitTomlKeyPath(header);
+        const sec = isCargoDepSection(parts);
+        inDepTable = sec.isDep;
+        inNamedDepSubtable = sec.isDep && sec.depName !== null;
+        if (sec.depName) pkgs.add(sec.depName);
+      }
+      continue;
+    }
+    if (!inDepTable) continue;
+    const eqIdx = line.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const lhs = line.slice(0, eqIdx).trim();
+    const rhs = line.slice(eqIdx + 1).trim();
+    const keyParts = splitTomlKeyPath(lhs);
+    if (keyParts.length === 0) continue;
+    if (inNamedDepSubtable) {
+      if (keyParts[0] === 'package') {
+        const m = rhs.match(/^["']([^"']+)["']/);
+        if (m) pkgs.add(m[1]);
+      }
+      continue;
+    }
+    pkgs.add(keyParts[0]);
+    if (keyParts[1] === 'package') {
+      const m = rhs.match(/^["']([^"']+)["']/);
+      if (m) pkgs.add(m[1]);
+    } else if (rhs.includes('package')) {
+      const m = rhs.match(/\bpackage\s*=\s*["']([^"']+)["']/);
+      if (m) pkgs.add(m[1]);
+    }
+  }
+  return pkgs;
+}
+
 function canStartRegexLiteral(out) {
   let j = out.length - 1;
   while (j >= 0 && (out[j] === ' ' || out[j] === '\t' || out[j] === '\r')) j -= 1;
@@ -522,6 +639,7 @@ for (const f of all) {
   // (zero std::fs/net/process/SystemTime, zero tokio/axum/reqwest/rusqlite/durable/dotwork-server).
   if (f.rel.startsWith('libs/rust/dotwork-workspace-core/')) {
     if (f.rel.endsWith('Cargo.toml')) {
+      const deps = parseCargoDependencyPackages(f.text);
       for (const bad of [
         'dotwork-server',
         'dotwork-workspace-store',
@@ -535,12 +653,7 @@ for (const f of all) {
         'wgpu',
         'naga',
       ]) {
-        if (
-          new RegExp(
-            `(?:^\\s*["']?${bad}["']?(?:\\.workspace)?\\s*=|^\\s*\\[(?:target\\.[^\\]]+\\.)?(?:dev-|build-)?dependencies\\.["']?${bad}["']?\\]|\\bpackage\\s*=\\s*["']${bad}["'])`,
-            'm',
-          ).test(f.text)
-        ) {
+        if (deps.has(bad)) {
           fail(15, f, `dotwork-workspace-core Cargo.toml depends on ${bad} (must stay pure zero-I/O)`);
         }
       }
@@ -562,6 +675,7 @@ for (const f of all) {
   // symlink-free host path containment — zero HTTP/axum/server/GPU deps.
   if (f.rel.startsWith('libs/rust/dotwork-workspace-store/')) {
     if (f.rel.endsWith('Cargo.toml')) {
+      const deps = parseCargoDependencyPackages(f.text);
       for (const bad of [
         'dotwork-server',
         'dotwork-headless-render',
@@ -574,12 +688,7 @@ for (const f of all) {
         'paperclip-html',
         'paperclip-native',
       ]) {
-        if (
-          new RegExp(
-            `(?:^\\s*["']?${bad}["']?(?:\\.workspace)?\\s*=|^\\s*\\[(?:target\\.[^\\]]+\\.)?(?:dev-|build-)?dependencies\\.["']?${bad}["']?\\]|\\bpackage\\s*=\\s*["']${bad}["'])`,
-            'm',
-          ).test(f.text)
-        ) {
+        if (deps.has(bad)) {
           fail(15, f, `dotwork-workspace-store Cargo.toml depends on ${bad} (must stay HTTP/server/GPU-free)`);
         }
       }

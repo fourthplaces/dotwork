@@ -672,30 +672,74 @@ public component GoodBar {
   assert.equal(good.status, 0, good.output);
 });
 
-test('wall 15f keeps dotwork-workspace-core strictly pure zero-I/O', () => {
+test('wall 15f keeps dotwork-workspace-core strictly pure zero-I/O (parsed TOML + source checks)', () => {
   const bad = check({
-    'libs/rust/dotwork-workspace-core/Cargo.toml':
-      '[dependencies]\ntokio = "1"\nrusqlite = "0.32"\ndotwork-server.workspace = true\n[dependencies."reqwest"]\nversion = "0.12"\n',
+    'libs/rust/dotwork-workspace-core/Cargo.toml': [
+      '[package]',
+      'name = "dotwork-workspace-core"',
+      '[dependencies]',
+      'tokio = "1"',
+      'rusqlite = "0.32"',
+      'dotwork-server.workspace = true',
+      'sneaky_http = { package = "axum", version = "0.8" }',
+      '[dependencies."reqwest"]',
+      'version = "0.12"',
+      "[target.'cfg(unix)'.dev-dependencies]",
+      'sneaky_gpu = { version = "24", package = "wgpu" }',
+      '[build-dependencies."dotwork-headless-render"]',
+      'path = "../dotwork-headless-render"',
+      '',
+    ].join('\n'),
     'libs/rust/dotwork-workspace-core/src/bad.rs':
-      'use std::fs;\nuse std as s;\nuse std::time::SystemTime;\npub fn f() { let _ = fs::read("x"); let _ = s::fs::read("y"); let _ = SystemTime::now(); }\n',
+      'use std::fs;\nuse std::net::TcpStream;\nuse std::process::Command;\nuse std as s;\nuse std::time::SystemTime;\npub fn f() { let _ = fs::read("x"); let _ = TcpStream::connect("127.0.0.1:1"); let _ = Command::new("sh"); let _ = s::fs::read("y"); let _ = SystemTime::now(); }\n',
   });
   assert.equal(bad.status, 1, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/Cargo\.toml.*tokio/, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/Cargo\.toml.*rusqlite/, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/Cargo\.toml.*dotwork-server/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/Cargo\.toml.*axum/, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/Cargo\.toml.*reqwest/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/Cargo\.toml.*wgpu/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/Cargo\.toml.*dotwork-headless-render/, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/src\/bad\.rs.*std::fs/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/src\/bad\.rs.*std::net/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/src\/bad\.rs.*std::process/, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/src\/bad\.rs.*aliased std/, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/src\/bad\.rs.*SystemTime/, bad.output);
+
+  // Positive control: comments mentioning forbidden crates or non-dependency sections must NOT false-positive.
+  const good = check({
+    'libs/rust/dotwork-workspace-core/Cargo.toml': [
+      '[package]',
+      'name = "dotwork-workspace-core"',
+      'description = "Pure core — zero tokio, axum, wgpu, or dotwork-server"',
+      '# tokio = "1"',
+      '[dependencies]',
+      'serde = { version = "1", features = ["derive"] }',
+      '',
+    ].join('\n'),
+  });
+  assert.equal(good.status, 0, good.output);
 });
 
-test('wall 15g keeps dotwork-workspace-store free of axum, dotwork-server, and GPU crates', () => {
+test('wall 15g keeps dotwork-workspace-store free of axum, dotwork-server, and GPU crates (parsed TOML)', () => {
   const bad = check({
-    'libs/rust/dotwork-workspace-store/Cargo.toml':
-      '[dependencies]\naxum = "0.8"\ndotwork-server.workspace = true\n[dependencies."wgpu"]\nversion = "24"\n',
+    'libs/rust/dotwork-workspace-store/Cargo.toml': [
+      '[dependencies]',
+      'axum = "0.8"',
+      'dotwork-server.workspace = true',
+      'aliased_ffi = { package = "dotwork-player-ffi", path = "../dotwork-player-ffi" }',
+      '[dependencies."wgpu"]',
+      'version = "24"',
+      "[target.'cfg(target_os = \"macos\")'.dependencies]",
+      'paperclip-html = { path = "../paperclip-html" }',
+      '',
+    ].join('\n'),
   });
   assert.equal(bad.status, 1, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-store\/Cargo\.toml.*axum/, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-store\/Cargo\.toml.*dotwork-server/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-store\/Cargo\.toml.*dotwork-player-ffi/, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-store\/Cargo\.toml.*wgpu/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-store\/Cargo\.toml.*paperclip-html/, bad.output);
 });
