@@ -1420,3 +1420,397 @@ async fn c8_single_authority_and_live_server_gates() {
         std::env::remove_var("DOTWORK_HISTORY_DIR");
     }
 }
+
+/// C9 adversarial release gates covering all 8 recommended Codex gates:
+/// 1. Restart-first-write (`P0-01`): stale `baseRev=1` rejected immediately after `open_session`
+///    WITHOUT calling `live_draft_manifest` or `undo` first
+/// 2. Incarnation eviction (`P0-02`): delete + recreate + >32 same-owner edits still blocks delayed
+///    same-owner `PcRemove` / `PcReplace` from the old incarnation
+/// 3. Private projection (`P0-03` + `P2-03`): legacy private proposal hidden from `snapshot_json`,
+///    `read_staging_for_incarnation` (staging LiveView), and `command_applied` durable replay log,
+///    and cleanly cleaned up on legacy `variations.discard`
+/// 4. Gross disk rewrite barrier (`P0-04`): structurally incompatible disk rewrite blocks delayed
+///    legacy `baseRev`-only callers without `baseEpoch`
+/// 5. History round trips (`P1-01`, `P1-02`, `P1-04`):
+///    - Actor create -> `undo_actor` -> `redo_actor` succeeds cleanly
+///    - `Keep V2` -> restart -> `Undo` to `V1` -> restart AGAIN -> `Redo` to `V2`
+///    - `design.remove` -> `Undo` restores the full removed `SessionDesign`
+#[tokio::test]
+async fn c9_adversarial_release_gates() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev_hist = std::env::var("DOTWORK_HISTORY_DIR").ok();
+    let prev_locks = std::env::var("DOTWORK_DEST_LOCKS_DIR").ok();
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().to_path_buf();
+    std::env::set_var("DOTWORK_HISTORY_DIR", base.join("hist-c9"));
+    std::env::set_var("DOTWORK_DEST_LOCKS_DIR", base.join("locks-c9"));
+
+    // Gate 1 (P0-01) + Gate 5b (P1-02):
+    // Keep V2 -> close -> reopen -> IMMEDIATELY test stale `baseRev=1` BEFORE any manifest/undo
+    // -> MUST be Blocked -> Undo to V1 -> close -> reopen AGAIN -> Redo to V2!
+    {
+        let proj = base.join("c9-restart-first-write-and-double-restart");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        fs::create_dir_all(proj.join("code")).unwrap();
+        fs::write(
+            proj.join("project.json"),
+            r#"{"format":"dotwork.project","version":1,"id":"c9-r1","title":"C9R1","engine":"html","activeDesignId":"d1","designs":[],"pcDir":"pc","codeDir":"code","pcEntries":[{"id":"card","path":"card.pc","target":"html","label":"Card","active":true}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            proj.join("pc/card.pc"),
+            "public component Card {\n  render div { text \"v1\" }\n}\n",
+        )
+        .unwrap();
+        fs::write(proj.join("code/app.ts"), "export const v = 1;\n").unwrap();
+
+        let store = make_store(vec![proj.clone()]);
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                session_id: Some("c9-restart-1".into()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+        store
+            .live_draft_stage_files(
+                &sid,
+                Some("take/v2"),
+                vec![("code/app.ts".into(), "export const v = 2;\n".into())],
+                vec![],
+                "studio",
+                "code v2",
+                None,
+            )
+            .unwrap();
+        store
+            .live_draft_save(
+                &sid,
+                Some("take/v2"),
+                None,
+                true,
+                true,
+                "studio",
+                "keep v2",
+            )
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(proj.join("code/app.ts")).unwrap(),
+            "export const v = 2;\n"
+        );
+        let _ = store.close_session(&sid);
+
+        // Reopen fresh store: IMMEDIATELY submit stale baseRev=1 write as the VERY FIRST call!
+        let store2 = make_store(vec![proj.clone()]);
+        let (sid2, open_rev, _) = store2
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                session_id: Some("c9-restart-1".into()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+        assert!(
+            open_rev > 1,
+            "C9 P0-01: open_session MUST eagerly hydrate authoritative persisted rev (> 1), got {open_rev}"
+        );
+        let stale_first = store2
+            .reconcile_batch(
+                &sid2,
+                Actor::from_origin("human:stale"),
+                "Stale first write",
+                Some(1),
+                vec![StateOp::PcReplace {
+                    path: "card.pc".into(),
+                    content: "public component Card {\n  render div { text \"clobber\" }\n}\n"
+                        .into(),
+                }],
+                ConflictPolicy::RejectOnConflict,
+            )
+            .unwrap();
+        assert!(
+            matches!(stale_first.status, ReconcileStatus::Blocked { .. }),
+            "C9 P0-01: delayed baseRev=1 arriving as the VERY FIRST write after reopen MUST be Blocked: {:?}",
+            stale_first.status
+        );
+
+        // Undo to V1, close, reopen a THIRD store, and Redo back to V2!
+        store2.undo(&sid2).unwrap();
+        assert_eq!(
+            fs::read_to_string(proj.join("code/app.ts")).unwrap(),
+            "export const v = 1;\n"
+        );
+        let _ = store2.close_session(&sid2);
+
+        let store3 = make_store(vec![proj.clone()]);
+        let (sid3, _, _) = store3
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                session_id: Some("c9-restart-1".into()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+        store3.redo(&sid3).unwrap();
+        assert_eq!(
+            fs::read_to_string(proj.join("code/app.ts")).unwrap(),
+            "export const v = 2;\n",
+            "C9 P1-02: Keep -> restart -> Undo -> restart -> Redo MUST restore V2 cleanly!"
+        );
+    }
+
+    // Gate 2 (P0-02) + Gate 3 (P0-03, P2-03) + Gate 4 (P0-04) + Gate 5a/5c (P1-01, P1-04)
+    {
+        let proj = base.join("c9-incarnation-privacy-gross-roundtrips");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        fs::create_dir_all(proj.join("designs")).unwrap();
+        let minimal_bundle = r#"{"format":"dotwork.bundle","version":1,"id":"d1","name":"D1","runtimeClass":"portable-gpu","skinHash":"sha256:952b15d27eb3e93ee56a127c2fbf500e15ccea33f7e767aaa00e53327113252c","portableGpu":{"passes":[]},"mixSpace":"srgb","scenes":[{"id":"calm","params":{}}],"passes":[],"output":"main.out"}"#;
+        fs::write(proj.join("designs/d1.dotwork"), minimal_bundle).unwrap();
+        fs::write(proj.join("designs/d2.dotwork"), minimal_bundle).unwrap();
+        fs::write(
+            proj.join("project.json"),
+            r#"{"format":"dotwork.project","version":1,"id":"c9-main","title":"C9","engine":"html","activeDesignId":"d1","designs":[{"id":"d1","name":"D1","file":"designs/d1.dotwork"},{"id":"d2","name":"D2","file":"designs/d2.dotwork"}],"pcDir":"pc","pcEntries":[{"id":"card","path":"card.pc","target":"html","label":"Card","active":true}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            proj.join("pc/card.pc"),
+            "public component Card {\n  render div { text \"incA\" }\n}\n",
+        )
+        .unwrap();
+
+        let store = make_store(vec![proj.clone()]);
+        let (sid, rev_start, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+
+        // Gate 2 (P0-02): Same owner deletes & recreates `card.pc`, then performs 35 edits (> 32 ring)
+        let del = store
+            .reconcile_batch(
+                &sid,
+                Actor::from_origin("human:alice"),
+                "Delete card",
+                None,
+                vec![StateOp::PcRemove {
+                    path: "card.pc".into(),
+                }],
+                ConflictPolicy::RejectOnConflict,
+            )
+            .unwrap();
+        assert!(matches!(del.status, ReconcileStatus::Committed { .. }));
+        for i in 0..35 {
+            let ed = store
+                .reconcile_batch(
+                    &sid,
+                    Actor::from_origin("human:alice"),
+                    &format!("Recreate/edit {i}"),
+                    None,
+                    vec![StateOp::PcReplace {
+                        path: "card.pc".into(),
+                        content: format!(
+                            "public component Card {{\n  render div {{ text \"incB-{i}\" }}\n}}\n"
+                        ),
+                    }],
+                    ConflictPolicy::RejectOnConflict,
+                )
+                .unwrap();
+            assert!(matches!(ed.status, ReconcileStatus::Committed { .. }));
+        }
+        // Now replay delayed SAME-OWNER `PcRemove` from old incarnation (`base_rev = rev_start`)!
+        let delayed_rm = store
+            .reconcile_batch(
+                &sid,
+                Actor::from_origin("human:alice"),
+                "Delayed stale remove from incA",
+                Some(rev_start),
+                vec![StateOp::PcRemove {
+                    path: "card.pc".into(),
+                }],
+                ConflictPolicy::RejectOnConflict,
+            )
+            .unwrap();
+        assert!(
+            matches!(delayed_rm.status, ReconcileStatus::Blocked { .. }),
+            "C9 P0-02: delayed same-owner PcRemove from old incarnation MUST be Blocked even after >32 edits: {:?}",
+            delayed_rm.status
+        );
+        assert!(
+            proj.join("pc/card.pc").is_file(),
+            "C9 P0-02: incarnation B card.pc MUST survive delayed incA remove"
+        );
+
+        // Gate 3 (P0-03): Private proposal via legacy `variations.upsert` MUST NEVER leak via
+        // `snapshot_json`, `read_staging_for_incarnation` (LiveView), live event stream, or
+        // channel durable replay!
+        let mut live_rx = store.subscribe();
+        let (_, snap_after_priv) = store
+            .dispatch_command(
+                &sid,
+                "variations.upsert",
+                &serde_json::json!({
+                    "variation": {
+                        "id": "priv-secret-c9",
+                        "label": "TOP_SECRET_DRAFT",
+                        "private": true,
+                        "codeWrites": { "secret.ts": "export const SECRET = 42;" }
+                    }
+                }),
+                "human:alice",
+                None,
+            )
+            .unwrap();
+        assert!(
+            !snap_after_priv.to_string().contains("TOP_SECRET_DRAFT"),
+            "C9 P0-03: snapshot_json MUST NOT expose private proposal contents!"
+        );
+        let lv_staging = store.read_staging_for_incarnation(&sid, None).unwrap();
+        assert!(
+            !lv_staging.proposals.iter().any(|p| p.id == "priv-secret-c9"),
+            "C9 P0-03: staging LiveView MUST NOT expose private proposals!"
+        );
+        while let Ok(ev) = live_rx.try_recv() {
+            assert!(
+                !ev.payload.to_string().contains("TOP_SECRET_DRAFT"),
+                "C9 P0-03: live event broadcast MUST NOT leak private proposal payloads: {ev:?}"
+            );
+        }
+        let bob_hello: dotwork_server::channel::HelloRequest = serde_json::from_value(
+            serde_json::json!({ "workspaceId": sid, "lastSeq": 0 }),
+        )
+        .unwrap();
+        let bob_welcome = store
+            .join_channel(
+                &sid,
+                dotwork_server::channel::Principal::local_owner("human:bob"),
+                &bob_hello,
+            )
+            .unwrap();
+        assert!(
+            !serde_json::to_string(&bob_welcome)
+                .unwrap()
+                .contains("TOP_SECRET_DRAFT"),
+            "C9 P0-03: channel WelcomeResponse (incl. durable replay) MUST NOT leak private proposal payloads!"
+        );
+        // Clean discard via legacy command
+        let _ = store
+            .dispatch_command(
+                &sid,
+                "variations.discard",
+                &serde_json::json!({ "variationId": "priv-secret-c9" }),
+                "human:alice",
+                None,
+            )
+            .unwrap();
+
+        // Gate 4 (P0-04): Gross disk rewrite MUST block delayed revision-only caller without `baseEpoch`!
+        let (pre_gross_rev, _) = store.snapshot(&sid).unwrap();
+        let gross_src =
+            "public component BrandNewScreen {\n  render section {\n    h1 { text \"Rewritten\" }\n    p { text \"Completely different structure\" }\n  }\n}\n";
+        fs::write(proj.join("pc/card.pc"), gross_src).unwrap();
+        let disk_res = store
+            .ingest_disk_pc_change(&sid, "card.pc", gross_src, false)
+            .unwrap();
+        assert!(
+            disk_res.epoch_bumped,
+            "Expected structurally incompatible rewrite to trigger gross rewrite epoch bump"
+        );
+        let stale_rev_only = store
+            .reconcile_batch(
+                &sid,
+                Actor::from_origin("human:bob"),
+                "Stale rev-only remove after gross rewrite",
+                Some(pre_gross_rev),
+                vec![StateOp::PcRemove {
+                    path: "card.pc".into(),
+                }],
+                ConflictPolicy::RejectOnConflict,
+            )
+            .unwrap();
+        assert!(
+            matches!(stale_rev_only.status, ReconcileStatus::Blocked { .. }),
+            "C9 P0-04: delayed baseRev-only op MUST be Blocked after gross disk rewrite: {:?}",
+            stale_rev_only.status
+        );
+
+        // Gate 5a (P1-01): Actor creates `fresh.pc` -> `undo_actor` -> `redo_actor` MUST SUCCEED!
+        let create_fresh = store
+            .reconcile_batch(
+                &sid,
+                Actor::from_origin("human:carol"),
+                "Create fresh.pc",
+                None,
+                vec![StateOp::PcReplace {
+                    path: "fresh.pc".into(),
+                    content: "public component Fresh {\n  render div { text \"fresh\" }\n}\n"
+                        .into(),
+                }],
+                ConflictPolicy::RejectOnConflict,
+            )
+            .unwrap();
+        assert!(matches!(create_fresh.status, ReconcileStatus::Committed { .. }));
+        assert!(proj.join("pc/fresh.pc").is_file());
+
+        let undo_fresh = store
+            .undo_actor(&sid, Actor::from_origin("human:carol"))
+            .unwrap()
+            .expect("carol undoable");
+        assert!(matches!(undo_fresh.status, ReconcileStatus::Committed { .. }));
+        assert!(!proj.join("pc/fresh.pc").exists());
+
+        let redo_fresh = store
+            .redo_actor(&sid, Actor::from_origin("human:carol"))
+            .unwrap()
+            .expect("carol redoable");
+        assert!(
+            matches!(redo_fresh.status, ReconcileStatus::Committed { .. }),
+            "C9 P1-01: legitimate create -> undo_actor -> redo_actor MUST succeed (not self-block!): {:?}",
+            redo_fresh.status
+        );
+        assert!(
+            proj.join("pc/fresh.pc").is_file(),
+            "C9 P1-01: fresh.pc MUST exist on disk after redo_actor!"
+        );
+
+        // Gate 5c (P1-04): `design.remove` -> `Undo` MUST restore the full removed `SessionDesign`!
+        let (_, snap_removed) = store
+            .dispatch_command(
+                &sid,
+                "design.remove",
+                &serde_json::json!({ "designId": "d1" }),
+                "human:alice",
+                None,
+            )
+            .unwrap();
+        let ids_after_rm: Vec<&str> = snap_removed["designs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|d| d["id"].as_str())
+            .collect();
+        assert_eq!(ids_after_rm, vec!["d2"]);
+
+        let (_, snap_restored) = store.undo(&sid).unwrap();
+        let ids_after_undo: Vec<&str> = snap_restored["designs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|d| d["id"].as_str())
+            .collect();
+        assert!(
+            ids_after_undo.contains(&"d1") && ids_after_undo.contains(&"d2"),
+            "C9 P1-04: Undo of design.remove MUST reconstruct removed design d1, got {ids_after_undo:?}"
+        );
+        assert_eq!(snap_restored["activeDesignId"].as_str(), Some("d1"));
+    }
+
+    if let Some(prev) = prev_locks {
+        std::env::set_var("DOTWORK_DEST_LOCKS_DIR", prev);
+    } else {
+        std::env::remove_var("DOTWORK_DEST_LOCKS_DIR");
+    }
+    if let Some(prev) = prev_hist {
+        std::env::set_var("DOTWORK_HISTORY_DIR", prev);
+    } else {
+        std::env::remove_var("DOTWORK_HISTORY_DIR");
+    }
+}

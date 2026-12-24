@@ -573,7 +573,8 @@ impl SessionStore {
     ) -> Result<StagingSet, String> {
         let guard = self.read_session_for_incarnation(session_id, expected_incarnation)?;
         let s = &*guard;
-        Ok(s.staging.clone())
+        // C9 (`P0-03`): Public/unfiltered LiveView projection excludes `private: true` proposals!
+        Ok(s.staging.public_only_projection())
     }
 
     pub fn dispatch_command(
@@ -665,6 +666,14 @@ impl SessionStore {
             let restored_cp: Option<ProjectCheckpointSummary> = None;
             let restored_events: Vec<crate::workspace_reactors::ReactorEvent> = Vec::new();
             let mut post_checkpoint: Option<(String, &str)> = None;
+            // C9 (`P1-03`): Capture pre-command rollback snapshot BEFORE mutating any direct
+            // metadata fields (`design.select`, `design.remove`, `cue.fire`, `pc.selectEntry`)
+            // so persistence failure rolls back the exact pre-command session state!
+            let direct_cmd_rollback = matches!(
+                command,
+                "design.select" | "design.remove" | "cue.fire" | "pc.selectEntry"
+            )
+            .then(|| s.capture_rollback_snapshot());
 
 /// M28/M29 (`P0-12`, `P1-06`): Enforce BOTH `FieldLock` AND hierarchical `FieldLease` ownership
 /// for direct metadata commands (`title.set`, `design.select`, `design.remove`, `driver.set`,
@@ -723,7 +732,15 @@ fn check_direct_metadata_locks(
                         ],
                     )?;
                     let before_len = s.designs.len();
-                    s.designs.retain(|d| d.id != id);
+                    let mut kept = Vec::with_capacity(s.designs.len());
+                    for d in s.designs.drain(..) {
+                        if d.id == id {
+                            s.removed_designs.insert(d.id.clone(), d);
+                        } else {
+                            kept.push(d);
+                        }
+                    }
+                    s.designs = kept;
                     if s.active_design_id == id {
                         s.active_design_id = s.designs.first().map(|d| d.id.clone()).unwrap_or_default();
                     }
@@ -1302,11 +1319,17 @@ fn check_direct_metadata_locks(
                             }
                         }
                         s.staging.proposals.retain(|v| v.id != vid);
+                        s.staging.staged_seqs.remove(vid);
+                        s.staging.staged_receipts.remove(vid);
                     } else {
                         // M29 (`P1-03`): Bulk discard NEVER wipes another collaborator's private drafts.
                         s.staging
                             .proposals
                             .retain(|v| v.private && v.origin != cmd_actor.id);
+                        let kept_ids: std::collections::BTreeSet<String> =
+                            s.staging.proposals.iter().map(|v| v.id.clone()).collect();
+                        s.staging.staged_seqs.retain(|k, _| kept_ids.contains(k));
+                        s.staging.staged_receipts.retain(|k, _| kept_ids.contains(k));
                     }
                     if !s
                         .staging
@@ -1628,9 +1651,11 @@ fn check_direct_metadata_locks(
                 }
             }
             if let Some((label, by)) = post_checkpoint {
-                // C7 (`P1-15`): Commit direct metadata mutations into workspace history,
-                // record them in the reconciler concurrency ledger, and persist disk-backed
-                // history so `s` and `s.workspace.meta()` never silently diverge!
+                // C7 (`P1-15`) + C9 (`P1-03`): Commit direct metadata mutations into workspace
+                // history, persist disk-backed history fail-closed (rolling back in-memory state
+                // on persistence error instead of swallowing errors!), and record in reconciler!
+                let rollback_snap = direct_cmd_rollback
+                    .unwrap_or_else(|| s.capture_rollback_snapshot());
                 let pre_meta = s.workspace.meta().clone();
                 let next_meta = s.capture_meta();
                 let touched_meta =
@@ -1642,12 +1667,21 @@ fn check_direct_metadata_locks(
                 tx.actor_id = Some(cmd_actor.id.clone());
                 tx.style_id = s.last_style_id.clone();
                 tx.next_meta = Some(next_meta);
-                let commit = s.commit_workspace_preserving_provenance(tx)?;
+                let commit = match s.commit_workspace_preserving_provenance(tx) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        s.restore_rollback_snapshot(rollback_snap);
+                        return Err(err);
+                    }
+                };
                 s.rev = commit.rev;
+                if let Err(err) = self.persist_live_draft_store_if_disk_backed(s) {
+                    s.restore_rollback_snapshot(rollback_snap);
+                    return Err(format!("Failed to persist direct metadata checkpoint: {err}"));
+                }
                 if !touched_meta.is_empty() {
                     s.record_workspace_publication(s.rev, &cmd_actor.id, &label, &[], &touched_meta);
                 }
-                let _ = self.persist_live_draft_store_if_disk_backed(s);
             } else if restored_cp.is_none() {
                 s.rev = s.workspace.bump_rev();
             }
@@ -1669,11 +1703,14 @@ fn check_direct_metadata_locks(
         for ev in restored_events {
             self.emit(session_id, &ev.event_type, rev, ev.payload);
         }
+        // C9 (`P0-03`): Never echo private variation payloads into the durable `command_applied`
+        // event feed or replay log!
+        let public_params = redact_private_variation_command_params(command, params);
         self.emit(
             session_id,
             "command_applied",
             rev,
-            json!({ "command": command, "origin": origin, "rev": rev, "params": params }),
+            json!({ "command": command, "origin": origin, "rev": rev, "params": public_params }),
         );
         if let Some(payload) = restored_payload {
             self.emit(session_id, "project_restored", rev, payload);
@@ -1914,6 +1951,21 @@ fn check_direct_metadata_locks(
                 s.apply_meta(&final_meta);
                 s.rev = s.workspace.rev();
                 s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
+                // C9 (`P1-02`): Durably publish the new history position, `undo_cursor`, and host
+                // provenance to the persistent history head while holding `held_persist_lock` so
+                // `Keep -> restart -> Undo -> restart -> Redo` preserves exact history continuity!
+                if let Some(ref lock) = held_persist_lock {
+                    if let Some(root) = s.draft_persist_anchor().map(std::path::Path::to_path_buf) {
+                        let dir = super::live_draft::live_draft_persist_dir(&root);
+                        match self.persist_live_draft_store_full_with_held_lock(s, &dir, lock) {
+                            Ok(Some(w)) => durability_warnings.push(w),
+                            Ok(None) => {}
+                            Err(err) => durability_warnings.push(format!(
+                                "{op_label} updated host files, but failed to persist history head: {err}"
+                            )),
+                        }
+                    }
+                }
                 // C6 (`P1-04`): Rebuild derived projections (`html_cache`, bundler HMR) WITHOUT
                 // mutating authoritative restored checkpoint metadata (`allow_meta_mutation = false`)!
                 let report = s.run_reactors_with_meta_policy(
@@ -1965,4 +2017,42 @@ enum MainNavigationOp<'a> {
         checkpoint_id: Option<&'a str>,
         cursor: Option<usize>,
     },
+}
+
+/// C9 (`P0-03`): Strip private variation payloads from `command_applied` durable events so
+/// private proposals staged via legacy commands can NEVER leak across public Docs/replay feeds!
+fn redact_private_variation_command_params(command: &str, params: &Value) -> Value {
+    match command {
+        "variations.upsert" => {
+            if params
+                .get("variation")
+                .and_then(|v| v.get("private"))
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                return json!({ "redactedPrivate": true });
+            }
+            params.clone()
+        }
+        "variations.propose" => {
+            if let Some(arr) = params.get("variations").and_then(Value::as_array) {
+                let has_private = arr
+                    .iter()
+                    .any(|v| v.get("private").and_then(Value::as_bool) == Some(true));
+                if has_private {
+                    let public_only: Vec<Value> = arr
+                        .iter()
+                        .filter(|v| v.get("private").and_then(Value::as_bool) != Some(true))
+                        .cloned()
+                        .collect();
+                    return json!({
+                        "variations": public_only,
+                        "redactedPrivateCount": arr.len().saturating_sub(public_only.len()),
+                    });
+                }
+            }
+            params.clone()
+        }
+        _ => params.clone(),
+    }
 }

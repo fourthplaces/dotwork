@@ -4,13 +4,11 @@
 //! - `attest` receipts (`StagedDraftBasis`, `PreparedKeepBasis`, `ConfirmMetadataBasis`)
 //! - Canonical `validate_base_rev`
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use dotwork_workspace_core::{
-    issue_confirm_metadata_receipt, issue_prepared_keep_receipt, issue_staged_draft_receipt,
-    validate_base_rev, verify_confirm_metadata_receipt, verify_prepared_keep_receipt,
-    verify_staged_draft_receipt, ConfirmMetadataBasis, IncarnationId, PcIncarnationHistory,
-    PcPathConfig, PcRelPath, PreparedKeepBasis, StagedDraftBasis, WorkspacePath,
+    issue_staged_draft_receipt, validate_base_rev, verify_staged_draft_receipt, IncarnationId,
+    PcIncarnationHistory, PcPathConfig, PcRelPath, StagedDraftBasis, WorkspacePath,
 };
 
 fn ws(s: &str) -> WorkspacePath {
@@ -82,66 +80,83 @@ fn pc_incarnation_history_tracks_delete_recreate_intervals_and_same_rev_breaks()
     let inc3 = hist.record_present(&card, 5, "v4".into());
     assert_eq!(inc3, IncarnationId(3));
     assert!(hist.had_absence_between(&card, 4, 5));
+
+    // C9 P0-02: Even after 40 further edits (> MAX_PC_REV_HISTORY = 32) evict the tombstone
+    // from the source ring, permanent incarnation watermarks MUST still detect absence across
+    // the old incarnation boundary!
+    for rev in 6..=46 {
+        assert_eq!(hist.record_present(&card, rev, format!("v{rev}")), inc3);
+    }
+    assert!(
+        hist.had_absence_between(&card, 1, 46),
+        "C9 P0-02: incarnation boundary MUST remain enforced after >32 subsequent edits!"
+    );
+    assert!(
+        hist.had_absence_between(&card, 4, 46),
+        "C9 P0-02: deletion boundary at rev 5 MUST remain enforced after >32 subsequent edits!"
+    );
+    assert!(
+        !hist.had_absence_between(&card, 5, 46),
+        "Same incarnation edits after rev 5 must not falsely report absence"
+    );
+
+    // Explicit gross-rewrite incarnation break MUST advance incarnation & block older baseRevs
+    let inc4 = hist.record_incarnation_break(&card, 47, "gross-rewrite".into());
+    assert_eq!(inc4, IncarnationId(4));
+    assert!(hist.had_absence_between(&card, 46, 47));
 }
 
 #[test]
-fn attest_receipts_reject_incarnation_drift_beat_drift_and_unresolved_conflicts() {
+fn attest_staged_draft_receipts_reject_incarnation_and_touched_path_drift() {
     let card = PcRelPath::from_canonical("card.pc").unwrap();
     let mut inc_v1 = BTreeMap::new();
     inc_v1.insert(card.clone(), Some(IncarnationId(1)));
-    let basis =
-        StagedDraftBasis::new("ws-1", "prop-1", 5, vec![ws("pc/card.pc")], inc_v1).unwrap();
+    let basis = StagedDraftBasis::new(
+        "ws-1",
+        "prop-1",
+        5,
+        vec![ws("pc/card.pc"), ws("code/app.ts")],
+        inc_v1,
+    )
+    .unwrap();
     let receipt = issue_staged_draft_receipt(&basis).unwrap();
     assert!(verify_staged_draft_receipt(&receipt, &basis).is_ok());
 
     let mut inc_del = BTreeMap::new();
     inc_del.insert(card.clone(), None);
-    let basis_del =
-        StagedDraftBasis::new("ws-1", "prop-1", 5, vec![ws("pc/card.pc")], inc_del).unwrap();
+    let basis_del = StagedDraftBasis::new(
+        "ws-1",
+        "prop-1",
+        5,
+        vec![ws("pc/card.pc"), ws("code/app.ts")],
+        inc_del,
+    )
+    .unwrap();
     assert!(verify_staged_draft_receipt(&receipt, &basis_del).is_err());
 
     let mut inc_v2 = BTreeMap::new();
     inc_v2.insert(card.clone(), Some(IncarnationId(2)));
-    let basis_recreated =
-        StagedDraftBasis::new("ws-1", "prop-1", 5, vec![ws("pc/card.pc")], inc_v2).unwrap();
+    let basis_recreated = StagedDraftBasis::new(
+        "ws-1",
+        "prop-1",
+        5,
+        vec![ws("pc/card.pc"), ws("code/app.ts")],
+        inc_v2,
+    )
+    .unwrap();
     assert!(verify_staged_draft_receipt(&receipt, &basis_recreated).is_err());
 
-    assert!(
-        PreparedKeepBasis::new("ws-1", "take/a", "", "eff", "main", 0, BTreeSet::new()).is_err()
-    );
-    let conflicted_basis = PreparedKeepBasis::new(
+    // Code-only staged draft (zero .pc targets) still produces a verifiable receipt over touched_paths
+    let code_basis = StagedDraftBasis::new(
         "ws-1",
-        "take/a",
-        "beat-1",
-        "eff-1",
-        "main-1",
-        1,
-        BTreeSet::new(),
+        "prop-code",
+        5,
+        vec![ws("code/behavior.js")],
+        BTreeMap::new(),
     )
     .unwrap();
-    let declined = issue_prepared_keep_receipt(&conflicted_basis).unwrap();
-    assert!(verify_prepared_keep_receipt(&declined, &conflicted_basis).is_err());
-
-    let clean_basis = PreparedKeepBasis::new(
-        "ws-1",
-        "take/a",
-        "beat-1",
-        "eff-1",
-        "main-1",
-        0,
-        BTreeSet::new(),
-    )
-    .unwrap();
-    let keep_receipt = issue_prepared_keep_receipt(&clean_basis).unwrap();
-    assert!(verify_prepared_keep_receipt(&keep_receipt, &clean_basis).is_ok());
-
-    let paths: BTreeSet<String> = ["design/meta/engine".to_string()].into_iter().collect();
-    let c_basis =
-        ConfirmMetadataBasis::new("ws-1", "take/a", "beat-1", "eff-1", paths.clone()).unwrap();
-    let c_receipt = issue_confirm_metadata_receipt(&c_basis).unwrap();
-    assert!(verify_confirm_metadata_receipt(&c_receipt, &c_basis).is_ok());
-    let c_moved = ConfirmMetadataBasis::new("ws-1", "take/a", "beat-2", "eff-1", paths).unwrap();
-    assert!(verify_confirm_metadata_receipt(&c_receipt, &c_moved).is_err());
+    let code_receipt = issue_staged_draft_receipt(&code_basis).unwrap();
+    assert!(verify_staged_draft_receipt(&code_receipt, &code_basis).is_ok());
 }
 
 #[test]

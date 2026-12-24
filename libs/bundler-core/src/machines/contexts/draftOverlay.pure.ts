@@ -9,36 +9,50 @@ import {
 const MAX_OVERRIDE_CACHE_SIZE = 32;
 const MAX_OVERRIDE_SUBS_SIZE = 512;
 
+// C9 (`P2-05`): Use prototype-safe own-property accessors and null-prototype dictionaries so
+// valid ref names like `constructor`, `toString`, or `__proto__` NEVER collide with `Object.prototype`!
+function hasOwn<T>(rec: Readonly<Record<string, T>>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(rec, key);
+}
+
+function getOwn<T>(rec: Readonly<Record<string, T>>, key: string): T | undefined {
+  return hasOwn(rec, key) ? rec[key] : undefined;
+}
+
 function copyRecord<T>(rec: Readonly<Record<string, T>>): Record<string, T> {
-  return { ...rec };
+  return Object.assign(Object.create(null), rec) as Record<string, T>;
+}
+
+function emptyRecord<T>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>;
 }
 
 function releaseIdleRetired(data: DraftOverlayFlowData, refName: string): void {
-  const inFlight = data.overrideInFlight[refName] ?? 0;
+  const inFlight = getOwn(data.overrideInFlight, refName) ?? 0;
   if (inFlight > 0) return;
 
-  if (refName in data.overrideInFlight) {
+  if (hasOwn(data.overrideInFlight, refName)) {
     const nextInFlight = copyRecord(data.overrideInFlight);
     delete nextInFlight[refName];
     data.overrideInFlight = nextInFlight;
   }
 
-  const inCache = refName in data.overrideCache;
-  const isSub = refName in data.overrideSubs;
+  const inCache = hasOwn(data.overrideCache, refName);
+  const isSub = hasOwn(data.overrideSubs, refName);
 
-  if (!inCache && refName in data.overrideLastAccepted) {
+  if (!inCache && hasOwn(data.overrideLastAccepted, refName)) {
     const nextAcc = copyRecord(data.overrideLastAccepted);
     delete nextAcc[refName];
     data.overrideLastAccepted = nextAcc;
   }
 
   if (!isSub && !inCache) {
-    if (refName in data.overrideReqSeq) {
+    if (hasOwn(data.overrideReqSeq, refName)) {
       const nextReq = copyRecord(data.overrideReqSeq);
       delete nextReq[refName];
       data.overrideReqSeq = nextReq;
     }
-    if (refName in data.overrideAppliedSeq) {
+    if (hasOwn(data.overrideAppliedSeq, refName)) {
       const nextApp = copyRecord(data.overrideAppliedSeq);
       delete nextApp[refName];
       data.overrideAppliedSeq = nextApp;
@@ -46,19 +60,20 @@ function releaseIdleRetired(data: DraftOverlayFlowData, refName: string): void {
   }
 }
 
-function evictIdleOverrideSubsOverLimit(
+function evictIdleOverrideSubsToTarget(
   data: DraftOverlayFlowData,
+  targetMax: number,
   keepRef?: string,
 ): void {
   const keys = Object.keys(data.overrideSubs);
-  if (keys.length <= MAX_OVERRIDE_SUBS_SIZE) return;
+  if (keys.length <= targetMax) return;
   const nextSubs = copyRecord(data.overrideSubs);
   let count = keys.length;
   const evictedIdle: string[] = [];
   for (const k of keys) {
-    if (count <= MAX_OVERRIDE_SUBS_SIZE) break;
+    if (count <= targetMax) break;
     if (keepRef && k === keepRef) continue;
-    if ((data.overrideInFlight[k] ?? 0) > 0) continue;
+    if ((getOwn(data.overrideInFlight, k) ?? 0) > 0) continue;
     delete nextSubs[k];
     evictedIdle.push(k);
     count -= 1;
@@ -66,13 +81,13 @@ function evictIdleOverrideSubsOverLimit(
   if (evictedIdle.length === 0) return;
   data.overrideSubs = nextSubs;
   for (const evicted of evictedIdle) {
-    if (evicted in data.overrideCache) {
+    if (hasOwn(data.overrideCache, evicted)) {
       const nextCache = copyRecord(data.overrideCache);
       delete nextCache[evicted];
       data.overrideCache = nextCache;
       data.overrideCacheOrder = data.overrideCacheOrder.filter((k) => k !== evicted);
     }
-    if (evicted in data.overrideLastAccepted) {
+    if (hasOwn(data.overrideLastAccepted, evicted)) {
       const nextAcc = copyRecord(data.overrideLastAccepted);
       delete nextAcc[evicted];
       data.overrideLastAccepted = nextAcc;
@@ -87,28 +102,28 @@ function setCacheEntry(
   entry: OverrideCacheEntry,
 ): void {
   const nextCache = copyRecord(data.overrideCache);
-  const nextOrder = data.overrideCacheOrder.filter((k) => k in nextCache);
+  const nextOrder = data.overrideCacheOrder.filter((k) => hasOwn(nextCache, k));
 
-  if (!(refName in nextCache)) {
+  if (!hasOwn(nextCache, refName)) {
     while (nextOrder.length >= MAX_OVERRIDE_CACHE_SIZE) {
       const oldest = nextOrder.shift();
       if (oldest === undefined) break;
       delete nextCache[oldest];
-      if ((data.overrideInFlight[oldest] ?? 0) === 0 && oldest in data.overrideLastAccepted) {
+      if ((getOwn(data.overrideInFlight, oldest) ?? 0) === 0 && hasOwn(data.overrideLastAccepted, oldest)) {
         const nextAcc = copyRecord(data.overrideLastAccepted);
         delete nextAcc[oldest];
         data.overrideLastAccepted = nextAcc;
       }
       if (
-        (data.overrideInFlight[oldest] ?? 0) === 0 &&
-        !(oldest in data.overrideSubs)
+        (getOwn(data.overrideInFlight, oldest) ?? 0) === 0 &&
+        !hasOwn(data.overrideSubs, oldest)
       ) {
-        if (oldest in data.overrideReqSeq) {
+        if (hasOwn(data.overrideReqSeq, oldest)) {
           const nextReq = copyRecord(data.overrideReqSeq);
           delete nextReq[oldest];
           data.overrideReqSeq = nextReq;
         }
-        if (oldest in data.overrideAppliedSeq) {
+        if (hasOwn(data.overrideAppliedSeq, oldest)) {
           const nextApp = copyRecord(data.overrideAppliedSeq);
           delete nextApp[oldest];
           data.overrideAppliedSeq = nextApp;
@@ -162,7 +177,16 @@ export const draftOverlayPure = defineDraftOverlayPure({
       subscribeOverride(_st, ev, data) {
         const refName = ev.refName.trim();
         if (!refName || refName === 'main') return;
-        const existing = data.overrideSubs[refName];
+        const existing = getOwn(data.overrideSubs, refName);
+        if (!existing && Object.keys(data.overrideSubs).length >= MAX_OVERRIDE_SUBS_SIZE) {
+          // C9 (`P2-04`): Enforce `MAX_OVERRIDE_SUBS_SIZE` UNCONDITIONALLY — make room from idle
+          // LRU entries first, and if all 512 slots are simultaneously in-flight, refuse to
+          // exceed the hard bound instead of transiently growing past 512!
+          evictIdleOverrideSubsToTarget(data, MAX_OVERRIDE_SUBS_SIZE - 1, refName);
+          if (Object.keys(data.overrideSubs).length >= MAX_OVERRIDE_SUBS_SIZE) {
+            return;
+          }
+        }
         const nextSubs = copyRecord(data.overrideSubs);
         const gen = existing ? existing.gen : data.nextSubGen;
         if (!existing) {
@@ -180,15 +204,12 @@ export const draftOverlayPure = defineDraftOverlayPure({
         };
         nextSubs[refName] = entry;
         // C6 (`P2-02`): Also promote cached entry in `overrideCacheOrder` on read/touch!
-        if (refName in data.overrideCache) {
+        if (hasOwn(data.overrideCache, refName)) {
           const nextOrder = data.overrideCacheOrder.filter((k) => k !== refName);
           nextOrder.push(refName);
           data.overrideCacheOrder = nextOrder;
         }
-        // C6 (`P2-02`) + C7 (`P2-01`): Bound historical `overrideSubs` bookkeeping to
-        // `MAX_OVERRIDE_SUBS_SIZE` across BOTH sequential and concurrent bursts!
         data.overrideSubs = nextSubs;
-        evictIdleOverrideSubsOverLimit(data, refName);
       },
 
       beginOverrideOp(_st, ev, data) {
@@ -196,18 +217,18 @@ export const draftOverlayPure = defineDraftOverlayPure({
         if (!refName || refName === 'main') return;
         if (ev.bumpReqSeq) {
           const nextReq = copyRecord(data.overrideReqSeq);
-          nextReq[refName] = (nextReq[refName] ?? 0) + 1;
+          nextReq[refName] = (getOwn(nextReq, refName) ?? 0) + 1;
           data.overrideReqSeq = nextReq;
         }
         const nextInFlight = copyRecord(data.overrideInFlight);
-        nextInFlight[refName] = (nextInFlight[refName] ?? 0) + 1;
+        nextInFlight[refName] = (getOwn(nextInFlight, refName) ?? 0) + 1;
         data.overrideInFlight = nextInFlight;
       },
 
       endOverrideOp(_st, ev, data) {
         const refName = ev.refName.trim();
         if (!refName) return;
-        const cur = data.overrideInFlight[refName] ?? 0;
+        const cur = getOwn(data.overrideInFlight, refName) ?? 0;
         const remaining = Math.max(0, cur - 1);
         const nextInFlight = copyRecord(data.overrideInFlight);
         if (remaining === 0) {
@@ -218,20 +239,19 @@ export const draftOverlayPure = defineDraftOverlayPure({
         data.overrideInFlight = nextInFlight;
         if (remaining === 0) {
           releaseIdleRetired(data, refName);
-          // C7 (`P2-01`): Retry idle subscription eviction after concurrent in-flight bursts settle!
-          evictIdleOverrideSubsOverLimit(data);
+          evictIdleOverrideSubsToTarget(data, MAX_OVERRIDE_SUBS_SIZE);
         }
       },
 
       commitOverrideManifest(_st, ev, data) {
         const refName = ev.refName.trim();
         if (!refName || refName === 'main') return;
-        const sub = data.overrideSubs[refName];
+        const sub = getOwn(data.overrideSubs, refName);
         if (!sub || ev.startGen === 0 || sub.gen !== ev.startGen) {
           return;
         }
-        const issuedSeq = data.overrideReqSeq[refName] ?? 0;
-        const appliedSeq = data.overrideAppliedSeq[refName] ?? 0;
+        const issuedSeq = getOwn(data.overrideReqSeq, refName) ?? 0;
+        const appliedSeq = getOwn(data.overrideAppliedSeq, refName) ?? 0;
         if (ev.seq <= 0 || ev.seq > issuedSeq || ev.seq < appliedSeq) {
           return;
         }
@@ -267,11 +287,11 @@ export const draftOverlayPure = defineDraftOverlayPure({
       fallbackCacheOverride(_st, ev, data) {
         const refName = ev.refName.trim();
         if (!refName || refName === 'main') return;
-        const sub = data.overrideSubs[refName];
+        const sub = getOwn(data.overrideSubs, refName);
         if (!sub || ev.startGen === 0 || sub.gen !== ev.startGen) {
           return;
         }
-        const appliedSeq = data.overrideAppliedSeq[refName] ?? 0;
+        const appliedSeq = getOwn(data.overrideAppliedSeq, refName) ?? 0;
         if (appliedSeq > ev.fallbackSeq) {
           return;
         }
@@ -286,18 +306,18 @@ export const draftOverlayPure = defineDraftOverlayPure({
       unsubscribeOverride(_st, ev, data) {
         const refName = ev.refName.trim();
         if (!refName) return;
-        if (refName in data.overrideSubs) {
+        if (hasOwn(data.overrideSubs, refName)) {
           const nextSubs = copyRecord(data.overrideSubs);
           delete nextSubs[refName];
           data.overrideSubs = nextSubs;
         }
-        if (refName in data.overrideCache) {
+        if (hasOwn(data.overrideCache, refName)) {
           const nextCache = copyRecord(data.overrideCache);
           delete nextCache[refName];
           data.overrideCache = nextCache;
           data.overrideCacheOrder = data.overrideCacheOrder.filter((k) => k !== refName);
         }
-        if (refName in data.overrideLastAccepted) {
+        if (hasOwn(data.overrideLastAccepted, refName)) {
           const nextAcc = copyRecord(data.overrideLastAccepted);
           delete nextAcc[refName];
           data.overrideLastAccepted = nextAcc;
@@ -308,10 +328,10 @@ export const draftOverlayPure = defineDraftOverlayPure({
       clearOverrideSubscriptions(_st, _ev, data) {
         data.watchingExplicitMain = false;
         data.explicitMainGen = 0;
-        data.overrideSubs = {};
-        data.overrideCache = {};
+        data.overrideSubs = emptyRecord();
+        data.overrideCache = emptyRecord();
         data.overrideCacheOrder = [];
-        data.overrideLastAccepted = {};
+        data.overrideLastAccepted = emptyRecord();
         const allTracked = new Set<string>([
           ...Object.keys(data.overrideReqSeq),
           ...Object.keys(data.overrideAppliedSeq),
@@ -331,12 +351,15 @@ export const draftOverlayPure = defineDraftOverlayPure({
           after.flowData.overrideCacheOrder.length === keys.length
         );
       },
+      'override subscriptions never exceed 512 entries'(_before, after) {
+        return Object.keys(after.flowData.overrideSubs).length <= MAX_OVERRIDE_SUBS_SIZE;
+      },
       'applied main sequence never exceeds issued main sequence'(_before, after) {
         return after.flowData.appliedManifestReqSeq <= after.flowData.manifestReqSeq;
       },
       'override applied sequence never exceeds issued sequence'(_before, after) {
         for (const [ref, app] of Object.entries(after.flowData.overrideAppliedSeq)) {
-          const issued = after.flowData.overrideReqSeq[ref] ?? 0;
+          const issued = getOwn(after.flowData.overrideReqSeq, ref) ?? 0;
           if (app > issued) return false;
         }
         return true;
@@ -348,9 +371,9 @@ export const draftOverlayPure = defineDraftOverlayPure({
           ...Object.keys(d.overrideAppliedSeq),
         ]);
         for (const ref of seqKeys) {
-          const isSub = ref in d.overrideSubs;
-          const isCached = ref in d.overrideCache;
-          const isInFlight = (d.overrideInFlight[ref] ?? 0) > 0;
+          const isSub = hasOwn(d.overrideSubs, ref);
+          const isCached = hasOwn(d.overrideCache, ref);
+          const isInFlight = (getOwn(d.overrideInFlight, ref) ?? 0) > 0;
           if (!isSub && !isCached && !isInFlight) {
             return false;
           }

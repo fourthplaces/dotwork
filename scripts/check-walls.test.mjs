@@ -675,22 +675,24 @@ public component GoodBar {
 test('wall 15f keeps dotwork-workspace-core strictly pure zero-I/O', () => {
   const bad = check({
     'libs/rust/dotwork-workspace-core/Cargo.toml':
-      '[dependencies]\ntokio = "1"\nrusqlite = "0.32"\ndotwork-server.workspace = true\n',
+      '[dependencies]\ntokio = "1"\nrusqlite = "0.32"\ndotwork-server.workspace = true\n[dependencies."reqwest"]\nversion = "0.12"\n',
     'libs/rust/dotwork-workspace-core/src/bad.rs':
-      'use std::fs;\nuse std::time::SystemTime;\npub fn f() { let _ = fs::read("x"); let _ = SystemTime::now(); }\n',
+      'use std::fs;\nuse std as s;\nuse std::time::SystemTime;\npub fn f() { let _ = fs::read("x"); let _ = s::fs::read("y"); let _ = SystemTime::now(); }\n',
   });
   assert.equal(bad.status, 1, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/Cargo\.toml.*tokio/, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/Cargo\.toml.*rusqlite/, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/Cargo\.toml.*dotwork-server/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/Cargo\.toml.*reqwest/, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/src\/bad\.rs.*std::fs/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/src\/bad\.rs.*aliased std/, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/src\/bad\.rs.*SystemTime/, bad.output);
 });
 
 test('wall 15g keeps dotwork-workspace-store free of axum, dotwork-server, and GPU crates', () => {
   const bad = check({
     'libs/rust/dotwork-workspace-store/Cargo.toml':
-      '[dependencies]\naxum = "0.8"\ndotwork-server.workspace = true\nwgpu = "24"\n',
+      '[dependencies]\naxum = "0.8"\ndotwork-server.workspace = true\n[dependencies."wgpu"]\nversion = "24"\n',
   });
   assert.equal(bad.status, 1, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-store\/Cargo\.toml.*axum/, bad.output);

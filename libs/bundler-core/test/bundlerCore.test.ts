@@ -2568,12 +2568,12 @@ test('C6 P1-10 + P1-11 + P1-13 + P2-01 + P2-02: live-manifest SSE cursor resumpt
     const cacheSize = ((ctrl as unknown) as { compileCache: Map<string, unknown> }).compileCache.size;
     assert.equal(cacheSize, 256, `P2-02: compileCache must cap strictly at 256, got ${cacheSize}`);
 
-    // 4. C6 P1-10 + P1-11: Start event stream -> `/draft/live-manifest` applies `replace` and
-    //    reconnects with `?since=hmac-cur-1`, AND delayed `live_draft_discarded` for recreated
-    //    `take/reborn` (which still has `hasDraft: true`) MUST keep `take/reborn` subscribed!
+    // 4. C6 P1-10 + P1-11 + C9 P2-06: Start event stream -> `/draft/live-manifest` applies `replace` and
+    //    reconnects with `?since=hmac-cur-1`, AND wait 950ms (> 250 + 500ms backoff) so removing `revoke`
+    //    genuinely triggers a 3rd call and fails this assertion (valid negative control!).
     await ctrl.refreshManifestForRef('take/reborn');
     ctrl.startEventStream();
-    await new Promise((r) => setTimeout(r, 450));
+    await new Promise((r) => setTimeout(r, 950));
     ctrl.stopEventStream();
 
     assert.ok(
@@ -2583,24 +2583,185 @@ test('C6 P1-10 + P1-11 + P1-13 + P2-01 + P2-02: live-manifest SSE cursor resumpt
     assert.equal(
       liveManifestCalls,
       2,
-      `C7 P1-01: real Rust type:'revoke' frame MUST halt reconnect loop (expected 2 calls, got ${liveManifestCalls})`,
+      `C7 P1-01 + C9 P2-06: real Rust type:'revoke' frame MUST halt reconnect loop past 750ms backoff (expected 2 calls, got ${liveManifestCalls})`,
     );
     assert.ok(
       ctrl.getStateSnapshot().subscribedRefs.includes('take/reborn'),
       'P1-11: delayed live_draft_discarded MUST NOT unsubscribe a recreated Take whose fresh manifest has hasDraft=true!',
     );
 
-    // 5. C7 P2-01: Subscription bookkeeping stays bounded (<= 512) even under 520 CONCURRENT
-    //    in-flight `refreshManifestForRef` calls!
+    // 5. C9 P2-05: Prototype-colliding ref names (`constructor`, `toString`) MUST work safely!
+    await ctrl.refreshManifestForRef('constructor');
+    await ctrl.refreshManifestForRef('toString');
+    assert.ok(
+      ctrl.getStateSnapshot().subscribedRefs.includes('constructor'),
+      'C9 P2-05: ref named `constructor` must subscribe without Object.prototype collision',
+    );
+    assert.ok(
+      ctrl.getStateSnapshot().subscribedRefs.includes('toString'),
+      'C9 P2-05: ref named `toString` must subscribe without Object.prototype collision',
+    );
+
+    // 6. C7 P2-01 + C9 P2-04: Subscription bookkeeping stays UNCONDITIONALLY bounded (<= 512)
+    //    BOTH during AND after 520 CONCURRENT in-flight `refreshManifestForRef` calls!
     const concurrentBatch: Promise<unknown>[] = [];
+    let peakSubs = 0;
     for (let i = 0; i < 520; i++) {
       concurrentBatch.push(ctrl.refreshManifestForRef(`take/concurrent-bound-${i}`));
+      peakSubs = Math.max(peakSubs, ctrl.getStateSnapshot().subscribedCount);
     }
     await Promise.all(concurrentBatch);
     const subCount = ctrl.getStateSnapshot().subscribedCount;
     assert.ok(
-      subCount <= 512,
-      `C7 P2-01: overrideSubs must stay bounded <= 512 after concurrent bursts settle, got ${subCount}`,
+      peakSubs <= 512 && subCount <= 512,
+      `C9 P2-04: overrideSubs must NEVER exceed 512 even during concurrent bursts (peak=${peakSubs}, settled=${subCount})`,
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('C9 P1-09: disk-mode draft replace refreshes stored draft before ack, and delayed CSS patch is dropped on tree mismatch', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-c9-p109-'));
+  const origFetch = globalThis.fetch;
+  try {
+    fs.mkdirSync(path.join(work, 'pc'), { recursive: true });
+    fs.writeFileSync(path.join(work, 'pc', 'card.pc'), 'public component Card { render div { text "v1" } }\n');
+
+    let serverDraftTree = 'D1';
+    let liveManifestCalls = 0;
+    const emittedEvents: Array<{ kind: string; treeSha256: string; liveCssPatch?: Record<string, string> }> = [];
+
+    globalThis.fetch = (async (input: string | URL) => {
+      const url = String(input);
+      if (url.includes('/draft/live-manifest')) {
+        liveManifestCalls += 1;
+        const enc = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (liveManifestCalls === 1) {
+              serverDraftTree = 'D2';
+              const frame = JSON.stringify({
+                type: 'replace',
+                cursor: 'cur-D2',
+                value: {
+                  sessionId: 'sess-c9',
+                  refName: 'take/live-bar/default',
+                  hasDraft: true,
+                  unsavedBeats: 2,
+                  mainBeatId: 'b-main',
+                  mainTreeSha256: 'M1',
+                  draftBeatId: 'b-D2',
+                  draftTreeSha256: 'D2',
+                  changedPaths: [{ path: 'pc/card.pc', changeKind: 'modified', sha256: 'D2' }],
+                  pcFiles: ['card.pc'],
+                  designerReady: true,
+                  designerProvider: 'local',
+                  designerModel: 'none',
+                },
+              });
+              controller.enqueue(enc.encode(`data: ${frame}\n\n`));
+              controller.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'revoke' })}\n\n`));
+              controller.close();
+            } else {
+              controller.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'revoke' })}\n\n`));
+              controller.close();
+            }
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      if (url.includes('/events')) {
+        const enc = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            // Delayed D1 liveCssPatch arriving while server manifest is already at D2!
+            controller.enqueue(
+              enc.encode(
+                `event: live_draft_updated\ndata: ${JSON.stringify({
+                  eventType: 'live_draft_updated',
+                  payload: {
+                    refName: 'take/live-bar/default',
+                    treeSha256: 'D1',
+                    changedPaths: ['pc/card.pc'],
+                    liveCssPatch: { 'card.pc': '.stale-D1 { color: red; }' },
+                  },
+                })}\n\n`,
+              ),
+            );
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      if (url.includes('/draft/manifest')) {
+        return new Response(
+          JSON.stringify({
+            sessionId: 'sess-c9',
+            refName: 'take/live-bar/default',
+            hasDraft: true,
+            unsavedBeats: 2,
+            mainBeatId: 'b-main',
+            mainTreeSha256: 'M1',
+            draftBeatId: `b-${serverDraftTree}`,
+            draftTreeSha256: serverDraftTree,
+            changedPaths: [{ path: 'pc/card.pc', changeKind: 'modified', sha256: serverDraftTree }],
+            pcFiles: ['card.pc'],
+            designerReady: true,
+            designerProvider: 'local',
+            designerModel: 'none',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      daemon: {
+        endpoint: 'http://127.0.0.1:41998',
+        sessionId: 'sess-c9',
+        projectRoot: work,
+        repoRoot: work,
+        token: 'tok-c9',
+        spawned: false,
+        close: async () => {},
+      },
+    });
+    ctrl.onUpdate((ev) => emittedEvents.push(ev));
+
+    // Initial manifest at D1, then switch to disk mode
+    await ctrl.refreshManifest();
+    assert.equal(ctrl.getManifest()?.draftTreeSha256, 'D1');
+    await ctrl.setCompareMode('disk');
+
+    // Start event stream while in disk mode -> LiveView `replace` delivers D2!
+    ctrl.startEventStream();
+    await new Promise((r) => setTimeout(r, 250));
+    ctrl.stopEventStream();
+
+    // Switching back to draft mode MUST immediately present D2 (NOT stale D1)!
+    const restored = await ctrl.setCompareMode('draft');
+    assert.equal(
+      restored.treeSha256,
+      'D2',
+      `C9 P1-09: returning to draft mode after disk-mode replace MUST see D2, got ${restored.treeSha256}`,
+    );
+
+    // Delayed D1 liveCssPatch arriving while refreshed manifest is D2 MUST be dropped (never labeled D2)!
+    const draftUpdatedWithPatch = emittedEvents.find(
+      (e) => e.kind === 'draft_updated' && e.treeSha256 === 'D2' && e.liveCssPatch !== undefined,
+    );
+    assert.equal(
+      draftUpdatedWithPatch,
+      undefined,
+      `C9 P1-09: stale D1 liveCssPatch MUST NEVER be emitted under treeSha256=D2: ${JSON.stringify(draftUpdatedWithPatch)}`,
     );
   } finally {
     globalThis.fetch = origFetch;

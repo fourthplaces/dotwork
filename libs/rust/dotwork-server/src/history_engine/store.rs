@@ -2285,9 +2285,10 @@ impl GraphHistoryStore {
             self.trees.insert(next_sha.clone(), next_tree);
             self.live_tree_sha256 = next_sha;
         }
-        let parent_authored = self
-            .get_beat(&parent_id)
-            .and_then(|p| p.authored_meta.clone());
+        // C9 (`P1-07`): A disk-only deletion checkpoint does not author metadata changes — stamp
+        // an explicitly neutral authored metadata transition (`live_meta -> live_meta`) instead of
+        // inheriting parent `authored_meta` with `authored_meta_before: None`!
+        let neutral_meta = self.live_meta.clone();
         self.rev += 1;
         self.next_seq += 1;
         let beat_id = format!("b-{}", self.next_seq);
@@ -2308,15 +2309,15 @@ impl GraphHistoryStore {
             notes: Vec::new(),
             render_ok: true,
             ops: recorded_ops,
-            meta_before: self.live_meta.clone(),
-            meta_after: self.live_meta.clone(),
+            meta_before: neutral_meta.clone(),
+            meta_after: neutral_meta.clone(),
             tree_sha256: self.live_tree_sha256.clone(),
             surface_snaps: Vec::new(),
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
             is_meta_sync: false,
-            authored_meta_before: None,
-            authored_meta: parent_authored,
+            authored_meta_before: Some(neutral_meta.clone()),
+            authored_meta: Some(neutral_meta),
         };
         let idx = self.beats.len();
         self.beats.push(beat);

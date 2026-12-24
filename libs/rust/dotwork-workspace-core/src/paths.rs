@@ -207,14 +207,25 @@ pub struct PcRevEntry {
 
 /// Single authoritative per-file `.pc` revision and incarnation ring buffer.
 ///
-/// Every publication path (`WorkspaceCommitKernel`) updates this through [`Self::record_present`]
-/// or [`Self::record_deleted`]. Every ancestor consumer queries it through [`Self::source_at_rev`],
-/// [`Self::had_absence_between`], or [`Self::find_in_current_incarnation`], guaranteeing that NO
-/// merge path ever crosses an intervening deletion tombstone.
+/// Every publication path updates this through [`Self::record_present`],
+/// [`Self::record_deleted`], or [`Self::record_incarnation_break`]. Every ancestor consumer
+/// queries it through [`Self::source_at_rev`], [`Self::had_absence_between`], or
+/// [`Self::find_in_current_incarnation`], guaranteeing that NO merge path ever crosses an
+/// intervening deletion or gross-rewrite incarnation boundary — even after > [`MAX_PC_REV_HISTORY`]
+/// subsequent edits evict old source snapshots from the bounded ring!
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PcIncarnationHistory {
     next_incarnation: u64,
     current_incarnation: BTreeMap<PcRelPath, Option<IncarnationId>>,
+    /// Permanent O(1)-per-file revision at which the currently active incarnation began (created
+    /// or recreated). Never evicted by [`MAX_PC_REV_HISTORY`], so stale operations from before
+    /// the current incarnation are always detected even after hundreds of same-owner edits.
+    #[serde(default)]
+    incarnation_start_rev: BTreeMap<PcRelPath, u64>,
+    /// Permanent O(1)-per-file watermark of the newest deletion or incarnation-break revision.
+    /// Never evicted by [`MAX_PC_REV_HISTORY`].
+    #[serde(default)]
+    last_deletion_rev: BTreeMap<PcRelPath, u64>,
     rings: BTreeMap<PcRelPath, VecDeque<PcRevEntry>>,
 }
 
@@ -243,10 +254,16 @@ impl PcIncarnationHistory {
         content: String,
     ) -> IncarnationId {
         let inc = match self.current_incarnation.get(path).copied().flatten() {
-            Some(existing) => existing,
+            Some(existing) => {
+                self.incarnation_start_rev
+                    .entry(path.clone())
+                    .or_insert(rev);
+                existing
+            }
             None => {
                 let fresh = self.alloc_incarnation();
                 self.current_incarnation.insert(path.clone(), Some(fresh));
+                self.incarnation_start_rev.insert(path.clone(), rev);
                 fresh
             }
         };
@@ -264,7 +281,24 @@ impl PcIncarnationHistory {
     /// any active incarnation for `path`.
     pub fn record_deleted(&mut self, path: &PcRelPath, rev: u64) {
         self.current_incarnation.insert(path.clone(), None);
+        self.incarnation_start_rev.remove(path);
+        let prev = self.last_deletion_rev.get(path).copied().unwrap_or(0);
+        if rev >= prev {
+            self.last_deletion_rev.insert(path.clone(), rev);
+        }
         self.push_entry(path, PcRevEntry { rev, state: None });
+    }
+
+    /// Record an explicit incarnation break at `rev` (e.g. a structurally incompatible gross disk
+    /// rewrite or branch switch) so any guarded operation based before `rev` fails closed.
+    pub fn record_incarnation_break(
+        &mut self,
+        path: &PcRelPath,
+        rev: u64,
+        content: String,
+    ) -> IncarnationId {
+        self.record_deleted(path, rev);
+        self.record_present(path, rev, content)
     }
 
     fn push_entry(&mut self, path: &PcRelPath, entry: PcRevEntry) {
@@ -301,11 +335,27 @@ impl PcIncarnationHistory {
             .and_then(|e| e.state.as_ref().map(|(inc, src)| (*inc, src.as_str())))
     }
 
-    /// True if `path` recorded an explicit deletion tombstone strictly after `after_rev` and at or
-    /// before `up_to_rev`, OR transitioned to a different [`IncarnationId`] across `(after_rev, up_to_rev]`
-    /// (forbidding ancestor-based 3-way merge across ANY delete+recreate boundary, including inside
-    /// a single transaction!).
+    /// True if `path` recorded an explicit deletion tombstone or incarnation break strictly after
+    /// `after_rev` and at or before `up_to_rev`, OR transitioned to a different [`IncarnationId`]
+    /// across `(after_rev, up_to_rev]`.
+    ///
+    /// Uses permanent O(1)-per-file watermarks (`last_deletion_rev` & `incarnation_start_rev`) in
+    /// addition to the bounded source ring, so protection NEVER expires after `MAX_PC_REV_HISTORY`
+    /// subsequent edits!
     pub fn had_absence_between(&self, path: &PcRelPath, after_rev: u64, up_to_rev: u64) -> bool {
+        if up_to_rev <= after_rev {
+            return false;
+        }
+        if let Some(&del_rev) = self.last_deletion_rev.get(path) {
+            if del_rev > after_rev && del_rev <= up_to_rev {
+                return true;
+            }
+        }
+        if let Some(&start_rev) = self.incarnation_start_rev.get(path) {
+            if start_rev > after_rev && start_rev <= up_to_rev {
+                return true;
+            }
+        }
         let Some(ring) = self.rings.get(path) else {
             return false;
         };

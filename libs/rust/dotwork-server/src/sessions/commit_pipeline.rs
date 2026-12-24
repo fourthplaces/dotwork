@@ -33,6 +33,7 @@ pub(super) struct SessionRollbackSnapshot {
     pub prev_rev: u64,
     pub prev_undo: MainCommitAbortSnapshot,
     pub prev_designs: Vec<SessionDesign>,
+    pub prev_removed_designs: BTreeMap<String, SessionDesign>,
     pub prev_pc_entries: Vec<PcEntrypoint>,
     pub prev_html_cache: BTreeMap<String, paperclip_html::HtmlCssOutput>,
     pub prev_live_html_cache: Option<BTreeMap<String, paperclip_html::HtmlCssOutput>>,
@@ -50,6 +51,7 @@ impl Session {
             prev_rev: self.workspace.history().rev(),
             prev_undo: self.workspace.history().undo_snapshot(),
             prev_designs: self.designs.clone(),
+            prev_removed_designs: self.removed_designs.clone(),
             prev_pc_entries: self.pc_entries.clone(),
             prev_html_cache: self.html_cache.clone(),
             prev_live_html_cache: self.live_html_cache.clone(),
@@ -62,14 +64,15 @@ impl Session {
     }
 
     /// Atomically roll back a failed `main` commit or navigation using `snap`.
-    /// Restores history, `designs`, `pc_entries`, `html_cache`, `live_html_cache`, `mount_index`,
-    /// `pc_ast_cache`, `engine`, `rev`, and clears any deferred compaction flag cleanly (`C7 P1-04`).
+    /// Restores history, `designs`, `removed_designs`, `pc_entries`, `html_cache`, `live_html_cache`,
+    /// `mount_index`, `pc_ast_cache`, `engine`, `rev`, and clears any deferred compaction flag cleanly (`C7 P1-04`).
     pub(super) fn restore_rollback_snapshot(&mut self, snap: SessionRollbackSnapshot) {
         let _ = self
             .workspace
             .history_mut()
             .rollback_failed_commit_with_undo(snap.prev_rev, snap.prev_undo);
         self.designs = snap.prev_designs;
+        self.removed_designs = snap.prev_removed_designs;
         self.pc_entries = snap.prev_pc_entries;
         self.html_cache = snap.prev_html_cache;
         self.live_html_cache = snap.prev_live_html_cache;

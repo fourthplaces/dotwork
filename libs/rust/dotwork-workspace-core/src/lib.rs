@@ -17,9 +17,8 @@ pub use paths::{
     MAX_PC_REV_HISTORY,
 };
 pub use receipts::{
-    issue_confirm_metadata_receipt, issue_prepared_keep_receipt, issue_staged_draft_receipt,
-    verify_confirm_metadata_receipt, verify_prepared_keep_receipt, verify_staged_draft_receipt,
-    ConfirmMetadataBasis, PreparedKeepBasis, ReceiptError, SerializedReceipt, StagedDraftBasis,
+    issue_staged_draft_receipt, verify_staged_draft_receipt, ReceiptError, SerializedReceipt,
+    StagedDraftBasis,
 };
 
 /// Compute lowercase hex SHA-256 of arbitrary bytes.

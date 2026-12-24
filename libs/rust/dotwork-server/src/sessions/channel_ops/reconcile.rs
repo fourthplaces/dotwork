@@ -258,31 +258,44 @@ impl SessionStore {
                             conflicts: target_drift,
                         });
                     }
-                    if let Some(ref receipt) = sg.attest_receipt {
-                        if let Some(live_basis) = super::staging::build_live_staged_proposal_basis(
-                            workspace_id,
-                            s,
-                            sg.proposal_for_basis,
-                            sg.proposal_base_rev,
-                        ) {
-                            if let Err(err) = dotwork_workspace_core::verify_staged_draft_receipt(
-                                receipt,
-                                &live_basis,
-                            ) {
-                                return Ok(ChannelBatchOutcome::Rejected {
-                                    epoch: s.epoch,
-                                    rev: s.rev,
-                                    conflicts: vec![FieldConflict {
-                                        path: format!("staging/{}", sg.variation_id),
-                                        detail: crate::reconciler::ConflictReason::ConcurrentWrite {
-                                            conflicting_rev: s.rev,
-                                            by_actor: "workspace:attest".to_string(),
-                                            conflicting_path: err.to_string(),
-                                        },
-                                    }],
-                                });
-                            }
-                        }
+                    let Some(ref receipt) = sg.attest_receipt else {
+                        return Ok(ChannelBatchOutcome::Rejected {
+                            epoch: s.epoch,
+                            rev: s.rev,
+                            conflicts: vec![FieldConflict {
+                                path: format!("staging/{}", sg.variation_id),
+                                detail: crate::reconciler::ConflictReason::ConcurrentWrite {
+                                    conflicting_rev: s.rev,
+                                    by_actor: "workspace:attest".to_string(),
+                                    conflicting_path:
+                                        "Staged proposal is missing its server attest receipt."
+                                            .to_string(),
+                                },
+                            }],
+                        });
+                    };
+                    let live_basis = super::staging::build_live_staged_proposal_basis(
+                        workspace_id,
+                        s,
+                        sg.proposal_for_basis,
+                        sg.proposal_base_rev,
+                    )?;
+                    if let Err(err) = dotwork_workspace_core::verify_staged_draft_receipt(
+                        receipt,
+                        &live_basis,
+                    ) {
+                        return Ok(ChannelBatchOutcome::Rejected {
+                            epoch: s.epoch,
+                            rev: s.rev,
+                            conflicts: vec![FieldConflict {
+                                path: format!("staging/{}", sg.variation_id),
+                                detail: crate::reconciler::ConflictReason::ConcurrentWrite {
+                                    conflicting_rev: s.rev,
+                                    by_actor: "workspace:attest".to_string(),
+                                    conflicting_path: err.to_string(),
+                                },
+                            }],
+                        });
                     }
                 }
             }
@@ -825,7 +838,7 @@ impl SessionStore {
                     let reactor_report = committed.reactor_report;
 
                     for tid in &target_entry_ids {
-                        s.reconciler.mark_undone(tid, mark_undone);
+                        s.reconciler.mark_undone(tid, mark_undone, Some(rev));
                     }
                     let reverts = if mark_undone {
                         target_entry_ids.first().cloned()

@@ -15,19 +15,51 @@ use crate::observe::{StagingSet, VariationProposal};
 use crate::reconciler::{DesignFieldOp, StateOp};
 use crate::sessions::channel_ops::reconcile::sanitize_workspace_write_path;
 
+/// Collect the complete canonical touched workspace paths (`.pc`, `code/*`, and `assets/*`)
+/// plus live `.pc` incarnation snapshots for a staged proposal's `attest` basis (`C9 P2-02`).
+fn collect_staged_proposal_touched_paths(
+    proposal: &VariationProposal,
+) -> Result<Vec<dotwork_workspace_core::WorkspacePath>, String> {
+    let mut touched_paths = Vec::new();
+    for rel in proposal.staged_pc_target_incarnations.keys() {
+        let pc_rel = dotwork_workspace_core::PcRelPath::from_canonical(rel)
+            .map_err(|e| format!("Invalid staged .pc path `{rel}`: {e}"))?;
+        touched_paths.push(pc_rel.to_workspace_path());
+    }
+    for rel in proposal.code_writes.keys() {
+        let clean = sanitize_workspace_write_path(rel, true)?;
+        let ws = if clean.starts_with("code/") {
+            clean
+        } else {
+            format!("code/{clean}")
+        };
+        touched_paths.push(
+            dotwork_workspace_core::WorkspacePath::parse(&ws)
+                .map_err(|e| format!("Invalid staged code path `{rel}`: {e}"))?,
+        );
+    }
+    for rel in proposal.asset_writes.keys() {
+        let clean = sanitize_workspace_write_path(rel, false)?;
+        touched_paths.push(
+            dotwork_workspace_core::WorkspacePath::parse(&clean)
+                .map_err(|e| format!("Invalid staged asset path `{rel}`: {e}"))?,
+        );
+    }
+    Ok(touched_paths)
+}
+
 /// Build an unforgeable `dotwork-workspace-core` (`attest`) staged-draft receipt bound to the
-/// proposal's `base_rev`, canonical `.pc` targets, and captured `IncarnationId`s at admission time.
+/// proposal's `base_rev`, ALL canonical touched paths (`.pc`, `code/*`, `assets/*`), and
+/// captured `.pc` `IncarnationId`s at admission time (`C9 P2-02`: fail-closed, never optional).
 pub(in crate::sessions) fn build_staged_proposal_attest_receipt(
     workspace_id: &str,
     proposal: &VariationProposal,
-) -> Option<dotwork_workspace_core::SerializedReceipt> {
-    let mut touched_paths = Vec::new();
+) -> Result<dotwork_workspace_core::SerializedReceipt, String> {
+    let touched_paths = collect_staged_proposal_touched_paths(proposal)?;
     let mut pc_incarnations = BTreeMap::new();
     for (rel, inc) in &proposal.staged_pc_target_incarnations {
-        let Ok(pc_rel) = dotwork_workspace_core::PcRelPath::from_canonical(rel) else {
-            continue;
-        };
-        touched_paths.push(pc_rel.to_workspace_path());
+        let pc_rel = dotwork_workspace_core::PcRelPath::from_canonical(rel)
+            .map_err(|e| format!("Invalid staged .pc path `{rel}`: {e}"))?;
         pc_incarnations.insert(pc_rel, inc.map(dotwork_workspace_core::IncarnationId));
     }
     let basis = dotwork_workspace_core::StagedDraftBasis::new(
@@ -37,25 +69,24 @@ pub(in crate::sessions) fn build_staged_proposal_attest_receipt(
         touched_paths,
         pc_incarnations,
     )
-    .ok()?;
-    dotwork_workspace_core::issue_staged_draft_receipt(&basis).ok()
+    .map_err(|e| format!("Failed to construct staged draft basis: {e}"))?;
+    dotwork_workspace_core::issue_staged_draft_receipt(&basis)
+        .map_err(|e| format!("Failed to issue staged draft attest receipt: {e}"))
 }
 
 /// Build the live `dotwork-workspace-core::StagedDraftBasis` under the write lock to verify the
-/// proposal's `attest` receipt against LIVE `.pc` incarnations!
+/// proposal's `attest` receipt against LIVE `.pc` incarnations and touched paths!
 pub(in crate::sessions) fn build_live_staged_proposal_basis(
     workspace_id: &str,
     s: &Session,
     proposal: &VariationProposal,
     base_rev: u64,
-) -> Option<dotwork_workspace_core::StagedDraftBasis> {
-    let mut touched_paths = Vec::new();
+) -> Result<dotwork_workspace_core::StagedDraftBasis, String> {
+    let touched_paths = collect_staged_proposal_touched_paths(proposal)?;
     let mut pc_incarnations = BTreeMap::new();
     for rel in proposal.staged_pc_target_incarnations.keys() {
-        let Ok(pc_rel) = dotwork_workspace_core::PcRelPath::from_canonical(rel) else {
-            continue;
-        };
-        touched_paths.push(pc_rel.to_workspace_path());
+        let pc_rel = dotwork_workspace_core::PcRelPath::from_canonical(rel)
+            .map_err(|e| format!("Invalid staged .pc path `{rel}`: {e}"))?;
         pc_incarnations.insert(pc_rel, s.pc_current_incarnation(rel));
     }
     dotwork_workspace_core::StagedDraftBasis::new(
@@ -65,7 +96,7 @@ pub(in crate::sessions) fn build_live_staged_proposal_basis(
         touched_paths,
         pc_incarnations,
     )
-    .ok()
+    .map_err(|e| format!("Failed to construct live staged draft basis: {e}"))
 }
 
 /// Lower a [`VariationProposal`] into canonical, algebraically invertible [`StateOp`]s
@@ -156,14 +187,11 @@ pub(crate) fn install_staged_proposal_into_session(
     proposal.staged_pc_target_existed = target_existed;
     proposal.staged_pc_target_incarnations = target_incarnations;
 
+    let receipt = build_staged_proposal_attest_receipt(workspace_id, &proposal)?;
     s.staging.next_staged_seq = s.staging.next_staged_seq.saturating_add(1);
     let seq = s.staging.next_staged_seq;
     s.staging.staged_seqs.insert(proposal.id.clone(), seq);
-    if let Some(receipt) = build_staged_proposal_attest_receipt(workspace_id, &proposal) {
-        s.staging.staged_receipts.insert(proposal.id.clone(), receipt);
-    } else {
-        s.staging.staged_receipts.remove(&proposal.id);
-    }
+    s.staging.staged_receipts.insert(proposal.id.clone(), receipt);
 
     if let Some(existing) = s.staging.proposals.iter_mut().find(|p| p.id == proposal.id) {
         *existing = proposal.clone();

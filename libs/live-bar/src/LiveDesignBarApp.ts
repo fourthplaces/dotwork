@@ -1097,13 +1097,13 @@ export function mountLiveDesignBarApp(
     return cfg.manifest?.draftTreeSha256 ?? cfg.manifest?.mainTreeSha256 ?? '';
   }
 
-  async function refreshConfig() {
+  async function refreshConfig(): Promise<boolean> {
     const reqSeq = ++configReqSeq;
     try {
       const res = await fetch('/__dotwork/config', { cache: 'no-store' });
-      if (!res.ok || destroyed || reqSeq < appliedConfigReqSeq) return;
+      if (!res.ok || destroyed || reqSeq < appliedConfigReqSeq) return false;
       const data = (await res.json()) as BarConfigResponse;
-      if (destroyed || reqSeq < appliedConfigReqSeq) return;
+      if (destroyed || reqSeq < appliedConfigReqSeq) return false;
       appliedConfigReqSeq = reqSeq;
       const prevSessionId = config?.sessionId;
       const prevRefName = config?.refName;
@@ -1218,8 +1218,10 @@ export function mountLiveDesignBarApp(
           }
         }
       }
+      return true;
     } catch {
       // Daemon offline / restarting
+      return false;
     }
   }
 
@@ -2014,15 +2016,11 @@ export function mountLiveDesignBarApp(
         }
         if (frame.type === 'replace') {
           dropFlightCss();
-          void refreshConfig()
-            .then(() => {
-              if (incomingCursor && liveManifestSource === es && !destroyed) {
-                liveManifestCursor = incomingCursor;
-              }
-            })
-            .catch(() => {
-              // Do not advance cursor when refresh failed so reconnect re-fetches!
-            });
+          void refreshConfig().then((applied) => {
+            if (applied && incomingCursor && liveManifestSource === es && !destroyed) {
+              liveManifestCursor = incomingCursor;
+            }
+          });
         }
       } catch {
         // ignore malformed frame

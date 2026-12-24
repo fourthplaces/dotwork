@@ -144,12 +144,16 @@ export class DraftOverlayController {
     return this.stateMachine.views.state();
   }
 
+  private static own<T>(rec: Readonly<Record<string, T>>, key: string): T | undefined {
+    return Object.prototype.hasOwnProperty.call(rec, key) ? rec[key] : undefined;
+  }
+
   private currentOverrideSubGen(refName: string): number {
-    return this.stateMachine.views.state().overrideSubs[refName]?.gen ?? 0;
+    return DraftOverlayController.own(this.stateMachine.views.state().overrideSubs, refName)?.gen ?? 0;
   }
 
   private isSubscribedOverride(refName: string): boolean {
-    return refName in this.stateMachine.views.state().overrideSubs;
+    return Object.prototype.hasOwnProperty.call(this.stateMachine.views.state().overrideSubs, refName);
   }
 
   private recordSubscribedOverrideRef(
@@ -277,7 +281,7 @@ export class DraftOverlayController {
       : this.recordSubscribedOverrideRef(cleanRef);
 
     this.stateMachine.in.beginOverrideOp({ refName: cleanRef, bumpReqSeq: true });
-    const seq = this.stateMachine.views.state().overrideReqSeq[cleanRef] ?? 0;
+    const seq = DraftOverlayController.own(this.stateMachine.views.state().overrideReqSeq, cleanRef) ?? 0;
 
     try {
       const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/manifest?ref=${encodeURIComponent(cleanRef)}`;
@@ -308,7 +312,8 @@ export class DraftOverlayController {
         };
       }
 
-      const appliedBefore = this.stateMachine.views.state().overrideAppliedSeq[cleanRef] ?? 0;
+      const appliedBefore =
+        DraftOverlayController.own(this.stateMachine.views.state().overrideAppliedSeq, cleanRef) ?? 0;
       const knownPaths = Array.from(
         new Set([...changedPaths, ...this.toWorkspacePcPaths(next.pcFiles)].filter(Boolean)),
       );
@@ -332,8 +337,8 @@ export class DraftOverlayController {
         };
       }
       const st = this.stateMachine.views.state();
-      const current = st.overrideCache[cleanRef];
-      const lastAccepted = st.overrideLastAccepted[cleanRef];
+      const current = DraftOverlayController.own(st.overrideCache, cleanRef);
+      const lastAccepted = DraftOverlayController.own(st.overrideLastAccepted, cleanRef);
       return {
         manifest: (current?.manifest ?? lastAccepted?.manifest ?? next) as LiveDraftManifest,
         treeSha256: current?.treeSha256 ?? lastAccepted?.treeSha256 ?? treeSha256,
@@ -602,7 +607,7 @@ export class DraftOverlayController {
       if (isExplicitForeignOverride && trimmedOverride) {
         const st = this.stateMachine.views.state();
         if (!(trimmedOverride in st.overrideCache)) {
-          const fallbackSeq = st.overrideReqSeq[trimmedOverride] ?? 0;
+          const fallbackSeq = DraftOverlayController.own(st.overrideReqSeq, trimmedOverride) ?? 0;
           try {
             const initialRefresh = await this.refreshManifestForRef(trimmedOverride, {
               requireActiveSubscription: true,
@@ -641,9 +646,9 @@ export class DraftOverlayController {
         }
         const stNow = this.stateMachine.views.state();
         return (
-          stNow.overrideCache[trimmedOverride]?.treeSha256 ||
-          stNow.overrideLastAccepted[trimmedOverride]?.treeSha256 ||
-          stNow.overrideSubs[trimmedOverride]?.lastTreeSha ||
+          DraftOverlayController.own(stNow.overrideCache, trimmedOverride)?.treeSha256 ||
+          DraftOverlayController.own(stNow.overrideLastAccepted, trimmedOverride)?.treeSha256 ||
+          DraftOverlayController.own(stNow.overrideSubs, trimmedOverride)?.lastTreeSha ||
           ''
         );
       };
@@ -994,8 +999,8 @@ export class DraftOverlayController {
             continue;
           }
           const gapSubGen = this.currentOverrideSubGen(oRef);
-          const prevOverride = curSt.overrideCache[oRef];
-          const prevSub = curSt.overrideSubs[oRef];
+          const prevOverride = DraftOverlayController.own(curSt.overrideCache, oRef);
+          const prevSub = DraftOverlayController.own(curSt.overrideSubs, oRef);
           const prevOverrideTree = prevOverride?.treeSha256 ?? prevSub?.lastTreeSha ?? '';
           const prevOverridePaths = prevOverride?.changedPaths ?? [];
           const prevOverridePcPaths =
@@ -1179,7 +1184,8 @@ export class DraftOverlayController {
                     // C7 (`P2-04`): Capture override subscription generation BEFORE any `await`
                     // so a retire+resubscribe during an intervening main refresh cannot hijack
                     // the new subscription's generation!
-                    const initialOverrideSubGen = stNow.overrideSubs[evRef]?.gen ?? 0;
+                    const initialOverrideSubGen =
+                      DraftOverlayController.own(stNow.overrideSubs, evRef)?.gen ?? 0;
                     if (evType === 'live_draft_saved' && stNow.watchingExplicitMain) {
                       this.compileCache.clear();
                       await this.refreshManifest().catch(() => {});
@@ -1209,8 +1215,8 @@ export class DraftOverlayController {
                     ) {
                       continue;
                     }
-                    const prevOverrideEntry = stNow.overrideCache[evRef];
-                    const prevOverrideSub = stNow.overrideSubs[evRef];
+                    const prevOverrideEntry = DraftOverlayController.own(stNow.overrideCache, evRef);
+                    const prevOverrideSub = DraftOverlayController.own(stNow.overrideSubs, evRef);
                     const prevOverridePaths = prevOverrideEntry?.changedPaths ?? [];
                     const prevOverridePcPaths =
                       prevOverrideEntry?.manifest?.pcFiles !== undefined
@@ -1223,7 +1229,7 @@ export class DraftOverlayController {
                     let refreshedOverridePaths: string[] = [];
                     let refreshedOverridePcPaths: string[] = [];
                     let refreshedStillHasDraft: boolean | null = null;
-                    const sseFallbackSeq = stNow.overrideReqSeq[evRef] ?? 0;
+                    const sseFallbackSeq = DraftOverlayController.own(stNow.overrideReqSeq, evRef) ?? 0;
                     const sseSubGen = initialOverrideSubGen || this.currentOverrideSubGen(evRef);
 
                     try {
@@ -1242,7 +1248,8 @@ export class DraftOverlayController {
                         continue;
                       }
                       const postErrSt = this.stateMachine.views.state();
-                      const appliedSeq = postErrSt.overrideAppliedSeq[evRef] ?? 0;
+                      const appliedSeq =
+                        DraftOverlayController.own(postErrSt.overrideAppliedSeq, evRef) ?? 0;
                       if (overrideTree && appliedSeq <= sseFallbackSeq) {
                         this.stateMachine.in.fallbackCacheOverride({
                           refName: evRef,
@@ -1254,7 +1261,8 @@ export class DraftOverlayController {
                         });
                       } else if (appliedSeq > sseFallbackSeq) {
                         const newer =
-                          postErrSt.overrideCache[evRef] ?? postErrSt.overrideLastAccepted[evRef];
+                          DraftOverlayController.own(postErrSt.overrideCache, evRef) ??
+                          DraftOverlayController.own(postErrSt.overrideLastAccepted, evRef);
                         if (newer?.treeSha256) overrideTree = newer.treeSha256;
                         if (newer?.changedPaths) refreshedOverridePaths = [...newer.changedPaths];
                         if (newer?.manifest?.pcFiles) {
@@ -1319,8 +1327,16 @@ export class DraftOverlayController {
                       ].filter(Boolean),
                     ),
                   );
+                  // C9 (`P1-09`): Only attach `liveCssPatch` when the event's `treeSha256`
+                  // matches the newly refreshed `effectiveTreeSha` so a delayed older CSS patch
+                  // is NEVER misattributed to a newer tree revision!
+                  const payloadTreeSha =
+                    typeof payload.treeSha256 === 'string' ? payload.treeSha256.trim() : '';
+                  const nextEffectiveTree = this.effectiveTreeSha();
                   const liveCssPatch =
                     this.getMode() !== 'disk' &&
+                    payloadTreeSha.length > 0 &&
+                    payloadTreeSha === nextEffectiveTree &&
                     typeof payload.liveCssPatch === 'object' &&
                     payload.liveCssPatch !== null
                       ? (payload.liveCssPatch as Record<string, string>)
@@ -1332,7 +1348,7 @@ export class DraftOverlayController {
                         : evType === 'live_draft_discarded'
                           ? 'draft_discarded'
                           : 'draft_updated',
-                    treeSha256: this.effectiveTreeSha(),
+                    treeSha256: nextEffectiveTree,
                     mode: this.getMode(),
                     changedPaths: mergedPaths,
                     liveCssPatch,
@@ -1441,19 +1457,24 @@ export class DraftOverlayController {
                 continue;
               }
               if (frame.type === 'replace' && frame.value && typeof frame.value === 'object') {
+                const curManifest = this.getManifest();
                 const prevTree = this.effectiveTreeSha();
-                const prevPaths = (this.getManifest()?.changedPaths ?? []).map((c) => c.path);
-                const prevMainPcPaths = this.toWorkspacePcPaths(this.getManifest()?.pcFiles);
-                const frameTree =
-                  this.getMode() === 'disk' || !frame.value.hasDraft
-                    ? frame.value.mainTreeSha256
-                    : frame.value.draftTreeSha256;
+                const prevPaths = (curManifest?.changedPaths ?? []).map((c) => c.path);
+                const prevMainPcPaths = this.toWorkspacePcPaths(curManifest?.pcFiles);
+                // C9 (`P1-09`): Compare BOTH `mainTreeSha256`, `draftTreeSha256`, and `hasDraft`
+                // (not just the currently active mode's tree!) so disk-mode draft replacements
+                // still refresh the stored manifest before acknowledging the cursor!
+                const manifestChanged =
+                  !curManifest ||
+                  curManifest.hasDraft !== frame.value.hasDraft ||
+                  curManifest.mainTreeSha256 !== frame.value.mainTreeSha256 ||
+                  curManifest.draftTreeSha256 !== frame.value.draftTreeSha256;
                 let appliedOk = true;
-                if (!this.getManifest()) {
+                if (!curManifest) {
                   this.stateMachine.in.beginMainFetch();
                   const seq = this.stateMachine.views.state().manifestReqSeq;
                   this.stateMachine.in.commitMainManifest({ seq, manifest: frame.value });
-                } else if (frameTree && frameTree !== prevTree) {
+                } else if (manifestChanged) {
                   try {
                     await this.refreshManifest();
                   } catch {

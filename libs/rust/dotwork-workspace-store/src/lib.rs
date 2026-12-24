@@ -1,4 +1,4 @@
-//! OS-boundary project-root exclusive locking and symlink-free host path containment for Dotwork.
+//! OS-boundary symlink-free host path containment for Dotwork.
 //!
 //! Enforced by Wall 15g (`scripts/check-walls.mjs`):
 //! - `#![forbid(unsafe_code)]`
@@ -7,9 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
-pub mod lock;
 pub mod path_guard;
 
 pub use error::StoreError;
-pub use lock::ProjectRootLock;
 pub use path_guard::resolve_safe_host_path;

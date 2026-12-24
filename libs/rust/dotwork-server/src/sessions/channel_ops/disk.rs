@@ -771,7 +771,16 @@ impl SessionStore {
             s.rev = commit.rev;
             let rev = s.rev;
             let epoch = s.epoch;
-            s.record_pc_rev_snapshot(clean, rev, normalized_text.clone());
+            if is_gross_rewrite {
+                // C9 (`P0-04`): A gross disk rewrite / branch switch MUST establish a conservative
+                // concurrency barrier for legacy `baseRev`-only callers too: advance
+                // `retained_rev_floor` AND break the file's incarnation so delayed pre-rewrite
+                // operations (including `PcRemove`) can NEVER silently clobber the rewritten doc!
+                s.reconciler.invalidate_undo_entries_after_global_restore(rev);
+                s.record_pc_rev_incarnation_break(clean, rev, normalized_text.clone());
+            } else {
+                s.record_pc_rev_snapshot(clean, rev, normalized_text.clone());
+            }
 
             if merged_with_studio_head {
                 if let Some(flushed) = s.last_flushed_disk_pc.get_mut(clean) {
@@ -798,6 +807,7 @@ impl SessionStore {
             // Recompile HTML cache & compute live HMR patches for connected Studio tabs,
             // capturing any reactor-induced metadata changes for concurrency accounting (`C7 P1-07`)!
             let pre_reactor_meta = s.workspace.meta().clone();
+            let full_for_touch = format!("pc/{clean}");
             let reactor_report = s.run_reactors(
                 &self.reactors,
                 &[full],
@@ -812,7 +822,17 @@ impl SessionStore {
                 .map(|p| FieldPath::parse(&p))
                 .collect();
 
-            if !is_gross_rewrite {
+            if is_gross_rewrite {
+                let mut barrier_paths = vec![FieldPath::from_workspace_path(&full_for_touch)];
+                barrier_paths.extend(induced_meta_fps);
+                s.reconciler.record_concurrency_touch(
+                    rev,
+                    now_ms,
+                    disk_actor,
+                    format!("Gross disk rewrite: {clean}"),
+                    barrier_paths,
+                );
+            } else {
                 let entry = s.reconciler.record_committed_with_meta(
                     rev,
                     now_ms,

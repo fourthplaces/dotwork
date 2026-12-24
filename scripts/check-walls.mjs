@@ -537,7 +537,7 @@ for (const f of all) {
       ]) {
         if (
           new RegExp(
-            `(?:^\\s*(?:${bad}(?:\\.workspace)?\\s*=|\\[(?:dev-|build-)?dependencies\\.${bad}\\])|\\bpackage\\s*=\\s*["']${bad}["'])`,
+            `(?:^\\s*["']?${bad}["']?(?:\\.workspace)?\\s*=|^\\s*\\[(?:target\\.[^\\]]+\\.)?(?:dev-|build-)?dependencies\\.["']?${bad}["']?\\]|\\bpackage\\s*=\\s*["']${bad}["'])`,
             'm',
           ).test(f.text)
         ) {
@@ -549,16 +549,17 @@ for (const f of all) {
         ['std::fs', /(?:::)?\bstd::(?:fs\b|\{[^}]*\bfs\b)/],
         ['std::net', /(?:::)?\bstd::(?:net\b|\{[^}]*\bnet\b)/],
         ['std::process', /(?:::)?\bstd::(?:process\b|\{[^}]*\bprocess\b)/],
+        ['aliased std', /\buse\s+(?:::)?std\s+as\b|\bextern\s+crate\s+std\s+as\b/],
         ['std::time::SystemTime', /\bSystemTime\b/],
-        ['tokio', /\btokio(?:::|\b\s*;)/],
-        ['rusqlite', /\brusqlite(?:::|\b\s*;)/],
+        ['tokio', /\btokio(?:::|\b\s*;|\s+as\b)/],
+        ['rusqlite', /\brusqlite(?:::|\b\s*;|\s+as\b)/],
       ]) {
         if (re.test(f.code)) fail(15, f, `dotwork-workspace-core/src uses ${label} (must stay pure zero-I/O)`);
       }
     }
   }
   // Wall 15g (Workspace Store Isolation): libs/rust/dotwork-workspace-store owns OS-boundary
-  // project-root locking and symlink-free host path containment — zero HTTP/axum/server/GPU deps.
+  // symlink-free host path containment — zero HTTP/axum/server/GPU deps.
   if (f.rel.startsWith('libs/rust/dotwork-workspace-store/')) {
     if (f.rel.endsWith('Cargo.toml')) {
       for (const bad of [
@@ -575,7 +576,7 @@ for (const f of all) {
       ]) {
         if (
           new RegExp(
-            `(?:^\\s*(?:${bad}(?:\\.workspace)?\\s*=|\\[(?:dev-|build-)?dependencies\\.${bad}\\])|\\bpackage\\s*=\\s*["']${bad}["'])`,
+            `(?:^\\s*["']?${bad}["']?(?:\\.workspace)?\\s*=|^\\s*\\[(?:target\\.[^\\]]+\\.)?(?:dev-|build-)?dependencies\\.["']?${bad}["']?\\]|\\bpackage\\s*=\\s*["']${bad}["'])`,
             'm',
           ).test(f.text)
         ) {

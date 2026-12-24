@@ -451,6 +451,10 @@ pub struct ReconcileEntry {
     pub touched_paths: Vec<FieldPath>,
     #[serde(default)]
     pub undone: bool,
+    /// C9 (`P1-01`): Workspace revision at which this entry was undone, used as the concurrency
+    /// base for `redo_actor()` so legitimate create -> Undo -> Redo is never blocked by its own Undo!
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone_at_rev: Option<u64>,
     /// Optional tx id this entry reverted/undid (prevents undoing an undo as a normal forward op).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverts_tx_id: Option<String>,
@@ -1243,6 +1247,7 @@ impl SessionReconciler {
             inverse_ops,
             touched_paths,
             undone: false,
+            undone_at_rev: None,
             reverts_tx_id,
         };
         self.entries.push(entry.clone());
@@ -1292,6 +1297,7 @@ impl SessionReconciler {
             inverse_ops: Vec::new(),
             touched_paths,
             undone: true,
+            undone_at_rev: None,
             reverts_tx_id: None,
         };
         self.entries.push(entry);
@@ -1453,9 +1459,10 @@ impl SessionReconciler {
         })
     }
 
-    pub fn mark_undone(&mut self, tx_id: &str, undone: bool) {
+    pub fn mark_undone(&mut self, tx_id: &str, undone: bool, at_rev: Option<u64>) {
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == tx_id) {
             entry.undone = undone;
+            entry.undone_at_rev = if undone { at_rev } else { None };
         }
     }
 

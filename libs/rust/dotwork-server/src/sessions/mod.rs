@@ -418,6 +418,9 @@ pub struct Session {
     pub rev: u64,
     pub active_design_id: String,
     pub designs: Vec<SessionDesign>,
+    /// C9 (`P1-04`): Archive of designs removed via `design.remove` so global Undo/Restore can
+    /// reconstruct the full `SessionDesign` object whenever history restores its ID!
+    pub removed_designs: BTreeMap<String, SessionDesign>,
     pub sources: Vec<ProjectSourceItem>,
     pub pc_entries: Vec<PcEntrypoint>,
     pub workspace: WorkspaceDocumentStore,
@@ -707,6 +710,15 @@ impl Session {
                 label.into(),
                 touched_fps,
             );
+        }
+    }
+
+    /// Record an explicit incarnation break for `clean_rel_path` at `rev` (e.g. gross disk rewrite)
+    /// so any guarded op based before `rev` fails closed (`C9 P0-04`).
+    pub fn record_pc_rev_incarnation_break(&mut self, clean_rel_path: &str, rev: u64, content: String) {
+        if let Ok(rel) = dotwork_workspace_core::PcRelPath::from_canonical(clean_rel_path) {
+            self.pc_incarnations
+                .record_incarnation_break(&rel, rev, content);
         }
     }
 
@@ -2983,6 +2995,7 @@ impl SessionStore {
             rev: 1,
             active_design_id,
             designs,
+            removed_designs: BTreeMap::new(),
             sources,
             pc_entries,
             workspace,
@@ -3208,6 +3221,23 @@ impl SessionStore {
         // can attach directly to `DOTWORK_SESSION_ID` instead of opening a duplicate session!
         // Release startup persist lock now that recovery + initial snapshot + baselines completed.
         drop(_startup_persist_lock);
+        // C9 (`P0-01`): When a persisted history head already exists on disk, eagerly hydrate it
+        // BEFORE exposing the reopened session to any mutation so authoritative `rev`, history DAG,
+        // and reconciler floor are active from the very first request! If no head exists yet on a
+        // fresh project, keep `persisted_drafts_hydrated = false` so sibling sessions opening
+        // concurrently can still hydrate once the first head is created; if the existing head is
+        // corrupt/unreadable, `persisted_drafts_hydrated` also stays `false` to fail closed.
+        let has_existing_persisted_head = session
+            .draft_persist_anchor()
+            .map(super::sessions::live_draft::live_draft_persist_dir)
+            .is_some_and(|dir| dir.join("head.json").is_file());
+        if has_existing_persisted_head {
+            let _ = self.hydrate_persisted_live_draft_if_present(
+                &mut session,
+                crate::history_engine::MAIN_REF,
+            );
+        }
+        let initial_rev = session.rev;
         id_reservation.commit(session);
 
         let managed_web_stage_res: Result<Option<Arc<dotwork_env::ManagedWebStage>>, String> =
@@ -3271,8 +3301,8 @@ impl SessionStore {
             s.managed_web_stage = managed_web_stage;
             s.snapshot_json()
         };
-        self.emit(&id, "session_opened", 1, json!({ "sessionId": id }));
-        Ok((id, 1, snap))
+        self.emit(&id, "session_opened", initial_rev, json!({ "sessionId": id }));
+        Ok((id, initial_rev, snap))
     }
 
     pub fn close_session(&self, session_id: &str) -> Result<(), String> {
@@ -5253,6 +5283,29 @@ impl Session {
         self.active_design_id = meta.active_design_id.clone();
         self.last_style_id = meta.last_style_id.clone();
         self.pc_entries = meta.pc_entries.clone();
+        // C9 (`P1-04`): Restore any archived `SessionDesign` present in `meta.design_states` and
+        // archive any live `SessionDesign` absent from `meta.design_states` (when design_states is
+        // populated or designs were previously removed) so Undo/Redo of `design.remove` is exact!
+        if !self.removed_designs.is_empty() {
+            for id in meta.design_states.keys() {
+                if !self.designs.iter().any(|d| d.id == *id) {
+                    if let Some(restored) = self.removed_designs.remove(id) {
+                        self.designs.push(restored);
+                    }
+                }
+            }
+            if !meta.design_states.is_empty() {
+                let mut kept = Vec::with_capacity(self.designs.len());
+                for d in self.designs.drain(..) {
+                    if meta.design_states.contains_key(&d.id) {
+                        kept.push(d);
+                    } else {
+                        self.removed_designs.insert(d.id.clone(), d);
+                    }
+                }
+                self.designs = kept;
+            }
+        }
         for d in &mut self.designs {
             if let Some(st) = meta.design_states.get(&d.id) {
                 d.params = st.params.clone();
@@ -5623,7 +5676,7 @@ impl Session {
                 .into_iter()
                 .map(|p| p.lean_snapshot())
                 .collect::<Vec<_>>(),
-            "staging": self.staging,
+            "staging": self.staging.public_only_projection(),
             "reconciler": {
                 "locks": self.reconciler.active_locks(),
                 "leases": self.reconciler.active_leases(),

@@ -190,7 +190,8 @@ impl SessionStore {
                     )?;
 
                     if let Some((target_tx_id, flag)) = mark_undone {
-                        s.reconciler.mark_undone(&target_tx_id, flag);
+                        s.reconciler
+                            .mark_undone(&target_tx_id, flag, Some(committed.rev));
                     }
                     let entry = s.reconciler.record_committed(
                         committed.rev,
@@ -527,12 +528,15 @@ impl SessionStore {
             return Ok(None);
         };
         let label = format!("Redo: {}", entry.label);
-        // C7 (`P1-09`): Supply `Some(entry.rev)` as concurrency base!
+        // C9 (`P1-01`): Use `undone_at_rev` (the revision produced by Undo) as the concurrency
+        // base for Redo so legitimate create -> Undo -> Redo is never blocked by its own Undo,
+        // while any peer edit after Undo STILL conflicts!
+        let redo_base_rev = entry.undone_at_rev.or(Some(entry.rev));
         let outcome = self.reconcile_batch_core_inner(
             session_id,
             actor,
             &label,
-            Some(entry.rev),
+            redo_base_rev,
             entry.forward_ops,
             ConflictPolicy::RejectOnConflict,
             None,

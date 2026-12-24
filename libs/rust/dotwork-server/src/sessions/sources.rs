@@ -927,7 +927,7 @@ impl SessionStore {
         art_direction: Option<String>,
         checkpoint_label: Option<String>,
     ) -> Result<(SynthesizedOutput, Value, String), String> {
-        let (title, sources, sources_files, rev_now) = {
+        let (title, sources, sources_files, rev_now, incarnation_now) = {
             let guard = self.read_session(session_id)?;
             let s = &*guard;
             (
@@ -935,6 +935,7 @@ impl SessionStore {
                 s.sources.clone(),
                 s.workspace.bytes_map_under("sources/"),
                 s.rev,
+                s.incarnation,
             )
         };
 
@@ -1012,6 +1013,7 @@ impl SessionStore {
             author,
             checkpoint_label,
             Some(rev_now),
+            Some(incarnation_now),
         )
     }
 
@@ -1034,9 +1036,11 @@ impl SessionStore {
         author: &str,
         checkpoint_label: Option<String>,
         expected_base_rev: Option<u64>,
+        expected_incarnation: Option<u64>,
     ) -> Result<(SynthesizedOutput, Value, String), String> {
         let (rev, snap, checkpoint_id, reactor_events) = {
-            let mut guard = self.write_session(session_id)?;
+            // C9 (`P1-05`): Fence async synthesis against session close+reopen with the same ID!
+            let mut guard = self.write_session_for_incarnation(session_id, expected_incarnation)?;
             let s = &mut *guard;
 
             // P0.8: Verify the workspace did NOT advance while asynchronous synthesis was running
@@ -1058,15 +1062,49 @@ impl SessionStore {
             } else {
                 None
             };
+            // C9 (`P1-06`, `P2-03`): Validate all synthesized staged variations (private ownership,
+            // base_rev, and workspace path safety) UPFRONT before mutating any session or workspace state!
+            let is_owner = collab_guard::is_local_owner_id(author)
+                || author == "p:local-owner"
+                || author == "human:designer";
+            for v in &synth.staged_variations {
+                if s.staging
+                    .proposals
+                    .iter()
+                    .any(|existing| existing.id == v.id && existing.private && existing.origin != author)
+                    && !is_owner
+                {
+                    return Err(format!(
+                        "Permission denied: synthesized proposal \"{}\" collides with another participant's private draft.",
+                        v.id
+                    ));
+                }
+                if let Some(br) = v.base_rev {
+                    dotwork_workspace_core::validate_base_rev(Some(br), s.rev)?;
+                }
+                for rel in v.code_writes.keys() {
+                    let clean = super::channel_ops::sanitize_workspace_write_path(rel, true)?;
+                    let ws = if clean.starts_with("code/") {
+                        clean
+                    } else {
+                        format!("code/{clean}")
+                    };
+                    dotwork_workspace_core::WorkspacePath::parse(&ws)
+                        .map_err(|e| format!("Invalid synthesized code path `{rel}`: {e}"))?;
+                }
+                for rel in v.asset_writes.keys() {
+                    let clean = super::channel_ops::sanitize_workspace_write_path(rel, false)?;
+                    dotwork_workspace_core::WorkspacePath::parse(&clean)
+                        .map_err(|e| format!("Invalid synthesized asset path `{rel}`: {e}"))?;
+                }
+            }
+
             let prev_meta = s.workspace.meta().clone();
-            // P1.8: Snapshot `s.sources` BEFORE mutating palettes/derived artifacts so ANY error
-            // (disk freshness, commit, or persistence) restores `s.sources` cleanly!
+            // C9 (`P1-06`): Use the single shared `SessionRollbackSnapshot` (covering `designs`,
+            // `removed_designs`, `pc_entries`, `html_cache`, `live_html_cache`, `mount_index`,
+            // `pc_ast_cache`, `engine`, `rev`, and workspace history) + `prev_sources`!
+            let rollback_snap = s.capture_rollback_snapshot();
             let prev_sources = s.sources.clone();
-            let prev_pc_entries = s.pc_entries.clone();
-            let prev_engine = s.engine.clone();
-            let prev_render_module_id = s.render_module_id.clone();
-            let prev_last_style_id = s.last_style_id.clone();
-            let prev_designs = s.designs.clone();
 
             let label = checkpoint_label.unwrap_or_else(|| friendly_style_label(&synth.style_id));
             let by = if author.eq_ignore_ascii_case("ai")
@@ -1184,28 +1222,25 @@ impl SessionStore {
                         &next_meta,
                     ),
                 );
-                let active_foreign_locks: Vec<_> = s
-                    .reconciler
-                    .active_locks()
-                    .into_iter()
-                    .filter(|l| l.owner.as_deref() != Some(author))
-                    .map(|l| l.path)
+                // C9 (`P1-05`): Enforce BOTH active `FieldLock`s AND active `FieldLease`s across
+                // ALL original synthesis document writes AND metadata changes BEFORE commit!
+                let auth_fps: Vec<FieldPath> = lock_check_paths
+                    .iter()
+                    .map(|p| {
+                        if p.starts_with("design/") {
+                            FieldPath::parse(p)
+                        } else {
+                            FieldPath::from_workspace_path(p)
+                        }
+                    })
                     .collect();
-                let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
-                    &lock_check_paths,
-                    &active_foreign_locks,
-                );
-                if !lock_hits.is_empty() {
+                if let Err(err) = s
+                    .reconciler
+                    .check_paths_authorized(author, None, &auth_fps, now_epoch_ms())
+                {
                     s.sources = prev_sources;
-                    s.pc_entries = prev_pc_entries;
-                    s.engine = prev_engine;
-                    s.render_module_id = prev_render_module_id;
-                    s.last_style_id = prev_last_style_id;
-                    s.designs = prev_designs;
-                    return Err(format!(
-                        "Synthesis blocked by active FieldLock(s): {}",
-                        lock_hits.join(", ")
-                    ));
+                    s.restore_rollback_snapshot(rollback_snap);
+                    return Err(format!("Synthesis blocked by active lock/lease: {err}"));
                 }
             }
             tx.next_meta = Some(next_meta);
@@ -1225,11 +1260,7 @@ impl SessionStore {
                     Ok(fps) => Some(fps),
                     Err(err) => {
                         s.sources = prev_sources;
-                        s.pc_entries = prev_pc_entries;
-                        s.engine = prev_engine;
-                        s.render_module_id = prev_render_module_id;
-                        s.last_style_id = prev_last_style_id;
-                        s.designs = prev_designs;
+                        s.restore_rollback_snapshot(rollback_snap);
                         return Err(format!("Synthesis blocked by newer disk edits: {err}"));
                     }
                 }
@@ -1265,21 +1296,13 @@ impl SessionStore {
                     _ => {}
                 }
             }
-            let prev_rev = s.workspace.history().rev();
-            let prev_undo = s.workspace.history().undo_snapshot();
-            let prev_html_cache = s.html_cache.clone();
             let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let commit = match s.workspace.commit(tx) {
                 Ok(c) => c,
                 Err(err) => {
                     s.sources = prev_sources;
-                    s.pc_entries = prev_pc_entries;
-                    s.engine = prev_engine;
-                    s.render_module_id = prev_render_module_id;
-                    s.last_style_id = prev_last_style_id;
-                    s.designs = prev_designs;
-                    s.maybe_auto_compact_and_prune();
+                    s.restore_rollback_snapshot(rollback_snap);
                     return Err(err);
                 }
             };
@@ -1296,21 +1319,8 @@ impl SessionStore {
                 ) {
                     Ok(pair) => pair,
                     Err(err) => {
-                        let _ = s
-                            .workspace
-                            .history_mut()
-                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                        let next_meta = s.workspace.meta().clone();
-                        s.apply_meta(&next_meta);
                         s.sources = prev_sources;
-                        s.pc_entries = prev_pc_entries;
-                        s.html_cache = prev_html_cache;
-                        s.engine = prev_engine;
-                        s.render_module_id = prev_render_module_id;
-                        s.last_style_id = prev_last_style_id;
-                        s.designs = prev_designs;
-                        s.rev = prev_rev;
-                        s.maybe_auto_compact_and_prune();
+                        s.restore_rollback_snapshot(rollback_snap);
                         return Err(err);
                     }
                 };
@@ -1324,21 +1334,8 @@ impl SessionStore {
             ) {
                 Ok((_, warn)) => warn,
                 Err(err) => {
-                    let _ = s
-                        .workspace
-                        .history_mut()
-                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                    let next_meta = s.workspace.meta().clone();
-                    s.apply_meta(&next_meta);
                     s.sources = prev_sources;
-                    s.pc_entries = prev_pc_entries;
-                    s.html_cache = prev_html_cache;
-                    s.engine = prev_engine;
-                    s.render_module_id = prev_render_module_id;
-                    s.last_style_id = prev_last_style_id;
-                    s.designs = prev_designs;
-                    s.rev = prev_rev;
-                    s.maybe_auto_compact_and_prune();
+                    s.restore_rollback_snapshot(rollback_snap);
                     return Err(format!("Synthesis failed to persist `.pc` files: {err}"));
                 }
             };

@@ -441,6 +441,30 @@ impl StagingSet {
     pub fn find(&self, id: &str) -> Option<&VariationProposal> {
         self.proposals.iter().find(|p| p.id == id)
     }
+
+    /// C9 (`P0-03`): Return a public-safe projection excluding all `private: true` proposals
+    /// (and clearing `previewing_id` if it references a private proposal) for broadcasts,
+    /// `snapshot_json()`, and unfiltered LiveViews.
+    pub fn public_only_projection(&self) -> Self {
+        let proposals: Vec<VariationProposal> = self
+            .proposals
+            .iter()
+            .filter(|p| !p.private)
+            .cloned()
+            .collect();
+        let previewing_id = self
+            .previewing_id
+            .as_ref()
+            .filter(|id| proposals.iter().any(|p| &p.id == *id))
+            .cloned();
+        Self {
+            proposals,
+            previewing_id,
+            next_staged_seq: self.next_staged_seq,
+            staged_seqs: BTreeMap::new(),
+            staged_receipts: BTreeMap::new(),
+        }
+    }
 }
 
 /// One interactive input action executed on a live Studio canvas to verify `behavior.js`,
