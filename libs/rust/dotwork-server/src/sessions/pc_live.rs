@@ -2859,8 +2859,17 @@ public component {comp_name} {{\n\
         session_id: &str,
         entry_path: Option<&str>,
     ) -> Result<paperclip::PcLayerTree, String> {
+        self.pc_layer_tree_for_incarnation(session_id, entry_path, None)
+    }
+
+    pub fn pc_layer_tree_for_incarnation(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+        expected_incarnation: Option<u64>,
+    ) -> Result<paperclip::PcLayerTree, String> {
         let (entry, rev, graph_opt) = {
-            let guard = self.read_session(session_id)?;
+            let guard = self.read_session_for_incarnation(session_id, expected_incarnation)?;
             let s = &*guard;
             let rev = s.rev;
             let files = s.effective_pc_files();

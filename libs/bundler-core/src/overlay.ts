@@ -651,7 +651,12 @@ export class DraftOverlayController {
       const cacheKey = `${pcRel}|${refName}|${treeSha || `override:${refName}`}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
       if (!trimmedOverride || treeSha) {
         const hit = this.compileCache.get(cacheKey);
-        if (hit) return hit;
+        if (hit) {
+          // C6 (`P2-02`): True read-promoting LRU — move cache hit to most-recently-used tail!
+          this.compileCache.delete(cacheKey);
+          this.compileCache.set(cacheKey, hit);
+          return hit;
+        }
       }
 
       const compiled = await fetchCompiled(refName);

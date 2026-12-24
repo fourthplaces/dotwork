@@ -15,9 +15,20 @@ use crate::workspace_store::BlobStore;
 use super::compose::RequestedScope;
 use super::store::{GraphHistoryStore, HistoryBeat, TreeSnapshot, MAIN_REF};
 
+/// Serializable host-disk publication provenance for a non-`.pc` workspace path at a beat
+/// (`C6 P1-01`), ensuring server restart preserves exact prior bytes, deletion tombstones, and
+/// `MemoryOnly` suppression across Undo/Redo/Restore!
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PersistedHostDiskProvenance {
+    Published { dst: String, bytes_b64: String },
+    PublishedDeleted { dst: String },
+    MemoryOnly,
+}
+
 /// Draft guard & review metadata committed atomically inside `head.json` alongside the journal
-/// pointer and DAG refs so baselines, requested scopes, unresolved metadata conflicts, and refs
-/// can never drift across crashes or restarts (`P0-05`).
+/// pointer and DAG refs so baselines, requested scopes, unresolved metadata conflicts, host
+/// publication provenance, and refs can never drift across crashes or restarts (`P0-05`, `C6 P1-01`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PersistedDraftMeta {
     #[serde(default)]
@@ -35,6 +46,14 @@ pub struct PersistedDraftMeta {
     /// resurrect resolved fields after restart!).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub beat_hydrated_meta_conflicts: BTreeMap<String, Vec<super::compose::CompositionConflict>>,
+    /// C6 (`P1-01`): Durable per-beat host disk publication provenance so reopening a session
+    /// with a resumed `main` DAG restores exact Undo/Redo host-file images!
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub beat_host_disk_images: BTreeMap<String, BTreeMap<String, PersistedHostDiskProvenance>>,
+    /// C6 (`P1-01`): Durable last Dotwork-flushed non-`.pc` disk fingerprints so Undo/Redo after
+    /// restart updates published host code/engine files and detects post-restart IDE edits!
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub last_disk_flushed_non_pc: BTreeMap<String, String>,
 }
 
 /// Loaded history store + its exact `head.json` generation and embedded draft metadata.

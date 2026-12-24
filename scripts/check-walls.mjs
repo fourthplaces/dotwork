@@ -1324,21 +1324,167 @@ for (const f of all) {
 // all `.machine` contexts (`pub fact` emissions + `in` handlers/callers).
 
 // Wall 2b & 2c: Zero `in command` pass-through escape hatches AND zero dead `pub fact` / `in` wires in `.machine` files
+function stripRustCommentsAndCfgTest(raw) {
+  // 1. Strip Rust line comments (`//`) and nested block comments (`/* ... */`) while preserving
+  //    regular and raw string literals (`"..."`, `r#"..."#`).
+  let noComments = '';
+  let i = 0;
+  const n = raw.length;
+  while (i < n) {
+    const ch = raw[i];
+    const next = i + 1 < n ? raw[i + 1] : '';
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < n && raw[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      let depth = 1;
+      i += 2;
+      while (i < n && depth > 0) {
+        if (raw[i] === '/' && raw[i + 1] === '*') {
+          depth++;
+          i += 2;
+        } else if (raw[i] === '*' && raw[i + 1] === '/') {
+          depth--;
+          i += 2;
+        } else {
+          if (raw[i] === '\n') noComments += '\n';
+          i++;
+        }
+      }
+      continue;
+    }
+    // Raw string literals `r"..."` / `r#"..."#` / `br#"..."#`
+    if ((ch === 'r' || (ch === 'b' && next === 'r')) && (i === 0 || !/[A-Za-z0-9_]/.test(raw[i - 1]))) {
+      let j = ch === 'b' ? i + 2 : i + 1;
+      let hashes = 0;
+      while (j < n && raw[j] === '#') {
+        hashes++;
+        j++;
+      }
+      if (j < n && raw[j] === '"') {
+        j++;
+        noComments += '""';
+        while (j < n) {
+          if (raw[j] === '"') {
+            let h = 0;
+            while (h < hashes && j + 1 + h < n && raw[j + 1 + h] === '#') h++;
+            if (h === hashes) {
+              j += 1 + hashes;
+              break;
+            }
+          }
+          if (raw[j] === '\n') noComments += '\n';
+          j++;
+        }
+        i = j;
+        continue;
+      }
+    }
+    if (ch === '"') {
+      i++;
+      noComments += '""';
+      while (i < n) {
+        if (raw[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (raw[i] === '"') {
+          i++;
+          break;
+        }
+        if (raw[i] === '\n') noComments += '\n';
+        i++;
+      }
+      continue;
+    }
+    noComments += ch;
+    i++;
+  }
+
+  // 2. Remove every `#[cfg(test)]` / `#[cfg(all(test, ...))]` attributed item via balanced brace
+  //    scanning (so production code AFTER an inline `#[cfg(test)] mod tests { ... }` is preserved
+  //    and comments or differently formatted test cfgs never skew Wall 2c!).
+  const cfgTestRe = /#\[\s*cfg\s*\(\s*(?:test\b|all\s*\([^)]*\btest\b[^)]*\))\s*\)\s*\]/g;
+  let out = '';
+  let cursor = 0;
+  cfgTestRe.lastIndex = 0;
+  let m;
+  while ((m = cfgTestRe.exec(noComments)) !== null) {
+    if (m.index < cursor) continue;
+    out += noComments.slice(cursor, m.index);
+    let j = m.index + m[0].length;
+    // Skip any stacked attributes (`#[allow(...)]`, etc.) before the attributed item.
+    while (j < noComments.length) {
+      while (j < noComments.length && /\s/.test(noComments[j])) j++;
+      if (noComments[j] === '#' && noComments[j + 1] === '[') {
+        let bracketDepth = 0;
+        while (j < noComments.length) {
+          if (noComments[j] === '[') bracketDepth++;
+          else if (noComments[j] === ']') {
+            bracketDepth--;
+            if (bracketDepth === 0) {
+              j++;
+              break;
+            }
+          }
+          j++;
+        }
+      } else {
+        break;
+      }
+    }
+    // Scan forward to either `;` (e.g. `mod tests;`) or the matching closing `}` of `{ ... }`.
+    let braceDepth = 0;
+    let sawBrace = false;
+    while (j < noComments.length) {
+      const c = noComments[j];
+      if (c === '{') {
+        braceDepth++;
+        sawBrace = true;
+      } else if (c === '}') {
+        braceDepth--;
+        if (sawBrace && braceDepth === 0) {
+          j++;
+          break;
+        }
+      } else if (c === ';' && !sawBrace) {
+        j++;
+        break;
+      }
+      j++;
+    }
+    cursor = j;
+    cfgTestRe.lastIndex = cursor;
+  }
+  out += noComments.slice(cursor);
+  return out;
+}
+
 const nonGenTsCorpus = all
-  .filter((f) => /\.(ts|tsx)$/.test(f.rel) && !f.rel.endsWith('.gen.ts') && !f.rel.includes('/test/'))
-  .map((f) => f.code.replace(/'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*"|`(?:\\.|[^`\\])*`/g, '""'))
+  .filter(
+    (f) =>
+      /\.(ts|tsx)$/.test(f.rel) &&
+      !f.rel.endsWith('.gen.ts') &&
+      !f.rel.includes('/test/') &&
+      !f.rel.includes('/__tests__/') &&
+      !/\.(test|spec)\.(ts|tsx)$/.test(f.rel),
+  )
+  .map((f) =>
+    stripCommentsPreservingStrings(f.code).replace(
+      /'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*"|`(?:\\.|[^`\\])*`/g,
+      '""',
+    ),
+  )
   .join('\n');
-// Wall 2c Rust corpus: strictly production `src/` files only (NEVER `tests/`, `*_gen.rs`, or `#[cfg(test)]` blocks!)
+// Wall 2c Rust corpus: strictly production `src/` files only (NEVER `tests/`, `*_gen.rs`, comments, or `#[cfg(test)]` items!)
 const nonGenRustCorpus = walkFiles(join(root, 'libs', 'rust'))
   .filter((f) => {
     const r = relative(root, f).replace(/\\/g, '/');
     return r.endsWith('.rs') && !r.endsWith('_gen.rs') && r.includes('/src/') && !r.includes('/tests/');
   })
-  .map((f) => {
-    const raw = readFileSync(f, 'utf8');
-    const cfgTestIdx = raw.indexOf('#[cfg(test)]');
-    return cfgTestIdx >= 0 ? raw.slice(0, cfgTestIdx) : raw;
-  })
+  .map((f) => stripRustCommentsAndCfgTest(readFileSync(f, 'utf8')))
   .join('\n');
 
 for (const dir of ['libs', 'designers']) {

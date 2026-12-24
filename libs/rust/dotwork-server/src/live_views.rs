@@ -62,12 +62,16 @@ pub fn build_live_host() -> Host {
 pub struct ConversationQuery {
     pub session_id: String,
     pub thread: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_incarnation: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StagingQuery {
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_incarnation: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -75,6 +79,8 @@ pub struct StagingQuery {
 pub struct PcTreeQuery {
     pub session_id: String,
     pub entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_incarnation: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -84,7 +90,7 @@ pub struct DraftManifestQuery {
     pub ref_name: Option<String>,
     /// Session incarnation captured when the stream/query starts so closing and reopening a
     /// caller-chosen session ID revokes the stale subscription instead of silently crossing
-    /// session lifetimes (kills C4 audit P1-09).
+    /// session lifetimes (kills C4 audit P1-09 & C6 audit P1-11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_incarnation: Option<u64>,
 }
@@ -94,6 +100,8 @@ pub struct DraftManifestQuery {
 pub struct RoomThreadsQuery {
     pub session_id: String,
     pub status: Option<ThreadStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_incarnation: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -101,6 +109,8 @@ pub struct RoomThreadsQuery {
 pub struct RoomMessagesQuery {
     pub session_id: String,
     pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_incarnation: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -178,14 +188,6 @@ fn is_draft_manifest_topic(event_type: &str) -> bool {
     )
 }
 
-fn session_wakeups_for(
-    store: Arc<SessionStore>,
-    session_id: String,
-    matches_topic: fn(&str) -> bool,
-) -> Wakeups {
-    session_wakeups_for_incarnation(store, session_id, None, matches_topic)
-}
-
 fn session_wakeups_for_incarnation(
     store: Arc<SessionStore>,
     session_id: String,
@@ -252,12 +254,21 @@ pub fn room_threads_live_view(
         move |q: RoomThreadsQuery| {
             let st = read_store.clone();
             Box::pin(async move {
-                st.list_room_threads(&q.session_id, q.status)
-                    .map_err(|_| ReadError::Revoked)
+                st.list_room_threads_for_incarnation(
+                    &q.session_id,
+                    q.status,
+                    q.session_incarnation,
+                )
+                .map_err(|_| ReadError::Revoked)
             })
         },
         move |q: &RoomThreadsQuery| {
-            session_wakeups_for(topic_store.clone(), q.session_id.clone(), is_room_topic)
+            session_wakeups_for_incarnation(
+                topic_store.clone(),
+                q.session_id.clone(),
+                q.session_incarnation,
+                is_room_topic,
+            )
         },
         Some(Arc::new(ordered_list(|t: &RoomThread| t.id.clone()))),
     )
@@ -280,12 +291,21 @@ pub fn room_messages_live_view(
         move |q: RoomMessagesQuery| {
             let st = read_store.clone();
             Box::pin(async move {
-                st.list_room_messages(&q.session_id, q.thread_id.as_deref())
-                    .map_err(|_| ReadError::Revoked)
+                st.list_room_messages_for_incarnation(
+                    &q.session_id,
+                    q.thread_id.as_deref(),
+                    q.session_incarnation,
+                )
+                .map_err(|_| ReadError::Revoked)
             })
         },
         move |q: &RoomMessagesQuery| {
-            session_wakeups_for(topic_store.clone(), q.session_id.clone(), is_room_topic)
+            session_wakeups_for_incarnation(
+                topic_store.clone(),
+                q.session_id.clone(),
+                q.session_incarnation,
+                is_room_topic,
+            )
         },
         Some(Arc::new(ordered_list(|m: &RoomMessage| m.id.clone()))),
     )
@@ -307,12 +327,21 @@ pub fn conversation_live_view(
         move |q: ConversationQuery| {
             let st = read_store.clone();
             Box::pin(async move {
-                st.read_conversation(&q.session_id, &q.thread)
-                    .map_err(|_| ReadError::Revoked)
+                st.read_conversation_for_incarnation(
+                    &q.session_id,
+                    &q.thread,
+                    q.session_incarnation,
+                )
+                .map_err(|_| ReadError::Revoked)
             })
         },
         move |q: &ConversationQuery| {
-            session_wakeups_for(topic_store.clone(), q.session_id.clone(), is_room_topic)
+            session_wakeups_for_incarnation(
+                topic_store.clone(),
+                q.session_id.clone(),
+                q.session_incarnation,
+                is_room_topic,
+            )
         },
         Some(Arc::new(ordered_list(|m: &ConversationMessage| m.id.clone()))),
     )
@@ -332,12 +361,17 @@ pub fn staging_live_view(store: Arc<SessionStore>) -> Defined<StagingQuery, Stag
         move |q: StagingQuery| {
             let st = read_store.clone();
             Box::pin(async move {
-                st.read_staging(&q.session_id)
+                st.read_staging_for_incarnation(&q.session_id, q.session_incarnation)
                     .map_err(|_| ReadError::Revoked)
             })
         },
         move |q: &StagingQuery| {
-            session_wakeups_for(topic_store.clone(), q.session_id.clone(), is_staging_topic)
+            session_wakeups_for_incarnation(
+                topic_store.clone(),
+                q.session_id.clone(),
+                q.session_incarnation,
+                is_staging_topic,
+            )
         },
         None,
     )
@@ -359,12 +393,21 @@ pub fn pc_tree_live_view(
         move |q: PcTreeQuery| {
             let st = read_store.clone();
             Box::pin(async move {
-                st.pc_layer_tree(&q.session_id, q.entry.as_deref())
-                    .map_err(|_| ReadError::Revoked)
+                st.pc_layer_tree_for_incarnation(
+                    &q.session_id,
+                    q.entry.as_deref(),
+                    q.session_incarnation,
+                )
+                .map_err(|_| ReadError::Revoked)
             })
         },
         move |q: &PcTreeQuery| {
-            session_wakeups_for(topic_store.clone(), q.session_id.clone(), is_pc_topic)
+            session_wakeups_for_incarnation(
+                topic_store.clone(),
+                q.session_id.clone(),
+                q.session_incarnation,
+                is_pc_topic,
+            )
         },
         None,
     )
@@ -387,21 +430,12 @@ pub fn draft_manifest_live_view(
         move |q: DraftManifestQuery| {
             let st = read_store.clone();
             Box::pin(async move {
-                if let Some(exp_inc) = q.session_incarnation {
-                    if st.session_incarnation(&q.session_id) != Some(exp_inc) {
-                        return Err(ReadError::Revoked);
-                    }
-                }
-                let mut manifest = st
-                    .live_draft_manifest(&q.session_id, q.ref_name.as_deref())
-                    .map_err(|_| ReadError::Revoked)?;
-                if let (Some(obj), Some(inc)) = (
-                    manifest.as_object_mut(),
-                    st.session_incarnation(&q.session_id),
-                ) {
-                    obj.insert("sessionIncarnation".to_string(), serde_json::json!(inc));
-                }
-                Ok(manifest)
+                st.live_draft_manifest_for_incarnation(
+                    &q.session_id,
+                    q.ref_name.as_deref(),
+                    q.session_incarnation,
+                )
+                .map_err(|_| ReadError::Revoked)
             })
         },
         move |q: &DraftManifestQuery| {

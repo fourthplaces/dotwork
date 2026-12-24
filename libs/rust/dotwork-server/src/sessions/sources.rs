@@ -649,8 +649,12 @@ impl SessionStore {
                     _ => {}
                 }
             }
-            let prev_rev = s.workspace.history().rev();
-            let prev_undo = s.workspace.history().undo_snapshot();
+            let lock_actor_owned = tx
+                .actor_id
+                .as_deref()
+                .unwrap_or(tx.author.as_str())
+                .to_string();
+            let rollback_snap = s.capture_rollback_snapshot();
             let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let commit = match s.workspace.commit(tx) {
@@ -660,9 +664,34 @@ impl SessionStore {
                     return Err(err);
                 }
             };
-            // M27 (`P0-1`, `P0-2`, `P0-3`): Flush BOTH changed `.pc` files AND any authored
-            // `project.json` metadata delta inside ONE SINGLE atomic, guard-backed disk batch!
+            // C6 (`P1-03`): Sync committed metadata + run reactors + authorize ALL reactor-induced
+            // metadata paths (`inferred_engine`, `skin_param_updates`, `pc_entries`) BEFORE ANY
+            // host disk write so blocked mutations roll back cleanly with zero disk side effects!
+            if commit.mutated {
+                let committed_meta = s.workspace.meta().clone();
+                s.apply_meta(&committed_meta);
+                s.rev = s.workspace.rev();
+            }
+            let mut report = match s.run_candidate_reactors_and_authorize(
+                &self.reactors,
+                &commit.changed_paths,
+                WorkspaceChangeReason::Commit,
+                &pre_meta,
+                Some(&lock_actor_owned),
+                None,
+                commit.mutated,
+            ) {
+                Ok(r) => r,
+                Err(err) => {
+                    s.restore_rollback_snapshot(rollback_snap);
+                    return Err(err);
+                }
+            };
+            // M27 (`P0-1`, `P0-2`, `P0-3`) + C6 (`P1-03`): Flush BOTH changed `.pc` files AND the
+            // finalized post-reactor `project.json` metadata delta inside ONE SINGLE atomic,
+            // lock-guarded disk batch (zero post-commit error-swallowing follow-up writes!).
             let mut durability_warning: Option<String> = None;
+            let has_final_meta_delta = has_meta_delta || s.workspace.meta() != &pre_meta;
             if commit.mutated && !s.is_archive_session() {
                 let pc_only_paths: Vec<String> = commit
                     .changed_paths
@@ -670,7 +699,7 @@ impl SessionStore {
                     .filter(|p| p.starts_with("pc/"))
                     .cloned()
                     .collect();
-                if !pc_only_paths.is_empty() || has_meta_delta {
+                if !pc_only_paths.is_empty() || has_final_meta_delta {
                     match s.persist_changed_workspace_pc_to_disk_checked(
                         &pc_only_paths,
                         &allowed_roots,
@@ -683,49 +712,18 @@ impl SessionStore {
                             durability_warning = warn;
                         }
                         Err(err) => {
-                            let _ = s
-                                .workspace
-                                .history_mut()
-                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                            let next_meta = s.workspace.meta().clone();
-                            s.apply_meta(&next_meta);
-                            s.rev = prev_rev;
+                            s.restore_rollback_snapshot(rollback_snap);
                             return Err(format!("Workspace transaction failed to persist to disk: {err}"));
                         }
                     }
                 }
             }
-            // M27 (`P1-12`): Immediately sync `Session` projection fields from the authoritative
-            // committed workspace metadata so subsequent `capture_meta()` calls never revert it!
             if commit.mutated {
-                let committed_meta = s.workspace.meta().clone();
-                s.apply_meta(&committed_meta);
+                let final_meta = s.workspace.meta().clone();
+                s.apply_meta(&final_meta);
             }
             s.maybe_auto_compact_and_prune();
             s.rev = s.workspace.rev();
-            let pre_reactor_meta = s.workspace.meta().clone();
-            let mut report = s.run_reactors(
-                &self.reactors,
-                &commit.changed_paths,
-                WorkspaceChangeReason::Commit,
-            );
-            // C6 (`P1-06`): If reactors updated `pc_entries`, `engine`, or skin params after the
-            // initial disk write, persist the finalized metadata delta to `project.json` so disk,
-            // history, and session mirror stay 100% identical!
-            if commit.mutated && !s.is_archive_session() && s.workspace.meta() != &pre_reactor_meta {
-                if let Ok((_, Some(warn))) = s.persist_changed_workspace_pc_to_disk_checked(
-                    &[],
-                    &allowed_roots,
-                    None,
-                    &pre_mutation_tree_sha,
-                    Some(&pre_reactor_meta),
-                    held_persist_lock.as_ref(),
-                ) {
-                    if durability_warning.is_none() {
-                        durability_warning = Some(warn);
-                    }
-                }
-            }
             // M34/M35 (`P0-03`, `P1-05`) + C6 (`P1-03`): Ensure `.pc` rev history records
             // incarnation breaks for same-transaction delete+recreate / move-over-existing BEFORE
             // snapshotting the final post-commit content, AND record all touched workspace +
@@ -1189,6 +1187,7 @@ impl SessionStore {
             }
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
+            let prev_html_cache = s.html_cache.clone();
             let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let commit = match s.workspace.commit(tx) {
@@ -1200,6 +1199,36 @@ impl SessionStore {
                     s.render_module_id = prev_render_module_id;
                     s.last_style_id = prev_last_style_id;
                     s.designs = prev_designs;
+                    s.maybe_auto_compact_and_prune();
+                    return Err(err);
+                }
+            };
+            s.rev = s.workspace.rev();
+            let mut report = match s.run_candidate_reactors_and_authorize(
+                &self.reactors,
+                &commit.changed_paths,
+                WorkspaceChangeReason::Commit,
+                &prev_meta,
+                Some(author),
+                None,
+                true,
+            ) {
+                Ok(r) => r,
+                Err(err) => {
+                    let _ = s
+                        .workspace
+                        .history_mut()
+                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    let next_meta = s.workspace.meta().clone();
+                    s.apply_meta(&next_meta);
+                    s.sources = prev_sources;
+                    s.pc_entries = prev_pc_entries;
+                    s.html_cache = prev_html_cache;
+                    s.engine = prev_engine;
+                    s.render_module_id = prev_render_module_id;
+                    s.last_style_id = prev_last_style_id;
+                    s.designs = prev_designs;
+                    s.rev = prev_rev;
                     s.maybe_auto_compact_and_prune();
                     return Err(err);
                 }
@@ -1222,21 +1251,20 @@ impl SessionStore {
                     s.apply_meta(&next_meta);
                     s.sources = prev_sources;
                     s.pc_entries = prev_pc_entries;
+                    s.html_cache = prev_html_cache;
                     s.engine = prev_engine;
                     s.render_module_id = prev_render_module_id;
                     s.last_style_id = prev_last_style_id;
                     s.designs = prev_designs;
                     s.rev = prev_rev;
+                    s.maybe_auto_compact_and_prune();
                     return Err(format!("Synthesis failed to persist `.pc` files: {err}"));
                 }
             };
+            let final_meta = s.workspace.meta().clone();
+            s.apply_meta(&final_meta);
             s.maybe_auto_compact_and_prune();
             s.rev = s.workspace.rev();
-            let mut report = s.run_reactors(
-                &self.reactors,
-                &commit.changed_paths,
-                WorkspaceChangeReason::Commit,
-            );
             if let Some(warn) = durability_warning {
                 report.events.push(crate::workspace_reactors::ReactorEvent {
                     event_type: "durability_warning".to_string(),

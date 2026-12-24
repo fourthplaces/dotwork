@@ -167,6 +167,25 @@ pub fn three_way_merge_project_meta(
                     merged_entries.push(entry);
                 }
             }
+            // C6 (`P1-06`): Parity with server `compose.rs`: if one branch explicitly activated
+            // a `.pc` entry that the other branch deleted, flag `design/meta/activePcEntry`!
+            if let Some(ref active_path) = merged_active {
+                let active_present = merged_entries.iter().any(|e| e.path == *active_path);
+                if !active_present {
+                    let head_explicitly_selected_deleted = head_active == Some(active_path.as_str())
+                        && head_active != lca_active
+                        && !take_by_path.contains_key(active_path.as_str());
+                    let take_explicitly_selected_deleted = take_active == Some(active_path.as_str())
+                        && take_active != lca_active
+                        && !head_by_path.contains_key(active_path.as_str());
+                    if head_explicitly_selected_deleted || take_explicitly_selected_deleted {
+                        push_conflict("design/meta/activePcEntry".to_string());
+                    }
+                    if let Some(first) = merged_entries.first_mut() {
+                        first.active = true;
+                    }
+                }
+            }
             merged.pc_entries = merged_entries;
         }
     }
@@ -179,6 +198,9 @@ pub fn three_way_merge_project_meta(
 
     let empty_ds = DesignMetaState::default();
     for did in design_ids {
+        let lca_has = lca.design_states.contains_key(did);
+        let head_has = head.design_states.contains_key(did);
+        let take_has = take.design_states.contains_key(did);
         let lds = lca.design_states.get(did).unwrap_or(&empty_ds);
         let hds = head.design_states.get(did).unwrap_or(&empty_ds);
         let tds = take.design_states.get(did).unwrap_or(&empty_ds);
@@ -274,19 +296,33 @@ pub fn three_way_merge_project_meta(
             }
         }
 
-        if out_ds == empty_ds
-            && !hds.params.is_empty()
-            && !tds.params.is_empty()
-            && hds.scene.is_none()
-            && tds.scene.is_none()
-        {
-            merged.design_states.remove(did);
-        } else if out_ds != empty_ds || merged.design_states.contains_key(did) {
-            if out_ds == empty_ds {
-                merged.design_states.remove(did);
-            } else {
-                merged.design_states.insert(did.to_string(), out_ds);
+        // C6 (`P1-06`): Preserve intentionally empty `design_states` membership via explicit
+        // 3-way presence logic instead of dropping any entry whose fields equal `empty_ds`!
+        let keep_member = match (lca_has, head_has, take_has) {
+            (_, true, true) => true,
+            (_, false, false) => false,
+            (false, true, false) | (false, false, true) => true,
+            (true, true, false) => {
+                if hds == lds {
+                    false
+                } else {
+                    push_conflict(format!("design/meta/designs/{did}"));
+                    !prefer_take_on_conflict
+                }
             }
+            (true, false, true) => {
+                if tds == lds {
+                    false
+                } else {
+                    push_conflict(format!("design/meta/designs/{did}"));
+                    prefer_take_on_conflict
+                }
+            }
+        };
+        if keep_member {
+            merged.design_states.insert(did.to_string(), out_ds);
+        } else {
+            merged.design_states.remove(did);
         }
     }
 

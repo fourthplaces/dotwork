@@ -431,6 +431,9 @@ impl SessionStore {
                     proposal.base_rev = existing.base_rev;
                 }
             }
+            if let Some(br) = proposal.base_rev {
+                dotwork_workspace_core::validate_base_rev(Some(br), s.rev)?;
+            }
             if proposal.base_rev.is_none() {
                 proposal.base_rev = Some(s.rev);
             }

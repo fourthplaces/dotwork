@@ -2161,12 +2161,14 @@ pub(super) async fn live_session_room_threads(
         .since
         .filter(|s| !s.trim().is_empty())
         .map(live_view::Cursor);
+    let session_incarnation = store.session_incarnation(&id);
     let view = crate::live_views::room_threads_live_view(store);
     crate::live_views::deliver_live_view(
         view,
         crate::live_views::RoomThreadsQuery {
             session_id: id,
             status: parse_thread_status_opt(params.status.as_deref()),
+            session_incarnation,
         },
         since,
         &headers,
@@ -2184,12 +2186,14 @@ pub(super) async fn live_session_room_messages(
         .since
         .filter(|s| !s.trim().is_empty())
         .map(live_view::Cursor);
+    let session_incarnation = store.session_incarnation(&id);
     let view = crate::live_views::room_messages_live_view(store);
     crate::live_views::deliver_live_view(
         view,
         crate::live_views::RoomMessagesQuery {
             session_id: id,
             thread_id: params.thread_id.filter(|s| !s.trim().is_empty()),
+            session_incarnation,
         },
         since,
         &headers,
@@ -2362,12 +2366,14 @@ pub(super) async fn live_session_conversation(
         .since
         .filter(|s| !s.trim().is_empty())
         .map(live_view::Cursor);
+    let session_incarnation = store.session_incarnation(&id);
     let view = crate::live_views::conversation_live_view(store);
     crate::live_views::deliver_live_view(
         view,
         crate::live_views::ConversationQuery {
             session_id: id,
             thread,
+            session_incarnation,
         },
         since,
         &headers,
@@ -2391,10 +2397,14 @@ pub(super) async fn live_session_staging(
         .since
         .filter(|s| !s.trim().is_empty())
         .map(live_view::Cursor);
+    let session_incarnation = store.session_incarnation(&id);
     let view = crate::live_views::staging_live_view(store);
     crate::live_views::deliver_live_view(
         view,
-        crate::live_views::StagingQuery { session_id: id },
+        crate::live_views::StagingQuery {
+            session_id: id,
+            session_incarnation,
+        },
         since,
         &headers,
     )
@@ -2425,12 +2435,14 @@ pub(super) async fn live_session_pc_tree(
         .since
         .filter(|s| !s.trim().is_empty())
         .map(live_view::Cursor);
+    let session_incarnation = store.session_incarnation(&id);
     let view = crate::live_views::pc_tree_live_view(store);
     crate::live_views::deliver_live_view(
         view,
         crate::live_views::PcTreeQuery {
             session_id: id,
             entry,
+            session_incarnation,
         },
         since,
         &headers,

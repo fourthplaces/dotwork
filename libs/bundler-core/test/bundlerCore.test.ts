@@ -2584,6 +2584,16 @@ test('C6 P1-10 + P1-11 + P1-13 + P2-01 + P2-02: live-manifest SSE cursor resumpt
       ctrl.getStateSnapshot().subscribedRefs.includes('take/reborn'),
       'P1-11: delayed live_draft_discarded MUST NOT unsubscribe a recreated Take whose fresh manifest has hasDraft=true!',
     );
+
+    // 5. C6 P2-02: Subscription bookkeeping stays bounded (<= 512) across 540 distinct override refs!
+    for (let i = 0; i < 540; i++) {
+      ctrl.recordSubscribedOverrideRef(`take/bound-${i}`);
+    }
+    const subCount = ctrl.getStateSnapshot().subscribedCount;
+    assert.ok(
+      subCount <= 512,
+      `C6 P2-02: overrideSubs must stay bounded <= 512 across hundreds of overrides, got ${subCount}`,
+    );
   } finally {
     globalThis.fetch = origFetch;
     fs.rmSync(work, { recursive: true, force: true });

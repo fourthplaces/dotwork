@@ -65,6 +65,7 @@ use crate::workspace_store::{
 
 mod brushwork_transforms;
 mod channel_ops;
+mod commit_pipeline;
 mod coordination;
 mod designer;
 mod disk_tx;
@@ -392,6 +393,8 @@ pub(crate) struct TakeSideStateSnapshot {
         BTreeMap<String, Vec<crate::history_engine::CompositionConflict>>,
     pub beat_hydrated_meta_conflicts:
         BTreeMap<String, Vec<crate::history_engine::CompositionConflict>>,
+    pub beat_host_disk_images: BTreeMap<String, BTreeMap<String, HostDiskProvenance>>,
+    pub last_disk_flushed_non_pc: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1978,12 +1981,49 @@ impl SessionStore {
         Ok(cell.read_arc())
     }
 
+    /// Acquire a session read guard while atomically verifying its monotonic incarnation (`C6 P1-11`),
+    /// eliminating any TOCTOU window between incarnation inspection and LiveView snapshot reads.
+    pub(super) fn read_session_for_incarnation(
+        &self,
+        session_id: &str,
+        expected_incarnation: Option<u64>,
+    ) -> Result<SessionReadGuard, String> {
+        let guard = self.read_session(session_id)?;
+        if let Some(exp) = expected_incarnation {
+            if guard.incarnation != exp {
+                return Err(format!(
+                    "Session \"{session_id}\" incarnation mismatch (expected {exp}, active {}).",
+                    guard.incarnation
+                ));
+            }
+        }
+        Ok(guard)
+    }
+
     pub(super) fn write_session(&self, session_id: &str) -> Result<SessionWriteGuard, String> {
         let cell = self
             .sessions
             .get_arc(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
         Ok(cell.write_arc())
+    }
+
+    /// Acquire a session write guard while atomically verifying its monotonic incarnation (`C6 P1-11`).
+    pub(super) fn write_session_for_incarnation(
+        &self,
+        session_id: &str,
+        expected_incarnation: Option<u64>,
+    ) -> Result<SessionWriteGuard, String> {
+        let guard = self.write_session(session_id)?;
+        if let Some(exp) = expected_incarnation {
+            if guard.incarnation != exp {
+                return Err(format!(
+                    "Session \"{session_id}\" incarnation mismatch (expected {exp}, active {}).",
+                    guard.incarnation
+                ));
+            }
+        }
+        Ok(guard)
     }
 
     pub(super) fn try_read_session(&self, session_id: &str) -> Option<SessionReadGuard> {
@@ -3549,6 +3589,8 @@ impl Session {
             draft_requested_scopes: self.draft_requested_scopes.clone(),
             draft_hydrated_meta_conflicts: self.draft_hydrated_meta_conflicts.clone(),
             beat_hydrated_meta_conflicts: self.beat_hydrated_meta_conflicts.clone(),
+            beat_host_disk_images: self.beat_host_disk_images.clone(),
+            last_disk_flushed_non_pc: self.last_disk_flushed_non_pc.clone(),
         }
     }
 
@@ -3559,6 +3601,8 @@ impl Session {
         self.draft_requested_scopes = snap.draft_requested_scopes;
         self.draft_hydrated_meta_conflicts = snap.draft_hydrated_meta_conflicts;
         self.beat_hydrated_meta_conflicts = snap.beat_hydrated_meta_conflicts;
+        self.beat_host_disk_images = snap.beat_host_disk_images;
+        self.last_disk_flushed_non_pc = snap.last_disk_flushed_non_pc;
     }
 
     /// Remove every ref-keyed side-state record for `ref_key` atomically.
@@ -5225,6 +5269,29 @@ impl Session {
         changed_paths: &[String],
         reason: WorkspaceChangeReason,
     ) -> ReactorReport {
+        let allow_meta_mutation = matches!(
+            reason,
+            WorkspaceChangeReason::Commit | WorkspaceChangeReason::Restore
+        );
+        self.run_reactors_with_meta_policy(reactors, changed_paths, reason, allow_meta_mutation)
+    }
+
+    /// Execute workspace reactors with an explicit metadata-mutation policy:
+    /// - `allow_meta_mutation = true` (new `Commit` / `Keep` / `history_apply` beats): applies
+    ///   reactor-derived `pc_entries`, `inferred_engine`, and `skin_param_updates` to both
+    ///   `Session` fields and authoritative `self.workspace.meta()` so they can be lock-checked
+    ///   and persisted atomically before any host disk write.
+    /// - `allow_meta_mutation = false` (`Undo` / `Redo` / `restore_history` checkpoint navigation):
+    ///   rebuilds derived runtime projections (`html_cache`, `mount_index`, bundler events) while
+    ///   preserving the restored historical beat's authoritative `self.workspace.meta()` verbatim
+    ///   (zero session-vs-history divergence, fixing C6 `P1-04`).
+    pub(super) fn run_reactors_with_meta_policy(
+        &mut self,
+        reactors: &WorkspaceReactorRegistry,
+        changed_paths: &[String],
+        reason: WorkspaceChangeReason,
+        allow_meta_mutation: bool,
+    ) -> ReactorReport {
         let prev_pc_entries = self.pc_entries.clone();
         let mut report = {
             let mut ctx = ReactorContext {
@@ -5241,6 +5308,12 @@ impl Session {
             reactors.react(&mut ctx, changed_paths)
         };
         self.reconcile_live_html_after_commit(&mut report);
+        if !allow_meta_mutation {
+            // Pure checkpoint navigation MUST NOT let reactors mutate `pc_entries`, `engine`, or
+            // `d.params` away from the restored beat's authoritative `workspace.meta()`!
+            self.pc_entries = prev_pc_entries;
+            return report;
+        }
         let mut meta_dirty = self.pc_entries != prev_pc_entries;
         if let Some(ref eng) = report.inferred_engine {
             if self.engine.as_deref() != Some(eng.as_str()) {
@@ -5256,12 +5329,7 @@ impl Session {
                 meta_dirty = true;
             }
         }
-        if meta_dirty
-            && matches!(
-                reason,
-                WorkspaceChangeReason::Commit | WorkspaceChangeReason::Restore
-            )
-        {
+        if meta_dirty {
             let updated_meta = self.capture_meta();
             self.workspace.update_current_meta(updated_meta);
         }

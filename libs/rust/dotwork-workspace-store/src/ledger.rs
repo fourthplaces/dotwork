@@ -231,11 +231,16 @@ impl SqliteLedger {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        // 1. Insert any missing content-addressed blobs (both workspace docs AND host_disk bytes).
+        // 1. Insert any missing content-addressed blobs (both workspace docs AND host_disk bytes)
+        // and garbage-collect compacted-away blobs no longer referenced by any surviving tree,
+        // beat op, or host-disk provenance (`C6 P2-03`).
+        let mut live_blob_shas: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
         {
             let mut stmt =
                 tx.prepare_cached("INSERT OR IGNORE INTO blobs (sha256, bytes) VALUES (?1, ?2)")?;
             for (sha, bytes) in graph.blobs_iter() {
+                live_blob_shas.insert(sha.clone());
                 stmt.execute(params![sha, bytes.as_ref()])?;
             }
             for beat in graph.beats() {
@@ -246,8 +251,26 @@ impl SqliteLedger {
                         ..
                     } = state
                     {
+                        live_blob_shas.insert(bytes_sha256.clone());
                         stmt.execute(params![bytes_sha256, bytes.as_ref()])?;
                     }
+                }
+            }
+        }
+        {
+            let existing_shas: Vec<String> = {
+                let mut stmt = tx.prepare_cached("SELECT sha256 FROM blobs")?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                out
+            };
+            let mut del_stmt = tx.prepare_cached("DELETE FROM blobs WHERE sha256 = ?1")?;
+            for sha in existing_shas {
+                if !live_blob_shas.contains(&sha) {
+                    del_stmt.execute(params![sha])?;
                 }
             }
         }

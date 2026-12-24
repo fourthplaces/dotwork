@@ -1579,8 +1579,6 @@ impl SessionStore {
                 };
 
             let prev_tgt_head = s.workspace.history().resolve_ref(tgt).map(str::to_string);
-            let prev_rev = s.workspace.history().rev();
-            let prev_undo = s.workspace.history().undo_snapshot();
             let prev_main_beat_id = s.workspace.history().live_beat_id().to_string();
             let prev_draft_baselines = s.draft_disk_baselines.clone();
             let prev_beat_baselines = s.beat_disk_baselines.clone();
@@ -1756,6 +1754,7 @@ impl SessionStore {
                 Vec::new()
             };
             let pre_apply_meta = s.workspace.meta().clone();
+            let rollback_snap = s.capture_rollback_snapshot();
             let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
             if tgt == MAIN_REF && !pick_pending_deletes.is_empty() {
                 let lv = s.workspace.history().live_view();
@@ -1846,6 +1845,28 @@ impl SessionStore {
                 }
                 s.maybe_auto_compact_and_prune();
             } else if tgt == MAIN_REF && res.mutated {
+                // Shared authoritative commit pipeline: run reactors + authorize ALL reactor-
+                // induced metadata paths BEFORE 2PC disk flush and CAS head persistence!
+                {
+                    let candidate_meta = s.workspace.meta().clone();
+                    s.apply_meta(&candidate_meta);
+                    s.rev = s.workspace.rev();
+                }
+                let report = match s.run_candidate_reactors_and_authorize(
+                    &self.reactors,
+                    &res.changed_paths,
+                    WorkspaceChangeReason::Restore,
+                    &pre_apply_meta,
+                    Some(author),
+                    None,
+                    true,
+                ) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        s.restore_rollback_snapshot(rollback_snap);
+                        return Err(err);
+                    }
+                };
                 // P1.13: Use the SAME 2PC disk + CAS publication protocol as Keep whenever this
                 // session has a disk persistence anchor so `history_apply(main)` and Keep share
                 // one unified disk+CAS durability invariant!
@@ -1866,11 +1887,7 @@ impl SessionStore {
                                 tx_id: tx_id.clone(),
                             }),
                             Err(err) => {
-                                let _ = s
-                                    .workspace
-                                    .history_mut()
-                                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                                s.maybe_auto_compact_and_prune();
+                                s.restore_rollback_snapshot(rollback_snap);
                                 return Err(err);
                             }
                         }
@@ -1894,15 +1911,44 @@ impl SessionStore {
                     ) {
                         Ok(pair) => pair,
                         Err(err) => {
-                            let _ = s
-                                .workspace
-                                .history_mut()
-                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                            s.restore_session_meta_from_workspace();
-                            s.maybe_auto_compact_and_prune();
+                            s.restore_rollback_snapshot(rollback_snap);
                             return Err(err);
                         }
                     };
+                // P0-2 + C6 (`P1-01`): Record locked host-disk provenance & flushed non-`.pc`
+                // fingerprints BEFORE persisting CAS `head.json` so restart recovery preserves
+                // exact Undo/Redo host-file images (restored cleanly if CAS fails!).
+                let prev_beat_host_disk_images = s.beat_host_disk_images.clone();
+                let prev_last_disk_flushed_non_pc = s.last_disk_flushed_non_pc.clone();
+                let locked_verified_priors = disk_guard.verified_priors();
+                let mut prev_disk_images: std::collections::BTreeMap<
+                    String,
+                    (std::path::PathBuf, Option<Vec<u8>>),
+                > = std::collections::BTreeMap::new();
+                for (ws_path, dst, _) in &prepared_disk_commit.non_pc_writes {
+                    let canon_dst = SessionStore::canonical_or_absolute(dst);
+                    if let Some(prior_opt) = locked_verified_priors
+                        .get(&canon_dst)
+                        .or_else(|| locked_verified_priors.get(dst))
+                    {
+                        prev_disk_images.insert(ws_path.clone(), (canon_dst, prior_opt.clone()));
+                    }
+                }
+                let new_main_beat_id = s.workspace.history().live_beat_id().to_string();
+                super::live_draft::commit_post_publish_disk_images(
+                    s,
+                    &prev_main_beat_id,
+                    &new_main_beat_id,
+                    prev_disk_images,
+                    &prepared_disk_commit.non_pc_writes,
+                );
+                for (ws_path, _dst, maybe_bytes) in &prepared_disk_commit.non_pc_writes {
+                    let fp = match maybe_bytes {
+                        Some(b) => super::sha256_hex(b),
+                        None => "__MISSING__".to_string(),
+                    };
+                    s.last_disk_flushed_non_pc.insert(ws_path.clone(), fp);
+                }
                 let cas_warn = if let Some((ref dir, ref lock)) = held_persist_lock {
                     match self.persist_live_draft_store_full_with_held_lock_and_tx(
                         s,
@@ -1918,20 +1964,15 @@ impl SessionStore {
                                 Err(e) => e,
                                 Ok(_) => err,
                             };
-                            let _ = s
-                                .workspace
-                                .history_mut()
-                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                            s.restore_session_meta_from_workspace();
-                            s.maybe_auto_compact_and_prune();
+                            s.beat_host_disk_images = prev_beat_host_disk_images;
+                            s.last_disk_flushed_non_pc = prev_last_disk_flushed_non_pc;
+                            s.restore_rollback_snapshot(rollback_snap);
                             return Err(rb_err);
                         }
                     }
                 } else {
                     None
                 };
-                // P0-2: Extract locked before-images captured UNDER `PhysicalDestLocks`!
-                let locked_verified_priors = disk_guard.verified_priors();
                 let disk_finalize_warn = if held_persist_lock.is_some() {
                     disk_guard.finalize_after_cas_commit(cas_warn.is_none())
                 } else {
@@ -1946,29 +1987,8 @@ impl SessionStore {
                 if let Some(w) = disk_finalize_warn {
                     durability_warnings.push(w);
                 }
-                let (written_pc, _removed_pc, written_paths, written_non_pc) =
+                let (written_pc, _removed_pc, written_paths, _written_non_pc) =
                     prepared_disk_commit.commit_session_trackers(s);
-                let mut prev_disk_images: std::collections::BTreeMap<
-                    String,
-                    (std::path::PathBuf, Option<Vec<u8>>),
-                > = std::collections::BTreeMap::new();
-                for (ws_path, dst, _) in &written_non_pc {
-                    let canon_dst = SessionStore::canonical_or_absolute(dst);
-                    if let Some(prior_opt) = locked_verified_priors
-                        .get(&canon_dst)
-                        .or_else(|| locked_verified_priors.get(dst))
-                    {
-                        prev_disk_images.insert(ws_path.clone(), (canon_dst, prior_opt.clone()));
-                    }
-                }
-                let new_main_beat_id = s.workspace.history().live_beat_id().to_string();
-                super::live_draft::commit_post_publish_disk_images(
-                    s,
-                    &prev_main_beat_id,
-                    &new_main_beat_id,
-                    prev_disk_images,
-                    &written_non_pc,
-                );
                 s.maybe_auto_compact_and_prune();
                 disk_written_paths = written_paths;
                 for (rel, _) in &written_pc {
@@ -1983,11 +2003,6 @@ impl SessionStore {
                 // `main` state in case disjoint cooperating-session metadata was merged!
                 s.rev = s.workspace.rev();
                 let final_beat_id = Some(s.workspace.history().live_beat_id().to_string());
-                let report = s.run_reactors(
-                    &self.reactors,
-                    &res.changed_paths,
-                    WorkspaceChangeReason::Restore,
-                );
                 // M35 (`P0-02`): Record history composition publication through the single session
                 // finalizer so reconciler concurrency history + `pc_incarnations` cover ALL applied files!
                 let post_apply_meta = s.workspace.meta().clone();

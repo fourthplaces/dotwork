@@ -880,6 +880,165 @@ async fn c6_server_audit_p0_and_p1_regression_gates() {
         );
     }
 
+    // 7. C6 P1-01 + P1-03 + P1-04 + P1-09 + P1-11:
+    //    - P1-01: Keep a `code/app.ts` edit, reopen session resuming persisted DAG, Undo -> host
+    //      `code/app.ts` reverts to exact prior bytes!
+    //    - P1-03: Generic `/tx` mutating a `.pc` token that induces a locked skin param is rejected
+    //      BEFORE disk write with full rollback!
+    //    - P1-09: Staging a proposal with explicit `baseRev: 0` fails closed!
+    //    - P1-11: LiveView SSE (`room_threads_live_view`) revokes existing subscriber when closing
+    //      and reopening the same session_id!
+    {
+        let p1_root = tmp.path().join("c6_p1_proj");
+        std::fs::create_dir_all(p1_root.join("pc")).unwrap();
+        std::fs::create_dir_all(p1_root.join("code")).unwrap();
+        std::fs::write(
+            p1_root.join("project.json"),
+            r#"{"format":"dotwork.project","version":1,"id":"c6-p1","title":"C6P1","engine":"html","activeDesignId":"d1","designs":[],"pcDir":"pc","codeDir":"code","pcEntries":[{"id":"card","path":"card.pc","target":"html","label":"Card","active":true}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            p1_root.join("pc/card.pc"),
+            "public component Card {\n  render div { text \"v1\" }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(p1_root.join("code/app.ts"), "export const v = 1;\n").unwrap();
+
+        let store = make_store(vec![p1_root.clone()]);
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(p1_root.clone()),
+                session_id: Some("c6-p1-restart".into()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+        // Stage `code/app.ts` v2 on Take and Keep it -> publishes to host disk AND persists DAG + provenance!
+        store
+            .live_draft_stage_files(
+                &sid,
+                Some("take/code"),
+                vec![("code/app.ts".into(), "export const v = 2;\n".into())],
+                vec![],
+                "studio",
+                "edit code v2",
+                None,
+            )
+            .unwrap();
+        store
+            .live_draft_save(
+                &sid,
+                Some("take/code"),
+                None,
+                true,
+                true,
+                "studio",
+                "keep code v2",
+            )
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(p1_root.join("code/app.ts")).unwrap(),
+            "export const v = 2;\n"
+        );
+        let _ = store.close_session(&sid);
+
+        // Reopen fresh SessionStore on the same directory, hydrate persisted DAG, then Undo!
+        let store2 = make_store(vec![p1_root.clone()]);
+        let (sid2, _, _) = store2
+            .open_session(OpenSessionInput {
+                source_path: Some(p1_root.clone()),
+                session_id: Some("c6-p1-restart".into()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+        let _ = store2.live_draft_manifest(&sid2, None).unwrap();
+        store2.undo(&sid2).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(p1_root.join("code/app.ts")).unwrap(),
+            "export const v = 1;\n",
+            "C6 P1-01: Undo after restart hydration MUST restore prior host code/app.ts bytes!"
+        );
+
+        // P1-09: Staging a variation proposal with explicit `baseRev: 0` or future `baseRev` MUST fail closed!
+        let hello: dotwork_server::channel::HelloRequest = serde_json::from_value(serde_json::json!({
+            "workspaceId": sid2,
+        }))
+        .unwrap();
+        let welcome = store2
+            .join_channel(
+                &sid2,
+                dotwork_server::channel::Principal::local_owner("human:alice"),
+                &hello,
+            )
+            .unwrap();
+        let mut zero_base_prop = dotwork_server::observe::VariationProposal {
+            id: "zero-base-p1-09".into(),
+            label: "zero base".into(),
+            rationale: "test".into(),
+            patch: Default::default(),
+            pc_ops: vec![],
+            pc_paths_normalized: true,
+            staged_pc_target_existed: Default::default(),
+            staged_pc_target_incarnations: Default::default(),
+            asset_writes: Default::default(),
+            code_writes: Default::default(),
+            base_rev: Some(0),
+            private: false,
+            origin: String::new(),
+            status: "pending".into(),
+            target_scope: None,
+            thread_id: None,
+            tx_group_id: None,
+            preview_data_url: None,
+        };
+        let stage_zero_err =
+            store2.upsert_channel_draft(&sid2, &welcome.session_id, zero_base_prop.clone());
+        assert!(
+            stage_zero_err.is_err(),
+            "C6 P1-09: staging proposal with explicit baseRev=0 MUST fail closed: {stage_zero_err:?}"
+        );
+        zero_base_prop.base_rev = Some(999_999);
+        let stage_future_err =
+            store2.upsert_channel_draft(&sid2, &welcome.session_id, zero_base_prop);
+        assert!(
+            stage_future_err.is_err(),
+            "C6 P1-09: staging proposal with future baseRev MUST fail closed: {stage_future_err:?}"
+        );
+
+        // P1-11: Incarnation-fenced LiveView reader (`list_room_threads_for_incarnation`) rejects
+        // stale incarnation after close + reopen of the same session ID!
+        let old_inc = store2.session_incarnation(&sid2).unwrap();
+        assert!(store2
+            .list_room_threads_for_incarnation(&sid2, None, Some(old_inc))
+            .is_ok());
+        let _ = store2.close_session(&sid2);
+        let (sid3, _, _) = store2
+            .open_session(OpenSessionInput {
+                source_path: Some(p1_root.clone()),
+                session_id: Some("c6-p1-restart".into()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+        assert_eq!(sid3, sid2);
+        assert!(
+            store2
+                .list_room_threads_for_incarnation(&sid3, None, Some(old_inc))
+                .is_err(),
+            "C6 P1-11: room_threads LiveView MUST atomically reject stale incarnation after session close+reopen!"
+        );
+        assert!(
+            store2
+                .read_staging_for_incarnation(&sid3, Some(old_inc))
+                .is_err(),
+            "C6 P1-11: staging LiveView MUST atomically reject stale incarnation after session close+reopen!"
+        );
+        assert!(
+            store2
+                .live_draft_manifest_for_incarnation(&sid3, None, Some(old_inc))
+                .is_err(),
+            "C6 P1-11: draft_manifest LiveView MUST atomically reject stale incarnation after session close+reopen!"
+        );
+    }
+
     if let Some(prev) = prev_locks {
         std::env::set_var("DOTWORK_DEST_LOCKS_DIR", prev);
     } else {

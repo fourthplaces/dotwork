@@ -38,6 +38,6 @@ pub use receipts::{
     ConfirmMetadataBasis, PreparedKeepBasis, ReceiptError, SerializedReceipt, StagedDraftBasis,
 };
 pub use reconciler::{
-    Actor, ConcurrencyEntry, ConflictPolicy, ConflictReason, FieldConflict, FieldLease, FieldLock,
-    FieldPath, Reconciler, MAX_RETAINED_RECONCILE_ENTRIES,
+    validate_base_rev, Actor, ConcurrencyEntry, ConflictPolicy, ConflictReason, FieldConflict,
+    FieldLease, FieldLock, FieldPath, Reconciler, MAX_RETAINED_RECONCILE_ENTRIES,
 };

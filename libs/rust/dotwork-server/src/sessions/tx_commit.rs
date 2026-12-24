@@ -634,7 +634,7 @@ pub(super) fn commit_validated_state_ops(
         }
     }
     tx.next_meta = Some(candidate_meta);
-    let prev_undo = s.workspace.history().undo_snapshot();
+    let rollback_snap = s.capture_rollback_snapshot();
     let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
     s.workspace.history_mut().begin_deferred_compaction();
     let commit = match s.workspace.commit(tx) {
@@ -644,67 +644,33 @@ pub(super) fn commit_validated_state_ops(
             return Err(err);
         }
     };
-    let prev_designs_all = s.designs.clone();
-    let prev_pc_entries_all = s.pc_entries.clone();
-    let prev_html_cache = s.html_cache.clone();
     if let Some(next) = staged_designs {
         s.designs = next;
     }
     if let Some(next) = staged_pc_entries {
         s.pc_entries = next;
     }
-    let prev_engine = s.engine.clone();
-    let prev_rev = s.rev;
     s.rev = commit.rev;
     let rev = s.rev;
     let epoch = s.epoch;
 
-    // C6 audit (`P0-02`, `P0-03`): Run reactors and authorize ALL reactor-induced metadata
-    // (`inferred_engine`, `skin_param_updates`, `pc_entries`) BEFORE writing ANY file to host
-    // disk, remapping IDs, or recording incarnation snapshots! If any reactor-induced path is
-    // blocked by a lock/lease, roll back the entire in-memory commit cleanly (zero disk writes,
-    // zero history/design/engine/rev divergence!).
-    let mut reactor_report = if changed_full_paths.is_empty() {
-        ReactorReport::default()
-    } else {
-        s.run_reactors(reactors, &changed_full_paths, WorkspaceChangeReason::Commit)
-    };
-    if !is_external_fs {
-        let post_reactor_fps: Vec<crate::reconciler::FieldPath> =
-            crate::history_engine::compose::collect_meta_changed_field_paths(
-                &pre_commit_meta,
-                s.workspace.meta(),
-            )
-            .into_iter()
-            .map(|p| crate::reconciler::FieldPath::parse(&p))
-            .collect();
-        if !post_reactor_fps.is_empty() {
-            if let Err(conflicts) = s.reconciler.check_locks_and_leases_for_paths(
-                actor,
-                caller_session_id,
-                &post_reactor_fps,
-                now_ms,
-            ) {
-                let _ = s
-                    .workspace
-                    .history_mut()
-                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                s.designs = prev_designs_all;
-                s.pc_entries = prev_pc_entries_all;
-                s.html_cache = prev_html_cache;
-                s.engine = prev_engine;
-                s.rev = prev_rev;
-                let restored_meta = s.workspace.meta().clone();
-                s.apply_meta(&restored_meta);
-                s.maybe_auto_compact_and_prune();
-                let paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
-                return Err(format!(
-                    "Blocked by lock or lease on reactor-induced metadata path(s): {}",
-                    paths.join(", ")
-                ));
-            }
+    // Shared authoritative commit pipeline: run reactors and authorize ALL reactor-induced
+    // metadata BEFORE writing ANY file to host disk, remapping IDs, or recording incarnations!
+    let mut reactor_report = match s.run_candidate_reactors_and_authorize(
+        reactors,
+        &changed_full_paths,
+        WorkspaceChangeReason::Commit,
+        &pre_commit_meta,
+        Some(&actor.id),
+        caller_session_id,
+        !is_external_fs,
+    ) {
+        Ok(r) => r,
+        Err(err) => {
+            s.restore_rollback_snapshot(rollback_snap);
+            return Err(err);
         }
-    }
+    };
 
     // Flush committed `.pc` edits back to disk ONLY AFTER authorization + reactors pass; a failed
     // disk write rolls back the entire commit cleanly instead of reporting false success.
@@ -726,17 +692,7 @@ pub(super) fn commit_validated_state_ops(
                 durability_warning = warn;
             }
             Err(err) => {
-                let _ = s
-                    .workspace
-                    .history_mut()
-                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                s.designs = prev_designs_all;
-                s.pc_entries = prev_pc_entries_all;
-                s.html_cache = prev_html_cache;
-                s.engine = prev_engine;
-                s.rev = prev_rev;
-                let next_meta = s.workspace.meta().clone();
-                s.apply_meta(&next_meta);
+                s.restore_rollback_snapshot(rollback_snap);
                 return Err(format!("Failed to persist committed .pc files to disk: {err}"));
             }
         }

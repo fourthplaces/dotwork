@@ -57,12 +57,21 @@ impl SessionStore {
         session_id: &str,
         thread: &str,
     ) -> Result<Vec<ConversationMessage>, String> {
+        self.read_conversation_for_incarnation(session_id, thread, None)
+    }
+
+    pub fn read_conversation_for_incarnation(
+        &self,
+        session_id: &str,
+        thread: &str,
+        expected_incarnation: Option<u64>,
+    ) -> Result<Vec<ConversationMessage>, String> {
         let thread_name = if thread.trim().is_empty() {
             MAIN_THREAD_ID
         } else {
             thread.trim()
         };
-        let guard = self.read_session(session_id)?;
+        let guard = self.read_session_for_incarnation(session_id, expected_incarnation)?;
         let s = &*guard;
         Ok(s.room
             .messages_for(Some(thread_name))
@@ -78,8 +87,17 @@ impl SessionStore {
         session_id: &str,
         status_filter: Option<ThreadStatus>,
     ) -> Result<Vec<RoomThread>, String> {
+        self.list_room_threads_for_incarnation(session_id, status_filter, None)
+    }
+
+    pub fn list_room_threads_for_incarnation(
+        &self,
+        session_id: &str,
+        status_filter: Option<ThreadStatus>,
+        expected_incarnation: Option<u64>,
+    ) -> Result<Vec<RoomThread>, String> {
         let now = now_epoch_ms();
-        let guard = self.read_session(session_id)?;
+        let guard = self.read_session_for_incarnation(session_id, expected_incarnation)?;
         let s = &*guard;
         let leases = s.reconciler.active_leases();
         let roster = s.roster.read();
@@ -93,7 +111,16 @@ impl SessionStore {
         session_id: &str,
         thread_id: Option<&str>,
     ) -> Result<Vec<RoomMessage>, String> {
-        let guard = self.read_session(session_id)?;
+        self.list_room_messages_for_incarnation(session_id, thread_id, None)
+    }
+
+    pub fn list_room_messages_for_incarnation(
+        &self,
+        session_id: &str,
+        thread_id: Option<&str>,
+        expected_incarnation: Option<u64>,
+    ) -> Result<Vec<RoomMessage>, String> {
+        let guard = self.read_session_for_incarnation(session_id, expected_incarnation)?;
         let s = &*guard;
         Ok(s.room.messages_for(thread_id))
     }
@@ -536,7 +563,15 @@ impl SessionStore {
     }
 
     pub fn read_staging(&self, session_id: &str) -> Result<StagingSet, String> {
-        let guard = self.read_session(session_id)?;
+        self.read_staging_for_incarnation(session_id, None)
+    }
+
+    pub fn read_staging_for_incarnation(
+        &self,
+        session_id: &str,
+        expected_incarnation: Option<u64>,
+    ) -> Result<StagingSet, String> {
+        let guard = self.read_session_for_incarnation(session_id, expected_incarnation)?;
         let s = &*guard;
         Ok(s.staging.clone())
     }
@@ -1509,6 +1544,9 @@ fn check_direct_metadata_locks(
                             None
                         };
                         let prev_meta = s.workspace.meta().clone();
+                        let prev_html_cache = s.html_cache.clone();
+                        let prev_pc_entries = s.pc_entries.clone();
+                        let prev_engine = s.engine.clone();
                         apply_design_patch(&mut s.designs, &active_design_id);
                         let mut tx = WorkspaceTransaction::new(cmd_actor.id.clone(), "ai", lbl);
                         tx.ops = staged_ops;
@@ -1523,6 +1561,34 @@ fn check_direct_metadata_locks(
                             Err(err) => {
                                 s.designs = prev_designs;
                                 s.staging = prev_staging;
+                                s.maybe_auto_compact_and_prune();
+                                return Err(err);
+                            }
+                        };
+                        s.rev = s.workspace.rev();
+                        let report = match s.run_candidate_reactors_and_authorize(
+                            &self.reactors,
+                            &commit.changed_paths,
+                            WorkspaceChangeReason::Commit,
+                            &prev_meta,
+                            Some(&cmd_actor.id),
+                            None,
+                            true,
+                        ) {
+                            Ok(r) => r,
+                            Err(err) => {
+                                let _ = s
+                                    .workspace
+                                    .history_mut()
+                                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                                s.designs = prev_designs;
+                                s.pc_entries = prev_pc_entries;
+                                s.html_cache = prev_html_cache;
+                                s.engine = prev_engine;
+                                s.staging = prev_staging;
+                                s.rev = prev_rev;
+                                let restored_meta = s.workspace.meta().clone();
+                                s.apply_meta(&restored_meta);
                                 s.maybe_auto_compact_and_prune();
                                 return Err(err);
                             }
@@ -1543,12 +1609,19 @@ fn check_direct_metadata_locks(
                                     .history_mut()
                                     .rollback_failed_commit_with_undo(prev_rev, prev_undo);
                                 s.designs = prev_designs;
+                                s.pc_entries = prev_pc_entries;
+                                s.html_cache = prev_html_cache;
+                                s.engine = prev_engine;
                                 s.staging = prev_staging;
                                 s.rev = prev_rev;
+                                let restored_meta = s.workspace.meta().clone();
+                                s.apply_meta(&restored_meta);
                                 s.maybe_auto_compact_and_prune();
                                 return Err(format!("Variation apply failed to persist `.pc` files: {err}"));
                             }
                         };
+                        let final_meta = s.workspace.meta().clone();
+                        s.apply_meta(&final_meta);
                         s.maybe_auto_compact_and_prune();
                         // M29 (`P1-03`): Preserve other collaborators' private drafts when applying.
                         s.staging
@@ -1563,11 +1636,6 @@ fn check_direct_metadata_locks(
                             s.staging.previewing_id = None;
                         }
                         s.rev = s.workspace.rev();
-                        let report = s.run_reactors(
-                            &self.reactors,
-                            &commit.changed_paths,
-                            WorkspaceChangeReason::Commit,
-                        );
                         let rev = s.rev;
                         let mut snap = s.snapshot_json();
                         if let (Some(warn), Some(obj)) =
@@ -2029,157 +2097,7 @@ fn check_direct_metadata_locks(
         session_id: &str,
         expected_rev: Option<u64>,
     ) -> Result<(u64, Option<ProjectCheckpointSummary>, Value), String> {
-        let allowed_roots = self.allowed_roots();
-        let (rev, cp, payload, events, snap) = {
-            let mut guard = self.write_session(session_id)?;
-            let s = &mut *guard;
-            if let Some(exp) = expected_rev {
-                if exp == 0 {
-                    return Err("Revision conflict: expectedRev must be >= 1.".to_string());
-                }
-                if s.rev != exp {
-                    return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
-                }
-            }
-            let held_persist_lock = if let Some(root) =
-                s.draft_persist_anchor().map(std::path::Path::to_path_buf)
-            {
-                let dir = super::live_draft::live_draft_persist_dir(&root);
-                Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
-            } else {
-                None
-            };
-            let prev_rev = s.workspace.history().rev();
-            let prev_undo = s.workspace.history().undo_snapshot();
-            let prev_live_beat_id = s.workspace.history().live_beat_id().to_string();
-            let pre_fps: BTreeMap<String, String> = s
-                .workspace
-                .history()
-                .live_docs()
-                .keys()
-                .filter_map(|p| s.observed_pc_disk_fp(p).map(|fp| (p.clone(), fp)))
-                .collect();
-            let prev_meta = s.workspace.meta().clone();
-            let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
-            let mut events = Vec::new();
-            let mut durability_warnings: Vec<String> = Vec::new();
-            let cp = if let Some(res) = s.workspace.undo() {
-                let nav_changed_paths =
-                    s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
-                // P1-7 + P1.3: Enforce active FieldLocks (both document paths AND design metadata
-                // params/roles/scene/trigger!) on global Undo before mutating disk!
-                let mut lock_check_paths = nav_changed_paths.clone();
-                lock_check_paths.extend(
-                    crate::history_engine::compose::collect_meta_changed_field_paths(
-                        &prev_meta,
-                        &res.meta,
-                    ),
-                );
-                let active_locks = s.reconciler.blocking_paths_for_actor(None, now_epoch_ms());
-                let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
-                    &lock_check_paths,
-                    &active_locks,
-                );
-                if !lock_hits.is_empty() {
-                    let _ = s
-                        .workspace
-                        .history_mut()
-                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                    let next_meta = s.workspace.meta().clone();
-                    s.apply_meta(&next_meta);
-                    s.rev = prev_rev;
-                    return Err(format!(
-                        "Undo blocked by active FieldLock/FieldLease(s): {}",
-                        lock_hits.join(", ")
-                    ));
-                }
-                let verified_fps = if !s.is_archive_session() {
-                    match super::live_draft::verify_disk_matches_snapshot_fps(
-                        s,
-                        &nav_changed_paths,
-                        &pre_fps,
-                    ) {
-                        Ok(fps) => Some(fps),
-                        Err(err) => {
-                            let _ = s
-                                .workspace
-                                .history_mut()
-                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                            let next_meta = s.workspace.meta().clone();
-                            s.apply_meta(&next_meta);
-                            s.rev = prev_rev;
-                            return Err(format!("Undo blocked by newer disk edits: {err}"));
-                        }
-                    }
-                } else {
-                    None
-                };
-                s.apply_meta(&res.meta);
-                s.rev = res.rev;
-                match s.persist_changed_workspace_pc_to_disk_for_navigation(
-                    &nav_changed_paths,
-                    &allowed_roots,
-                    verified_fps.as_ref(),
-                    &pre_mutation_tree_sha,
-                    &prev_live_beat_id,
-                    held_persist_lock.as_ref(),
-                ) {
-                    Ok((_, warn)) => {
-                        if let Some(w) = warn {
-                            durability_warnings.push(w);
-                        }
-                    }
-                    Err(err) => {
-                        let _ = s
-                            .workspace
-                            .history_mut()
-                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                        let next_meta = s.workspace.meta().clone();
-                        s.apply_meta(&next_meta);
-                        s.rev = prev_rev;
-                        return Err(format!("Undo failed to persist files to disk: {err}"));
-                    }
-                }
-                // M33/M35 (`P0-03`, `P1-02`): Complete any deferred compaction after navigation
-                // succeeds, then refresh `s.rev` and checkpoint from final post-sync state!
-                s.maybe_auto_compact_and_prune();
-                s.rev = s.workspace.rev();
-                s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
-                let report =
-                    s.run_reactors(&self.reactors, &nav_changed_paths, WorkspaceChangeReason::Undo);
-                events = report.events;
-                for w in &durability_warnings {
-                    events.push(crate::workspace_reactors::ReactorEvent {
-                        event_type: "durability_warning".to_string(),
-                        payload: json!({ "warning": w, "source": "undo" }),
-                    });
-                }
-                Some(s.workspace.current_checkpoint_summary().unwrap_or(res.checkpoint))
-            } else {
-                None
-            };
-            let payload = cp.as_ref().map(|c| {
-                json!({
-                    "rev": s.rev,
-                    "cursor": s.workspace.history_cursor(),
-                    "canUndo": s.workspace.can_undo(),
-                    "canRedo": s.workspace.can_redo(),
-                    "checkpoint": c,
-                    "engine": s.engine,
-                    "renderModuleId": s.render_module_id,
-                    "history": s.workspace.history_summaries(),
-                    "durabilityWarnings": durability_warnings,
-                })
-            });
-            (s.rev, cp, payload, events, s.snapshot_json())
-        };
-        for ev in events {
-            self.emit(session_id, &ev.event_type, rev, ev.payload);
-        }
-        if let Some(p) = payload {
-            self.emit(session_id, "project_restored", rev, p);
-        }
-        Ok((rev, cp, snap))
+        self.execute_main_navigation(session_id, MainNavigationOp::Undo, expected_rev)
     }
 
     pub fn redo(&self, session_id: &str) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
@@ -2200,157 +2118,7 @@ fn check_direct_metadata_locks(
         session_id: &str,
         expected_rev: Option<u64>,
     ) -> Result<(u64, Option<ProjectCheckpointSummary>, Value), String> {
-        let allowed_roots = self.allowed_roots();
-        let (rev, cp, payload, events, snap) = {
-            let mut guard = self.write_session(session_id)?;
-            let s = &mut *guard;
-            if let Some(exp) = expected_rev {
-                if exp == 0 {
-                    return Err("Revision conflict: expectedRev must be >= 1.".to_string());
-                }
-                if s.rev != exp {
-                    return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
-                }
-            }
-            let held_persist_lock = if let Some(root) =
-                s.draft_persist_anchor().map(std::path::Path::to_path_buf)
-            {
-                let dir = super::live_draft::live_draft_persist_dir(&root);
-                Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
-            } else {
-                None
-            };
-            let prev_rev = s.workspace.history().rev();
-            let prev_undo = s.workspace.history().undo_snapshot();
-            let prev_live_beat_id = s.workspace.history().live_beat_id().to_string();
-            let pre_fps: BTreeMap<String, String> = s
-                .workspace
-                .history()
-                .live_docs()
-                .keys()
-                .filter_map(|p| s.observed_pc_disk_fp(p).map(|fp| (p.clone(), fp)))
-                .collect();
-            let prev_meta = s.workspace.meta().clone();
-            let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
-            let mut events = Vec::new();
-            let mut durability_warnings: Vec<String> = Vec::new();
-            let cp = if let Some(res) = s.workspace.redo() {
-                let nav_changed_paths =
-                    s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
-                // P1-7 + P1.3: Enforce active FieldLocks (both document paths AND design metadata!)
-                // on global Redo before mutating disk!
-                let mut lock_check_paths = nav_changed_paths.clone();
-                lock_check_paths.extend(
-                    crate::history_engine::compose::collect_meta_changed_field_paths(
-                        &prev_meta,
-                        &res.meta,
-                    ),
-                );
-                let active_locks = s.reconciler.blocking_paths_for_actor(None, now_epoch_ms());
-                let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
-                    &lock_check_paths,
-                    &active_locks,
-                );
-                if !lock_hits.is_empty() {
-                    let _ = s
-                        .workspace
-                        .history_mut()
-                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                    let next_meta = s.workspace.meta().clone();
-                    s.apply_meta(&next_meta);
-                    s.rev = prev_rev;
-                    return Err(format!(
-                        "Redo blocked by active FieldLock/FieldLease(s): {}",
-                        lock_hits.join(", ")
-                    ));
-                }
-                let verified_fps = if !s.is_archive_session() {
-                    match super::live_draft::verify_disk_matches_snapshot_fps(
-                        s,
-                        &nav_changed_paths,
-                        &pre_fps,
-                    ) {
-                        Ok(fps) => Some(fps),
-                        Err(err) => {
-                            let _ = s
-                                .workspace
-                                .history_mut()
-                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                            let next_meta = s.workspace.meta().clone();
-                            s.apply_meta(&next_meta);
-                            s.rev = prev_rev;
-                            return Err(format!("Redo blocked by newer disk edits: {err}"));
-                        }
-                    }
-                } else {
-                    None
-                };
-                s.apply_meta(&res.meta);
-                s.rev = res.rev;
-                match s.persist_changed_workspace_pc_to_disk_for_navigation(
-                    &nav_changed_paths,
-                    &allowed_roots,
-                    verified_fps.as_ref(),
-                    &pre_mutation_tree_sha,
-                    &prev_live_beat_id,
-                    held_persist_lock.as_ref(),
-                ) {
-                    Ok((_, warn)) => {
-                        if let Some(w) = warn {
-                            durability_warnings.push(w);
-                        }
-                    }
-                    Err(err) => {
-                        let _ = s
-                            .workspace
-                            .history_mut()
-                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                        let next_meta = s.workspace.meta().clone();
-                        s.apply_meta(&next_meta);
-                        s.rev = prev_rev;
-                        return Err(format!("Redo failed to persist files to disk: {err}"));
-                    }
-                }
-                // M33/M35 (`P0-03`, `P1-02`): Complete any deferred compaction after navigation
-                // succeeds, then refresh `s.rev` and checkpoint from final post-sync state!
-                s.maybe_auto_compact_and_prune();
-                s.rev = s.workspace.rev();
-                s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
-                let report =
-                    s.run_reactors(&self.reactors, &nav_changed_paths, WorkspaceChangeReason::Redo);
-                events = report.events;
-                for w in &durability_warnings {
-                    events.push(crate::workspace_reactors::ReactorEvent {
-                        event_type: "durability_warning".to_string(),
-                        payload: json!({ "warning": w, "source": "redo" }),
-                    });
-                }
-                Some(s.workspace.current_checkpoint_summary().unwrap_or(res.checkpoint))
-            } else {
-                None
-            };
-            let payload = cp.as_ref().map(|c| {
-                json!({
-                    "rev": s.rev,
-                    "cursor": s.workspace.history_cursor(),
-                    "canUndo": s.workspace.can_undo(),
-                    "canRedo": s.workspace.can_redo(),
-                    "checkpoint": c,
-                    "engine": s.engine,
-                    "renderModuleId": s.render_module_id,
-                    "history": s.workspace.history_summaries(),
-                    "durabilityWarnings": durability_warnings,
-                })
-            });
-            (s.rev, cp, payload, events, s.snapshot_json())
-        };
-        for ev in events {
-            self.emit(session_id, &ev.event_type, rev, ev.payload);
-        }
-        if let Some(p) = payload {
-            self.emit(session_id, "project_restored", rev, p);
-        }
-        Ok((rev, cp, snap))
+        self.execute_main_navigation(session_id, MainNavigationOp::Redo, expected_rev)
     }
 
     pub fn restore_history(
@@ -2381,6 +2149,35 @@ fn check_direct_metadata_locks(
         cursor: Option<usize>,
         expected_rev: Option<u64>,
     ) -> Result<(u64, ProjectCheckpointSummary, Value), String> {
+        let (rev, cp_opt, snap) = self.execute_main_navigation(
+            session_id,
+            MainNavigationOp::Restore {
+                checkpoint_id,
+                cursor,
+            },
+            expected_rev,
+        )?;
+        let cp = cp_opt.ok_or_else(|| "Requested history checkpoint not found.".to_string())?;
+        Ok((rev, cp, snap))
+    }
+
+    /// Single unified `main` history navigation executor shared by Undo, Redo, and Restore:
+    /// enforces `expectedRev`, `undo_stack` containment (blocking Take bypasses), active
+    /// `FieldLock`/`FieldLease`s, host-disk freshness, atomic rollback via `SessionRollbackSnapshot`,
+    /// and metadata-preserving reactor projection (`allow_meta_mutation = false`, fixing C6 `P1-04`).
+    fn execute_main_navigation(
+        &self,
+        session_id: &str,
+        op: MainNavigationOp<'_>,
+        expected_rev: Option<u64>,
+    ) -> Result<(u64, Option<ProjectCheckpointSummary>, Value), String> {
+        let (op_label, warn_source, reactor_reason) = match op {
+            MainNavigationOp::Undo => ("Undo", "undo", WorkspaceChangeReason::Undo),
+            MainNavigationOp::Redo => ("Redo", "redo", WorkspaceChangeReason::Redo),
+            MainNavigationOp::Restore { .. } => {
+                ("Restore", "restore", WorkspaceChangeReason::Restore)
+            }
+        };
         let allowed_roots = self.allowed_roots();
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.write_session(session_id)?;
@@ -2390,11 +2187,19 @@ fn check_direct_metadata_locks(
                     return Err("Revision conflict: expectedRev must be >= 1.".to_string());
                 }
                 if s.rev != exp {
-                    return Err(format!("Revision conflict: expected {exp}, session is at {}.", s.rev));
+                    return Err(format!(
+                        "Revision conflict: expected {exp}, session is at {}.",
+                        s.rev
+                    ));
                 }
             }
-            if let Some(cid) = checkpoint_id.map(str::trim).filter(|c| !c.is_empty()) {
-                if !s.workspace.history().undo_stack_contains(cid) {
+            if let MainNavigationOp::Restore {
+                checkpoint_id: Some(cid_raw),
+                ..
+            } = op
+            {
+                let cid = cid_raw.trim();
+                if !cid.is_empty() && !s.workspace.history().undo_stack_contains(cid) {
                     return Err(format!(
                         "Checkpoint `{cid}` is not on `main`'s undo stack; use `history_apply` or Keep to publish a Take beat."
                     ));
@@ -2408,8 +2213,7 @@ fn check_direct_metadata_locks(
             } else {
                 None
             };
-            let prev_rev = s.workspace.history().rev();
-            let prev_undo = s.workspace.history().undo_snapshot();
+            let rollback_snap = s.capture_rollback_snapshot();
             let prev_live_beat_id = s.workspace.history().live_beat_id().to_string();
             let pre_fps: BTreeMap<String, String> = s
                 .workspace
@@ -2420,119 +2224,127 @@ fn check_direct_metadata_locks(
                 .collect();
             let prev_meta = s.workspace.meta().clone();
             let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
-            let res = s
-                .workspace
-                .restore(checkpoint_id, cursor)
-                .ok_or_else(|| "Requested history checkpoint not found.".to_string())?;
-            let nav_changed_paths =
-                s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
-            // P1-7 + P1.3: Enforce active FieldLocks (both document paths AND design metadata!)
-            // on global Restore before mutating disk!
-            let mut lock_check_paths = nav_changed_paths.clone();
-            lock_check_paths.extend(
-                crate::history_engine::compose::collect_meta_changed_field_paths(
-                    &prev_meta,
-                    &res.meta,
-                ),
-            );
-            let active_locks = s.reconciler.blocking_paths_for_actor(None, now_epoch_ms());
-            let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
-                &lock_check_paths,
-                &active_locks,
-            );
-            if !lock_hits.is_empty() {
-                let _ = s
-                    .workspace
-                    .history_mut()
-                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                let next_meta = s.workspace.meta().clone();
-                s.apply_meta(&next_meta);
-                s.rev = prev_rev;
-                return Err(format!(
-                    "Restore blocked by active FieldLock/FieldLease(s): {}",
-                    lock_hits.join(", ")
-                ));
-            }
-            let verified_fps = if !s.is_archive_session() {
-                match super::live_draft::verify_disk_matches_snapshot_fps(
-                    s,
+            let mut events = Vec::new();
+            let mut durability_warnings: Vec<String> = Vec::new();
+            let nav_res = match op {
+                MainNavigationOp::Undo => s.workspace.undo(),
+                MainNavigationOp::Redo => s.workspace.redo(),
+                MainNavigationOp::Restore {
+                    checkpoint_id,
+                    cursor,
+                } => s.workspace.restore(checkpoint_id, cursor),
+            };
+            let cp = if let Some(res) = nav_res {
+                let nav_changed_paths =
+                    s.collect_nav_changed_paths(&prev_live_beat_id, &res.changed_paths);
+                let mut lock_check_paths = nav_changed_paths.clone();
+                lock_check_paths.extend(
+                    crate::history_engine::compose::collect_meta_changed_field_paths(
+                        &prev_meta,
+                        &res.meta,
+                    ),
+                );
+                let active_locks = s.reconciler.blocking_paths_for_actor(None, now_epoch_ms());
+                let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
+                    &lock_check_paths,
+                    &active_locks,
+                );
+                if !lock_hits.is_empty() {
+                    s.restore_rollback_snapshot(rollback_snap);
+                    return Err(format!(
+                        "{op_label} blocked by active FieldLock/FieldLease(s): {}",
+                        lock_hits.join(", ")
+                    ));
+                }
+                let verified_fps = if !s.is_archive_session() {
+                    match super::live_draft::verify_disk_matches_snapshot_fps(
+                        s,
+                        &nav_changed_paths,
+                        &pre_fps,
+                    ) {
+                        Ok(fps) => Some(fps),
+                        Err(err) => {
+                            s.restore_rollback_snapshot(rollback_snap);
+                            return Err(format!("{op_label} blocked by newer disk edits: {err}"));
+                        }
+                    }
+                } else {
+                    None
+                };
+                s.apply_meta(&res.meta);
+                s.rev = res.rev;
+                match s.persist_changed_workspace_pc_to_disk_for_navigation(
                     &nav_changed_paths,
-                    &pre_fps,
+                    &allowed_roots,
+                    verified_fps.as_ref(),
+                    &pre_mutation_tree_sha,
+                    &prev_live_beat_id,
+                    held_persist_lock.as_ref(),
                 ) {
-                    Ok(fps) => Some(fps),
+                    Ok((_, warn)) => {
+                        if let Some(w) = warn {
+                            durability_warnings.push(w);
+                        }
+                    }
                     Err(err) => {
-                        let _ = s
-                            .workspace
-                            .history_mut()
-                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                        let next_meta = s.workspace.meta().clone();
-                        s.apply_meta(&next_meta);
-                        s.rev = prev_rev;
-                        return Err(format!("Restore blocked by newer disk edits: {err}"));
+                        s.restore_rollback_snapshot(rollback_snap);
+                        return Err(format!("{op_label} failed to persist files to disk: {err}"));
                     }
                 }
+                s.maybe_auto_compact_and_prune();
+                let final_meta = s.workspace.meta().clone();
+                s.apply_meta(&final_meta);
+                s.rev = s.workspace.rev();
+                s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
+                // C6 (`P1-04`): Rebuild derived projections (`html_cache`, bundler HMR) WITHOUT
+                // mutating authoritative restored checkpoint metadata (`allow_meta_mutation = false`)!
+                let report = s.run_reactors_with_meta_policy(
+                    &self.reactors,
+                    &nav_changed_paths,
+                    reactor_reason,
+                    false,
+                );
+                events = report.events;
+                for w in &durability_warnings {
+                    events.push(crate::workspace_reactors::ReactorEvent {
+                        event_type: "durability_warning".to_string(),
+                        payload: json!({ "warning": w, "source": warn_source }),
+                    });
+                }
+                Some(s.workspace.current_checkpoint_summary().unwrap_or(res.checkpoint))
             } else {
                 None
             };
-            s.apply_meta(&res.meta);
-            s.rev = res.rev;
-            let mut durability_warnings: Vec<String> = Vec::new();
-            match s.persist_changed_workspace_pc_to_disk_for_navigation(
-                &nav_changed_paths,
-                &allowed_roots,
-                verified_fps.as_ref(),
-                &pre_mutation_tree_sha,
-                &prev_live_beat_id,
-                held_persist_lock.as_ref(),
-            ) {
-                Ok((_, warn)) => {
-                    if let Some(w) = warn {
-                        durability_warnings.push(w);
-                    }
-                }
-                Err(err) => {
-                    let _ = s
-                        .workspace
-                        .history_mut()
-                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                    let next_meta = s.workspace.meta().clone();
-                    s.apply_meta(&next_meta);
-                    s.rev = prev_rev;
-                    return Err(format!("Restore failed to persist files to disk: {err}"));
-                }
-            }
-            // M33/M35 (`P0-03`, `P1-02`): Complete any deferred compaction after navigation
-            // succeeds, then refresh `s.rev` and checkpoint from final post-sync state!
-            s.maybe_auto_compact_and_prune();
-            s.rev = s.workspace.rev();
-            s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
-            let mut report =
-                s.run_reactors(&self.reactors, &nav_changed_paths, WorkspaceChangeReason::Restore);
-            for w in &durability_warnings {
-                report.events.push(crate::workspace_reactors::ReactorEvent {
-                    event_type: "durability_warning".to_string(),
-                    payload: json!({ "warning": w, "source": "restore" }),
-                });
-            }
-            let cp = s.workspace.current_checkpoint_summary().unwrap_or(res.checkpoint);
-            let payload = json!({
-                "rev": s.rev,
-                "cursor": s.workspace.history_cursor(),
-                "canUndo": s.workspace.can_undo(),
-                "canRedo": s.workspace.can_redo(),
-                "checkpoint": cp,
-                "engine": s.engine,
-                "renderModuleId": s.render_module_id,
-                "history": s.workspace.history_summaries(),
-                "durabilityWarnings": durability_warnings,
+            let payload = cp.as_ref().map(|c| {
+                json!({
+                    "rev": s.rev,
+                    "cursor": s.workspace.history_cursor(),
+                    "canUndo": s.workspace.can_undo(),
+                    "canRedo": s.workspace.can_redo(),
+                    "checkpoint": c,
+                    "engine": s.engine,
+                    "renderModuleId": s.render_module_id,
+                    "history": s.workspace.history_summaries(),
+                    "durabilityWarnings": durability_warnings,
+                })
             });
-            (s.rev, cp, payload, report.events, s.snapshot_json())
+            (s.rev, cp, payload, events, s.snapshot_json())
         };
         for ev in events {
             self.emit(session_id, &ev.event_type, rev, ev.payload);
         }
-        self.emit(session_id, "project_restored", rev, payload);
+        if let Some(p) = payload {
+            self.emit(session_id, "project_restored", rev, p);
+        }
         Ok((rev, cp, snap))
     }
+}
 
+enum MainNavigationOp<'a> {
+    Undo,
+    Redo,
+    Restore {
+        checkpoint_id: Option<&'a str>,
+        cursor: Option<usize>,
+    },
 }

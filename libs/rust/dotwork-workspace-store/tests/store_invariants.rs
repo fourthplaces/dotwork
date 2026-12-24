@@ -571,3 +571,141 @@ async fn c5_store_hardening_lock_root_scoping_pc_memory_only_undo_and_outbox_rec
         "startup outbox recovery MUST replay uncommitted host disk publish batch cleanly!"
     );
 }
+
+#[tokio::test]
+async fn c6_p1_08_p2_03_navigation_lock_and_take_guard_plus_sqlite_blob_gc() {
+    use dotwork_workspace_core::{FieldPath, NavigateAction};
+    use dotwork_workspace_store::SqliteLedger;
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("proj");
+    let state = tmp.path().join("state");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&state).unwrap();
+
+    let alice = Actor::from_origin("human:alice");
+
+    {
+        let mut k = WorkspaceCommitKernel::open(
+            &root,
+            &state,
+            "ws-c6",
+            ProjectMetaState::default(),
+            Clock::real(),
+        )
+        .await
+        .unwrap();
+
+        // Commit v1 + v2 to main
+        for (i, body) in [(1, "v1-payload"), (2, "v2-payload")] {
+            k.execute(CommitIntent::MutateBatch {
+                target_ref: MAIN_REF.into(),
+                actor: alice.clone(),
+                session_id: None,
+                label: format!("write {i}"),
+                base_rev: None,
+                policy: ConflictPolicy::RejectOnConflict,
+                files: vec![FileMutation::PutText {
+                    path: ws("pc/card.pc"),
+                    content: body.into(),
+                    media_type: "text/x-paperclip".into(),
+                    publish_to_host: true,
+                }],
+                meta: None,
+                extra_touched_paths: vec![],
+            })
+            .await
+            .unwrap();
+        }
+
+        // Create a Take beat NOT on main's undo stack -> Restore MUST reject it (`P1-08`)!
+        let base_bid = k.graph().live_beat_id().to_string();
+        k.create_take("take/draft", Some(&base_bid)).unwrap();
+        let take_out = k
+            .execute(CommitIntent::MutateBatch {
+                target_ref: "take/draft".into(),
+                actor: alice.clone(),
+                session_id: None,
+                label: "draft edit".into(),
+                base_rev: None,
+                policy: ConflictPolicy::RejectOnConflict,
+                files: vec![FileMutation::PutText {
+                    path: ws("pc/card.pc"),
+                    content: "draft-only".into(),
+                    media_type: "text/x-paperclip".into(),
+                    publish_to_host: false,
+                }],
+                meta: None,
+                extra_touched_paths: vec![],
+            })
+            .await
+            .unwrap();
+        let draft_beat = take_out.beat_id.unwrap();
+        let restore_take_err = k
+            .execute(CommitIntent::Navigate {
+                target_ref: MAIN_REF.into(),
+                actor: alice.clone(),
+                action: NavigateAction::Restore {
+                    beat_id: draft_beat,
+                },
+            })
+            .await;
+        assert!(
+            matches!(restore_take_err, Err(StoreError::InvalidTransition(_))),
+            "C6 P1-08: Restore MUST reject Take beats not on main's undo stack: {restore_take_err:?}"
+        );
+
+        // Bob locks `pc/card.pc` -> Alice's Undo MUST be blocked with ZERO disk/rev change (`P1-08`)!
+        k.reconciler_mut()
+            .set_lock(FieldPath::parse("pc/card.pc"), Some("human:bob".into()), true);
+        let rev_before = k.graph().rev();
+        let undo_blocked = k
+            .execute(CommitIntent::Navigate {
+                target_ref: MAIN_REF.into(),
+                actor: alice.clone(),
+                action: NavigateAction::Undo,
+            })
+            .await;
+        assert!(
+            matches!(undo_blocked, Err(StoreError::Conflict { .. })),
+            "C6 P1-08: Undo touching foreign-locked path MUST be blocked: {undo_blocked:?}"
+        );
+        assert_eq!(k.graph().rev(), rev_before);
+        assert_eq!(fs::read_to_string(root.join("pc/card.pc")).unwrap(), "v2-payload");
+        k.reconciler_mut()
+            .set_lock(FieldPath::parse("pc/card.pc"), None, false);
+
+        // P2-03: Write 12 unique large blobs to trigger compaction and verify SQLite GC's obsolete blobs!
+        for i in 0..12 {
+            k.execute(CommitIntent::MutateBatch {
+                target_ref: MAIN_REF.into(),
+                actor: alice.clone(),
+                session_id: None,
+                label: format!("blob-{i}"),
+                base_rev: None,
+                policy: ConflictPolicy::RejectOnConflict,
+                files: vec![FileMutation::PutText {
+                    path: ws("code/big.ts"),
+                    content: format!("export const v = {i}; // {}", "x".repeat(64)),
+                    media_type: "text/typescript".into(),
+                    publish_to_host: false,
+                }],
+                meta: None,
+                extra_touched_paths: vec![],
+            })
+            .await
+            .unwrap();
+        }
+        let dropped = k.compact_now(2).unwrap();
+        assert!(dropped > 0);
+    }
+
+    // Reopen SQLite ledger and confirm compacted blobs were deleted from `blobs` table!
+    let ledger = SqliteLedger::open(state.join("workspace.db")).unwrap();
+    let loaded = ledger.load_all().unwrap().unwrap();
+    assert!(
+        loaded.graph.blobs_iter().count() < 10,
+        "C6 P2-03: SQLite blobs table MUST GC compacted-away blobs, got {}",
+        loaded.graph.blobs_iter().count()
+    );
+}

@@ -7,6 +7,7 @@ import {
 } from './draftOverlay.gen.ts';
 
 const MAX_OVERRIDE_CACHE_SIZE = 32;
+const MAX_OVERRIDE_SUBS_SIZE = 512;
 
 function copyRecord<T>(rec: Readonly<Record<string, T>>): Record<string, T> {
   return { ...rec };
@@ -131,6 +132,9 @@ export const draftOverlayPure = defineDraftOverlayPure({
         const gen = existing ? existing.gen : data.nextSubGen;
         if (!existing) {
           data.nextSubGen += 1;
+        } else {
+          // C6 (`P2-02`): True read-promoting LRU on `overrideSubs` — delete & re-insert at MRU tail!
+          delete nextSubs[refName];
         }
         const entry: OverrideSubEntry = {
           gen,
@@ -140,7 +144,37 @@ export const draftOverlayPure = defineDraftOverlayPure({
             ev.treeSha256.length > 0 ? ev.treeSha256 : (existing?.lastTreeSha ?? ''),
         };
         nextSubs[refName] = entry;
+        // C6 (`P2-02`): Also promote cached entry in `overrideCacheOrder` on read/touch!
+        if (refName in data.overrideCache) {
+          const nextOrder = data.overrideCacheOrder.filter((k) => k !== refName);
+          nextOrder.push(refName);
+          data.overrideCacheOrder = nextOrder;
+        }
+        // C6 (`P2-02`): Bound historical `overrideSubs` bookkeeping to `MAX_OVERRIDE_SUBS_SIZE`
+        // by evicting the oldest idle (non-in-flight) override subscription.
+        const evictedIdle: string[] = [];
+        for (const k of Object.keys(nextSubs)) {
+          if (Object.keys(nextSubs).length <= MAX_OVERRIDE_SUBS_SIZE) break;
+          if (k === refName) continue;
+          if ((data.overrideInFlight[k] ?? 0) > 0) continue;
+          delete nextSubs[k];
+          evictedIdle.push(k);
+        }
         data.overrideSubs = nextSubs;
+        for (const evicted of evictedIdle) {
+          if (evicted in data.overrideCache) {
+            const nextCache = copyRecord(data.overrideCache);
+            delete nextCache[evicted];
+            data.overrideCache = nextCache;
+            data.overrideCacheOrder = data.overrideCacheOrder.filter((k) => k !== evicted);
+          }
+          if (evicted in data.overrideLastAccepted) {
+            const nextAcc = copyRecord(data.overrideLastAccepted);
+            delete nextAcc[evicted];
+            data.overrideLastAccepted = nextAcc;
+          }
+          releaseIdleRetired(data, evicted);
+        }
       },
 
       beginOverrideOp(_st, ev, data) {

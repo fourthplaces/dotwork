@@ -2384,6 +2384,42 @@ impl SessionStore {
             .filter(|(_, list)| !list.is_empty())
             .map(|(k, list)| (k.clone(), list.clone()))
             .collect();
+        let non_empty_host_disk_images: BTreeMap<
+            String,
+            BTreeMap<String, crate::history_engine::persist::PersistedHostDiskProvenance>,
+        > = s
+            .beat_host_disk_images
+            .iter()
+            .filter(|(_, m)| !m.is_empty())
+            .map(|(bid, m)| {
+                let encoded = m
+                    .iter()
+                    .map(|(ws_path, prov)| {
+                        let p = match prov {
+                            super::HostDiskProvenance::Published { dst, bytes } => {
+                                crate::history_engine::persist::PersistedHostDiskProvenance::Published {
+                                    dst: dst.to_string_lossy().to_string(),
+                                    bytes_b64: base64::Engine::encode(
+                                        &base64::engine::general_purpose::STANDARD,
+                                        bytes.as_ref(),
+                                    ),
+                                }
+                            }
+                            super::HostDiskProvenance::PublishedDeleted { dst } => {
+                                crate::history_engine::persist::PersistedHostDiskProvenance::PublishedDeleted {
+                                    dst: dst.to_string_lossy().to_string(),
+                                }
+                            }
+                            super::HostDiskProvenance::MemoryOnly => {
+                                crate::history_engine::persist::PersistedHostDiskProvenance::MemoryOnly
+                            }
+                        };
+                        (ws_path.clone(), p)
+                    })
+                    .collect();
+                (bid.clone(), encoded)
+            })
+            .collect();
         crate::history_engine::persist::PersistedDraftMeta {
             disk_baselines: non_empty_baselines,
             beat_disk_baselines: non_empty_beat_baselines,
@@ -2391,6 +2427,8 @@ impl SessionStore {
             requested_scopes: s.draft_requested_scopes.clone(),
             hydrated_meta_conflicts: non_empty_hydrated_meta_conflicts,
             beat_hydrated_meta_conflicts: s.beat_hydrated_meta_conflicts.clone(),
+            beat_host_disk_images: non_empty_host_disk_images,
+            last_disk_flushed_non_pc: s.last_disk_flushed_non_pc.clone(),
         }
     }
 
@@ -2539,11 +2577,13 @@ impl SessionStore {
         let mut tmp_scopes = s.draft_requested_scopes.clone();
         let mut tmp_hydrated_meta_conflicts = s.draft_hydrated_meta_conflicts.clone();
         let mut tmp_beat_hydrated_meta_conflicts = s.beat_hydrated_meta_conflicts.clone();
+        let mut tmp_beat_host_disk_images = s.beat_host_disk_images.clone();
+        let mut tmp_last_disk_flushed_non_pc = s.last_disk_flushed_non_pc.clone();
 
-        // C6 (`P1-02`): When reopening a disk-backed project whose working tree matches the
+        // C6 (`P1-02`, `P1-01`): When reopening a disk-backed project whose working tree matches the
         // persisted `main` snapshot bit-for-bit, RESUME the persisted `GraphHistoryStore` directly
-        // (preserving `main`'s full Undo/Redo stack, beat IDs, bookmarks, and Take LCA parentage!)
-        // instead of throwing away `main` history and reconstructing Takes onto fresh beat IDs!
+        // AND restore its durable `beat_host_disk_images` + `last_disk_flushed_non_pc` provenance
+        // so Undo/Redo after restart updates host files with exact prior images!
         let can_resume_persisted_graph = s.workspace.history().beats().len() == 1
             && persisted.undo_stack().len() > 1
             && persisted.live_view().tree_snapshot().compute_hash()
@@ -2560,6 +2600,43 @@ impl SessionStore {
                 tmp_beat_hydrated_meta_conflicts
                     .entry(bid.clone())
                     .or_insert_with(|| conflicts.clone());
+            }
+            for (bid, prov_map) in loaded.draft_meta.beat_host_disk_images {
+                let dst_map = tmp_beat_host_disk_images.entry(bid).or_default();
+                for (ws_path, p) in prov_map {
+                    let decoded = match p {
+                        crate::history_engine::persist::PersistedHostDiskProvenance::Published {
+                            dst,
+                            bytes_b64,
+                        } => {
+                            let bytes = base64::Engine::decode(
+                                &base64::engine::general_purpose::STANDARD,
+                                &bytes_b64,
+                            )
+                            .map_err(|e| {
+                                format!(
+                                    "Corrupt persisted host-disk provenance for `{ws_path}`: {e}"
+                                )
+                            })?;
+                            super::HostDiskProvenance::Published {
+                                dst: PathBuf::from(dst),
+                                bytes: std::sync::Arc::from(bytes.into_boxed_slice()),
+                            }
+                        }
+                        crate::history_engine::persist::PersistedHostDiskProvenance::PublishedDeleted {
+                            dst,
+                        } => super::HostDiskProvenance::PublishedDeleted {
+                            dst: PathBuf::from(dst),
+                        },
+                        crate::history_engine::persist::PersistedHostDiskProvenance::MemoryOnly => {
+                            super::HostDiskProvenance::MemoryOnly
+                        }
+                    };
+                    dst_map.entry(ws_path).or_insert(decoded);
+                }
+            }
+            for (ws_path, fp) in loaded.draft_meta.last_disk_flushed_non_pc {
+                tmp_last_disk_flushed_non_pc.entry(ws_path).or_insert(fp);
             }
             persisted.clone()
         } else {
@@ -2857,6 +2934,8 @@ impl SessionStore {
             s.rev = s.workspace.rev();
             let resumed_meta = s.workspace.meta().clone();
             s.apply_meta(&resumed_meta);
+            s.beat_host_disk_images = tmp_beat_host_disk_images;
+            s.last_disk_flushed_non_pc = tmp_last_disk_flushed_non_pc;
         }
         s.draft_disk_baselines = tmp_baselines;
         s.beat_disk_baselines = tmp_beat_baselines;
@@ -2885,14 +2964,27 @@ impl SessionStore {
         session_id: &str,
         ref_name: Option<&str>,
     ) -> Result<Value, String> {
+        self.live_draft_manifest_for_incarnation(session_id, ref_name, None)
+    }
+
+    /// Incarnation-fenced snapshot of the live-bar Draft Take vs. disk `main` (`C6 P1-11`):
+    /// validates `expected_incarnation` atomically inside the session lock AND embeds the locked
+    /// `sessionIncarnation` in the returned JSON payload.
+    pub fn live_draft_manifest_for_incarnation(
+        &self,
+        session_id: &str,
+        ref_name: Option<&str>,
+        expected_incarnation: Option<u64>,
+    ) -> Result<Value, String> {
         let ref_key = ref_name
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(LIVE_BAR_DEFAULT_REF);
         let caps = self.designer.capabilities();
 
-        let mut guard = self.write_session(session_id)?;
+        let mut guard = self.write_session_for_incarnation(session_id, expected_incarnation)?;
         let s = &mut *guard;
+        let locked_incarnation = s.incarnation;
         self.hydrate_persisted_live_draft_if_present(s, ref_key)?;
 
         let h = s.workspace.history();
@@ -3026,6 +3118,7 @@ impl SessionStore {
 
         Ok(json!({
             "sessionId": session_id,
+            "sessionIncarnation": locked_incarnation,
             "refName": ref_key,
             "hasDraft": has_draft,
             "metaChanged": meta_changed,
@@ -4335,8 +4428,7 @@ impl SessionStore {
                     regenerate_compiled,
                 )?;
 
-            let prev_rev = s.workspace.history().rev();
-            let prev_undo = s.workspace.history().undo_snapshot();
+            let rollback_snap = s.capture_rollback_snapshot();
             let prev_main_beat_id = s.workspace.history().live_beat_id().to_string();
             let pre_keep_main_meta = s.workspace.meta().clone();
             // Capture original Take authored paths AND metadata BEFORE mutating `main` so a scoped
@@ -4437,18 +4529,25 @@ impl SessionStore {
                 },
             };
             let rollback_in_memory = |s: &mut super::Session,
-                                      prev_rev,
-                                      prev_undo,
+                                      rollback_snap: super::commit_pipeline::SessionRollbackSnapshot,
                                       prev_take_abort,
                                       prev_side_state: super::TakeSideStateSnapshot| {
                 let _ = s
                     .workspace
                     .history_mut()
-                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                    .rollback_failed_commit_with_undo(rollback_snap.prev_rev, rollback_snap.prev_undo);
                 s.workspace
                     .history_mut()
                     .rollback_failed_take_commit(prev_take_abort);
                 s.restore_take_side_state(prev_side_state);
+                s.designs = rollback_snap.prev_designs;
+                s.pc_entries = rollback_snap.prev_pc_entries;
+                s.html_cache = rollback_snap.prev_html_cache;
+                s.engine = rollback_snap.prev_engine;
+                s.render_module_id = rollback_snap.prev_render_module_id;
+                s.active_design_id = rollback_snap.prev_active_design_id;
+                s.last_style_id = rollback_snap.prev_last_style_id;
+                s.rev = rollback_snap.prev_rev;
                 s.restore_session_meta_from_workspace();
                 s.maybe_auto_compact_and_prune();
             };
@@ -4587,13 +4686,41 @@ impl SessionStore {
                 if let Err(err) = take_transition_res {
                     rollback_in_memory(
                         s,
-                        prev_rev,
-                        prev_undo,
+                        rollback_snap,
                         prev_take_abort,
                         prev_side_state,
                     );
                     return Err(format!("Failed to prepare residual draft state: {err}"));
                 }
+
+                // C6 (`P1-02`): Run reactors and authorize ALL reactor-induced metadata BEFORE
+                // 2PC disk flush, CAS head persistence, and `final_tree_sha` capture so `project.json`,
+                // CAS, session mirror, and returned `treeSha256` are 100% atomic and identical!
+                {
+                    let candidate_meta = s.workspace.meta().clone();
+                    s.apply_meta(&candidate_meta);
+                    s.rev = s.workspace.rev();
+                }
+                let report = match s.run_candidate_reactors_and_authorize(
+                    &self.reactors,
+                    &res.changed_paths,
+                    WorkspaceChangeReason::Restore,
+                    &pre_keep_main_meta,
+                    Some(author),
+                    None,
+                    true,
+                ) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        rollback_in_memory(
+                            s,
+                            rollback_snap,
+                            prev_take_abort,
+                            prev_side_state,
+                        );
+                        return Err(err);
+                    }
+                };
 
                 // P0.2 + P1-1: Compute unique durable `tx_id` + target CAS generation for 2PC so
                 // `disk-tx/pending.json` proves THIS exact transaction committed in CAS!
@@ -4616,8 +4743,7 @@ impl SessionStore {
                             Err(err) => {
                                 rollback_in_memory(
                                     s,
-                                    prev_rev,
-                                    prev_undo,
+                                    rollback_snap,
                                     prev_take_abort,
                                     prev_side_state,
                                 );
@@ -4650,14 +4776,41 @@ impl SessionStore {
                     Err(err) => {
                         rollback_in_memory(
                             s,
-                            prev_rev,
-                            prev_undo,
+                            rollback_snap,
                             prev_take_abort,
                             prev_side_state,
                         );
                         return Err(err);
                     }
                 };
+
+                // M26 (`P0-2`) + C6 (`P1-01`): Derive pre-publish non-`.pc` disk images directly
+                // from `disk_guard.verified_priors()` and record host provenance + flushed
+                // fingerprints BEFORE persisting CAS `head.json` so restart recovery preserves
+                // exact Undo/Redo host-file provenance (rolled back via `prev_side_state` on CAS error!).
+                let verified_priors = disk_guard.verified_priors();
+                let mut prev_disk_images: BTreeMap<String, (PathBuf, Option<Vec<u8>>)> =
+                    BTreeMap::new();
+                for (ws_path, dst, _) in &prepared_disk_commit.non_pc_writes {
+                    let canon = SessionStore::canonical_or_absolute(dst);
+                    let prior = verified_priors.get(&canon).cloned().unwrap_or(None);
+                    prev_disk_images.insert(ws_path.clone(), (dst.clone(), prior));
+                }
+                let new_main_beat_id = s.workspace.history().live_beat_id().to_string();
+                commit_post_publish_disk_images(
+                    s,
+                    &prev_main_beat_id,
+                    &new_main_beat_id,
+                    prev_disk_images,
+                    &prepared_disk_commit.non_pc_writes,
+                );
+                for (ws_path, _dst, maybe_bytes) in &prepared_disk_commit.non_pc_writes {
+                    let fp = match maybe_bytes {
+                        Some(b) => sha256_hex(b),
+                        None => MISSING_BASELINE_SENTINEL.to_string(),
+                    };
+                    s.last_disk_flushed_non_pc.insert(ws_path.clone(), fp);
+                }
 
                 // Two-store atomic commit point: install CAS `head.json` carrying `tx_id` BEFORE
                 // unlinking `disk-tx/pending.json`! If CAS persistence fails BEFORE head rename,
@@ -4679,8 +4832,7 @@ impl SessionStore {
                             };
                             rollback_in_memory(
                                 s,
-                                prev_rev,
-                                prev_undo,
+                                rollback_snap,
                                 prev_take_abort,
                                 prev_side_state,
                             );
@@ -4690,18 +4842,6 @@ impl SessionStore {
                 } else {
                     None
                 };
-
-                // M26 (`P0-2`): Derive pre-publish non-`.pc` disk images directly from the
-                // `PhysicalDestLocks`-verified before-images captured inside `disk_guard`, NEVER
-                // from an unlocked pre-lock read!
-                let verified_priors = disk_guard.verified_priors();
-                let mut prev_disk_images: BTreeMap<String, (PathBuf, Option<Vec<u8>>)> =
-                    BTreeMap::new();
-                for (ws_path, dst, _) in &prepared_disk_commit.non_pc_writes {
-                    let canon = SessionStore::canonical_or_absolute(dst);
-                    let prior = verified_priors.get(&canon).cloned().unwrap_or(None);
-                    prev_disk_images.insert(ws_path.clone(), (dst.clone(), prior));
-                }
 
                 // P0.1 + P1.1: CAS head is now installed (single irreversible commit point crossed!).
                 // NEVER roll back disk after CAS success! If CAS dir fsync failed (`cas_warn.is_some()`),
@@ -4716,7 +4856,7 @@ impl SessionStore {
                     }
                 };
 
-                let (written_pc, _removed_pc, disk_written_paths, written_non_pc) =
+                let (written_pc, _removed_pc, disk_written_paths, _written_non_pc) =
                     prepared_disk_commit.commit_session_trackers(s);
                 let mut durability_warnings: Vec<String> = Vec::new();
                 if let Some(w) = cas_warn {
@@ -4731,16 +4871,6 @@ impl SessionStore {
                     Some(durability_warnings.join("; "))
                 };
                 let regeneration_warnings: Vec<String> = durability_warnings.clone();
-
-                // Record per-beat published disk images ONLY AFTER both disk + CAS committed!
-                let new_main_beat_id = s.workspace.history().live_beat_id().to_string();
-                commit_post_publish_disk_images(
-                    s,
-                    &prev_main_beat_id,
-                    &new_main_beat_id,
-                    prev_disk_images,
-                    &written_non_pc,
-                );
 
                 // Explicit Save (`Keep`) establishes a new clean disk baseline: clear the S1
                 // burst ancestor so subsequent editor saves on the same property within 15s are
@@ -4757,33 +4887,12 @@ impl SessionStore {
 
                 let next_meta = s.workspace.meta().clone();
                 s.apply_meta(&next_meta);
-                // M32 (`P1-04`): Report the actual post-sync `main` beat/tree/rev (which may have
-                // absorbed disjoint cooperating-session metadata from `project.json`!).
+                // M32 (`P1-04`) + C6 (`P1-02`): Report the actual finalized post-reactor,
+                // post-disk-sync `main` beat/tree/rev!
                 let final_rev = s.workspace.rev();
                 let final_beat_id = Some(s.workspace.history().live_beat_id().to_string());
                 let final_tree_sha = s.workspace.history().live_tree_sha256().to_string();
                 s.rev = final_rev;
-                let pre_restore_reactor_meta = s.workspace.meta().clone();
-                let report = s.run_reactors(
-                    &self.reactors,
-                    &res.changed_paths,
-                    WorkspaceChangeReason::Restore,
-                );
-                // C6 (`P1-06`): If Restore reactors updated `pc_entries` (e.g. removing deleted
-                // active entry A and activating remaining entry B), sync the finalized metadata
-                // back to `project.json` on disk so disk, history, and session mirror stay 100%
-                // consistent!
-                if !s.is_archive_session() && s.workspace.meta() != &pre_restore_reactor_meta {
-                    let allowed_roots = self.allowed_roots();
-                    let _ = s.persist_changed_workspace_pc_to_disk_checked(
-                        &[],
-                        &allowed_roots,
-                        None,
-                        &final_tree_sha,
-                        Some(&pre_restore_reactor_meta),
-                        None,
-                    );
-                }
                 // M35 (`P0-02`): Route Keep through the single session publication finalizer so
                 // reconciler concurrency history + `pc_incarnations` snapshots/tombstones ALWAYS
                 // record kept files and metadata at `final_rev`!
@@ -4865,8 +4974,7 @@ impl SessionStore {
                         Err(err) => {
                             rollback_in_memory(
                                 s,
-                                prev_rev,
-                                prev_undo,
+                                rollback_snap,
                                 prev_take_abort,
                                 prev_side_state,
                             );

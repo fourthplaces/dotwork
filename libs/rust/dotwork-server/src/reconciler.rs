@@ -1109,25 +1109,32 @@ impl SessionReconciler {
             return ReconcileDecision::Blocked { conflicts };
         }
 
-        // 3. Path-level commutative reconciliation against commits since `base_rev`
-        if policy != ConflictPolicy::LastWriteWins {
-            if let Some(br) = base_rev.filter(|&r| r > current_rev) {
-                for p in &paths {
+        // 3. Path-level commutative reconciliation against commits since `base_rev`.
+        // C6 (`P1-09`): Enforce canonical `dotwork_workspace_core::validate_base_rev` uniformly
+        // across core, store, and server (rejecting `baseRev == 0` and future `baseRev > current_rev`)!
+        let validated_base = match dotwork_workspace_core::validate_base_rev(base_rev, current_rev)
+        {
+            Ok(v) => v,
+            Err(reason) => {
+                let target_paths = if paths.is_empty() {
+                    vec![FieldPath::parse("workspace")]
+                } else {
+                    paths.clone()
+                };
+                for p in &target_paths {
                     conflicts.push(FieldConflict {
                         path: p.display(),
                         detail: ConflictReason::ConcurrentWrite {
                             conflicting_rev: current_rev,
                             by_actor: "system:reconciler-rev".to_string(),
-                            conflicting_path: format!(
-                                "base_rev {br} exceeds current workspace rev {current_rev}"
-                            ),
+                            conflicting_path: reason.clone(),
                         },
                     });
                 }
                 return ReconcileDecision::Blocked { conflicts };
             }
-        }
-        let merged_over_revs = match base_rev.filter(|&r| r > 0 && r < current_rev) {
+        };
+        let merged_over_revs = match validated_base.filter(|&r| r < current_rev) {
             Some(base) => {
                 if policy != ConflictPolicy::LastWriteWins {
                     if self.retained_floor_rev > 0 && base < self.retained_floor_rev {

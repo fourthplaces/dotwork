@@ -139,6 +139,23 @@ pub struct Reconciler {
     incarnations: PcIncarnationHistory,
 }
 
+/// Canonical `baseRev` validation shared by `dotwork-workspace-core`, `dotwork-workspace-store`,
+/// and `dotwork-server` (`C6 P1-09`):
+/// - `None` -> no base revision constraint
+/// - `Some(0)` -> invalid (`baseRev` must be >= 1)
+/// - `Some(r)` when `r > current_rev` -> invalid (future revision ahead of workspace)
+/// - `Some(r)` when `1 <= r <= current_rev` -> valid
+pub fn validate_base_rev(base_rev: Option<u64>, current_rev: u64) -> Result<Option<u64>, String> {
+    match base_rev {
+        None => Ok(None),
+        Some(0) => Err("Invalid baseRev: must be >= 1.".to_string()),
+        Some(r) if r > current_rev => Err(format!(
+            "Invalid baseRev {r}: exceeds current workspace rev {current_rev}."
+        )),
+        Some(r) => Ok(Some(r)),
+    }
+}
+
 impl Reconciler {
     pub fn new() -> Self {
         Self::default()
@@ -258,7 +275,30 @@ impl Reconciler {
         }
         self.check_locks_and_leases(actor, session_id, &all_paths, now_ms)?;
 
-        let Some(base) = base_rev.filter(|&r| r > 0 && r < current_rev) else {
+        // C6 (`P1-09`): Uniformly reject `baseRev == 0` and future `baseRev > current_rev`
+        // across core, store, and server!
+        let validated_base = match validate_base_rev(base_rev, current_rev) {
+            Ok(v) => v,
+            Err(reason) => {
+                let target_paths = if all_paths.is_empty() {
+                    vec![FieldPath::parse("workspace")]
+                } else {
+                    all_paths
+                };
+                return Err(target_paths
+                    .into_iter()
+                    .map(|p| FieldConflict {
+                        path: p.display(),
+                        detail: ConflictReason::ConcurrentWrite {
+                            conflicting_rev: current_rev,
+                            by_actor: "system:reconciler-rev".to_string(),
+                            conflicting_path: reason.clone(),
+                        },
+                    })
+                    .collect());
+            }
+        };
+        let Some(base) = validated_base.filter(|&r| r < current_rev) else {
             return Ok(0);
         };
         if policy == ConflictPolicy::LastWriteWins {

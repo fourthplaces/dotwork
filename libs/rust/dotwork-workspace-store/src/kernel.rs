@@ -261,6 +261,14 @@ impl WorkspaceCommitKernel {
         )
     }
 
+    /// Explicitly compact unprotected beats down to `keep_unprotected` and persist the compacted
+    /// graph (including SQLite blob garbage collection) atomically (`C6 P2-03`).
+    pub fn compact_now(&mut self, keep_unprotected: usize) -> Result<usize, StoreError> {
+        let dropped = self.graph.compact(keep_unprotected);
+        self.persist_now()?;
+        Ok(dropped)
+    }
+
     /// Persist full workspace state AND enqueue a host-disk publish outbox batch inside ONE
     /// atomic SQLite WAL transaction, then deliver the batch idempotently and clear the outbox row.
     async fn persist_and_deliver_outbox(
@@ -1370,8 +1378,20 @@ impl WorkspaceCommitKernel {
                 "undo/redo/restore navigation applies to `main`".to_string(),
             ));
         }
+        // C6 (`P1-08`): Parity with server navigation — Restore may only jump to beats already on
+        // `main`'s undo stack; publishing a Take beat MUST go through PrepareKeep/ApplyPreparedKeep!
+        if let NavigateAction::Restore { ref beat_id } = action {
+            if !self.graph.undo_stack_contains(beat_id) {
+                return Err(StoreError::InvalidTransition(format!(
+                    "Checkpoint `{beat_id}` is not on `main`'s undo stack; use PrepareKeep/ApplyPreparedKeep to publish a Take beat."
+                )));
+            }
+        }
         let now_ms = self.now_ms();
+        let prev_meta = self.graph.live_tree().meta.clone();
         let main_snap = self.graph.main_abort_snapshot();
+        let prev_reconciler = self.reconciler.clone();
+        let prev_staged = self.staged_drafts.clone();
 
         let nav = match action {
             NavigateAction::Undo => self.graph.undo(),
@@ -1387,6 +1407,27 @@ impl WorkspaceCommitKernel {
                 mutated: false,
             });
         };
+
+        // C6 (`P1-08`): Enforce active FieldLocks & FieldLeases on ALL changed document AND
+        // metadata paths BEFORE preparing host disk or committing SQLite!
+        let mut check_fps: Vec<FieldPath> = nav
+            .changed_paths
+            .iter()
+            .map(FieldPath::from_workspace_path)
+            .collect();
+        for mp in collect_meta_changed_field_paths(&prev_meta, &self.graph.live_tree().meta) {
+            let fp = FieldPath::parse(&mp);
+            if !check_fps.contains(&fp) {
+                check_fps.push(fp);
+            }
+        }
+        if let Err(conflicts) = self
+            .reconciler
+            .check_locks_and_leases(&actor, None, &check_fps, now_ms)
+        {
+            self.graph.rollback_main(main_snap);
+            return Err(StoreError::Conflict { conflicts });
+        }
 
         // Reconcile host disk for ALL changed paths (both `.pc` and non-`.pc`), strictly
         // consulting beat-owned `HostDiskState` so Undo/Restore NEVER overwrites or deletes a
@@ -1443,11 +1484,6 @@ impl WorkspaceCommitKernel {
             }
         }
 
-        let touched: Vec<FieldPath> = nav
-            .changed_paths
-            .iter()
-            .map(FieldPath::from_workspace_path)
-            .collect();
         self.reconciler.advance_floor_after_navigation(nav.rev);
         self.reconciler.record_publication(
             nav.rev,
@@ -1456,7 +1492,7 @@ impl WorkspaceCommitKernel {
             None,
             None,
             format!("Navigate to {}", nav.to_beat_id),
-            touched,
+            check_fps,
             &pc_snapshots,
         );
         self.invalidate_staged_drafts_on_external_pc_change(&pc_snapshots, None);
@@ -1465,8 +1501,15 @@ impl WorkspaceCommitKernel {
             "{}:nav:{}:rev{}",
             self.workspace_id, nav.to_beat_id, nav.rev
         );
-        self.persist_and_deliver_outbox(&batch_id, publish_ops, now_ms)
-            .await?;
+        if let Err(err) = self
+            .persist_and_deliver_outbox(&batch_id, publish_ops, now_ms)
+            .await
+        {
+            self.graph.rollback_main(main_snap);
+            self.reconciler = prev_reconciler;
+            self.staged_drafts = prev_staged;
+            return Err(err);
+        }
 
         Ok(KernelOutcome {
             rev: nav.rev,

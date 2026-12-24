@@ -893,3 +893,162 @@ fn non_main_take_commits_never_bump_main_rev_and_abort_snapshots_restore_atomica
     g.rollback_take(snap);
     assert_eq!(g.resolve_ref("take/iso"), Some(b0.as_str()));
 }
+
+#[test]
+fn c6_p1_05_p1_06_p1_09_p2_03_merge_compaction_meta_parity_base_rev_and_blob_gc() {
+    use dotwork_workspace_core::{
+        three_way_merge_project_meta, validate_base_rev, Actor, ConflictPolicy, DesignMetaState,
+        FieldPath, PcEntrypoint, Reconciler,
+    };
+
+    // 1. P1-05: Compaction dropping an intermediate beat with `merge_parents` MUST preserve
+    //    `lca_beat` reachability to the surviving merge ancestor!
+    let mut g = HistoryGraph::new(ProjectMetaState::default(), 100);
+    let b0 = g.live_beat_id().to_string();
+    g.create_take("take/feat", Some(&b0)).unwrap();
+    let b_shared = g
+        .commit_on(
+            "take/feat",
+            put_text_tx("alice", "feat v1", "pc/feat.pc", "v1", "text/x-paperclip"),
+            BeatProvenance::default(),
+            BeatKind::Edit,
+            110,
+        )
+        .unwrap()
+        .beat_id
+        .unwrap();
+    // Bookmark `b_shared` so it survives compaction, and fork a surviving Take from it.
+    g.bookmark_beat(&b_shared, true).unwrap();
+    g.create_take("take/child", Some(&b_shared)).unwrap();
+    let _ = g
+        .commit_on(
+            "take/child",
+            put_text_tx("alice", "child v1", "pc/child.pc", "c1", "text/x-paperclip"),
+            BeatProvenance::default(),
+            BeatKind::Edit,
+            115,
+        )
+        .unwrap();
+    // Merge `b_shared` into `main` on an unprotected intermediate beat, then advance `main`
+    // enough times to trigger compaction that drops the intermediate merge beat!
+    let mut merge_tx = put_text_tx("bob", "merge feat", "pc/feat.pc", "v1", "text/x-paperclip");
+    merge_tx.merge_parents = vec![b_shared.clone()];
+    let _ = g
+        .commit_on(MAIN_REF, merge_tx, BeatProvenance::default(), BeatKind::Edit, 120)
+        .unwrap();
+    for i in 0..8 {
+        let _ = g
+            .commit_on(
+                MAIN_REF,
+                put_text_tx(
+                    "bob",
+                    &format!("main-{i}"),
+                    "pc/main.pc",
+                    &format!("payload-blob-unique-{i}"),
+                    "text/x-paperclip",
+                ),
+                BeatProvenance::default(),
+                BeatKind::Edit,
+                130 + i * 10,
+            )
+            .unwrap();
+    }
+    let pre_blobs = g.blobs_iter().count();
+    let dropped = g.compact(2);
+    assert!(dropped > 0, "compaction must drop intermediate unprotected beats");
+    let child_tip = g.resolve_ref("take/child").unwrap().to_string();
+    assert_eq!(
+        g.lca_beat(g.live_beat_id(), &child_tip).as_deref(),
+        Some(b_shared.as_str()),
+        "C6 P1-05: compaction MUST preserve surviving merge ancestor reachability for LCA!"
+    );
+
+    // 2. P2-03: Compaction MUST garbage-collect obsolete blobs unreachable from surviving trees/beats!
+    let post_blobs = g.blobs_iter().count();
+    assert!(
+        post_blobs < pre_blobs,
+        "C6 P2-03: compaction MUST reclaim unreachable blobs ({pre_blobs} -> {post_blobs})"
+    );
+
+    // 3. P1-06: Intentionally empty `design_states` membership survives 3-way merge, AND
+    //    activating a `.pc` entry deleted by the other branch reports `design/meta/activePcEntry`!
+    let mut lca_meta = ProjectMetaState {
+        pc_entries: vec![
+            PcEntrypoint {
+                id: "a".into(),
+                path: "a.pc".into(),
+                target: "html".into(),
+                label: "A".into(),
+                active: true,
+            },
+            PcEntrypoint {
+                id: "b".into(),
+                path: "b.pc".into(),
+                target: "html".into(),
+                label: "B".into(),
+                active: false,
+            },
+        ],
+        ..ProjectMetaState::default()
+    };
+    lca_meta
+        .design_states
+        .insert("empty_design".into(), DesignMetaState::default());
+
+    let mut head_meta = lca_meta.clone();
+    head_meta.pc_entries[0].active = false;
+    head_meta.pc_entries[1].active = true; // main explicitly activates b.pc!
+    let mut take_meta = lca_meta.clone();
+    take_meta.pc_entries.retain(|e| e.path != "b.pc"); // Take deletes b.pc!
+
+    let (merged, conflicts) =
+        three_way_merge_project_meta(&lca_meta, &head_meta, &take_meta, "take-1", "main-1", false);
+    assert!(
+        merged.design_states.contains_key("empty_design"),
+        "C6 P1-06: intentionally empty design_states entry MUST survive 3-way merge!"
+    );
+    assert!(
+        conflicts.iter().any(|c| c.path == "design/meta/activePcEntry"),
+        "C6 P1-06: activating an entry deleted by Take MUST report design/meta/activePcEntry conflict: {conflicts:?}"
+    );
+    assert!(
+        merged.pc_entries.iter().any(|e| e.active),
+        "C6 P1-06: remaining entry MUST stay active after deleted-active fallback"
+    );
+
+    // 4. P1-09: `validate_base_rev` and `Reconciler::authorize_commit` uniformly reject 0 and future revs!
+    assert!(validate_base_rev(Some(0), 5).is_err());
+    assert!(validate_base_rev(Some(6), 5).is_err());
+    assert_eq!(validate_base_rev(Some(5), 5).unwrap(), Some(5));
+    let mut rec = Reconciler::new();
+    let actor = Actor::from_origin("human:alice");
+    let fp = vec![FieldPath::parse("pc/card.pc")];
+    assert!(
+        rec.authorize_commit(
+            &actor,
+            None,
+            &fp,
+            &[],
+            Some(0),
+            5,
+            ConflictPolicy::RejectOnConflict,
+            1000,
+        )
+        .is_err(),
+        "C6 P1-09: baseRev=0 MUST be rejected"
+    );
+    assert!(
+        rec.authorize_commit(
+            &actor,
+            None,
+            &fp,
+            &[],
+            Some(9),
+            5,
+            ConflictPolicy::RejectOnConflict,
+            1000,
+        )
+        .is_err(),
+        "C6 P1-09: future baseRev > current_rev MUST be rejected"
+    );
+}

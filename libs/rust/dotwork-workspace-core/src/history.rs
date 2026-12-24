@@ -233,6 +233,11 @@ impl MemoryBlobStore {
         String::from_utf8(bytes.to_vec())
             .map_err(|_| HistoryError::NonUtf8(sha.to_string()))
     }
+
+    /// Garbage-collect any blobs whose SHA-256 is not in `live` (`C6 P2-03`).
+    pub fn retain_keys(&mut self, live: &BTreeSet<String>) {
+        self.blobs.retain(|sha, _| live.contains(sha));
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -548,6 +553,10 @@ impl HistoryGraph {
 
     pub fn undo_stack(&self) -> &[String] {
         &self.undo_stack
+    }
+
+    pub fn undo_stack_contains(&self, beat_id: &str) -> bool {
+        self.undo_stack.iter().any(|id| id == beat_id)
     }
 
     pub fn undo_cursor(&self) -> usize {
@@ -1371,44 +1380,92 @@ impl HistoryGraph {
             .map(|b| (b.id.clone(), b.clone()))
             .collect();
 
-        // Helper: find nearest kept ancestor along primary parent chain + collect dropped IDs.
-        let resolve_kept_parent = |start_parent: &str| -> (Option<String>, BTreeSet<String>, usize) {
-            let mut dropped = BTreeSet::new();
-            let mut extra_hops = 0usize;
-            let mut seen = BTreeSet::new();
-            let mut cur = Some(start_parent.to_string());
-            while let Some(id) = cur {
-                if kept_set.contains(&id) {
-                    return (Some(id), dropped, extra_hops);
-                }
-                if !seen.insert(id.clone()) {
-                    break;
-                }
-                dropped.insert(id.clone());
-                if let Some(ob) = old_by_id.get(&id) {
-                    for cid in &ob.compacted_ancestors {
-                        dropped.insert(cid.clone());
+        // Helper: find nearest kept ancestor along primary parent chain + collect dropped IDs
+        // AND any merge_parents attached to dropped intermediate beats (`C6 P1-05`).
+        let resolve_kept_parent =
+            |start_parent: &str| -> (Option<String>, BTreeSet<String>, usize, Vec<String>) {
+                let mut dropped = BTreeSet::new();
+                let mut extra_hops = 0usize;
+                let mut side_merges = Vec::new();
+                let mut seen = BTreeSet::new();
+                let mut cur = Some(start_parent.to_string());
+                while let Some(id) = cur {
+                    if kept_set.contains(&id) {
+                        return (Some(id), dropped, extra_hops, side_merges);
                     }
-                    extra_hops = extra_hops.saturating_add(
-                        ob.compacted_parent_hops
-                            .saturating_sub(ob.compacted_ancestors.len()),
-                    );
-                    cur = ob.parent_id.clone();
-                } else {
-                    break;
+                    if !seen.insert(id.clone()) {
+                        break;
+                    }
+                    dropped.insert(id.clone());
+                    if let Some(ob) = old_by_id.get(&id) {
+                        for cid in &ob.compacted_ancestors {
+                            dropped.insert(cid.clone());
+                        }
+                        extra_hops = extra_hops.saturating_add(
+                            ob.compacted_parent_hops
+                                .saturating_sub(ob.compacted_ancestors.len()),
+                        );
+                        for mp in &ob.merge_parents {
+                            side_merges.push(mp.clone());
+                        }
+                        cur = ob.parent_id.clone();
+                    } else {
+                        break;
+                    }
                 }
-            }
-            (None, dropped, extra_hops)
-        };
+                (None, dropped, extra_hops, side_merges)
+            };
+
+        // C6 (`P1-05`): Traverse BOTH `parent_id` and `merge_parents` across dropped intermediate
+        // beats so compaction NEVER severs reachability to any surviving merge ancestor!
+        let resolve_kept_merge_ancestors =
+            |starts: &[String]| -> (Vec<String>, BTreeSet<String>, usize) {
+                let mut surviving = Vec::new();
+                let mut dropped = BTreeSet::new();
+                let mut extra_hops = 0usize;
+                let mut queue: VecDeque<String> = starts.iter().cloned().collect();
+                let mut visited = BTreeSet::new();
+                while let Some(id) = queue.pop_front() {
+                    if !visited.insert(id.clone()) {
+                        continue;
+                    }
+                    if kept_set.contains(&id) {
+                        if !surviving.contains(&id) {
+                            surviving.push(id);
+                        }
+                        continue;
+                    }
+                    dropped.insert(id.clone());
+                    if let Some(ob) = old_by_id.get(&id) {
+                        for cid in &ob.compacted_ancestors {
+                            dropped.insert(cid.clone());
+                        }
+                        extra_hops = extra_hops.saturating_add(
+                            ob.compacted_parent_hops
+                                .saturating_sub(ob.compacted_ancestors.len()),
+                        );
+                        if let Some(ref pid) = ob.parent_id {
+                            queue.push_back(pid.clone());
+                        }
+                        for mp in &ob.merge_parents {
+                            queue.push_back(mp.clone());
+                        }
+                    }
+                }
+                (surviving, dropped, extra_hops)
+            };
 
         let mut next_beats = Vec::with_capacity(kept_set.len());
         for mut b in self.beats.drain(..) {
             if !kept_set.contains(&b.id) {
                 continue;
             }
+            let mut pending_merge_seeds: Vec<String> = b.merge_parents.clone();
             if let Some(ref orig_parent) = b.parent_id.clone() {
                 if !kept_set.contains(orig_parent) {
-                    let (new_parent, dropped, extra) = resolve_kept_parent(orig_parent);
+                    let (new_parent, dropped, extra, side_merges) =
+                        resolve_kept_parent(orig_parent);
+                    pending_merge_seeds.extend(side_merges);
                     let prev_legacy = b
                         .compacted_parent_hops
                         .saturating_sub(b.compacted_ancestors.len());
@@ -1462,27 +1519,36 @@ impl HistoryGraph {
                 }
             }
             let mut next_merges = Vec::new();
-            for mp in &b.merge_parents {
+            let mut dropped_merge_seeds = Vec::new();
+            for mp in &pending_merge_seeds {
                 if kept_set.contains(mp) && mp != &b.id && b.parent_id.as_deref() != Some(mp) {
                     if !next_merges.contains(mp) {
                         next_merges.push(mp.clone());
                     }
                 } else if !kept_set.contains(mp) {
-                    let (new_mp, dropped, extra) = resolve_kept_parent(mp);
-                    for d in dropped {
-                        b.compacted_ancestors.insert(d);
-                    }
-                    b.compacted_parent_hops = b
-                        .compacted_ancestors
-                        .len()
-                        .saturating_add(extra);
-                    if let Some(nmp) = new_mp {
-                        if nmp != b.id
-                            && b.parent_id.as_deref() != Some(nmp.as_str())
-                            && !next_merges.contains(&nmp)
-                        {
-                            next_merges.push(nmp);
-                        }
+                    dropped_merge_seeds.push(mp.clone());
+                }
+            }
+            if !dropped_merge_seeds.is_empty() {
+                let (surviving_merges, dropped, extra) =
+                    resolve_kept_merge_ancestors(&dropped_merge_seeds);
+                let prev_legacy = b
+                    .compacted_parent_hops
+                    .saturating_sub(b.compacted_ancestors.len());
+                for d in dropped {
+                    b.compacted_ancestors.insert(d);
+                }
+                b.compacted_parent_hops = b
+                    .compacted_ancestors
+                    .len()
+                    .saturating_add(prev_legacy)
+                    .saturating_add(extra);
+                for nmp in surviving_merges {
+                    if nmp != b.id
+                        && b.parent_id.as_deref() != Some(nmp.as_str())
+                        && !next_merges.contains(&nmp)
+                    {
+                        next_merges.push(nmp);
                     }
                 }
             }
@@ -1530,13 +1596,45 @@ impl HistoryGraph {
             }
         }
 
-        // Prune unreachable trees while keeping every surviving beat's snapshot.
+        // Prune unreachable trees AND unreachable blobs while keeping every blob referenced by
+        // any surviving tree, op, or beat host-disk provenance (`C6 P2-03`).
         let live_trees: BTreeSet<String> = self
             .beats
             .iter()
             .map(|b| b.tree_sha256.clone())
             .collect();
         self.trees.retain(|sha, _| live_trees.contains(sha));
+        let mut live_blobs: BTreeSet<String> = BTreeSet::new();
+        for tree in self.trees.values() {
+            for doc in tree.docs.values() {
+                live_blobs.insert(doc.sha256.clone());
+            }
+        }
+        for beat in &self.beats {
+            for op in &beat.ops {
+                match op {
+                    HistoryOp::Add { after, .. } => {
+                        live_blobs.insert(after.sha256.clone());
+                    }
+                    HistoryOp::Edit { before, after, .. } => {
+                        live_blobs.insert(before.sha256.clone());
+                        live_blobs.insert(after.sha256.clone());
+                    }
+                    HistoryOp::Delete { before, .. } => {
+                        live_blobs.insert(before.sha256.clone());
+                    }
+                    HistoryOp::Move { doc, .. } => {
+                        live_blobs.insert(doc.sha256.clone());
+                    }
+                }
+            }
+            for state in beat.provenance.host_disk.values() {
+                if let HostDiskState::Published { bytes_sha256, .. } = state {
+                    live_blobs.insert(bytes_sha256.clone());
+                }
+            }
+        }
+        self.blobs.retain_keys(&live_blobs);
 
         drop_n
     }
