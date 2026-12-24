@@ -1803,6 +1803,7 @@ pub(super) fn manifest_to_meta_projection(
         pc_entries: m.pc_entries.clone(),
         design_states: m.design_states.clone(),
         last_style_id: None,
+        design_membership: Default::default(),
     }
 }
 
@@ -2429,6 +2430,7 @@ impl SessionStore {
             beat_hydrated_meta_conflicts: s.beat_hydrated_meta_conflicts.clone(),
             beat_host_disk_images: non_empty_host_disk_images,
             last_disk_flushed_non_pc: s.last_disk_flushed_non_pc.clone(),
+            companion_states: BTreeMap::new(),
         }
     }
 
@@ -2498,6 +2500,40 @@ impl SessionStore {
         let dir = live_draft_persist_dir(&root);
         let lock = crate::history_engine::persist::acquire_persist_lock(&dir)?;
         self.persist_live_draft_store_full_with_held_lock(s, &dir, &lock)
+    }
+
+    pub(super) fn persist_annotation_mutation_if_disk_backed(
+        &self,
+        s: &mut super::Session,
+        beat_id: &str,
+    ) -> Result<Option<String>, String> {
+        let Some(root) = s.draft_persist_anchor().map(Path::to_path_buf) else {
+            return Ok(None);
+        };
+        let dir = live_draft_persist_dir(&root);
+        let lock = crate::history_engine::persist::acquire_persist_lock(&dir)?;
+        self.verify_persisted_generation_for_write(s, &dir)?;
+        let draft_meta = Self::build_persisted_draft_meta(s);
+        let (new_gen, head_sync_warn) = if s.persisted_draft_needs_full_rewrite {
+            let res = s.workspace.history().save_to_dir_with_meta_and_tx_locked(
+                &dir,
+                &lock,
+                Some(&draft_meta),
+                None,
+            )?;
+            s.persisted_draft_needs_full_rewrite = false;
+            res
+        } else {
+            s.workspace.history().append_annotation_mutation_locked(
+                &dir,
+                &lock,
+                beat_id,
+                Some(&draft_meta),
+            )?
+        };
+        s.persisted_draft_generation = new_gen;
+        s.persisted_draft_head_exists = true;
+        Ok(head_sync_warn)
     }
 
     /// Rehydrate ALL previously persisted unsaved Takes from `~/.dotwork/history/<project_hash>/live-draft/`
@@ -2621,6 +2657,23 @@ impl SessionStore {
                             super::HostDiskProvenance::Published {
                                 dst: PathBuf::from(dst),
                                 bytes: std::sync::Arc::from(bytes.into_boxed_slice()),
+                            }
+                        }
+                        crate::history_engine::persist::PersistedHostDiskProvenance::PublishedBlob {
+                            dst,
+                            sha256,
+                        } => {
+                            let bytes = persisted
+                                .blob_store()
+                                .get(&sha256)
+                                .ok_or_else(|| {
+                                    format!(
+                                        "Missing CAS blob `{sha256}` for persisted host-disk provenance `{ws_path}`"
+                                    )
+                                })?;
+                            super::HostDiskProvenance::Published {
+                                dst: PathBuf::from(dst),
+                                bytes,
                             }
                         }
                         crate::history_engine::persist::PersistedHostDiskProvenance::PublishedDeleted {
@@ -2791,17 +2844,31 @@ impl SessionStore {
                     }
                 }
             }
+            let source_ref_vis = persisted.ref_visibility(&take_ref);
+            let source_beat_meta = persisted.get_beat(&persisted_draft_beat);
+            let graft_author = source_beat_meta
+                .map(|b| b.author.as_str())
+                .unwrap_or("live-bar");
+            let graft_by = source_beat_meta
+                .map(|b| b.by.as_str())
+                .unwrap_or("user");
+            let graft_label = source_beat_meta
+                .map(|b| b.label.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Restored unsaved draft");
             if ops.is_empty() && !meta_changed {
                 tmp_history
                     .create_take(&take_ref, None)
                     .map_err(|e| format!("Failed to restore take `{take_ref}`: {e}"))?;
+                tmp_history.set_ref_visibility(&take_ref, source_ref_vis);
                 reconstructed_any = true;
                 continue;
             }
             tmp_history
                 .create_take(&take_ref, None)
                 .map_err(|e| format!("Failed to restore take `{take_ref}`: {e}"))?;
-            let mut tx = WorkspaceTransaction::new("live-bar", "user", "Restored unsaved draft");
+            tmp_history.set_ref_visibility(&take_ref, source_ref_vis.clone());
+            let mut tx = WorkspaceTransaction::new(graft_author, graft_by, graft_label);
             tx.ops = ops;
             // M32 (`P0-03`): Reconcile this Take's persisted per-beat conflict snapshot (including
             // explicit `Some(vec![])` resolution tombstones!) from `persisted`'s own beat namespace
@@ -2885,6 +2952,9 @@ impl SessionStore {
                 committed_bid = prov.beat_id;
             }
             if let Some(ref bid) = committed_bid {
+                if let Some(src_beat) = source_beat_meta {
+                    tmp_history.copy_beat_provenance_from(bid, src_beat);
+                }
                 if let Some(map) = tmp_baselines.get(&take_ref).cloned() {
                     tmp_beat_baselines.insert(bid.clone(), map);
                 }

@@ -8,27 +8,36 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use dotwork_workspace_core::{
+    CompanionFileState, ReachableBlobs, RefEntryV2, RefVisibility,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::workspace_store::BlobStore;
 
 use super::compose::RequestedScope;
-use super::store::{GraphHistoryStore, HistoryBeat, TreeSnapshot, MAIN_REF};
+use super::store::{BeatNote, GraphHistoryStore, HistoryBeat, TreeSnapshot, MAIN_REF};
 
 /// Serializable host-disk publication provenance for a non-`.pc` workspace path at a beat
 /// (`C6 P1-01`), ensuring server restart preserves exact prior bytes, deletion tombstones, and
 /// `MemoryOnly` suppression across Undo/Redo/Restore!
+///
+/// Phase 2 adds [`Self::PublishedBlob`] so large host images live in the CAS `BlobStore`
+/// (walked by `GraphVisitor` & verified/healed on save/load) instead of bloating `head.json`
+/// with multi-MB inline base64! Legacy [`Self::Published`] remains supported on read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PersistedHostDiskProvenance {
     Published { dst: String, bytes_b64: String },
+    PublishedBlob { dst: String, sha256: String },
     PublishedDeleted { dst: String },
     MemoryOnly,
 }
 
 /// Draft guard & review metadata committed atomically inside `head.json` alongside the journal
 /// pointer and DAG refs so baselines, requested scopes, unresolved metadata conflicts, host
-/// publication provenance, and refs can never drift across crashes or restarts (`P0-05`, `C6 P1-01`).
+/// publication provenance, beat-keyed companion provenance, and refs can never drift across
+/// crashes or restarts (`P0-05`, `C6 P1-01`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PersistedDraftMeta {
     #[serde(default)]
@@ -54,6 +63,136 @@ pub struct PersistedDraftMeta {
     /// restart updates published host code/engine files and detects post-restart IDE edits!
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub last_disk_flushed_non_pc: BTreeMap<String, String>,
+    /// Phase 2 beat-keyed companion file provenance (`beat_id -> companion_rel -> CompanionFileState`).
+    /// Stored here (NOT inside `TreeSnapshot`) so companion states never drift tree hashes!
+    /// `CompanionFileState::Absent` entries are omitted so ordinary Keeps stay v1!
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub companion_states: BTreeMap<String, BTreeMap<String, CompanionFileState>>,
+}
+
+impl PersistedDraftMeta {
+    /// Collect all CAS blob SHAs referenced by `beat_host_disk_images` (`PublishedBlob`)
+    /// and `companion_states` (`Generated { content_sha256 }`).
+    pub fn collect_reachable_blobs(&self, out: &mut BTreeSet<String>) {
+        for beat_map in self.beat_host_disk_images.values() {
+            for prov in beat_map.values() {
+                if let PersistedHostDiskProvenance::PublishedBlob { sha256, .. } = prov {
+                    if !sha256.is_empty() {
+                        out.insert(sha256.clone());
+                    }
+                }
+            }
+        }
+        for beat_map in self.companion_states.values() {
+            for state in beat_map.values() {
+                if let Some(sha) = state.generated_blob_sha() {
+                    out.insert(sha.to_string());
+                }
+            }
+        }
+    }
+
+    pub fn has_v2_features(&self) -> bool {
+        let has_blob_images = self.beat_host_disk_images.values().any(|m| {
+            m.values()
+                .any(|p| matches!(p, PersistedHostDiskProvenance::PublishedBlob { .. }))
+        });
+        let has_companions = self.companion_states.values().any(|m| {
+            m.values().any(|s| !s.is_absent())
+        });
+        has_blob_images || has_companions
+    }
+}
+
+/// Phase 2 durable journal record for beat annotations (`HistoryAnnotationPlan` — Gate B11),
+/// ensuring bookmarks and notes on older beats survive incremental append, compaction & restart!
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationMutationRecord {
+    #[serde(rename = "recordKind")]
+    pub record_kind: String,
+    pub beat_id: String,
+    pub bookmarked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bookmark_note: Option<String>,
+    #[serde(default)]
+    pub notes: Vec<BeatNote>,
+}
+
+impl AnnotationMutationRecord {
+    pub const KIND: &'static str = "annotationMutation";
+
+    pub fn from_beat(beat: &HistoryBeat) -> Self {
+        Self {
+            record_kind: Self::KIND.to_string(),
+            beat_id: beat.id.clone(),
+            bookmarked: beat.bookmarked,
+            bookmark_note: beat.bookmark_note.clone(),
+            notes: beat.notes.clone(),
+        }
+    }
+}
+
+/// Decode either a standard v1 `refs` map or structural v2 `refsV2` map from `head.json`,
+/// enforcing strict mutual exclusion (`refs` XOR `refsV2` for `generation > 0`; preserving
+/// legacy empty `generation == 0` heads per `persist.rs:1064,1078–1080`).
+fn decode_head_refs(
+    generation: u64,
+    live_beat_id: &str,
+    refs_v1: Option<BTreeMap<String, String>>,
+    refs_v2: Option<BTreeMap<String, RefEntryV2>>,
+    context: &str,
+) -> Result<(BTreeMap<String, String>, BTreeMap<String, RefVisibility>), String> {
+    if refs_v1.is_some() && refs_v2.is_some() {
+        return Err(format!(
+            "corrupt head.json{context}: contains BOTH legacy `refs` and structural v2 `refsV2`"
+        ));
+    }
+    let (mut refs, mut visibilities) = match (refs_v1, refs_v2) {
+        (Some(map), None) => {
+            let mut vis = BTreeMap::new();
+            for name in map.keys() {
+                if name.starts_with("explore/") {
+                    vis.insert(name.clone(), RefVisibility::SystemHidden);
+                }
+            }
+            (map, vis)
+        }
+        (None, Some(map_v2)) => {
+            let mut refs = BTreeMap::new();
+            let mut vis = BTreeMap::new();
+            for (name, entry) in map_v2 {
+                refs.insert(name.clone(), entry.beat_id);
+                if !entry.visibility.is_public() {
+                    vis.insert(name, entry.visibility);
+                }
+            }
+            (refs, vis)
+        }
+        (None, None) if generation > 0 => {
+            return Err(format!(
+                "corrupt head.json{context}: missing required `refs` (or `refsV2`) map on generation-stamped head"
+            ));
+        }
+        (None, None) => (BTreeMap::new(), BTreeMap::new()),
+        (Some(_), Some(_)) => unreachable!(),
+    };
+    if let Some(main_beat) = refs.get(MAIN_REF) {
+        if main_beat != live_beat_id {
+            return Err(format!(
+                "corrupt head.json{context}: refs[\"main\"] (`{main_beat}`) disagrees with live_beat_id (`{live_beat_id}`)"
+            ));
+        }
+    } else if generation > 0 {
+        return Err(format!(
+            "corrupt head.json{context}: modern `refs` map is missing required `main` entry"
+        ));
+    } else {
+        refs.insert(MAIN_REF.to_string(), live_beat_id.to_string());
+    }
+    // Ensure `main` never accidentally carries hidden visibility.
+    visibilities.remove(MAIN_REF);
+    Ok((refs, visibilities))
 }
 
 /// Loaded history store + its exact `head.json` generation and embedded draft metadata.
@@ -452,6 +591,8 @@ pub fn read_head_commit_info_strict(
         live_tree_sha256: String,
         #[serde(default)]
         refs: Option<BTreeMap<String, String>>,
+        #[serde(default, rename = "refsV2")]
+        refs_v2: Option<BTreeMap<String, RefEntryV2>>,
         #[serde(default)]
         last_committed_tx_id: Option<String>,
         #[serde(default)]
@@ -468,30 +609,14 @@ pub fn read_head_commit_info_strict(
                     path.display()
                 ));
             }
-            if parsed.generation > 0 {
-                let refs = parsed.refs.as_ref().ok_or_else(|| {
-                    format!(
-                        "corrupt head.json at {}: missing required `refs` map",
-                        path.display()
-                    )
-                })?;
-                match refs.get(MAIN_REF) {
-                    Some(m) if m == &parsed.live_beat_id => {}
-                    Some(m) => {
-                        return Err(format!(
-                            "corrupt head.json at {}: refs[\"main\"] (`{m}`) disagrees with live_beat_id (`{}`)",
-                            path.display(),
-                            parsed.live_beat_id
-                        ));
-                    }
-                    None => {
-                        return Err(format!(
-                            "corrupt head.json at {}: modern `refs` map missing `main` entry",
-                            path.display()
-                        ));
-                    }
-                }
-            }
+            let ctx = format!(" at {}", path.display());
+            let _ = decode_head_refs(
+                parsed.generation,
+                &parsed.live_beat_id,
+                parsed.refs,
+                parsed.refs_v2,
+                &ctx,
+            )?;
             Ok(Some((
                 parsed.generation,
                 parsed.last_committed_tx_id,
@@ -715,6 +840,7 @@ impl GraphHistoryStore {
         blobs_dir: &Path,
         trees_dir: &Path,
         include_unreferenced_pool: bool,
+        draft_meta: Option<&PersistedDraftMeta>,
     ) -> Result<(), String> {
         create_dir_all_durable(blobs_dir).map_err(|e| format!("create blobs dir: {e}"))?;
         create_dir_all_durable(trees_dir).map_err(|e| format!("create trees dir: {e}"))?;
@@ -734,8 +860,10 @@ impl GraphHistoryStore {
             }
         }
 
-        // Verify the exact closure `load_from_dir_with_meta` requires: live tree, every journaled
-        // beat's tree (and every doc blob inside each tree), and every beat's surface snapshots.
+        // Verify the exact canonical hierarchical closure `load_from_dir_with_meta` requires:
+        // live tree, every journaled beat's tree (doc blobs + DesignMembership::Explicit asset &
+        // slot blobs), every beat's surface snapshots, AND draft_meta blob refs (`PublishedBlob` +
+        // beat-keyed `companion_states`).
         let mut required_tree_shas: Vec<&str> = Vec::with_capacity(self.beats.len() + 1);
         required_tree_shas.push(&self.live_tree_sha256);
         for beat in &self.beats {
@@ -753,8 +881,10 @@ impl GraphHistoryStore {
             let tree = self.trees.get(tree_sha).ok_or_else(|| {
                 format!("CAS integrity error: required tree `{tree_sha}` missing from store.")
             })?;
-            for (doc_path, doc) in &tree.docs {
-                check_blob(&doc.sha256, &format!("tree `{tree_sha}` doc `{doc_path}`"))?;
+            let mut tree_blobs = BTreeSet::new();
+            tree.collect_reachable_blobs(&mut tree_blobs);
+            for blob_sha in tree_blobs {
+                check_blob(&blob_sha, &format!("tree `{tree_sha}` reachable blob"))?;
             }
             ensure_cas_tree_verified(trees_dir, tree_sha, tree.as_ref())?;
         }
@@ -772,6 +902,13 @@ impl GraphHistoryStore {
                 }
             }
         }
+        if let Some(meta) = draft_meta {
+            let mut meta_blobs = BTreeSet::new();
+            meta.collect_reachable_blobs(&mut meta_blobs);
+            for sha in meta_blobs {
+                check_blob(&sha, "draft_meta provenance/companion blob")?;
+            }
+        }
 
         // P1.2: Always fsync both object directories even when pre-existing object bytes already
         // matched on disk, so a retry after an earlier object-directory fsync failure still
@@ -781,6 +918,140 @@ impl GraphHistoryStore {
         sync_dir(trees_dir)
             .map_err(|e| format!("fsync CAS trees directory {}: {e}", trees_dir.display()))?;
         Ok(())
+    }
+
+    fn requires_v2_head_format(
+        &self,
+        draft_meta: Option<&PersistedDraftMeta>,
+        has_annotation_mutations: bool,
+    ) -> bool {
+        if has_annotation_mutations {
+            return true;
+        }
+        if draft_meta.is_some_and(PersistedDraftMeta::has_v2_features) {
+            return true;
+        }
+        if self.ref_visibilities.values().any(|v| !v.is_public()) {
+            return true;
+        }
+        if self.beats.iter().any(|b| {
+            !b.visibility.is_public()
+                || !b.parent_disclosure.is_public()
+                || !b.merge_parent_disclosures.is_empty()
+                || !b.private_compacted_ancestors.is_empty()
+                || b.private_compacted_parent_hops > 0
+        }) {
+            return true;
+        }
+        if !self.live_meta.design_membership.is_legacy()
+            || self
+                .trees
+                .values()
+                .any(|t| !t.meta.design_membership.is_legacy())
+        {
+            return true;
+        }
+        false
+    }
+
+    fn serialize_head_json(
+        &self,
+        generation: u64,
+        journal_file: &str,
+        committed_journal_bytes: u64,
+        last_committed_tx_id: Option<&str>,
+        committed_tx_ids: &Vec<String>,
+        draft_meta: Option<&PersistedDraftMeta>,
+        has_annotation_mutations: bool,
+    ) -> Result<Vec<u8>, String> {
+        let use_v2 = self.requires_v2_head_format(draft_meta, has_annotation_mutations);
+        if use_v2 {
+            let mut refs_v2: BTreeMap<String, RefEntryV2> = BTreeMap::new();
+            for (name, beat_id) in &self.refs {
+                refs_v2.insert(
+                    name.clone(),
+                    RefEntryV2 {
+                        beat_id: beat_id.clone(),
+                        visibility: self.ref_visibility(name),
+                    },
+                );
+            }
+            #[derive(Serialize)]
+            struct HeadMetaV2<'a> {
+                #[serde(rename = "schemaVersion")]
+                schema_version: u32,
+                generation: u64,
+                journal_file: &'a str,
+                live_beat_id: &'a str,
+                live_tree_sha256: &'a str,
+                #[serde(rename = "refsV2")]
+                refs_v2: &'a BTreeMap<String, RefEntryV2>,
+                undo_stack: &'a [String],
+                undo_cursor: usize,
+                rev: u64,
+                next_seq: u64,
+                committed_journal_bytes: u64,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                last_committed_tx_id: Option<&'a str>,
+                #[serde(skip_serializing_if = "Vec::is_empty")]
+                committed_tx_ids: &'a Vec<String>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                draft_meta: Option<&'a PersistedDraftMeta>,
+            }
+            serde_json::to_vec_pretty(&HeadMetaV2 {
+                schema_version: 2,
+                generation,
+                journal_file,
+                live_beat_id: &self.live_beat_id,
+                live_tree_sha256: &self.live_tree_sha256,
+                refs_v2: &refs_v2,
+                undo_stack: &self.undo_stack,
+                undo_cursor: self.undo_cursor,
+                rev: self.rev,
+                next_seq: self.next_seq,
+                committed_journal_bytes,
+                last_committed_tx_id,
+                committed_tx_ids,
+                draft_meta,
+            })
+            .map_err(|e| format!("serialize v2 head.json: {e}"))
+        } else {
+            #[derive(Serialize)]
+            struct HeadMetaV1<'a> {
+                generation: u64,
+                journal_file: &'a str,
+                live_beat_id: &'a str,
+                live_tree_sha256: &'a str,
+                refs: &'a BTreeMap<String, String>,
+                undo_stack: &'a [String],
+                undo_cursor: usize,
+                rev: u64,
+                next_seq: u64,
+                committed_journal_bytes: u64,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                last_committed_tx_id: Option<&'a str>,
+                #[serde(skip_serializing_if = "Vec::is_empty")]
+                committed_tx_ids: &'a Vec<String>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                draft_meta: Option<&'a PersistedDraftMeta>,
+            }
+            serde_json::to_vec_pretty(&HeadMetaV1 {
+                generation,
+                journal_file,
+                live_beat_id: &self.live_beat_id,
+                live_tree_sha256: &self.live_tree_sha256,
+                refs: &self.refs,
+                undo_stack: &self.undo_stack,
+                undo_cursor: self.undo_cursor,
+                rev: self.rev,
+                next_seq: self.next_seq,
+                committed_journal_bytes,
+                last_committed_tx_id,
+                committed_tx_ids,
+                draft_meta,
+            })
+            .map_err(|e| format!("serialize head.json: {e}"))
+        }
     }
 
     pub fn save_to_dir_with_meta_and_tx_locked(
@@ -794,7 +1065,7 @@ impl GraphHistoryStore {
         ensure_no_conflicting_pending_disk_tx(dir, committed_tx_id)?;
         let blobs_dir = dir.join("blobs");
         let trees_dir = dir.join("trees");
-        self.ensure_cas_objects_verified(&blobs_dir, &trees_dir, true)?;
+        self.ensure_cas_objects_verified(&blobs_dir, &trees_dir, true, draft_meta)?;
         let mut journal = String::new();
         for beat in &self.beats {
             let line = serde_json::to_string(beat)
@@ -822,41 +1093,15 @@ impl GraphHistoryStore {
             .map_err(|e| format!("write journal: {e}"))?;
         let committed_journal_bytes = journal.len() as u64;
 
-        #[derive(Serialize)]
-        struct HeadMeta<'a> {
-            generation: u64,
-            journal_file: &'a str,
-            live_beat_id: &'a str,
-            live_tree_sha256: &'a str,
-            refs: &'a BTreeMap<String, String>,
-            undo_stack: &'a [String],
-            undo_cursor: usize,
-            rev: u64,
-            next_seq: u64,
-            committed_journal_bytes: u64,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            last_committed_tx_id: Option<&'a str>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            committed_tx_ids: &'a Vec<String>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            draft_meta: Option<&'a PersistedDraftMeta>,
-        }
-        let head_json = serde_json::to_vec_pretty(&HeadMeta {
+        let head_json = self.serialize_head_json(
             generation,
-            journal_file: &journal_file,
-            live_beat_id: &self.live_beat_id,
-            live_tree_sha256: &self.live_tree_sha256,
-            refs: &self.refs,
-            undo_stack: &self.undo_stack,
-            undo_cursor: self.undo_cursor,
-            rev: self.rev,
-            next_seq: self.next_seq,
+            &journal_file,
             committed_journal_bytes,
-            last_committed_tx_id: effective_last_tx.as_deref(),
-            committed_tx_ids: &committed_tx_ids,
+            effective_last_tx.as_deref(),
+            &committed_tx_ids,
             draft_meta,
-        })
-        .map_err(|e| format!("serialize head.json: {e}"))?;
+            false,
+        )?;
         crate::sessions::maybe_inject_test_cas_pre_rename_fault()?;
         let head_sync_warn = write_head_atomic(&dir.join("head.json"), &head_json)
             .map_err(|e| format!("write head.json: {e}"))?;
@@ -864,6 +1109,110 @@ impl GraphHistoryStore {
             prune_old_journals(dir, &journal_file);
         }
         Ok((generation, head_sync_warn))
+    }
+
+    /// Durable incremental persistence for `HistoryAnnotationPlan` (`bookmark_beat` /
+    /// `add_beat_note` — Gate B11): appends an [`AnnotationMutationRecord`] to the active journal
+    /// (upgrading `head.json` to structural v2 `refsV2` so v1 readers fail closed instead of
+    /// failing to parse annotation records), or falls back to a full rewrite when needed.
+    pub fn append_annotation_mutation_locked(
+        &self,
+        dir: &Path,
+        lock: &PersistDirLock,
+        beat_id: &str,
+        draft_meta: Option<&PersistedDraftMeta>,
+    ) -> Result<(u64, Option<String>), String> {
+        use std::io::Write as _;
+        lock.assert_matches(dir)?;
+        ensure_no_conflicting_pending_disk_tx(dir, None)?;
+        let Some(beat) = self.get_beat(beat_id) else {
+            return Err(format!("Cannot persist annotation: beat `{beat_id}` not found."));
+        };
+        let head_path = dir.join("head.json");
+        let head_raw = match fs::read(&head_path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return self.save_to_dir_with_meta_and_tx_locked(dir, lock, draft_meta, None);
+            }
+            Err(e) => return Err(format!("read {}: {e}", head_path.display())),
+        };
+        #[derive(Deserialize)]
+        struct PrevAnnHead {
+            #[serde(default)]
+            generation: u64,
+            #[serde(default)]
+            journal_file: Option<String>,
+            live_beat_id: String,
+            live_tree_sha256: String,
+            #[serde(default)]
+            refs: Option<BTreeMap<String, String>>,
+            #[serde(default, rename = "refsV2")]
+            refs_v2: Option<BTreeMap<String, RefEntryV2>>,
+            #[serde(default)]
+            committed_journal_bytes: Option<u64>,
+            #[serde(default)]
+            last_committed_tx_id: Option<String>,
+            #[serde(default)]
+            committed_tx_ids: Vec<String>,
+        }
+        let prev: PrevAnnHead = serde_json::from_slice(&head_raw)
+            .map_err(|e| format!("corrupt head.json at {}: {e}", head_path.display()))?;
+        let ctx = format!(" at {}", head_path.display());
+        let _ = decode_head_refs(
+            prev.generation,
+            &prev.live_beat_id,
+            prev.refs,
+            prev.refs_v2,
+            &ctx,
+        )?;
+        let journal_file = prev
+            .journal_file
+            .clone()
+            .unwrap_or_else(|| LEGACY_JOURNAL_FILE.to_string());
+        let journal_path = dir.join(&journal_file);
+        let physical_len = match fs::metadata(&journal_path) {
+            Ok(m) => m.len(),
+            Err(_) => {
+                return self.save_to_dir_with_meta_and_tx_locked(dir, lock, draft_meta, None);
+            }
+        };
+        if prev.committed_journal_bytes != Some(physical_len)
+            || prev.live_beat_id != self.live_beat_id
+            || prev.live_tree_sha256 != self.live_tree_sha256
+        {
+            return self.save_to_dir_with_meta_and_tx_locked(dir, lock, draft_meta, None);
+        }
+        let rec = AnnotationMutationRecord::from_beat(beat);
+        let mut line = serde_json::to_string(&rec)
+            .map_err(|e| format!("serialize annotation mutation for {beat_id}: {e}"))?;
+        line.push('\n');
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(&journal_path)
+            .map_err(|e| format!("open journal for annotation append: {e}"))?;
+        f.write_all(line.as_bytes())
+            .map_err(|e| format!("append annotation mutation: {e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("sync journal after annotation append: {e}"))?;
+        let committed_journal_bytes = f
+            .metadata()
+            .map_err(|e| format!("stat journal: {e}"))?
+            .len();
+        let next_gen = prev.generation.saturating_add(1);
+        let committed_tx_ids =
+            push_committed_tx_ring(prev.committed_tx_ids, prev.last_committed_tx_id.clone(), None);
+        let head_json = self.serialize_head_json(
+            next_gen,
+            &journal_file,
+            committed_journal_bytes,
+            prev.last_committed_tx_id.as_deref(),
+            &committed_tx_ids,
+            draft_meta,
+            true,
+        )?;
+        let head_sync_warn = write_head_atomic(&head_path, &head_json)
+            .map_err(|e| format!("write head.json: {e}"))?;
+        Ok((next_gen, head_sync_warn))
     }
 
     /// Incremental persistence: writes newly added blobs/trees for the latest beat and referenced
@@ -916,7 +1265,9 @@ impl GraphHistoryStore {
             live_beat_id: String,
             live_tree_sha256: String,
             #[serde(default)]
-            refs: BTreeMap<String, String>,
+            refs: Option<BTreeMap<String, String>>,
+            #[serde(default, rename = "refsV2")]
+            refs_v2: Option<BTreeMap<String, RefEntryV2>>,
             next_seq: u64,
             #[serde(default)]
             committed_journal_bytes: Option<u64>,
@@ -927,6 +1278,15 @@ impl GraphHistoryStore {
         }
         let prev: PrevHeadCheck = serde_json::from_slice(&head_raw)
             .map_err(|e| format!("corrupt head.json at {}: {e}", head_path.display()))?;
+        let ctx = format!(" at {}", head_path.display());
+        let prev_was_v2 = prev.refs_v2.is_some();
+        let (prev_refs, _) = decode_head_refs(
+            prev.generation,
+            &prev.live_beat_id,
+            prev.refs,
+            prev.refs_v2,
+            &ctx,
+        )?;
         let journal_file = prev
             .journal_file
             .clone()
@@ -938,10 +1298,10 @@ impl GraphHistoryStore {
                 return self.save_to_dir_with_meta_and_tx_locked(dir, lock, draft_meta, None);
             }
         };
-        // Every ref other than the single ref pointing to `latest.id` must match `prev.refs`
+        // Every ref other than the single ref pointing to `latest.id` must match `prev_refs`
         // exactly; otherwise beat IDs or sibling refs diverged and require a clean generation.
         let mut refs_compatible = true;
-        for (k, prev_beat) in &prev.refs {
+        for (k, prev_beat) in &prev_refs {
             match self.refs.get(k) {
                 Some(cur_beat) if cur_beat == prev_beat || cur_beat == &latest.id => {}
                 _ => {
@@ -952,7 +1312,7 @@ impl GraphHistoryStore {
         }
         if refs_compatible {
             for (k, cur_beat) in &self.refs {
-                if !prev.refs.contains_key(k) && cur_beat != &latest.id {
+                if !prev_refs.contains_key(k) && cur_beat != &latest.id {
                     refs_compatible = false;
                     break;
                 }
@@ -966,7 +1326,7 @@ impl GraphHistoryStore {
         if needs_full_sync {
             return self.save_to_dir_with_meta_and_tx_locked(dir, lock, draft_meta, None);
         }
-        self.ensure_cas_objects_verified(&blobs_dir, &trees_dir, false)?;
+        self.ensure_cas_objects_verified(&blobs_dir, &trees_dir, false, draft_meta)?;
         let mut line = serde_json::to_string(latest)
             .map_err(|e| format!("serialize beat {}: {e}", latest.id))?;
         line.push('\n');
@@ -986,41 +1346,15 @@ impl GraphHistoryStore {
         let next_gen = prev.generation.saturating_add(1);
         let committed_tx_ids =
             push_committed_tx_ring(prev.committed_tx_ids, prev.last_committed_tx_id.clone(), None);
-        #[derive(Serialize)]
-        struct HeadMeta<'a> {
-            generation: u64,
-            journal_file: &'a str,
-            live_beat_id: &'a str,
-            live_tree_sha256: &'a str,
-            refs: &'a BTreeMap<String, String>,
-            undo_stack: &'a [String],
-            undo_cursor: usize,
-            rev: u64,
-            next_seq: u64,
-            committed_journal_bytes: u64,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            last_committed_tx_id: Option<&'a str>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            committed_tx_ids: &'a Vec<String>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            draft_meta: Option<&'a PersistedDraftMeta>,
-        }
-        let head_json = serde_json::to_vec_pretty(&HeadMeta {
-            generation: next_gen,
-            journal_file: &journal_file,
-            live_beat_id: &self.live_beat_id,
-            live_tree_sha256: &self.live_tree_sha256,
-            refs: &self.refs,
-            undo_stack: &self.undo_stack,
-            undo_cursor: self.undo_cursor,
-            rev: self.rev,
-            next_seq: self.next_seq,
+        let head_json = self.serialize_head_json(
+            next_gen,
+            &journal_file,
             committed_journal_bytes,
-            last_committed_tx_id: prev.last_committed_tx_id.as_deref(),
-            committed_tx_ids: &committed_tx_ids,
+            prev.last_committed_tx_id.as_deref(),
+            &committed_tx_ids,
             draft_meta,
-        })
-        .map_err(|e| format!("serialize head.json: {e}"))?;
+            prev_was_v2,
+        )?;
         let head_sync_warn = write_head_atomic(&dir.join("head.json"), &head_json)
             .map_err(|e| format!("write head.json: {e}"))?;
         Ok((next_gen, head_sync_warn))
@@ -1041,6 +1375,8 @@ impl GraphHistoryStore {
             live_tree_sha256: String,
             #[serde(default)]
             refs: Option<BTreeMap<String, String>>,
+            #[serde(default, rename = "refsV2")]
+            refs_v2: Option<BTreeMap<String, RefEntryV2>>,
             undo_stack: Vec<String>,
             undo_cursor: usize,
             rev: u64,
@@ -1053,31 +1389,13 @@ impl GraphHistoryStore {
         let head_raw = fs::read(dir.join("head.json")).map_err(|e| format!("read head.json: {e}"))?;
         let head: HeadMeta =
             serde_json::from_slice(&head_raw).map_err(|e| format!("parse head.json: {e}"))?;
-        let mut refs = match head.refs {
-            Some(map) => map,
-            None if head.generation > 0 => {
-                return Err(
-                    "corrupt head.json: missing required `refs` map on generation-stamped head"
-                        .to_string(),
-                );
-            }
-            None => BTreeMap::new(),
-        };
-        if let Some(main_beat) = refs.get(MAIN_REF) {
-            if main_beat != &head.live_beat_id {
-                return Err(format!(
-                    "corrupt head.json: refs[\"main\"] (`{main_beat}`) disagrees with live_beat_id (`{}`)",
-                    head.live_beat_id
-                ));
-            }
-        } else if head.generation > 0 {
-            return Err(
-                "corrupt head.json: modern `refs` map is missing required `main` entry"
-                    .to_string(),
-            );
-        } else {
-            refs.insert(MAIN_REF.to_string(), head.live_beat_id.clone());
-        }
+        let (refs, ref_visibilities) = decode_head_refs(
+            head.generation,
+            &head.live_beat_id,
+            head.refs,
+            head.refs_v2,
+            "",
+        )?;
 
         let journal_name = head
             .journal_file
@@ -1103,10 +1421,23 @@ impl GraphHistoryStore {
         }
         let journal_raw = String::from_utf8(journal_bytes)
             .map_err(|e| format!("decode journal utf8: {e}"))?;
-        let mut beats = Vec::new();
-        let mut beat_index = HashMap::new();
+        let mut beats: Vec<HistoryBeat> = Vec::new();
+        let mut beat_index: HashMap<String, usize> = HashMap::new();
         for (line_no, line) in journal_raw.lines().enumerate() {
             if line.trim().is_empty() {
+                continue;
+            }
+            // Phase 2: replay durable `AnnotationMutationRecord` lines onto existing beats!
+            if line.contains("\"recordKind\"") && line.contains(AnnotationMutationRecord::KIND) {
+                let ann: AnnotationMutationRecord = serde_json::from_str(line)
+                    .map_err(|e| format!("parse annotation line {}: {e}", line_no + 1))?;
+                if let Some(&idx) = beat_index.get(&ann.beat_id) {
+                    if let Some(beat) = beats.get_mut(idx) {
+                        beat.bookmarked = ann.bookmarked;
+                        beat.bookmark_note = ann.bookmark_note;
+                        beat.notes = ann.notes;
+                    }
+                }
                 continue;
             }
             let beat: HistoryBeat = serde_json::from_str(line)
@@ -1141,9 +1472,7 @@ impl GraphHistoryStore {
                     "corrupt CAS tree `{sha}`: computed hash `{computed}` does not match"
                 ));
             }
-            for doc in tree.docs.values() {
-                blobs_out.insert(doc.sha256.clone());
-            }
+            tree.collect_reachable_blobs(blobs_out);
             trees.insert(sha.to_string(), Arc::new(tree));
             Ok(())
         };
@@ -1157,6 +1486,9 @@ impl GraphHistoryStore {
                     needed_blobs.insert(r.clone());
                 }
             }
+        }
+        if let Some(ref meta) = head.draft_meta {
+            meta.collect_reachable_blobs(&mut needed_blobs);
         }
 
         let live_tree = trees
@@ -1201,6 +1533,7 @@ impl GraphHistoryStore {
                 live_beat_id: head.live_beat_id,
                 live_tree_sha256: head.live_tree_sha256,
                 refs,
+                ref_visibilities,
                 undo_stack: head.undo_stack,
                 undo_cursor: head.undo_cursor,
                 rev: head.rev,

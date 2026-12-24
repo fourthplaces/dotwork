@@ -5274,6 +5274,7 @@ impl Session {
             last_style_id: self.last_style_id.clone(),
             pc_entries: pc_entries.to_vec(),
             design_states,
+            design_membership: self.workspace.meta().design_membership.clone(),
         }
     }
 

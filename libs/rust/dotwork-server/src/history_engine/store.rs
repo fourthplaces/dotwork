@@ -7,6 +7,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use dotwork_workspace_core::{
+    AuthorizedReachability, BeatVisibility, EdgeDisclosure, ReachableBlobs, ReaderContext,
+    RefVisibility,
+};
 use paperclip::semantic::normalize_path;
 use paperclip::{FileLoader, ParsedDocCache, PcGraph, TargetSchemaRegistry};
 use serde::{Deserialize, Serialize};
@@ -177,6 +181,17 @@ impl TreeSnapshot {
     }
 }
 
+impl ReachableBlobs for TreeSnapshot {
+    fn collect_reachable_blobs(&self, out: &mut BTreeSet<String>) {
+        for doc in self.docs.values() {
+            if !doc.sha256.is_empty() {
+                out.insert(doc.sha256.clone());
+            }
+        }
+        self.meta.design_membership.collect_blob_hashes(out);
+    }
+}
+
 /// Canonical ref name for the live committed trunk (`Committed`).
 pub const MAIN_REF: &str = "main";
 
@@ -236,6 +251,24 @@ pub struct HistoryBeat {
     pub authored_meta_before: Option<ProjectMetaState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authored_meta: Option<ProjectMetaState>,
+    /// Phase 2 persisted visibility scope (skipped when `Public` for byte-identical v1 lines).
+    #[serde(default, skip_serializing_if = "BeatVisibility::is_public")]
+    pub visibility: BeatVisibility,
+    /// Disclosure policy on `parent_id` (skipped when `PublicAncestry`).
+    #[serde(default, skip_serializing_if = "EdgeDisclosure::is_public")]
+    pub parent_disclosure: EdgeDisclosure,
+    /// Per-merge-parent disclosure policies (`parent_beat_id -> EdgeDisclosure`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub merge_parent_disclosures: BTreeMap<String, EdgeDisclosure>,
+    /// Private collapsed ancestor hop count (strictly separated from public `compacted_parent_hops`).
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub private_compacted_parent_hops: usize,
+    /// Private collapsed ancestor beat IDs (strictly separated from public `compacted_ancestors`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub private_compacted_ancestors: BTreeSet<String>,
+    /// Optional owner principal for `private_compacted_*` records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_compacted_owner: Option<String>,
 }
 
 fn is_zero_usize(v: &usize) -> bool {
@@ -247,6 +280,82 @@ impl HistoryBeat {
         self.bookmarked
             || !self.notes.is_empty()
             || matches!(self.kind, BeatKind::Initial | BeatKind::ExternalJump)
+    }
+
+    /// Collect all blobs directly referenced by this beat (its tree snapshot + surface snaps).
+    pub fn collect_beat_reachable_blobs(
+        &self,
+        tree: Option<&TreeSnapshot>,
+        out: &mut BTreeSet<String>,
+    ) {
+        if let Some(t) = tree {
+            t.collect_reachable_blobs(out);
+        }
+        for snap in &self.surface_snaps {
+            if !snap.png_sha256.is_empty() {
+                out.insert(snap.png_sha256.clone());
+            }
+            if let Some(ref r) = snap.rects_sha256 {
+                if !r.is_empty() {
+                    out.insert(r.clone());
+                }
+            }
+        }
+    }
+
+    pub fn merge_disclosure_for(&self, parent_id: &str) -> EdgeDisclosure {
+        self.merge_parent_disclosures
+            .get(parent_id)
+            .cloned()
+            .unwrap_or(EdgeDisclosure::PublicAncestry)
+    }
+
+    /// Project this beat for `reader`, enforcing BOTH edge disclosure AND beat-content
+    /// before-state redaction (`ops[].before`, `meta_before`, `authored_meta_before` — Gate F2!).
+    pub fn projected_for_reader(&self, reader: &ReaderContext) -> Option<Self> {
+        if !reader.can_view_beat(&self.visibility) {
+            return None;
+        }
+        let mut out = self.clone();
+
+        // Filter unauthorized `merge_parents` & their disclosures.
+        out.merge_parents
+            .retain(|mp| reader.can_traverse_edge(&self.merge_disclosure_for(mp)));
+        out.merge_parent_disclosures
+            .retain(|mp, disc| out.merge_parents.contains(mp) && reader.can_traverse_edge(disc));
+
+        // Strip private compacted ancestry unless reader is authorized for its owner/admin.
+        let can_see_private_compacted = reader.is_private_admin()
+            || self
+                .private_compacted_owner
+                .as_deref()
+                .is_some_and(|owner| reader.principal_id() == Some(owner));
+        if !can_see_private_compacted {
+            out.private_compacted_parent_hops = 0;
+            out.private_compacted_ancestors.clear();
+            out.private_compacted_owner = None;
+        }
+
+        // Gate F2: If `parent_disclosure` is unauthorized (e.g. a public beat forked/promoted
+        // directly from a private parent), sever `parent_id` AND redact `ops[].before`,
+        // `meta_before`, and `authored_meta_before` so zero private parent state leaks!
+        if !reader.can_traverse_edge(&self.parent_disclosure) {
+            out.parent_id = None;
+            out.parent_disclosure = EdgeDisclosure::PublicAncestry;
+            out.meta_before = out.meta_after.clone();
+            out.authored_meta_before = None;
+            out.ops = out
+                .ops
+                .into_iter()
+                .filter_map(|op| match op {
+                    HistoryOp::Add { path, after } => Some(HistoryOp::Add { path, after }),
+                    HistoryOp::Edit { path, after, .. } => Some(HistoryOp::Add { path, after }),
+                    HistoryOp::Move { to, after, .. } => Some(HistoryOp::Add { path: to, after }),
+                    HistoryOp::Delete { .. } => None,
+                })
+                .collect();
+        }
+        Some(out)
     }
 }
 
@@ -400,16 +509,18 @@ impl<'a> TreeView<'a> {
     }
 
     /// Detach this borrowed view into an owned `'static + Send + Sync` [`OwnedTreeView`]
-    /// cloning only `Arc<[u8]>` blob handles referenced by this tree (zero byte copies).
+    /// cloning only `Arc<[u8]>` blob handles referenced by this tree (doc blobs + explicit
+    /// design bundle & slot asset blobs — Gate A6, zero byte copies).
     pub fn to_owned_view(&self) -> OwnedTreeView {
-        let hashes = self
-            .tree
-            .docs
-            .iter()
-            .filter(|(p, _)| !self.deleted_in_overlay.contains(*p) && !self.overlay_docs.contains_key(*p))
-            .map(|(_, doc)| doc.sha256.as_str());
+        let mut reachable = BTreeSet::new();
+        for (p, doc) in &self.tree.docs {
+            if !self.deleted_in_overlay.contains(p) && !self.overlay_docs.contains_key(p) {
+                reachable.insert(doc.sha256.clone());
+            }
+        }
+        self.tree.meta.design_membership.collect_blob_hashes(&mut reachable);
         OwnedTreeView {
-            blobs: self.blobs.subset(hashes),
+            blobs: self.blobs.subset(reachable.iter().map(String::as_str)),
             tree: self.tree.clone(),
             overlay_docs: self.overlay_docs.clone(),
             overlay_blobs: self.overlay_blobs.clone(),
@@ -691,6 +802,9 @@ pub struct GraphHistoryStore {
     pub(super) live_tree_sha256: String,
     /// Named DAG refs (`"main"` -> live_beat_id, plus any isolated Takes like `"ai/hero-editorial"`).
     pub(super) refs: BTreeMap<String, String>,
+    /// Phase 2 persisted visibility metadata per named ref (absent => `Public`, except
+    /// ownerless legacy `explore/*` refs which default to `RefVisibility::SystemHidden`).
+    pub(super) ref_visibilities: BTreeMap<String, RefVisibility>,
     /// Linear Undo/Redo stack of beat IDs on `"main"` (NEVER truncates `beats`!).
     pub(super) undo_stack: Vec<String>,
     pub(super) undo_cursor: usize,
@@ -765,6 +879,12 @@ impl GraphHistoryStore {
             is_meta_sync: false,
             authored_meta_before: None,
             authored_meta: None,
+            visibility: BeatVisibility::Public,
+            parent_disclosure: EdgeDisclosure::PublicAncestry,
+            merge_parent_disclosures: BTreeMap::new(),
+            private_compacted_parent_hops: 0,
+            private_compacted_ancestors: BTreeSet::new(),
+            private_compacted_owner: None,
         };
         let mut beat_index = HashMap::new();
         beat_index.insert(root_id.clone(), 0);
@@ -781,6 +901,7 @@ impl GraphHistoryStore {
             live_beat_id: root_id.clone(),
             live_tree_sha256: tree_sha,
             refs,
+            ref_visibilities: BTreeMap::new(),
             undo_stack: vec![root_id],
             undo_cursor: 0,
             rev: 1,
@@ -1269,6 +1390,12 @@ impl GraphHistoryStore {
             is_meta_sync: false,
             authored_meta_before: tip_beat.authored_meta_before.clone(),
             authored_meta: tip_beat.authored_meta.clone(),
+            visibility: tip_beat.visibility.clone(),
+            parent_disclosure: EdgeDisclosure::PublicAncestry,
+            merge_parent_disclosures: BTreeMap::new(),
+            private_compacted_parent_hops: 0,
+            private_compacted_ancestors: BTreeSet::new(),
+            private_compacted_owner: None,
         };
         let idx = self.beats.len();
         self.beats.push(beat);
@@ -1453,6 +1580,12 @@ impl GraphHistoryStore {
             is_meta_sync: false,
             authored_meta_before: None,
             authored_meta: None,
+            visibility: BeatVisibility::Public,
+            parent_disclosure: EdgeDisclosure::PublicAncestry,
+            merge_parent_disclosures: BTreeMap::new(),
+            private_compacted_parent_hops: 0,
+            private_compacted_ancestors: BTreeSet::new(),
+            private_compacted_owner: None,
         };
         let idx = self.beats.len();
         self.beats.push(beat);
@@ -2004,6 +2137,12 @@ impl GraphHistoryStore {
                     is_meta_sync: false,
                     authored_meta_before: Some(meta_before),
                     authored_meta: Some(meta_after),
+                    visibility: BeatVisibility::Public,
+                    parent_disclosure: EdgeDisclosure::PublicAncestry,
+                    merge_parent_disclosures: BTreeMap::new(),
+                    private_compacted_parent_hops: 0,
+                    private_compacted_ancestors: BTreeSet::new(),
+                    private_compacted_owner: None,
                 };
                 let idx = self.beats.len();
                 self.beats.push(beat);
@@ -2112,6 +2251,12 @@ impl GraphHistoryStore {
             is_meta_sync: false,
             authored_meta_before: Some(meta_before),
             authored_meta: Some(meta_after),
+            visibility: BeatVisibility::Public,
+            parent_disclosure: EdgeDisclosure::PublicAncestry,
+            merge_parent_disclosures: BTreeMap::new(),
+            private_compacted_parent_hops: 0,
+            private_compacted_ancestors: BTreeSet::new(),
+            private_compacted_owner: None,
         };
 
         let idx = self.beats.len();
@@ -2318,6 +2463,12 @@ impl GraphHistoryStore {
             is_meta_sync: false,
             authored_meta_before: Some(neutral_meta.clone()),
             authored_meta: Some(neutral_meta),
+            visibility: BeatVisibility::Public,
+            parent_disclosure: EdgeDisclosure::PublicAncestry,
+            merge_parent_disclosures: BTreeMap::new(),
+            private_compacted_parent_hops: 0,
+            private_compacted_ancestors: BTreeSet::new(),
+            private_compacted_owner: None,
         };
         let idx = self.beats.len();
         self.beats.push(beat);
@@ -2503,6 +2654,17 @@ impl GraphHistoryStore {
         };
         if let Some(beat) = self.beats.get_mut(idx) {
             beat.notes.push(note);
+            return true;
+        }
+        false
+    }
+
+    pub fn truncate_beat_notes(&mut self, beat_id: &str, len: usize) -> bool {
+        let Some(&idx) = self.beat_index.get(beat_id) else {
+            return false;
+        };
+        if let Some(beat) = self.beats.get_mut(idx) {
+            beat.notes.truncate(len);
             return true;
         }
         false
@@ -2797,6 +2959,12 @@ impl GraphHistoryStore {
             merge_parents: Vec<String>,
             compacted_parent_hops: usize,
             compacted_ancestors: BTreeSet<String>,
+            private_compacted_parent_hops: usize,
+            private_compacted_ancestors: BTreeSet<String>,
+            private_compacted_owner: Option<String>,
+            visibility: BeatVisibility,
+            parent_disclosure: EdgeDisclosure,
+            merge_parent_disclosures: BTreeMap<String, EdgeDisclosure>,
             ops: Vec<HistoryOp>,
             is_meta_sync: bool,
             authored_before: ProjectMetaState,
@@ -2813,6 +2981,12 @@ impl GraphHistoryStore {
                         merge_parents: b.merge_parents.clone(),
                         compacted_parent_hops: b.compacted_parent_hops,
                         compacted_ancestors: b.compacted_ancestors.clone(),
+                        private_compacted_parent_hops: b.private_compacted_parent_hops,
+                        private_compacted_ancestors: b.private_compacted_ancestors.clone(),
+                        private_compacted_owner: b.private_compacted_owner.clone(),
+                        visibility: b.visibility.clone(),
+                        parent_disclosure: b.parent_disclosure.clone(),
+                        merge_parent_disclosures: b.merge_parent_disclosures.clone(),
                         ops: b.ops.clone(),
                         is_meta_sync: b.is_meta_sync,
                         authored_before: b
@@ -2865,42 +3039,82 @@ impl GraphHistoryStore {
             .collect();
         let fallback_root_id = kept_beats.first().map(|r| r.id.clone());
         let max_hops = pre_nodes.len() + 2;
-        // Walk the primary `parent_id` chain from `start_id` to the nearest surviving ancestor,
-        // returning `(surviving_ancestor, visited_dropped_beat_ids)` so first-parent re-linking
-        // stays faithful to the linear parent spine.
-        let resolve_primary_ancestor = |start_id: &str, exclude_id: &str| -> Option<String> {
-            let mut cur = Some(start_id.to_string());
-            let mut hops = 0usize;
-            while let Some(anc) = cur {
-                hops += 1;
-                if hops > max_hops {
-                    break;
-                }
-                if kept_id_set.contains(&anc) && anc != exclude_id {
-                    return Some(anc);
-                }
-                cur = pre_nodes.get(&anc).and_then(|n| n.parent_id.clone());
+        let disclosure_for_beat_vis = |vis: &BeatVisibility| -> EdgeDisclosure {
+            match vis {
+                BeatVisibility::Public => EdgeDisclosure::PublicAncestry,
+                BeatVisibility::ActorPrivate { owner }
+                | BeatVisibility::SessionScoped { owner, .. } => EdgeDisclosure::PrivateProvenance {
+                    owner: owner.clone(),
+                },
+                BeatVisibility::SystemHidden => EdgeDisclosure::SystemHiddenProvenance,
             }
-            None
         };
-        // P2.1 + P1-7: Walk ALL dropped beats reachable from a set of dropped edge targets
-        // (following BOTH `parent_id` and `merge_parents` of dropped beats, stopping at any
-        // surviving beat in `kept_id_set`). Returns `(surviving_boundary, collapsed_beat_ids,
-        // legacy_extra_hops)` so diamond DAGs deduplicate shared collapsed ancestors cleanly!
+        // Walk the primary `parent_id` chain from `start_id` to the nearest surviving ancestor,
+        // returning `(surviving_ancestor, most_restrictive_disclosure)` so relinked `parent_id`
+        // inherits the strictest edge/beat disclosure along the collapsed spine (Gate C1).
+        let resolve_primary_ancestor =
+            |start_id: &str,
+             exclude_id: &str,
+             initial_disc: &EdgeDisclosure|
+             -> (Option<String>, EdgeDisclosure) {
+                let mut cur = Some(start_id.to_string());
+                let mut hops = 0usize;
+                let mut acc_disc = initial_disc.clone();
+                while let Some(anc) = cur {
+                    hops += 1;
+                    if hops > max_hops {
+                        break;
+                    }
+                    if kept_id_set.contains(&anc) && anc != exclude_id {
+                        return (Some(anc), acc_disc);
+                    }
+                    if let Some(node) = pre_nodes.get(&anc) {
+                        acc_disc = EdgeDisclosure::most_restrictive(
+                            &acc_disc,
+                            &disclosure_for_beat_vis(&node.visibility),
+                        );
+                        acc_disc =
+                            EdgeDisclosure::most_restrictive(&acc_disc, &node.parent_disclosure);
+                        cur = node.parent_id.clone();
+                    } else {
+                        break;
+                    }
+                }
+                (None, acc_disc)
+            };
+        // Phase 2 Compaction Disclosure Split (Gate C1):
+        // Separates dropped PUBLIC vs PRIVATE ancestors strictly so private beat IDs and hop
+        // counts NEVER leak into public `compacted_ancestors` / `compacted_parent_hops`, and
+        // computes the most restrictive `EdgeDisclosure` for every relinked boundary ancestor!
+        struct AbsorbedSubgraph {
+            boundary: Vec<(String, EdgeDisclosure)>,
+            public_ids: BTreeSet<String>,
+            public_legacy_extra: usize,
+            private_ids: BTreeSet<String>,
+            private_legacy_extra: usize,
+            private_owner: Option<String>,
+        }
         let absorb_dropped_subgraph =
-            |roots: &[String], exclude_id: &str| -> (Vec<String>, BTreeSet<String>, usize) {
+            |roots: &[(String, EdgeDisclosure)], exclude_id: &str| -> AbsorbedSubgraph {
                 let mut visited_dropped: BTreeSet<String> = BTreeSet::new();
-                let mut collapsed_ids: BTreeSet<String> = BTreeSet::new();
-                let mut surviving_boundary: Vec<String> = Vec::new();
-                let mut stack: Vec<String> = roots.to_vec();
-                let mut legacy_extra_hops = 0usize;
-                while let Some(id) = stack.pop() {
+                let mut public_ids: BTreeSet<String> = BTreeSet::new();
+                let mut private_ids: BTreeSet<String> = BTreeSet::new();
+                let mut boundary_map: BTreeMap<String, EdgeDisclosure> = BTreeMap::new();
+                let mut boundary_order: Vec<String> = Vec::new();
+                let mut stack: Vec<(String, EdgeDisclosure)> = roots.to_vec();
+                let mut public_legacy_extra = 0usize;
+                let mut private_legacy_extra = 0usize;
+                let mut private_owner: Option<String> = None;
+                while let Some((id, path_disc)) = stack.pop() {
                     if id == exclude_id {
                         continue;
                     }
                     if kept_id_set.contains(&id) {
-                        if !surviving_boundary.contains(&id) {
-                            surviving_boundary.push(id);
+                        if let Some(existing) = boundary_map.get_mut(&id) {
+                            *existing = EdgeDisclosure::most_restrictive(existing, &path_disc);
+                        } else {
+                            boundary_map.insert(id.clone(), path_disc);
+                            boundary_order.push(id);
                         }
                         continue;
                     }
@@ -2908,40 +3122,104 @@ impl GraphHistoryStore {
                         continue;
                     }
                     if let Some(node) = pre_nodes.get(&id) {
-                        collapsed_ids.insert(id.clone());
-                        if !node.compacted_ancestors.is_empty() {
-                            collapsed_ids.extend(node.compacted_ancestors.iter().cloned());
-                            legacy_extra_hops = legacy_extra_hops.saturating_add(
-                                node.compacted_parent_hops
-                                    .saturating_sub(node.compacted_ancestors.len()),
-                            );
+                        let node_disc = EdgeDisclosure::most_restrictive(
+                            &path_disc,
+                            &disclosure_for_beat_vis(&node.visibility),
+                        );
+                        if node_disc.is_public() {
+                            public_ids.insert(id.clone());
+                            if !node.compacted_ancestors.is_empty() {
+                                public_ids.extend(node.compacted_ancestors.iter().cloned());
+                                public_legacy_extra = public_legacy_extra.saturating_add(
+                                    node.compacted_parent_hops
+                                        .saturating_sub(node.compacted_ancestors.len()),
+                                );
+                            } else {
+                                public_legacy_extra = public_legacy_extra
+                                    .saturating_add(node.compacted_parent_hops);
+                            }
                         } else {
-                            legacy_extra_hops =
-                                legacy_extra_hops.saturating_add(node.compacted_parent_hops);
+                            if private_owner.is_none() {
+                                if let EdgeDisclosure::PrivateProvenance { ref owner } = node_disc {
+                                    private_owner = Some(owner.clone());
+                                }
+                            }
+                            private_ids.insert(id.clone());
+                            if !node.compacted_ancestors.is_empty() {
+                                private_ids.extend(node.compacted_ancestors.iter().cloned());
+                                private_legacy_extra = private_legacy_extra.saturating_add(
+                                    node.compacted_parent_hops
+                                        .saturating_sub(node.compacted_ancestors.len()),
+                                );
+                            } else {
+                                private_legacy_extra = private_legacy_extra
+                                    .saturating_add(node.compacted_parent_hops);
+                            }
                         }
+                        // Always absorb any existing private_compacted_* strictly into private bucket.
+                        if !node.private_compacted_ancestors.is_empty() {
+                            private_ids.extend(node.private_compacted_ancestors.iter().cloned());
+                            private_legacy_extra = private_legacy_extra.saturating_add(
+                                node.private_compacted_parent_hops
+                                    .saturating_sub(node.private_compacted_ancestors.len()),
+                            );
+                        } else if node.private_compacted_parent_hops > 0 {
+                            private_legacy_extra = private_legacy_extra
+                                .saturating_add(node.private_compacted_parent_hops);
+                        }
+                        if private_owner.is_none() {
+                            private_owner = node.private_compacted_owner.clone();
+                        }
+
                         if let Some(ref p) = node.parent_id {
-                            stack.push(p.clone());
+                            let next_disc = EdgeDisclosure::most_restrictive(
+                                &node_disc,
+                                &node.parent_disclosure,
+                            );
+                            stack.push((p.clone(), next_disc));
                         }
                         for mp in &node.merge_parents {
-                            stack.push(mp.clone());
+                            let mp_disc = node
+                                .merge_parent_disclosures
+                                .get(mp)
+                                .cloned()
+                                .unwrap_or(EdgeDisclosure::PublicAncestry);
+                            let next_disc = EdgeDisclosure::most_restrictive(&node_disc, &mp_disc);
+                            stack.push((mp.clone(), next_disc));
                         }
                     }
                 }
-                (surviving_boundary, collapsed_ids, legacy_extra_hops)
+                let boundary = boundary_order
+                    .into_iter()
+                    .filter_map(|id| boundary_map.remove(&id).map(|d| (id, d)))
+                    .collect();
+                AbsorbedSubgraph {
+                    boundary,
+                    public_ids,
+                    public_legacy_extra,
+                    private_ids,
+                    private_legacy_extra,
+                    private_owner,
+                }
             };
         for b in &mut kept_beats {
-            let mut dropped_edge_roots: Vec<String> = Vec::new();
+            let mut dropped_edge_roots: Vec<(String, EdgeDisclosure)> = Vec::new();
             let mut surviving_merge_parents: Vec<String> = Vec::new();
+            let mut surviving_merge_disclosures: BTreeMap<String, EdgeDisclosure> = BTreeMap::new();
             let parent_dropped = b
                 .parent_id
                 .as_ref()
                 .is_some_and(|pid| !kept_id_set.contains(pid));
             if parent_dropped {
                 if let Some(pid) = b.parent_id.clone() {
-                    dropped_edge_roots.push(pid.clone());
-                    let new_parent = resolve_primary_ancestor(&pid, &b.id)
+                    let initial_parent_disc = b.parent_disclosure.clone();
+                    dropped_edge_roots.push((pid.clone(), initial_parent_disc.clone()));
+                    let (resolved_anc, relinked_disc) =
+                        resolve_primary_ancestor(&pid, &b.id, &initial_parent_disc);
+                    let new_parent = resolved_anc
                         .or_else(|| fallback_root_id.clone().filter(|r| r != &b.id));
                     b.parent_id = new_parent.clone();
+                    b.parent_disclosure = relinked_disc;
                     // Recompute exact minimal `HistoryOp` delta `new_parent -> b`, preserving
                     // composed `HistoryOp::Move` chains across collapsed intermediate beats so
                     // `trace_path_lineage` AND `replay_ops_to_beat` both remain 100% intact (`P1-15`)!
@@ -3244,49 +3522,91 @@ impl GraphHistoryStore {
                 }
             }
             for mp in &b.merge_parents {
+                let mp_disc = b.merge_disclosure_for(mp);
                 if kept_id_set.contains(mp) && mp != &b.id {
                     if b.parent_id.as_deref() != Some(mp.as_str())
                         && !surviving_merge_parents.contains(mp)
                     {
                         surviving_merge_parents.push(mp.clone());
+                        if !mp_disc.is_public() {
+                            surviving_merge_disclosures.insert(mp.clone(), mp_disc);
+                        }
                     }
                 } else if mp != &b.id {
-                    dropped_edge_roots.push(mp.clone());
+                    dropped_edge_roots.push((mp.clone(), mp_disc));
                 }
             }
             if !dropped_edge_roots.is_empty() {
                 const MAX_COMPACTED_ANCESTOR_IDS: usize = 4096;
-                let (boundary, collapsed_ids, legacy_extra) =
-                    absorb_dropped_subgraph(&dropped_edge_roots, &b.id);
-                let prev_legacy_only = b
+                let absorbed = absorb_dropped_subgraph(&dropped_edge_roots, &b.id);
+
+                // Public compacted ancestors
+                let prev_pub_legacy = b
                     .compacted_parent_hops
                     .saturating_sub(b.compacted_ancestors.len());
-                let mut overflow_hops = 0usize;
-                for cid in collapsed_ids {
+                let mut pub_overflow = 0usize;
+                for cid in absorbed.public_ids {
                     if b.compacted_ancestors.contains(&cid) {
                         continue;
                     }
                     if b.compacted_ancestors.len() < MAX_COMPACTED_ANCESTOR_IDS {
                         b.compacted_ancestors.insert(cid);
                     } else {
-                        overflow_hops = overflow_hops.saturating_add(1);
+                        pub_overflow = pub_overflow.saturating_add(1);
                     }
                 }
                 b.compacted_parent_hops = b
                     .compacted_ancestors
                     .len()
-                    .saturating_add(prev_legacy_only)
-                    .saturating_add(legacy_extra)
-                    .saturating_add(overflow_hops);
-                for anc in boundary {
-                    if b.parent_id.as_deref() != Some(anc.as_str())
-                        && !surviving_merge_parents.contains(&anc)
-                    {
-                        surviving_merge_parents.push(anc);
+                    .saturating_add(prev_pub_legacy)
+                    .saturating_add(absorbed.public_legacy_extra)
+                    .saturating_add(pub_overflow);
+
+                // Private compacted ancestors (strictly separate from public fields!)
+                if !absorbed.private_ids.is_empty() || absorbed.private_legacy_extra > 0 {
+                    let prev_priv_legacy = b
+                        .private_compacted_parent_hops
+                        .saturating_sub(b.private_compacted_ancestors.len());
+                    let mut priv_overflow = 0usize;
+                    for cid in absorbed.private_ids {
+                        if b.private_compacted_ancestors.contains(&cid) {
+                            continue;
+                        }
+                        if b.private_compacted_ancestors.len() < MAX_COMPACTED_ANCESTOR_IDS {
+                            b.private_compacted_ancestors.insert(cid);
+                        } else {
+                            priv_overflow = priv_overflow.saturating_add(1);
+                        }
+                    }
+                    b.private_compacted_parent_hops = b
+                        .private_compacted_ancestors
+                        .len()
+                        .saturating_add(prev_priv_legacy)
+                        .saturating_add(absorbed.private_legacy_extra)
+                        .saturating_add(priv_overflow);
+                    if b.private_compacted_owner.is_none() {
+                        b.private_compacted_owner = absorbed.private_owner;
+                    }
+                }
+
+                for (anc, anc_disc) in absorbed.boundary {
+                    if b.parent_id.as_deref() == Some(anc.as_str()) {
+                        b.parent_disclosure =
+                            EdgeDisclosure::most_restrictive(&b.parent_disclosure, &anc_disc);
+                    } else if !surviving_merge_parents.contains(&anc) {
+                        surviving_merge_parents.push(anc.clone());
+                        if !anc_disc.is_public() {
+                            surviving_merge_disclosures.insert(anc, anc_disc);
+                        }
+                    } else if let Some(existing) = surviving_merge_disclosures.get_mut(&anc) {
+                        *existing = EdgeDisclosure::most_restrictive(existing, &anc_disc);
+                    } else if !anc_disc.is_public() {
+                        surviving_merge_disclosures.insert(anc, anc_disc);
                     }
                 }
             }
             b.merge_parents = surviving_merge_parents;
+            b.merge_parent_disclosures = surviving_merge_disclosures;
         }
         self.beats = kept_beats;
         self.beat_index.clear();
@@ -3345,28 +3665,23 @@ impl GraphHistoryStore {
                 .min(self.undo_stack.len().saturating_sub(1));
         }
 
-        // Mark-and-sweep live `trees` & `blobs`
+        // Mark-and-sweep live `trees` & `blobs` using the canonical hierarchical reachability
+        // closure (walks live_tree, all beat trees, DesignMembership::Explicit asset & slot blobs,
+        // and beat.surface_snaps — Gate A6!).
         let mut live_tree_hashes = BTreeSet::new();
         live_tree_hashes.insert(self.live_tree_sha256.clone());
+        for b in &self.beats {
+            live_tree_hashes.insert(b.tree_sha256.clone());
+        }
+        self.trees.retain(|k, _| live_tree_hashes.contains(k));
         let mut live_blob_hashes = BTreeSet::new();
         for doc in self.live_docs.values() {
             live_blob_hashes.insert(doc.sha256.clone());
         }
-        for b in &self.beats {
-            live_tree_hashes.insert(b.tree_sha256.clone());
-            for snap in &b.surface_snaps {
-                live_blob_hashes.insert(snap.png_sha256.clone());
-                if let Some(ref r) = snap.rects_sha256 {
-                    live_blob_hashes.insert(r.clone());
-                }
-            }
-        }
-        self.trees.retain(|k, _| live_tree_hashes.contains(k));
-        for tree in self.trees.values() {
-            for doc in tree.docs.values() {
-                live_blob_hashes.insert(doc.sha256.clone());
-            }
-        }
+        self.live_meta
+            .design_membership
+            .collect_blob_hashes(&mut live_blob_hashes);
+        self.collect_reachable_blobs(&mut live_blob_hashes);
         self.blobs.retain(|k| live_blob_hashes.contains(k));
 
         CompactionReport {
@@ -3433,6 +3748,183 @@ impl GraphHistoryStore {
             }
         }
         ops
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Phase 2: Visibility, Disclosure & 4-Level Hierarchical Reachability APIs
+    // ─────────────────────────────────────────────────────────────────────────
+
+    pub fn ref_visibility(&self, ref_name: &str) -> RefVisibility {
+        if ref_name == MAIN_REF {
+            return RefVisibility::Public;
+        }
+        if let Some(vis) = self.ref_visibilities.get(ref_name) {
+            return vis.clone();
+        }
+        if ref_name.starts_with("explore/") {
+            RefVisibility::SystemHidden
+        } else {
+            RefVisibility::Public
+        }
+    }
+
+    pub fn set_ref_visibility(&mut self, ref_name: &str, visibility: RefVisibility) {
+        if ref_name == MAIN_REF || visibility.is_public() {
+            self.ref_visibilities.remove(ref_name);
+        } else {
+            self.ref_visibilities
+                .insert(ref_name.to_string(), visibility);
+        }
+    }
+
+    pub fn set_beat_visibility(&mut self, beat_id: &str, visibility: BeatVisibility) -> bool {
+        let Some(&idx) = self.beat_index.get(beat_id) else {
+            return false;
+        };
+        if let Some(b) = self.beats.get_mut(idx) {
+            b.visibility = visibility;
+            return true;
+        }
+        false
+    }
+
+    pub fn set_beat_parent_disclosure(
+        &mut self,
+        beat_id: &str,
+        disclosure: EdgeDisclosure,
+    ) -> bool {
+        let Some(&idx) = self.beat_index.get(beat_id) else {
+            return false;
+        };
+        if let Some(b) = self.beats.get_mut(idx) {
+            b.parent_disclosure = disclosure;
+            return true;
+        }
+        false
+    }
+
+    pub fn set_beat_merge_disclosure(
+        &mut self,
+        beat_id: &str,
+        parent_id: &str,
+        disclosure: EdgeDisclosure,
+    ) -> bool {
+        let Some(&idx) = self.beat_index.get(beat_id) else {
+            return false;
+        };
+        if let Some(b) = self.beats.get_mut(idx) {
+            if disclosure.is_public() {
+                b.merge_parent_disclosures.remove(parent_id);
+            } else {
+                b.merge_parent_disclosures
+                    .insert(parent_id.to_string(), disclosure);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Mutable access to copy graft metadata (`visibility`, `bookmarked`, `bookmark_note`, `notes`)
+    /// onto a freshly grafted Take beat (Gate F1a).
+    pub fn copy_beat_provenance_from(&mut self, target_beat_id: &str, source: &HistoryBeat) -> bool {
+        let Some(&idx) = self.beat_index.get(target_beat_id) else {
+            return false;
+        };
+        if let Some(b) = self.beats.get_mut(idx) {
+            b.visibility = source.visibility.clone();
+            b.bookmarked = source.bookmarked;
+            b.bookmark_note = source.bookmark_note.clone();
+            b.notes = source.notes.clone();
+            return true;
+        }
+        false
+    }
+
+    /// Collect all beat IDs reachable from reader-authorized refs WITHOUT crossing any
+    /// unauthorized `parent_disclosure` or `merge_parent_disclosures` edges!
+    pub fn authorized_beat_ids(&self, reader: &ReaderContext) -> BTreeSet<String> {
+        let mut allowed: BTreeSet<String> = BTreeSet::new();
+        let mut stack: Vec<String> = Vec::new();
+        for (ref_name, tip_id) in &self.refs {
+            if reader.can_view_ref(&self.ref_visibility(ref_name)) {
+                stack.push(tip_id.clone());
+            }
+        }
+        while let Some(bid) = stack.pop() {
+            if allowed.contains(&bid) {
+                continue;
+            }
+            let Some(beat) = self.get_beat(&bid) else {
+                continue;
+            };
+            if !reader.can_view_beat(&beat.visibility) {
+                continue;
+            }
+            allowed.insert(bid);
+            if let Some(ref pid) = beat.parent_id {
+                if reader.can_traverse_edge(&beat.parent_disclosure) {
+                    stack.push(pid.clone());
+                }
+            }
+            for mp in &beat.merge_parents {
+                if reader.can_traverse_edge(&beat.merge_disclosure_for(mp)) {
+                    stack.push(mp.clone());
+                }
+            }
+        }
+        allowed
+    }
+
+    /// Return all reader-authorized beats projected with edge disclosure & before-state redaction.
+    pub fn authorized_beats(&self, reader: &ReaderContext) -> Vec<HistoryBeat> {
+        let allowed = self.authorized_beat_ids(reader);
+        self.beats
+            .iter()
+            .filter(|b| allowed.contains(&b.id))
+            .filter_map(|b| b.projected_for_reader(reader))
+            .collect()
+    }
+
+    /// Level 3 (`GraphVisitor`): collect ALL reachable CAS blobs across `live_tree`, every
+    /// retained beat (`tree` + `surface_snaps`), AND optional `PersistedDraftMeta`
+    /// (`beat_host_disk_images` `PublishedBlob` + beat-keyed `companion_states`).
+    pub fn collect_graph_reachable_blobs(
+        &self,
+        draft_meta: Option<&super::persist::PersistedDraftMeta>,
+        out: &mut BTreeSet<String>,
+    ) {
+        if let Some(live_tree) = self.trees.get(&self.live_tree_sha256) {
+            live_tree.collect_reachable_blobs(out);
+        }
+        for beat in &self.beats {
+            let tree = self.trees.get(&beat.tree_sha256).map(|t| t.as_ref());
+            beat.collect_beat_reachable_blobs(tree, out);
+        }
+        if let Some(meta) = draft_meta {
+            meta.collect_reachable_blobs(out);
+        }
+    }
+}
+
+impl ReachableBlobs for GraphHistoryStore {
+    fn collect_reachable_blobs(&self, out: &mut BTreeSet<String>) {
+        self.collect_graph_reachable_blobs(None, out);
+    }
+}
+
+impl AuthorizedReachability for GraphHistoryStore {
+    fn collect_authorized_blobs(&self, reader: &ReaderContext, out: &mut BTreeSet<String>) {
+        if let Some(live_tree) = self.trees.get(&self.live_tree_sha256) {
+            live_tree.collect_reachable_blobs(out);
+        }
+        let allowed = self.authorized_beat_ids(reader);
+        for beat in &self.beats {
+            if !allowed.contains(&beat.id) {
+                continue;
+            }
+            let tree = self.trees.get(&beat.tree_sha256).map(|t| t.as_ref());
+            beat.collect_beat_reachable_blobs(tree, out);
+        }
     }
 }
 

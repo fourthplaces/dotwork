@@ -635,6 +635,73 @@ fn three_way_merge_project_meta_inner(
         merged.design_states.insert(design_id.to_string(), out_ds);
     }
 
+    // Phase 2 UID-based 3-way catalog merge for `DesignMembership::Explicit`:
+    // matches design members by immutable `uid` (eliminating rename/reorder/same-ID ambiguity),
+    // preserves disjoint additions/updates/deletions, and flags `design/member/<uid>` conflicts!
+    {
+        use dotwork_workspace_core::{DesignMemberRef, DesignMembership};
+        if !lca.design_membership.is_legacy()
+            || !head.design_membership.is_legacy()
+            || !take.design_membership.is_legacy()
+        {
+            fn to_map<'a>(m: &'a DesignMembership) -> BTreeMap<&'a str, &'a DesignMemberRef> {
+                let mut out = BTreeMap::new();
+                if let DesignMembership::Explicit { members } = m {
+                    for item in members {
+                        out.insert(item.uid.as_str(), item);
+                    }
+                }
+                out
+            }
+            let l_map = to_map(&lca.design_membership);
+            let h_map = to_map(&head.design_membership);
+            let t_map = to_map(&take.design_membership);
+
+            // Deterministic ordering: start from head's member order, then append take-added UIDs.
+            let mut ordered_uids: Vec<String> = Vec::new();
+            let mut seen_uids: BTreeSet<&str> = BTreeSet::new();
+            if let DesignMembership::Explicit { members } = &head.design_membership {
+                for item in members {
+                    if seen_uids.insert(item.uid.as_str()) {
+                        ordered_uids.push(item.uid.clone());
+                    }
+                }
+            }
+            if let DesignMembership::Explicit { members } = &take.design_membership {
+                for item in members {
+                    if seen_uids.insert(item.uid.as_str()) {
+                        ordered_uids.push(item.uid.clone());
+                    }
+                }
+            }
+
+            let mut merged_members: Vec<DesignMemberRef> = Vec::new();
+            for uid in ordered_uids {
+                let lv = l_map.get(uid.as_str()).copied();
+                let hv = h_map.get(uid.as_str()).copied();
+                let tv = t_map.get(uid.as_str()).copied();
+                if tv == lv {
+                    if let Some(h_item) = hv {
+                        merged_members.push(h_item.clone());
+                    }
+                } else if hv == lv || hv == tv {
+                    if let Some(t_item) = tv {
+                        merged_members.push(t_item.clone());
+                    }
+                } else {
+                    push_conflict(format!("design/member/{uid}"));
+                    let chosen = if prefer_take_on_conflict { tv } else { hv };
+                    if let Some(item) = chosen {
+                        merged_members.push(item.clone());
+                    }
+                }
+            }
+            merged.design_membership = DesignMembership::Explicit {
+                members: merged_members,
+            };
+        }
+    }
+
     (merged, conflicts)
 }
 

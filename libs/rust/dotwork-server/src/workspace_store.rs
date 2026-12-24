@@ -415,6 +415,13 @@ pub struct ProjectMetaState {
     pub pc_entries: Vec<PcEntrypoint>,
     #[serde(default)]
     pub design_states: BTreeMap<String, DesignMetaState>,
+    /// Versioned UID-keyed design catalog membership (`LegacyUnspecified` is skipped during
+    /// serialization so v1 `TreeSnapshot::compute_hash()` digests remain 100% byte-identical!).
+    #[serde(
+        default,
+        skip_serializing_if = "dotwork_workspace_core::DesignMembership::is_legacy"
+    )]
+    pub design_membership: dotwork_workspace_core::DesignMembership,
 }
 
 /// A single operation inside an atomic [`WorkspaceTransaction`].

@@ -115,6 +115,7 @@ async fn c4_clean_break_release_gate_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         };
 
         // Variant A: A deliberately edits M1 -> M2, then Undo MUST restore M1 (NOT M0!)
@@ -537,6 +538,7 @@ async fn c6_server_audit_p0_and_p1_regression_gates() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         };
 
         // Step 1: A changes renderModuleId M0 -> M1

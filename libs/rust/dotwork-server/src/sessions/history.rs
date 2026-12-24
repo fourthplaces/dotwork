@@ -2100,11 +2100,29 @@ impl SessionStore {
         bookmarked: bool,
         note: Option<String>,
     ) -> Result<bool, String> {
+        self.ensure_persisted_drafts_hydrated_for_ref(session_id, None)?;
         let mut guard = self.write_session(session_id)?;
         let s = &mut *guard;
-        Ok(s.workspace
+        let prev = s
+            .workspace
+            .history()
+            .get_beat(beat_id)
+            .map(|b| (b.bookmarked, b.bookmark_note.clone()));
+        let ok = s
+            .workspace
             .history_mut()
-            .bookmark_beat(beat_id, bookmarked, note))
+            .bookmark_beat(beat_id, bookmarked, note);
+        if ok {
+            if let Err(err) = self.persist_annotation_mutation_if_disk_backed(s, beat_id) {
+                if let Some((prev_bookmarked, prev_note)) = prev {
+                    s.workspace
+                        .history_mut()
+                        .bookmark_beat(beat_id, prev_bookmarked, prev_note);
+                }
+                return Err(err);
+            }
+        }
+        Ok(ok)
     }
 
     pub fn history_add_beat_note(
@@ -2113,9 +2131,26 @@ impl SessionStore {
         beat_id: &str,
         note: BeatNote,
     ) -> Result<bool, String> {
+        self.ensure_persisted_drafts_hydrated_for_ref(session_id, None)?;
         let mut guard = self.write_session(session_id)?;
         let s = &mut *guard;
-        Ok(s.workspace.history_mut().add_beat_note(beat_id, note))
+        let prev_len = s
+            .workspace
+            .history()
+            .get_beat(beat_id)
+            .map(|b| b.notes.len());
+        let ok = s.workspace.history_mut().add_beat_note(beat_id, note);
+        if ok {
+            if let Err(err) = self.persist_annotation_mutation_if_disk_backed(s, beat_id) {
+                if let Some(len) = prev_len {
+                    s.workspace
+                        .history_mut()
+                        .truncate_beat_notes(beat_id, len);
+                }
+                return Err(err);
+            }
+        }
+        Ok(ok)
     }
 
     /// Universal zero-copy historical beat compiler for ALL target families (`dotwork/brushwork`,

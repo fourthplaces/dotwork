@@ -12264,6 +12264,7 @@ fn m27_single_authority_pipeline_invariants() {
                 active: true,
             }],
             design_states: Default::default(),
+            design_membership: Default::default(),
         };
         conflict_tx.next_meta = Some(conflict_meta.clone());
         let conflict_err = store
@@ -16256,6 +16257,7 @@ async fn m31_zero_secondary_state_reconstruction_invariants() {
             pc_entries: vec![card_pc_entry()],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         s1.history_commit_on_take(&sid1, "take/meta", take_tx, None).unwrap();
         drop(s1);
@@ -16328,6 +16330,7 @@ async fn m31_zero_secondary_state_reconstruction_invariants() {
             pc_entries: vec![card_pc_entry()],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         let res_commit = s2
             .history_commit_on_take(&sid2, "take/meta", resolve_tx, None)
@@ -16539,6 +16542,7 @@ async fn m31_zero_secondary_state_reconstruction_invariants() {
             pc_entries: vec![card_pc_entry()],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         s2.apply_workspace_transaction(&sid2, tx_s2).unwrap();
         let disk_after_s2: serde_json::Value =
@@ -16555,6 +16559,7 @@ async fn m31_zero_secondary_state_reconstruction_invariants() {
             pc_entries: vec![card_pc_entry()],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         s1.apply_workspace_transaction(&sid1, tx_s1_1).unwrap();
         let disk_after_s1_1: serde_json::Value =
@@ -16572,6 +16577,7 @@ async fn m31_zero_secondary_state_reconstruction_invariants() {
             pc_entries: vec![card_pc_entry()],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         s1.apply_workspace_transaction(&sid1, tx_s1_2).unwrap();
         let disk_after_s1_2: serde_json::Value =
@@ -17000,6 +17006,7 @@ async fn m32_release_gate_ship_invariants() {
             pc_entries: vec![card_pc_entry()],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         s2.apply_workspace_transaction(&sid2, tx2).unwrap();
 
@@ -17020,6 +17027,7 @@ async fn m32_release_gate_ship_invariants() {
             pc_entries: vec![card_pc_entry()],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         s1.history_commit_on_take(&sid1, "take/rb", t1, None).unwrap();
         // External disk edit to card.pc causes Keep disk freshness check to fail closed!
@@ -17083,6 +17091,7 @@ async fn m32_release_gate_ship_invariants() {
             pc_entries: vec![card_pc_entry()],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         s1.apply_workspace_transaction(&sid1, tx_s2_c).unwrap();
         let mut tx_s3_d3 = WorkspaceTransaction::new("s3", "user", "s3 set d3");
@@ -17093,6 +17102,7 @@ async fn m32_release_gate_ship_invariants() {
             pc_entries: vec![card_pc_entry()],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         s3.apply_workspace_transaction(&sid3, tx_s3_d3).unwrap();
         assert_eq!(
@@ -17108,6 +17118,7 @@ async fn m32_release_gate_ship_invariants() {
             pc_entries: vec![card_pc_entry()],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         s3.apply_workspace_transaction(&sid3, tx_s3_d).unwrap();
         let disk_final: serde_json::Value =
@@ -17184,6 +17195,7 @@ async fn m32_release_gate_ship_invariants() {
             pc_entries: vec![card_pc_entry()],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         s1.history_commit_on_take(&sid1, "take/a-meta", ta, None).unwrap();
 
@@ -17240,6 +17252,7 @@ async fn m32_release_gate_ship_invariants() {
             pc_entries: vec![card_pc_entry()],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         let confirm_out = s2
             .history_commit_on_take(&sid2, "take/a-meta", confirm_tx, None)
@@ -17841,6 +17854,7 @@ async fn m33_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         sa.apply_workspace_transaction(&sida, tx_a).unwrap();
 
@@ -17860,6 +17874,7 @@ async fn m33_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         sb.apply_workspace_transaction(&sidb, tx_b).unwrap();
 
@@ -17965,6 +17980,7 @@ async fn m33_release_gate_ship_invariants() {
             ],
             design_states: take_designs,
             last_style_id: None,
+            design_membership: Default::default(),
         };
         t_agg.next_meta = Some(take_meta.clone());
         s1.history_commit_on_take(&sid1, "take/agg", t_agg, None).unwrap();
@@ -18369,6 +18385,7 @@ async fn m33_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         s2.apply_workspace_transaction(&sid2, tx2).unwrap();
 
@@ -18393,6 +18410,7 @@ async fn m33_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         s1.history_commit_on_take(&sid1, "take/cas-fail", t1, None).unwrap();
 
@@ -18597,6 +18615,7 @@ async fn m34_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         sa.apply_workspace_transaction(&sida, txa).unwrap();
 
@@ -18616,6 +18635,7 @@ async fn m34_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         sb.apply_workspace_transaction(&sidb, txb).unwrap();
 
@@ -18640,6 +18660,7 @@ async fn m34_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card2", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         sc.apply_workspace_transaction(&sidc, txc).unwrap();
 
@@ -18728,6 +18749,7 @@ async fn m34_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         sa.apply_workspace_transaction(&sida, tx_meta).unwrap();
 
@@ -18748,6 +18770,7 @@ async fn m34_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         sb.apply_workspace_transaction(&sidb, txb).unwrap();
 
@@ -19089,6 +19112,7 @@ async fn m34_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         s1.history_commit_on_take(&sid1, "take/ac", t1, None).unwrap();
         drop(s1);
@@ -19338,6 +19362,7 @@ async fn m35_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         sa.apply_workspace_transaction(&sid_a, tx_a).unwrap();
 
@@ -19350,6 +19375,7 @@ async fn m35_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         sb.apply_workspace_transaction(&sid_b, tx_b).unwrap();
 
@@ -19369,6 +19395,7 @@ async fn m35_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card2", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         sc.apply_workspace_transaction(&sid_c, tx_c).unwrap();
 
@@ -19417,6 +19444,7 @@ async fn m35_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         sb.apply_workspace_transaction(&sid_b, tx_b2).unwrap();
         // Document-only Undo on Session A -> card.pc reverts to v0 AND workspace retains B_DOC!
@@ -19474,6 +19502,7 @@ async fn m35_release_gate_ship_invariants() {
                 pc_entries: vec![make_entry("card.pc", "Card", true)],
                 design_states: BTreeMap::new(),
                 last_style_id: None,
+                design_membership: Default::default(),
             });
             store_ca.apply_workspace_transaction(&sc_a, tx).unwrap();
         }
@@ -19485,6 +19514,7 @@ async fn m35_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         store_cb.apply_workspace_transaction(&sc_b, tx_peer).unwrap();
 
@@ -19520,6 +19550,7 @@ async fn m35_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         store_ca.apply_workspace_transaction(&sc_a, tx_d4).unwrap();
         store_ca.undo(&sc_a).unwrap();
@@ -19748,6 +19779,7 @@ async fn m35_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         store_a.apply_workspace_transaction(&sid_a, tx_m).unwrap();
 
@@ -19779,6 +19811,7 @@ async fn m35_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         store_b.apply_workspace_transaction(&sid_b, tx_peer).unwrap();
 
@@ -19849,6 +19882,7 @@ async fn m35_release_gate_ship_invariants() {
             pc_entries: vec![make_entry("card.pc", "Card", true)],
             design_states: BTreeMap::new(),
             last_style_id: None,
+            design_membership: Default::default(),
         });
         s1.history_commit_on_take(&sid1, "take/conv", t1, None).unwrap();
         drop(s1);

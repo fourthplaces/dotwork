@@ -120,6 +120,7 @@ fn p0_golden_v1_tree_snapshot_hash_and_frozen_f46bbeb4_downgrade_guard() {
             last_style_id: None,
             pc_entries: Vec::new(),
             design_states: BTreeMap::new(),
+            design_membership: Default::default(),
         },
     };
     let serialized = serde_json::to_string(&snap).expect("serialize v1 TreeSnapshot");
