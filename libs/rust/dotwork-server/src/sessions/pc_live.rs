@@ -2363,9 +2363,11 @@ public component {comp_name} {{\n\
         let s = &*guard;
         let clean = s.normalize_pc_rel(rel_path);
         if let Some(hist) = s.pc_rev_history.get(&clean) {
-            for (_, src) in hist.iter().rev() {
-                if paperclip_html::lens::compute_lens_base_hash(src) == lens_base_hash {
-                    return Ok(Some(src.clone()));
+            for (_, opt) in hist.iter().rev() {
+                if let Some(src) = opt.as_deref() {
+                    if paperclip_html::lens::compute_lens_base_hash(src) == lens_base_hash {
+                        return Ok(Some(src.to_string()));
+                    }
                 }
             }
         }

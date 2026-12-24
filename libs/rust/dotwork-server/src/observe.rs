@@ -389,6 +389,14 @@ pub struct VariationProposal {
     pub origin: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_data_url: Option<String>,
+    /// M35 (`P0-02`): True once `pc_ops` paths were resolved to typed canonical relative paths at
+    /// staging admission so `verify` and `apply` NEVER re-normalize a raw path onto a different file!
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pc_paths_normalized: bool,
+    /// M35 (`P0-02`): Existence snapshot (`canonical_pc_rel -> existed_at_staging`) captured at
+    /// staging admission so concurrent deletion/creation of the verified target fails closed!
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub staged_pc_target_existed: BTreeMap<String, bool>,
 }
 
 fn default_status_pending() -> String {

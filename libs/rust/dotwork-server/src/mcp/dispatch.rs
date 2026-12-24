@@ -1927,6 +1927,47 @@ pub async fn dispatch_session_tool(
         "dotwork_take_commit" => {
             let sid = str_arg("sessionId")?;
             let ref_name = str_arg("refName")?;
+            let confirm_metadata = args
+                .get("confirmMetadata")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let has_ops = args
+                .get("ops")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty());
+            if confirm_metadata && !has_ops {
+                let label = args.get("label").and_then(Value::as_str);
+                let expected_beat_id = args.get("expectedBeatId").and_then(Value::as_str);
+                let expected_tree_sha256 = args.get("expectedTreeSha256").and_then(Value::as_str);
+                let resolve_paths: Option<Vec<String>> = match args.get("resolvePaths") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Array(arr)) => {
+                        let mut out = Vec::with_capacity(arr.len());
+                        for item in arr {
+                            let s = item
+                                .as_str()
+                                .ok_or_else(|| "`resolvePaths` entries must be strings.".to_string())?;
+                            out.push(s.to_string());
+                        }
+                        Some(out)
+                    }
+                    Some(_) => {
+                        return Err("`resolvePaths` must be an array of strings.".to_string());
+                    }
+                };
+                let commit = store.history_confirm_take_metadata(
+                    &sid,
+                    &ref_name,
+                    &ctx.actor.id,
+                    label,
+                    expected_beat_id,
+                    expected_tree_sha256,
+                    resolve_paths.as_deref(),
+                )?;
+                return Ok(ToolReply::json(
+                    &json!({ "ok": true, "sessionId": sid, "commit": commit }),
+                ));
+            }
             let external_ref = args
                 .get("externalRef")
                 .and_then(Value::as_str)

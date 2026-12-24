@@ -957,8 +957,90 @@ impl SessionReconciler {
         policy: ConflictPolicy,
         now_ms: u64,
     ) -> ReconcileDecision {
+        self.prepare_batch_for_session_with_extra_paths(
+            actor,
+            session_id,
+            label,
+            base_rev,
+            current_rev,
+            ops,
+            &[],
+            policy,
+            now_ms,
+        )
+    }
+
+    /// M35 (`P1-04`): Check hard locks and active leases for an explicit set of [`FieldPath`]s
+    /// (used for post-staging metadata delta authorization before committing).
+    pub fn check_locks_and_leases_for_paths(
+        &mut self,
+        actor: &Actor,
+        session_id: Option<&str>,
+        paths: &[FieldPath],
+        now_ms: u64,
+    ) -> Result<(), Vec<FieldConflict>> {
         self.prune_expired_leases_into_pending(now_ms);
-        let paths: Vec<FieldPath> = ops.iter().map(StateOp::field_path).collect();
+        let mut conflicts = Vec::new();
+        for p in paths {
+            for lock in self.locks.values() {
+                if lock.path.conflicts_with(p)
+                    && lock.owner.as_deref() != Some(actor.id.as_str())
+                {
+                    conflicts.push(FieldConflict {
+                        path: p.display(),
+                        detail: ConflictReason::Locked {
+                            lock_path: lock.path.display(),
+                            owner: lock.owner.clone(),
+                        },
+                    });
+                }
+            }
+        }
+        for p in paths {
+            for lease in self.leases.values() {
+                let same_owner = match (session_id, lease.session_id.as_deref()) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => lease.holder == actor.id,
+                };
+                if !same_owner && lease.path.conflicts_with(p) {
+                    conflicts.push(FieldConflict {
+                        path: p.display(),
+                        detail: ConflictReason::HeldByLease {
+                            lease_id: lease.id.clone(),
+                            lease_path: lease.path.display(),
+                            holder: lease.holder.clone(),
+                        },
+                    });
+                }
+            }
+        }
+        if conflicts.is_empty() {
+            Ok(())
+        } else {
+            Err(conflicts)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_batch_for_session_with_extra_paths(
+        &mut self,
+        actor: &Actor,
+        session_id: Option<&str>,
+        label: &str,
+        base_rev: Option<u64>,
+        current_rev: u64,
+        ops: &[StateOp],
+        extra_paths: &[FieldPath],
+        policy: ConflictPolicy,
+        now_ms: u64,
+    ) -> ReconcileDecision {
+        self.prune_expired_leases_into_pending(now_ms);
+        let mut paths: Vec<FieldPath> = ops.iter().map(StateOp::field_path).collect();
+        for ep in extra_paths {
+            if !paths.contains(ep) {
+                paths.push(ep.clone());
+            }
+        }
         let mut conflicts = Vec::new();
         let mut blocking_lease_id: Option<(String, String)> = None;
 
@@ -1140,6 +1222,21 @@ impl SessionReconciler {
         self.entries.push(entry.clone());
         self.enforce_retention_bound();
         entry
+    }
+
+    /// M35 (`P1-04`): Append induced metadata/reactor [`FieldPath`]s onto an already-recorded
+    /// reconciler entry so subsequent stale `base_rev` batches detect conflicts on induced metadata!
+    pub fn extend_entry_touched_paths(&mut self, tx_id: &str, extra_paths: Vec<FieldPath>) {
+        if extra_paths.is_empty() {
+            return;
+        }
+        if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.id == tx_id) {
+            for p in extra_paths {
+                if !entry.touched_paths.contains(&p) {
+                    entry.touched_paths.push(p);
+                }
+            }
+        }
     }
 
     /// M34 (`P0-03`): Record touched [`FieldPath`]s from a non-reconciler generic workspace

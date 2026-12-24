@@ -168,11 +168,13 @@ export class DraftOverlayController {
   private subscribedOverrideRefs = new Set<string>();
   private subscribedOverrideKnownPaths = new Map<string, string[]>();
   private subscribedOverrideLastTree = new Map<string, string>();
-  // M34 (`P1-06`, `P2-05`): Monotonic per-ref & global retirement generations so in-flight
-  // manifest fetches or gap-recovery loops can NEVER resurrect an unmounted/retired override ref,
-  // and sequence fences are cleanly retired once all in-flight requests settle.
+  // M34/M35 (`P1-06`, `P1-07`, `P2-01`): Monotonic controller-wide generation allocator where
+  // `overrideRefSubGen` stores an entry ONLY while a ref is actively subscribed! Unsubscribing or
+  // clearing immediately deletes the key so retired refs are both strictly fenced (`0` !=
+  // captured positive gen, and re-subscription gets a strictly higher `nextSubGen`) AND bounded
+  // (`size <= subscribedOverrideRefs.size` at rest across arbitrarily many Take names!).
+  private nextSubGen = 1;
   private overrideRefSubGen = new Map<string, number>();
-  private globalSubEpoch = 0;
   // M28 (`P1-10`): Track whether any explicit `?take=main` module has been requested so main
   // advances invalidate main-qualified modules even while the default overlay stays on a Take!
   private watchingExplicitMain = false;
@@ -180,15 +182,20 @@ export class DraftOverlayController {
   private sseAbort: AbortController | null = null;
 
   private currentOverrideSubGen(refName: string): number {
-    return this.globalSubEpoch * 1_000_000 + (this.overrideRefSubGen.get(refName) ?? 0);
+    return this.overrideRefSubGen.get(refName) ?? 0;
   }
 
   private recordSubscribedOverrideRef(
     refName: string,
     knownPaths?: string[],
     treeSha256?: string,
-  ): void {
-    if (!refName || refName === 'main' || refName === this.refName) return;
+  ): number {
+    if (!refName || refName === 'main' || refName === this.refName) return 0;
+    let gen = this.overrideRefSubGen.get(refName);
+    if (!this.subscribedOverrideRefs.has(refName) || gen === undefined) {
+      gen = this.nextSubGen++;
+      this.overrideRefSubGen.set(refName, gen);
+    }
     this.subscribedOverrideRefs.add(refName);
     if (knownPaths) {
       this.subscribedOverrideKnownPaths.set(refName, knownPaths);
@@ -196,39 +203,50 @@ export class DraftOverlayController {
     if (treeSha256 !== undefined) {
       this.subscribedOverrideLastTree.set(refName, treeSha256);
     }
+    return gen;
+  }
+
+  private releaseIdleRetiredRefBookkeeping(refName: string): void {
+    if ((this.overrideRefInFlight.get(refName) ?? 0) === 0) {
+      this.overrideRefInFlight.delete(refName);
+      if (!this.overrideRefManifests.has(refName)) {
+        this.overrideRefLastAccepted.delete(refName);
+      }
+      if (!this.subscribedOverrideRefs.has(refName) && !this.overrideRefManifests.has(refName)) {
+        this.overrideRefReqSeq.delete(refName);
+        this.overrideRefAppliedSeq.delete(refName);
+        this.overrideRefSubGen.delete(refName);
+      }
+    }
   }
 
   /** Explicitly retire an unmounted or discarded override-ref subscription. */
   unsubscribeOverrideRef(refName: string): void {
     if (!refName) return;
-    this.overrideRefSubGen.set(refName, (this.overrideRefSubGen.get(refName) ?? 0) + 1);
+    this.overrideRefSubGen.delete(refName);
     this.subscribedOverrideRefs.delete(refName);
     this.subscribedOverrideKnownPaths.delete(refName);
     this.subscribedOverrideLastTree.delete(refName);
     this.overrideRefManifests.delete(refName);
     this.overrideRefLastAccepted.delete(refName);
-    if ((this.overrideRefInFlight.get(refName) ?? 0) === 0) {
-      this.overrideRefReqSeq.delete(refName);
-      this.overrideRefAppliedSeq.delete(refName);
-      this.overrideRefInFlight.delete(refName);
-    }
+    this.releaseIdleRetiredRefBookkeeping(refName);
   }
 
   /** Explicitly clear all mounted override-ref subscriptions (e.g., on host teardown). */
   clearOverrideRefSubscriptions(): void {
-    this.globalSubEpoch += 1;
+    this.overrideRefSubGen.clear();
     this.subscribedOverrideRefs.clear();
     this.subscribedOverrideKnownPaths.clear();
     this.subscribedOverrideLastTree.clear();
     this.overrideRefManifests.clear();
     this.overrideRefLastAccepted.clear();
-    for (const refName of Array.from(this.overrideRefReqSeq.keys())) {
-      if ((this.overrideRefInFlight.get(refName) ?? 0) === 0) {
-        this.overrideRefReqSeq.delete(refName);
-        this.overrideRefAppliedSeq.delete(refName);
-        this.overrideRefInFlight.delete(refName);
-        this.overrideRefSubGen.delete(refName);
-      }
+    const allTracked = new Set<string>([
+      ...this.overrideRefReqSeq.keys(),
+      ...this.overrideRefAppliedSeq.keys(),
+      ...this.overrideRefInFlight.keys(),
+    ]);
+    for (const refName of allTracked) {
+      this.releaseIdleRetiredRefBookkeeping(refName);
     }
   }
 
@@ -376,10 +394,9 @@ export class DraftOverlayController {
         retired: true,
       };
     }
-    const startSubGen = this.currentOverrideSubGen(cleanRef);
-    if (!opts?.requireActiveSubscription) {
-      this.recordSubscribedOverrideRef(cleanRef);
-    }
+    const startSubGen = opts?.requireActiveSubscription
+      ? this.currentOverrideSubGen(cleanRef)
+      : this.recordSubscribedOverrideRef(cleanRef);
     const seq = (this.overrideRefReqSeq.get(cleanRef) ?? 0) + 1;
     this.overrideRefReqSeq.set(cleanRef, seq);
     this.overrideRefInFlight.set(cleanRef, (this.overrideRefInFlight.get(cleanRef) ?? 0) + 1);
@@ -397,9 +414,14 @@ export class DraftOverlayController {
             ? (next.draftTreeSha256 ?? next.mainTreeSha256 ?? '')
             : (next.mainTreeSha256 ?? '');
       const changedPaths = (next.changedPaths ?? []).map((c) => c.path);
-      // M34 (`P1-06`): If this override ref was unsubscribed/retired while the fetch was in flight,
-      // DO NOT repopulate caches or resurrect its subscription!
-      if (this.currentOverrideSubGen(cleanRef) !== startSubGen) {
+      // M34/M35 (`P1-06`, `P2-01`): If this override ref was unsubscribed/retired while the fetch
+      // was in flight (or re-subscribed under a newer generation), DO NOT repopulate caches or
+      // resurrect its subscription!
+      if (
+        startSubGen === 0 ||
+        this.currentOverrideSubGen(cleanRef) !== startSubGen ||
+        !this.subscribedOverrideRefs.has(cleanRef)
+      ) {
         return {
           manifest: next,
           treeSha256,
@@ -450,15 +472,7 @@ export class DraftOverlayController {
       const remaining = Math.max(0, (this.overrideRefInFlight.get(cleanRef) ?? 1) - 1);
       if (remaining === 0) {
         this.overrideRefInFlight.delete(cleanRef);
-        if (!this.overrideRefManifests.has(cleanRef)) {
-          this.overrideRefLastAccepted.delete(cleanRef);
-        }
-        // M34 (`P2-05`): Once all in-flight fetches settle for a retired override ref, release its
-        // sequence fences too so long-running sessions never leak per-ref sequence state!
-        if (!this.subscribedOverrideRefs.has(cleanRef) && !this.overrideRefManifests.has(cleanRef)) {
-          this.overrideRefReqSeq.delete(cleanRef);
-          this.overrideRefAppliedSeq.delete(cleanRef);
-        }
+        this.releaseIdleRetiredRefBookkeeping(cleanRef);
       } else {
         this.overrideRefInFlight.set(cleanRef, remaining);
       }
@@ -652,8 +666,48 @@ export class DraftOverlayController {
     emitDevProvenance = true,
     refNameOverride?: string,
   ): Promise<CompiledPcModule> {
+    const trimmedOverride = refNameOverride?.trim() || undefined;
+    if (trimmedOverride === 'main') {
+      this.watchingExplicitMain = true;
+    }
+    const isExplicitForeignOverride = Boolean(
+      trimmedOverride && trimmedOverride !== this.refName && trimmedOverride !== 'main',
+    );
+    // M35 (`P1-07`): Capture the override subscription generation at compilation admission and
+    // reference-count the in-flight compilation so EVERY async boundary (`refreshManifest`,
+    // `refreshManifestForRef`, catch fallback, `fetchCompiled`, mismatch retry) fails closed on
+    // retirement and NEVER resurrects an unsubscribed override ref!
+    const compileSubGen =
+      isExplicitForeignOverride && trimmedOverride
+        ? this.recordSubscribedOverrideRef(trimmedOverride)
+        : 0;
+    const isOverrideRetired = (): boolean =>
+      Boolean(
+        isExplicitForeignOverride &&
+          trimmedOverride &&
+          (compileSubGen === 0 ||
+            this.currentOverrideSubGen(trimmedOverride) !== compileSubGen ||
+            !this.subscribedOverrideRefs.has(trimmedOverride)),
+      );
+    const retiredCompileResult = (): CompiledPcModule => ({
+      ok: false,
+      pcPath: pcRel,
+      refName: trimmedOverride ?? '',
+      treeSha256: '',
+      error: `Override subscription for ${trimmedOverride} retired during compile`,
+    });
+    if (isExplicitForeignOverride && trimmedOverride) {
+      this.overrideRefInFlight.set(
+        trimmedOverride,
+        (this.overrideRefInFlight.get(trimmedOverride) ?? 0) + 1,
+      );
+    }
+    try {
     if (!this.manifest) {
       await this.refreshManifest();
+      if (isOverrideRetired()) {
+        return retiredCompileResult();
+      }
     }
     const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/compile-pc`;
     const fetchCompiled = async (targetRef: string): Promise<CompiledPcModule> => {
@@ -707,19 +761,20 @@ export class DraftOverlayController {
       this.compileCache.set(key, compiled);
     };
 
-    const trimmedOverride = refNameOverride?.trim() || undefined;
-    if (trimmedOverride === 'main') {
-      this.watchingExplicitMain = true;
-    }
-    const isExplicitForeignOverride = Boolean(
-      trimmedOverride && trimmedOverride !== this.refName && trimmedOverride !== 'main',
-    );
     if (isExplicitForeignOverride && trimmedOverride) {
       if (!this.overrideRefManifests.has(trimmedOverride)) {
         const fallbackSeq = this.overrideRefReqSeq.get(trimmedOverride) ?? 0;
         try {
-          await this.refreshManifestForRef(trimmedOverride);
+          const initialRefresh = await this.refreshManifestForRef(trimmedOverride, {
+            requireActiveSubscription: true,
+          });
+          if (initialRefresh.retired || isOverrideRetired()) {
+            return retiredCompileResult();
+          }
         } catch {
+          if (isOverrideRetired()) {
+            return retiredCompileResult();
+          }
           // Track ref even if initial manifest lookup failed, fenced so we never overwrite a
           // concurrent fresher manifest installed while we awaited!
           const appliedSeq = this.overrideRefAppliedSeq.get(trimmedOverride) ?? 0;
@@ -733,6 +788,9 @@ export class DraftOverlayController {
             });
           }
         }
+      }
+      if (isOverrideRetired()) {
+        return retiredCompileResult();
       }
     }
     const refName = trimmedOverride || this.effectiveRefName();
@@ -750,6 +808,9 @@ export class DraftOverlayController {
     }
 
     const compiled = await fetchCompiled(refName);
+    if (isOverrideRetired()) {
+      return retiredCompileResult();
+    }
     if (!compiled.ok) {
       return compiled;
     }
@@ -789,7 +850,12 @@ export class DraftOverlayController {
         };
       }
       if (isExplicitForeignOverride) {
-        await this.refreshManifestForRef(trimmedOverride).catch(() => {});
+        const refreshed = await this.refreshManifestForRef(trimmedOverride, {
+          requireActiveSubscription: true,
+        }).catch(() => null);
+        if (refreshed?.retired || isOverrideRetired()) {
+          return retiredCompileResult();
+        }
       } else {
         await this.refreshManifest().catch(() => {});
       }
@@ -798,6 +864,9 @@ export class DraftOverlayController {
         return compiled;
       }
       const retry = await fetchCompiled(refName);
+      if (isOverrideRetired()) {
+        return retiredCompileResult();
+      }
       if (!retry.ok) {
         return retry;
       }
@@ -866,6 +935,17 @@ export class DraftOverlayController {
       treeSha256: retry.treeSha256,
       error: `Revision changed during compile (expected ${postRetryLiveRef}@${postRetryLiveTree}, got ${retry.refName}@${retry.treeSha256})`,
     };
+    } finally {
+      if (isExplicitForeignOverride && trimmedOverride) {
+        const remaining = Math.max(0, (this.overrideRefInFlight.get(trimmedOverride) ?? 1) - 1);
+        if (remaining === 0) {
+          this.overrideRefInFlight.delete(trimmedOverride);
+          this.releaseIdleRetiredRefBookkeeping(trimmedOverride);
+        } else {
+          this.overrideRefInFlight.set(trimmedOverride, remaining);
+        }
+      }
+    }
   }
 
   /**

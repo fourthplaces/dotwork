@@ -224,9 +224,14 @@ pub struct HistoryBeat {
     pub compacted_ancestors: BTreeSet<String>,
     /// M34 (`P0-01`): Explicit flag marking zero-op metadata-synchronization beats minted when
     /// absorbing disjoint concurrent `project.json` changes onto a protected/navigated checkpoint.
-    /// `meta_before` on such a beat always preserves the original authored checkpoint metadata.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_meta_sync: bool,
+    /// M35 (`P0-01`, `P1-01`): Immutable authored checkpoint metadata separated cleanly from
+    /// effective projected `meta_after` and compaction-rewritten replay `meta_before`. Populated
+    /// whenever a beat absorbs peer-synced `project.json` metadata (in-place OR via minted sync
+    /// beat) or descends from a peer-synced checkpoint, and NEVER overwritten by compaction!
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authored_meta: Option<ProjectMetaState>,
 }
 
 fn is_zero_usize(v: &usize) -> bool {
@@ -754,6 +759,7 @@ impl GraphHistoryStore {
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
             is_meta_sync: false,
+            authored_meta: None,
         };
         let mut beat_index = HashMap::new();
         beat_index.insert(root_id.clone(), 0);
@@ -1035,6 +1041,16 @@ impl GraphHistoryStore {
             self.live_tree_sha256 = new_sha.clone();
             if let Some(&idx) = self.beat_index.get(&self.live_beat_id) {
                 if let Some(beat) = self.beats.get_mut(idx) {
+                    // M35 (`P0-01`): Pin the beat's immutable `authored_meta` BEFORE overwriting
+                    // effective `meta_after` in place so repeated Undo -> Redo -> Undo cycles NEVER
+                    // treat absorbed peer edits as fields authored by this checkpoint!
+                    if beat.authored_meta.is_none() {
+                        beat.authored_meta = Some(if beat.is_meta_sync {
+                            beat.meta_before.clone()
+                        } else {
+                            beat.meta_after.clone()
+                        });
+                    }
                     beat.tree_sha256 = new_sha;
                     beat.meta_after = merged;
                 }
@@ -1066,6 +1082,7 @@ impl GraphHistoryStore {
                     if let Some(&idx) = self.beat_index.get(&new_beat_id) {
                         if let Some(beat) = self.beats.get_mut(idx) {
                             beat.is_meta_sync = true;
+                            beat.authored_meta = Some(orig_historical_meta.clone());
                             beat.meta_before = orig_historical_meta;
                         }
                     }
@@ -1086,12 +1103,14 @@ impl GraphHistoryStore {
         }
     }
 
-    /// M34 (`P0-01`): Return a checkpoint beat's original authored metadata (using `meta_before` on
-    /// explicit `is_meta_sync` beats and `meta_after` on ordinary authored beats) so navigation
-    /// computes the exact authored delta independent of cooperating-session syncs or beat labels.
+    /// M34/M35 (`P0-01`, `P1-01`): Return a checkpoint beat's immutable authored navigation
+    /// metadata (preferring dedicated `authored_meta`, never corrupted by in-place peer syncs or
+    /// compaction's replay `meta_before` rewrites).
     pub fn historical_meta_for_navigation(&self, beat_id: &str) -> Option<&ProjectMetaState> {
         let beat = self.get_beat(beat_id)?;
-        if beat.is_meta_sync {
+        if let Some(ref authored) = beat.authored_meta {
+            Some(authored)
+        } else if beat.is_meta_sync {
             Some(&beat.meta_before)
         } else {
             Some(&beat.meta_after)
@@ -1149,6 +1168,7 @@ impl GraphHistoryStore {
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
             is_meta_sync: false,
+            authored_meta: tip_beat.authored_meta.clone(),
         };
         let idx = self.beats.len();
         self.beats.push(beat);
@@ -1331,6 +1351,7 @@ impl GraphHistoryStore {
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
             is_meta_sync: false,
+            authored_meta: None,
         };
         let idx = self.beats.len();
         self.beats.push(beat);
@@ -1854,6 +1875,16 @@ impl GraphHistoryStore {
                 // while preserving the Take's LCA intact.
                 let mut final_ops = self.carried_forward_immutable_ops(&base_beat_id, &changed_paths_set);
                 final_ops.extend(recorded_ops);
+                let inherited_authored = self
+                    .get_beat(&base_beat_id)
+                    .and_then(|parent| parent.authored_meta.as_ref())
+                    .map(|parent_authored| {
+                        super::compose::project_authored_meta_delta(
+                            parent_authored,
+                            &meta_before,
+                            &meta_after,
+                        )
+                    });
                 self.next_seq += 1;
                 let beat_id = format!("b-{}", self.next_seq);
                 let beat = HistoryBeat {
@@ -1880,6 +1911,7 @@ impl GraphHistoryStore {
                     compacted_parent_hops: 0,
                     compacted_ancestors: BTreeSet::new(),
                     is_meta_sync: false,
+                    authored_meta: inherited_authored,
                 };
                 let idx = self.beats.len();
                 self.beats.push(beat);
@@ -1914,6 +1946,13 @@ impl GraphHistoryStore {
                     && self.can_mutate_beat_in_place(&self.live_beat_id);
                 if can_coalesce {
                     if let Some(last) = self.beats.last_mut() {
+                        if let Some(ref prev_authored) = last.authored_meta {
+                            last.authored_meta = Some(super::compose::project_authored_meta_delta(
+                                prev_authored,
+                                &last.meta_after,
+                                &meta_after,
+                            ));
+                        }
                         last.rev = self.rev;
                         last.at_ms = now;
                         last.ops.extend(recorded_ops);
@@ -1947,6 +1986,21 @@ impl GraphHistoryStore {
         };
         final_ops.extend(recorded_ops);
 
+        // M35 (`P0-01`): If the parent beat had absorbed peer metadata (so `authored_meta` differs
+        // from effective `meta_after`), project ONLY this commit's authored delta (`meta_before ->
+        // meta_after`) onto `parent.authored_meta` so subsequent Undo/Redo/Restore never conflates
+        // inherited peer metadata with fields authored by this beat!
+        let inherited_authored_meta = self
+            .get_beat(&base_beat_id)
+            .and_then(|parent| parent.authored_meta.as_ref())
+            .map(|parent_authored| {
+                super::compose::project_authored_meta_delta(
+                    parent_authored,
+                    &meta_before,
+                    &meta_after,
+                )
+            });
+
         self.next_seq += 1;
         let beat_id = format!("b-{}", self.next_seq);
         let parent_id = Some(base_beat_id);
@@ -1974,6 +2028,7 @@ impl GraphHistoryStore {
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
             is_meta_sync: false,
+            authored_meta: inherited_authored_meta,
         };
 
         let idx = self.beats.len();
@@ -2013,14 +2068,26 @@ impl GraphHistoryStore {
         self.defer_auto_compact = true;
     }
 
+    pub const AUTO_COMPACT_TRIGGER_BEATS: usize = 640;
+    pub const AUTO_COMPACT_KEEP_UNPROTECTED: usize = 384;
+
+    /// M35 (`P2-03`): Cheap O(1) predicate telling session wrappers whether threshold
+    /// auto-compaction will actually run, avoiding history-wide provenance scans on ordinary commits!
+    pub fn needs_auto_compact(&self) -> bool {
+        self.beats.len() > Self::AUTO_COMPACT_TRIGGER_BEATS
+    }
+
+    /// Clear `defer_auto_compact` without invoking compaction (used when `needs_auto_compact()` is false).
+    pub fn end_deferred_compaction(&mut self) {
+        self.defer_auto_compact = false;
+    }
+
     /// End any deferred-compaction phase and run bounded auto-compaction ONLY after
     /// publication/persistence succeeds (never inside the reversible commit phase before disk flush!).
     pub fn maybe_auto_compact(&mut self) {
         self.defer_auto_compact = false;
-        const AUTO_COMPACT_TRIGGER_BEATS: usize = 640;
-        const AUTO_COMPACT_KEEP_UNPROTECTED: usize = 384;
-        if self.beats.len() > AUTO_COMPACT_TRIGGER_BEATS {
-            let _ = self.compact(AUTO_COMPACT_KEEP_UNPROTECTED);
+        if self.beats.len() > Self::AUTO_COMPACT_TRIGGER_BEATS {
+            let _ = self.compact(Self::AUTO_COMPACT_KEEP_UNPROTECTED);
         }
     }
 
@@ -2135,6 +2202,9 @@ impl GraphHistoryStore {
             self.trees.insert(next_sha.clone(), next_tree);
             self.live_tree_sha256 = next_sha;
         }
+        let parent_authored = self
+            .get_beat(&parent_id)
+            .and_then(|p| p.authored_meta.clone());
         self.rev += 1;
         self.next_seq += 1;
         let beat_id = format!("b-{}", self.next_seq);
@@ -2162,6 +2232,7 @@ impl GraphHistoryStore {
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
             is_meta_sync: false,
+            authored_meta: parent_authored,
         };
         let idx = self.beats.len();
         self.beats.push(beat);

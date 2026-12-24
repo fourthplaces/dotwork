@@ -274,6 +274,27 @@ pub(crate) fn collect_meta_changed_field_paths(
     out
 }
 
+/// M35 (`P0-01`, `P1-01`): Project ONLY the fields actually authored in `parent_effective ->
+/// child_effective` onto `base_authored` (keeping `base_authored` for every field untouched by the
+/// commit, and adopting `child_effective` for every field explicitly mutated by the commit) so a
+/// new commit authored after a peer-synced checkpoint never absorbs peer-only changes into its
+/// immutable authored navigation metadata!
+pub(crate) fn project_authored_meta_delta(
+    base_authored: &ProjectMetaState,
+    parent_effective: &ProjectMetaState,
+    child_effective: &ProjectMetaState,
+) -> ProjectMetaState {
+    three_way_merge_project_meta_inner(
+        parent_effective,
+        base_authored,
+        child_effective,
+        "authored",
+        "parent",
+        true,
+    )
+    .0
+}
+
 /// P1.5 + M26 (`P0-6`, `P0-7`): Three-way merge `ProjectMetaState` (`lca`, `head`, `take`) across
 /// top-level scalar fields, `pc_entries` (keyed by stable `path`), and per-design `params`,
 /// `roles`, `scene`, and `active_trigger`.

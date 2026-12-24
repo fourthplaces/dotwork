@@ -909,6 +909,204 @@ impl SessionStore {
         Ok(out)
     }
 
+    /// M35 (`P1-06`): Explicit, transport-accessible Take metadata-conflict confirmation.
+    /// Verifies Take identity (`expected_beat_id` / `expected_tree_sha256`), authorizes every
+    /// confirmed metadata field path against active `FieldLock`s and leases for `author`, clears
+    /// the resolved conflicts, mints an immutable zero-diff resolution tombstone beat on `ref_name`,
+    /// and persists to CAS atomically (rolling back cleanly on persistence failure).
+    #[allow(clippy::too_many_arguments)]
+    pub fn history_confirm_take_metadata(
+        &self,
+        session_id: &str,
+        ref_name: &str,
+        author: &str,
+        label: Option<&str>,
+        expected_beat_id: Option<&str>,
+        expected_tree_sha256: Option<&str>,
+        resolve_paths: Option<&[String]>,
+    ) -> Result<Value, String> {
+        let ref_key = ref_name.trim();
+        if ref_key.is_empty() || ref_key == MAIN_REF || ref_key.starts_with("git/") {
+            return Err(format!(
+                "Cannot confirm Take metadata on invalid or read-only ref `{ref_name}`."
+            ));
+        }
+        let clean_label = label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Confirm Take metadata resolution")
+            .to_string();
+        let now_ms = super::now_epoch_ms();
+        let (rev, out, takes_payload, live_draft_payload) = {
+            let mut guard = self.write_session(session_id)?;
+            let s = &mut *guard;
+            self.hydrate_persisted_live_draft_if_present(s, ref_key)?;
+            let draft_beat = s
+                .workspace
+                .history()
+                .resolve_ref(ref_key)
+                .map(str::to_string)
+                .ok_or_else(|| format!("Unknown Take ref `{ref_key}`."))?;
+            let raw_tree_sha = s
+                .workspace
+                .history()
+                .project_ref(ref_key)
+                .map(|v| v.tree_snapshot().compute_hash())
+                .ok_or_else(|| format!("Failed to project Take `{ref_key}`."))?;
+            let effective_tree_sha =
+                super::live_draft::effective_ref_revision_hash(s, ref_key, &raw_tree_sha);
+            if let Some(exp_bid) = expected_beat_id.map(str::trim).filter(|s| !s.is_empty()) {
+                if exp_bid != draft_beat {
+                    return Err(format!(
+                        "Take `{ref_key}` moved to beat `{draft_beat}` (expected `{exp_bid}`)."
+                    ));
+                }
+            }
+            if let Some(exp_tree) = expected_tree_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+                if exp_tree != effective_tree_sha && exp_tree != raw_tree_sha {
+                    return Err(format!(
+                        "Take `{ref_key}` tree changed to `{effective_tree_sha}` (expected `{exp_tree}`)."
+                    ));
+                }
+            }
+            let unresolved = super::live_draft::collect_effective_take_unresolved_conflicts(
+                s,
+                ref_key,
+                &draft_beat,
+            );
+            if unresolved.is_empty() {
+                return Err(format!(
+                    "Take `{ref_key}` has no unresolved hydrated metadata conflicts to confirm."
+                ));
+            }
+            let target_paths: std::collections::BTreeSet<String> = match resolve_paths {
+                Some(list) => {
+                    if list.is_empty() {
+                        return Err(
+                            "`resolvePaths` must not be empty when provided.".to_string(),
+                        );
+                    }
+                    let requested: std::collections::BTreeSet<String> = list
+                        .iter()
+                        .map(|p| p.trim().to_string())
+                        .filter(|p| !p.is_empty())
+                        .collect();
+                    let matched: std::collections::BTreeSet<String> = unresolved
+                        .iter()
+                        .filter(|c| requested.contains(&c.path))
+                        .map(|c| c.path.clone())
+                        .collect();
+                    if matched.is_empty() {
+                        return Err(format!(
+                            "None of the requested `resolvePaths` match unresolved conflicts on `{ref_key}`."
+                        ));
+                    }
+                    matched
+                }
+                None => unresolved.iter().map(|c| c.path.clone()).collect(),
+            };
+            // Authorize EVERY confirmed metadata field path against active locks & leases!
+            let target_fps: Vec<crate::reconciler::FieldPath> = target_paths
+                .iter()
+                .map(|p| crate::reconciler::FieldPath::parse(p))
+                .collect();
+            if let Err(conflicts) = s.reconciler.check_locks_and_leases_for_paths(
+                &crate::reconciler::Actor::from_origin(author),
+                None,
+                &target_fps,
+                now_ms,
+            ) {
+                let paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
+                return Err(format!(
+                    "Blocked by lock or lease on metadata path(s): {}",
+                    paths.join(", ")
+                ));
+            }
+
+            let take_abort_snap = s.workspace.history().take_abort_snapshot(ref_key);
+            let prev_side_state = s.snapshot_take_side_state();
+            let remaining: Vec<crate::history_engine::CompositionConflict> = unresolved
+                .into_iter()
+                .filter(|c| !target_paths.contains(&c.path))
+                .collect();
+            s.workspace.history_mut().begin_deferred_compaction();
+            let outcome = match s.workspace.history_mut().record_metadata_resolution_beat_on(
+                ref_key,
+                author,
+                &clean_label,
+            ) {
+                Ok(out) => out,
+                Err(err) => {
+                    s.restore_take_side_state(prev_side_state);
+                    s.workspace
+                        .history_mut()
+                        .rollback_failed_take_commit(take_abort_snap);
+                    return Err(err);
+                }
+            };
+            if remaining.is_empty() {
+                s.draft_hydrated_meta_conflicts.remove(ref_key);
+            } else {
+                s.draft_hydrated_meta_conflicts
+                    .insert(ref_key.to_string(), remaining.clone());
+            }
+            if let Some(ref bid) = outcome.beat_id {
+                if let Some(map) = s.draft_disk_baselines.get(ref_key).cloned() {
+                    s.beat_disk_baselines.insert(bid.clone(), map);
+                }
+                s.beat_hydrated_meta_conflicts
+                    .insert(bid.clone(), remaining.clone());
+            }
+            let persistence_warning = match self.persist_live_draft_store_if_disk_backed(s) {
+                Ok(warn) => warn,
+                Err(err) => {
+                    s.restore_take_side_state(prev_side_state);
+                    s.workspace
+                        .history_mut()
+                        .rollback_failed_take_commit(take_abort_snap);
+                    return Err(format!(
+                        "Failed to persist Take metadata confirmation to disk: {err}"
+                    ));
+                }
+            };
+            s.maybe_auto_compact_and_prune();
+            let refs = s.workspace.history().refs().clone();
+            let active_takes = summarize_active_takes(s.workspace.history());
+            let next_effective_sha =
+                super::live_draft::effective_ref_revision_hash(s, ref_key, &outcome.tree_sha256);
+            let resolved_vec: Vec<String> = target_paths.into_iter().collect();
+            let out = json!({
+                "refName": ref_key,
+                "beatId": outcome.beat_id,
+                "treeSha256": next_effective_sha,
+                "effectiveTreeSha256": next_effective_sha,
+                "rawTreeSha256": outcome.tree_sha256,
+                "resolvedPaths": resolved_vec,
+                "remainingConflictCount": remaining.len(),
+                "changedPaths": Vec::<String>::new(),
+                "mutated": true,
+                "persistenceWarning": persistence_warning,
+            });
+            let ev_payload = json!({
+                "refs": refs,
+                "activeTakes": active_takes,
+                "latestRef": ref_key,
+                "latestLabel": clean_label,
+            });
+            let draft_ev_payload = json!({
+                "refName": ref_key,
+                "beatId": outcome.beat_id,
+                "treeSha256": next_effective_sha,
+                "changedPaths": Vec::<String>::new(),
+                "label": clean_label,
+            });
+            (s.rev, out, ev_payload, draft_ev_payload)
+        };
+        self.emit(session_id, "takes_updated", rev, takes_payload);
+        self.emit(session_id, "live_draft_updated", rev, live_draft_payload);
+        Ok(out)
+    }
+
     /// `$0` mechanical transitive blast-radius intersection between two parallel Takes!
     pub fn history_check_take_overlap(
         &self,

@@ -527,7 +527,12 @@ impl SessionStore {
             let is_intentional_revert = !is_gross_rewrite
                 && s.pc_rev_history.get(clean).is_some_and(|hist| {
                     let trimmed_inc = normalized_text.trim();
-                    hist.iter().any(|(r, src)| *r < s.rev && src.trim() == trimmed_inc)
+                    hist.iter().any(|(r, opt)| {
+                        *r < s.rev
+                            && opt
+                                .as_deref()
+                                .is_some_and(|src| src.trim() == trimmed_inc)
+                    })
                 });
 
             // Stage 3 — Proven-base S1 concurrent-edit 3-way merge (P0.4):
@@ -546,10 +551,11 @@ impl SessionStore {
                         .pc_rev_history
                         .get(clean)
                         .and_then(|hist| {
-                            hist.iter()
-                                .rev()
-                                .find(|(_, src)| sha256_hex(src.as_bytes()) == base_sha)
-                                .map(|(_, src)| src.clone())
+                            hist.iter().rev().find_map(|(_, opt)| {
+                                opt.as_ref()
+                                    .filter(|src| sha256_hex(src.as_bytes()) == base_sha)
+                                    .cloned()
+                            })
                         })
                         .or_else(|| {
                             s.last_flushed_disk_pc.get(clean).and_then(|snap| {

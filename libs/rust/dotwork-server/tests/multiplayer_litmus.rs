@@ -3007,6 +3007,8 @@ async fn l18_generalized_custom_engine_pipeline_doodle_persistence_blob_bridge_a
         status: "pending".into(),
         origin: "agent".into(),
         preview_data_url: None,
+        pc_paths_normalized: false,
+        staged_pc_target_existed: Default::default(),
     };
     agent.upsert_draft(&draft_pass1).await.unwrap();
 
@@ -3176,6 +3178,8 @@ async fn l19_pressure_test_multi_agent_private_drafts_stale_conflicts_verify_and
         status: "pending".into(),
         origin: "agent".into(),
         preview_data_url: None,
+        pc_paths_normalized: false,
+        staged_pc_target_existed: Default::default(),
     };
     assert!(
         agent_a.upsert_draft(&evil_draft).await.is_err(),
@@ -3212,6 +3216,8 @@ async fn l19_pressure_test_multi_agent_private_drafts_stale_conflicts_verify_and
         status: "pending".into(),
         origin: "".into(),
         preview_data_url: None,
+        pc_paths_normalized: false,
+        staged_pc_target_existed: Default::default(),
     };
     agent_a.upsert_draft(&draft_a).await.unwrap();
 
@@ -3233,6 +3239,8 @@ async fn l19_pressure_test_multi_agent_private_drafts_stale_conflicts_verify_and
         status: "pending".into(),
         origin: "".into(),
         preview_data_url: None,
+        pc_paths_normalized: false,
+        staged_pc_target_existed: Default::default(),
     };
     agent_b.upsert_draft(&draft_b).await.unwrap();
 
@@ -3285,6 +3293,8 @@ async fn l19_pressure_test_multi_agent_private_drafts_stale_conflicts_verify_and
         status: "pending".into(),
         origin: "".into(),
         preview_data_url: None,
+        pc_paths_normalized: false,
+        staged_pc_target_existed: Default::default(),
     };
     agent_a.upsert_draft(&stale_draft).await.unwrap();
 
@@ -3341,6 +3351,8 @@ async fn l19_pressure_test_multi_agent_private_drafts_stale_conflicts_verify_and
         status: "pending".into(),
         origin: "".into(),
         preview_data_url: None,
+        pc_paths_normalized: false,
+        staged_pc_target_existed: Default::default(),
     };
     agent_a.upsert_draft(&bad_custom_draft).await.unwrap();
     let v_bad = agent_a.verify_draft("draft-grid").await.unwrap();

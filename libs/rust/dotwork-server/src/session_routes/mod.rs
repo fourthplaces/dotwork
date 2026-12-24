@@ -139,6 +139,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             post(post_history_commit_take),
         )
         .route(
+            "/api/dotwork/sessions/{id}/history/takes/confirm-metadata",
+            post(post_history_confirm_take_metadata),
+        )
+        .route(
             "/api/dotwork/sessions/{id}/history/takes/overlap",
             post(post_history_take_overlap),
         )

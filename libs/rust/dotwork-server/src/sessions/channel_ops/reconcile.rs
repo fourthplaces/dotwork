@@ -167,13 +167,15 @@ impl SessionStore {
                 }
             };
 
-            match s.reconciler.prepare_batch_for_session(
+            let induced_meta_paths = s.compute_induced_meta_field_paths(&ops, true);
+            match s.reconciler.prepare_batch_for_session_with_extra_paths(
                 &actor,
                 Some(session_id),
                 label,
                 effective_base_rev,
                 s.rev,
                 &ops,
+                &induced_meta_paths,
                 ConflictPolicy::RejectOnConflict,
                 now_ms,
             ) {
@@ -203,6 +205,7 @@ impl SessionStore {
                         &self.reactors,
                         &allowed,
                         &actor,
+                        Some(session_id),
                         label,
                         validated_ops,
                         now_ms,
@@ -233,6 +236,8 @@ impl SessionStore {
                         committed.inverse_stack,
                         None,
                     );
+                    s.reconciler
+                        .extend_entry_touched_paths(&entry.id, committed.induced_meta_paths);
 
                     let affected_files = compute_affected_pc_files(s, &changed_files);
 
@@ -570,13 +575,15 @@ impl SessionStore {
                 }
             };
 
-            match s.reconciler.prepare_batch_for_session(
+            let induced_meta_paths = s.compute_induced_meta_field_paths(&ops, true);
+            match s.reconciler.prepare_batch_for_session_with_extra_paths(
                 &actor,
                 Some(session_id),
                 label,
                 effective_base_rev,
                 s.rev,
                 &ops,
+                &induced_meta_paths,
                 ConflictPolicy::RejectOnConflict,
                 now_ms,
             ) {
@@ -606,6 +613,7 @@ impl SessionStore {
                         &self.reactors,
                         &allowed,
                         &actor,
+                        Some(session_id),
                         label,
                         validated_ops,
                         now_ms,
@@ -645,6 +653,8 @@ impl SessionStore {
                         committed.inverse_stack,
                         reverts,
                     );
+                    s.reconciler
+                        .extend_entry_touched_paths(&rec.id, committed.induced_meta_paths);
                     let affected_files = compute_affected_pc_files(s, &changed_files);
                     (
                         ChannelBatchOutcome::Committed {

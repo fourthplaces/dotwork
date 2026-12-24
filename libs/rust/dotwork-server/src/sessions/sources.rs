@@ -674,9 +674,15 @@ impl SessionStore {
             }
             s.maybe_auto_compact_and_prune();
             s.rev = s.workspace.rev();
-            // M34 (`P0-03`): Ensure `.pc` rev history captures the post-commit revision (including
-            // archive sessions) AND register all touched workspace/metadata paths in `s.reconciler`
-            // concurrency history so stale `base_rev` batches cannot overwrite `/tx` commits!
+            let mut report = s.run_reactors(
+                &self.reactors,
+                &commit.changed_paths,
+                WorkspaceChangeReason::Commit,
+            );
+            // M34/M35 (`P0-03`, `P1-05`): Ensure `.pc` rev history captures the post-commit
+            // revision (including deletion tombstones & archive sessions) AND record all touched
+            // workspace + post-reactor metadata paths in `s.reconciler` concurrency history so
+            // stale `base_rev` batches detect both document AND reactor-induced metadata changes!
             if commit.mutated {
                 let pc_clean_paths: Vec<String> = commit
                     .changed_paths
@@ -691,12 +697,13 @@ impl SessionStore {
                     .iter()
                     .map(|p| FieldPath::from_workspace_path(p))
                     .collect();
-                if has_meta_delta {
-                    for mp in crate::history_engine::compose::collect_meta_changed_field_paths(
-                        &pre_meta,
-                        s.workspace.meta(),
-                    ) {
-                        touched_fps.push(FieldPath::parse(&mp));
+                for mp in crate::history_engine::compose::collect_meta_changed_field_paths(
+                    &pre_meta,
+                    s.workspace.meta(),
+                ) {
+                    let fp = FieldPath::parse(&mp);
+                    if !touched_fps.contains(&fp) {
+                        touched_fps.push(fp);
                     }
                 }
                 s.reconciler.record_concurrency_touch(
@@ -707,11 +714,6 @@ impl SessionStore {
                     touched_fps,
                 );
             }
-            let mut report = s.run_reactors(
-                &self.reactors,
-                &commit.changed_paths,
-                WorkspaceChangeReason::Commit,
-            );
             if let Some(warn) = durability_warning {
                 report.events.push(crate::workspace_reactors::ReactorEvent {
                     event_type: "durability_warning".to_string(),

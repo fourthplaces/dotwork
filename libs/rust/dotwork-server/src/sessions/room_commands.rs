@@ -1996,7 +1996,9 @@ fn check_direct_metadata_locks(
                         return Err(format!("Undo failed to persist files to disk: {err}"));
                     }
                 }
-                // M33 (`P0-03`): Refresh `s.rev` and checkpoint from final post-sync state!
+                // M33/M35 (`P0-03`, `P1-02`): Complete any deferred compaction after navigation
+                // succeeds, then refresh `s.rev` and checkpoint from final post-sync state!
+                s.maybe_auto_compact_and_prune();
                 s.rev = s.workspace.rev();
                 s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
                 let report =
@@ -2171,7 +2173,9 @@ fn check_direct_metadata_locks(
                         return Err(format!("Redo failed to persist files to disk: {err}"));
                     }
                 }
-                // M33 (`P0-03`): Refresh `s.rev` and checkpoint from final post-sync state!
+                // M33/M35 (`P0-03`, `P1-02`): Complete any deferred compaction after navigation
+                // succeeds, then refresh `s.rev` and checkpoint from final post-sync state!
+                s.maybe_auto_compact_and_prune();
                 s.rev = s.workspace.rev();
                 s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
                 let report =
@@ -2365,7 +2369,9 @@ fn check_direct_metadata_locks(
                     return Err(format!("Restore failed to persist files to disk: {err}"));
                 }
             }
-            // M33 (`P0-03`): Refresh `s.rev` and checkpoint from final post-sync state!
+            // M33/M35 (`P0-03`, `P1-02`): Complete any deferred compaction after navigation
+            // succeeds, then refresh `s.rev` and checkpoint from final post-sync state!
+            s.maybe_auto_compact_and_prune();
             s.rev = s.workspace.rev();
             s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
             let mut report =

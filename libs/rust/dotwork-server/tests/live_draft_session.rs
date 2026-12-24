@@ -18799,7 +18799,35 @@ async fn m34_release_gate_ship_invariants() {
         let (commit, _, _) = store.apply_workspace_transaction(&sid, tx).unwrap();
         assert_eq!(commit.rev, rev_r + 1);
 
-        // Stale Bob `PcReplace` based on `rev_r` changing the SAME property MUST be BLOCKED!
+        // M34/M35 (`P0-03`, `P1-05`): Independently verify ALL 4 `/tx` concurrency properties so
+        // AST merge and reconciler history cannot mask each other:
+        // (a) Stale `StateOp::Pc` AST mutation (never enters `resolve_stale_pc_replace_ops`!) MUST
+        //     be blocked specifically by `record_concurrency_touch`!
+        let stale_ast = store
+            .reconcile_batch(
+                &sid,
+                Actor::from_origin("u:bob"),
+                "Stale bob AST edit",
+                Some(rev_r),
+                vec![StateOp::Pc {
+                    path: "card.pc".to_string(),
+                    op: paperclip::MutationOp::SetElementStyleDecl {
+                        element_id: "Card/div".to_string(),
+                        variant_combo: vec![],
+                        property: "background".to_string(),
+                        value: paperclip::Expr::HexColor("#444444".to_string()),
+                    },
+                }],
+                ConflictPolicy::RejectOnConflict,
+            )
+            .unwrap();
+        assert!(
+            matches!(stale_ast.status, ReconcileStatus::Blocked { .. }),
+            "M35 P0-03: stale StateOp::Pc (bypassing PcReplace merge) MUST be blocked by /tx reconciler touch! got: {:?}",
+            stale_ast.status
+        );
+
+        // (b) Stale Bob `PcReplace` based on `rev_r` changing the SAME property MUST be BLOCKED!
         let stale_out = store
             .reconcile_batch(
                 &sid,
@@ -18821,6 +18849,47 @@ async fn m34_release_gate_ship_invariants() {
         assert!(
             fs::read_to_string(proj.join("pc/card.pc")).unwrap().contains("R+1-TX"),
             "M34 P0-03: /tx edit at R+1 must NOT be overwritten by stale R batch!"
+        );
+
+        // (c) M35 (`P1-05A`): Delete at R+2 then recreate at R+3 via `/tx` -> stale `PcReplace`
+        //     based on R+2 (when file was deleted!) MUST NOT resolve to R+1's pre-deletion snapshot!
+        let mut del_tx = WorkspaceTransaction::new("u:alice", "user", "delete card.pc");
+        del_tx.ops.push(DocOp::Delete {
+            path: "pc/card.pc".to_string(),
+        });
+        let (del_commit, _, _) = store.apply_workspace_transaction(&sid, del_tx).unwrap();
+        let rev_deleted = del_commit.rev;
+
+        let mut recreate_tx = WorkspaceTransaction::new("u:alice", "user", "recreate card.pc");
+        recreate_tx.ops.push(DocOp::PutText {
+            path: "pc/card.pc".to_string(),
+            content: "target html\npublic component Card { render div { style { color: #333333 } text \"RECREATED\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        store.apply_workspace_transaction(&sid, recreate_tx).unwrap();
+
+        let stale_across_del = store
+            .reconcile_batch(
+                &sid,
+                Actor::from_origin("u:bob"),
+                "Stale replace from deleted rev",
+                Some(rev_deleted),
+                vec![StateOp::PcReplace {
+                    path: "card.pc".to_string(),
+                    content: "target html\npublic component Card { render div { style { color: #222222 } text \"GHOST-MERGE\" } }\n".to_string(),
+                }],
+                ConflictPolicy::RejectOnConflict,
+            )
+            .unwrap();
+        assert!(
+            matches!(stale_across_del.status, ReconcileStatus::Blocked { .. }),
+            "M35 P1-05A: stale PcReplace from deleted rev MUST NOT 3-way merge across deletion tombstone! got: {:?}",
+            stale_across_del.status
+        );
+        assert!(
+            fs::read_to_string(proj.join("pc/card.pc")).unwrap().contains("RECREATED"),
+            "M35 P1-05A: recreated card.pc must survive untouched!"
         );
     }
 
@@ -18941,6 +19010,8 @@ async fn m34_release_gate_ship_invariants() {
             tx_group_id: None,
             status: "pending".to_string(),
             preview_data_url: None,
+            pc_paths_normalized: false,
+            staged_pc_target_existed: BTreeMap::new(),
         };
         store.upsert_channel_draft(&sid, &wb.session_id, prop).unwrap();
         let ver = store.verify_channel_draft(&sid, &wb.session_id, "var-nested").unwrap();
@@ -19046,6 +19117,12 @@ async fn m34_release_gate_ship_invariants() {
                 ..Default::default()
             })
             .unwrap();
+        let orig_conflict_beat = s2
+            .live_draft_manifest(&sid2, Some("take/ac"))
+            .unwrap()["draftBeatId"]
+            .as_str()
+            .unwrap()
+            .to_string();
         assert_eq!(
             s2.live_draft_prepare(&sid2, Some("take/ac"), None, None).unwrap()["compatibility"].as_str(),
             Some("hasConflicts")
@@ -19080,14 +19157,39 @@ async fn m34_release_gate_ship_invariants() {
             .unwrap()
             .to_string();
         assert_ne!(child_beat, tip_beat);
+        let mut mutated_count = 0usize;
         for i in 1..=650 {
             let code_src = format!("export const x = {i};\n");
             fs::write(proj.join("code/a.ts"), &code_src).unwrap();
-            let _ = s2
+            if s2
                 .ingest_external_code_change(&sid2, "code", "a.ts", &code_src)
-                .unwrap();
+                .unwrap()
+            {
+                mutated_count += 1;
+            }
         }
-        // Fork from surviving `tip_beat` after discarding `take/ac` ref (or advancing `take/ac`),
+        assert!(
+            mutated_count >= 645,
+            "M35: watcher commits must actually mutate to cross 640-beat compaction threshold (got {mutated_count})"
+        );
+        // M35 discriminating assertion: PROVE automatic compaction ACTUALLY dropped the original
+        // conflict-bearing ancestor beat (disabling compaction would fail right here!).
+        let graph_after_auto = s2.history_beats(&sid2).unwrap();
+        let surviving_ids: std::collections::BTreeSet<String> = graph_after_auto["beats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["id"].as_str().map(str::to_string))
+            .collect();
+        assert!(
+            !surviving_ids.contains(&orig_conflict_beat),
+            "M35: auto-compaction MUST have actually compacted away original conflict ancestor `{orig_conflict_beat}`!"
+        );
+        assert!(
+            surviving_ids.contains(&tip_beat),
+            "M35: active Take tip `{tip_beat}` must survive compaction"
+        );
+        // Fork from surviving `tip_beat` after advancing `take/ac`,
         // proving auto-compaction materialized conflict provenance onto the surviving boundary!
         let mut t_tip2 = WorkspaceTransaction::new("ai", "ai", "tip2");
         t_tip2.ops.push(DocOp::PutText {
@@ -19103,6 +19205,855 @@ async fn m34_release_gate_ship_invariants() {
             s2.live_draft_prepare(&sid2, Some("take/ac-fork-after-auto"), None, None).unwrap()["compatibility"].as_str(),
             Some("hasConflicts"),
             "M34 P1-03: automatic compaction during watcher commit MUST preserve hydrated conflict provenance!"
+        );
+    }
+
+    if let Some(prev) = prev_locks {
+        std::env::set_var("DOTWORK_DEST_LOCKS_DIR", prev);
+    } else {
+        std::env::remove_var("DOTWORK_DEST_LOCKS_DIR");
+    }
+    if let Some(prev) = prev_hist {
+        std::env::set_var("DOTWORK_HISTORY_DIR", prev);
+    } else {
+        std::env::remove_var("DOTWORK_HISTORY_DIR");
+    }
+}
+
+/// M35 release-gate discriminating test suite covering ALL 2 P0s, 7 P1s, and 3 P2s from M34:
+/// 1. P0-01 + P1-01 + Doc-only nav projection: repeated Undo -> Redo -> 2nd Undo -> 3rd Redo
+///    across 3 sessions, new authored edit after synced checkpoint, compaction rewriting
+///    `meta_before` on sync beats, and doc-only Undo preserving peer manifest projection.
+/// 2. P0-02: verified staged proposal targeting `"pc/card.pc"` (`pc/pc/card.pc`) rejects apply
+///    when nested `pc/pc/card.pc` is concurrently deleted instead of overwriting root `pc/card.pc`!
+/// 3. P1-03: 4-state `HostDiskProvenance` preserves explicit `MemoryOnly` suppression across
+///    navigation sync and repeated restores without falling through to V1!
+/// 4. P1-04: reconciled `StateOp::PcRemove` on active `.pc` entry blocked by `design/meta/activePcEntry` lock!
+/// 5. P1-06: public HTTP (`/history/takes/confirm-metadata` & `/history/takes/commit`) AND MCP
+///    (`dotwork_take_commit` with `confirmMetadata: true`) confirm converged conflicted Takes with
+///    lock + identity enforcement!
+/// 6. P2-02: conflicted ancestor Take agrees across Manifest (`hasDraft: true`), Prepare
+///    (`compatibility: "hasConflicts"`), and Keep (fails closed instead of deleting Take)!
+#[tokio::test]
+async fn m35_release_gate_ship_invariants() {
+    use dotwork_server::channel::{ChannelPolicy, HelloRequest, Principal, PrincipalBadge};
+    use dotwork_server::dotproj::PcEntrypoint;
+    use dotwork_server::observe::VariationProposal;
+    use dotwork_server::reconciler::{Actor, ConflictPolicy, FieldPath, StateOp};
+    use dotwork_server::sessions::ChannelBatchOutcome;
+    use dotwork_server::workspace_store::{
+        DocOp, ProjectMetaState, RetentionPolicy, WorkspaceTransaction,
+    };
+    use dotwork_server::{AutoVisionProvider, LlmDesignerProvider, ReconcileStatus};
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    let _guard = HISTORY_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev_hist = std::env::var("DOTWORK_HISTORY_DIR").ok();
+    let prev_locks = std::env::var("DOTWORK_DEST_LOCKS_DIR").ok();
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().to_path_buf();
+    let hist_dir = base.join("hist-m35");
+    let locks_dir = base.join("locks-m35");
+    std::env::set_var("DOTWORK_HISTORY_DIR", &hist_dir);
+    std::env::set_var("DOTWORK_DEST_LOCKS_DIR", &locks_dir);
+
+    let make_store = |roots: Vec<PathBuf>| {
+        let s = SessionStore::new(
+            LlmDesignerProvider::from_env(),
+            AutoVisionProvider::disabled(),
+            false,
+        );
+        s.set_allowed_roots(roots);
+        s
+    };
+
+    let make_entry = |path: &str, label: &str, active: bool| PcEntrypoint {
+        id: "card".to_string(),
+        path: path.to_string(),
+        target: "html".to_string(),
+        label: label.to_string(),
+        active,
+    };
+
+    // =========================================================================
+    // 1. P0-01 + P1-01 + Doc-only nav projection:
+    //    Repeated Undo -> Redo -> 2nd Undo -> 3rd Redo + new authored edit after
+    //    sync + compaction on sync beat + doc-only nav retaining peer projection!
+    // =========================================================================
+    {
+        let proj = base.join("m35-p0-01-p1-01-meta");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        fs::write(
+            proj.join("project.json"),
+            serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m35-meta",
+                "title": "M35Meta",
+                "engine": "html",
+                "renderModuleId": "A",
+                "activeDesignId": "d1",
+                "designs": [],
+                "pcEntries": [{ "id": "card", "path": "card.pc", "target": "html", "label": "Card", "active": true }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            proj.join("pc/card.pc"),
+            "target html\npublic component Card { render div { text \"v0\" } }\n",
+        )
+        .unwrap();
+
+        let sa = make_store(vec![base.clone()]);
+        let sb = make_store(vec![base.clone()]);
+        let sc = make_store(vec![base.clone()]);
+        let (sid_a, _, _) = sa
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let (sid_b, _, _) = sb
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let (sid_c, _, _) = sc
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Session A edits activeDesignId d1 -> d2
+        let mut tx_a = WorkspaceTransaction::new("u:a", "user", "Session A design d2");
+        tx_a.next_meta = Some(ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("A".to_string()),
+            active_design_id: "d2".to_string(),
+            pc_entries: vec![make_entry("card.pc", "Card", true)],
+            design_states: BTreeMap::new(),
+            last_style_id: None,
+        });
+        sa.apply_workspace_transaction(&sid_a, tx_a).unwrap();
+
+        // Session B edits renderModuleId A -> B (disjoint from A's d2!)
+        let mut tx_b = WorkspaceTransaction::new("u:b", "user", "Session B module B");
+        tx_b.next_meta = Some(ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("B".to_string()),
+            active_design_id: "d1".to_string(),
+            pc_entries: vec![make_entry("card.pc", "Card", true)],
+            design_states: BTreeMap::new(),
+            last_style_id: None,
+        });
+        sb.apply_workspace_transaction(&sid_b, tx_b).unwrap();
+
+        // 1st Undo by Session A -> (d1, B, Card)
+        sa.undo(&sid_a).unwrap();
+        let m1: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(proj.join("project.json")).unwrap()).unwrap();
+        assert_eq!(m1["activeDesignId"], "d1");
+        assert_eq!(m1["renderModuleId"], "B");
+
+        // Session C edits pcEntries label Card -> Card2
+        let mut tx_c = WorkspaceTransaction::new("u:c", "user", "Session C label Card2");
+        tx_c.next_meta = Some(ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("A".to_string()),
+            active_design_id: "d1".to_string(),
+            pc_entries: vec![make_entry("card.pc", "Card2", true)],
+            design_states: BTreeMap::new(),
+            last_style_id: None,
+        });
+        sc.apply_workspace_transaction(&sid_c, tx_c).unwrap();
+
+        // 1st Redo by Session A -> (d2, B, Card2) (mutates leaf d2 in place while pinning authored_meta!)
+        sa.redo(&sid_a).unwrap();
+        let m2: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(proj.join("project.json")).unwrap()).unwrap();
+        assert_eq!(m2["activeDesignId"], "d2");
+        assert_eq!(m2["renderModuleId"], "B");
+        assert_eq!(m2["pcEntries"][0]["label"], "Card2");
+
+        // 2nd Undo by Session A (THE M34 P0-01 KILLER!) -> MUST stay (d1, B, Card2)!
+        sa.undo(&sid_a).unwrap();
+        let m3: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(proj.join("project.json")).unwrap()).unwrap();
+        assert_eq!(m3["activeDesignId"], "d1", "M35 P0-01: 2nd Undo must revert design to d1");
+        assert_eq!(m3["renderModuleId"], "B", "M35 P0-01: 2nd Undo MUST preserve Session B module B!");
+        assert_eq!(
+            m3["pcEntries"][0]["label"], "Card2",
+            "M35 P0-01: 2nd Undo MUST preserve Session C label Card2!"
+        );
+
+        // 3rd Redo -> MUST stay (d2, B, Card2)!
+        sa.redo(&sid_a).unwrap();
+        let m4: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(proj.join("project.json")).unwrap()).unwrap();
+        assert_eq!(m4["activeDesignId"], "d2");
+        assert_eq!(m4["renderModuleId"], "B");
+        assert_eq!(m4["pcEntries"][0]["label"], "Card2");
+
+        // Doc-only edit + peer manifest edit + Doc-only Undo -> workspace retains peer manifest!
+        let mut tx_doc = WorkspaceTransaction::new("u:a", "user", "Doc v1");
+        tx_doc.ops.push(DocOp::PutText {
+            path: "pc/card.pc".to_string(),
+            content: "target html\npublic component Card { render div { text \"v1\" } }\n".to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        sa.apply_workspace_transaction(&sid_a, tx_doc).unwrap();
+        // Peer B edits renderModuleId B -> B_DOC on disk while Session A is at Doc v1
+        let mut tx_b2 = WorkspaceTransaction::new("u:b", "user", "Session B module B_DOC");
+        tx_b2.next_meta = Some(ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("B_DOC".to_string()),
+            active_design_id: "d2".to_string(),
+            pc_entries: vec![make_entry("card.pc", "Card", true)],
+            design_states: BTreeMap::new(),
+            last_style_id: None,
+        });
+        sb.apply_workspace_transaction(&sid_b, tx_b2).unwrap();
+        // Document-only Undo on Session A -> card.pc reverts to v0 AND workspace retains B_DOC!
+        let (_, snap_after_doc_undo) = sa.undo(&sid_a).unwrap();
+        assert_eq!(
+            snap_after_doc_undo["renderModuleId"], "B_DOC",
+            "M35: doc-only Undo MUST retain effective merged peer manifest projection `B_DOC`! got: {snap_after_doc_undo}"
+        );
+
+        // P1-01: Compaction on synced checkpoints MUST NOT corrupt authored navigation metadata!
+        // Build d1 -> d2 -> d3, peer edit, Undo to d2 (sync beat), compact(0), Undo to d1!
+        let proj_c = base.join("m35-p1-01-compact-sync");
+        fs::create_dir_all(proj_c.join("pc")).unwrap();
+        fs::write(
+            proj_c.join("project.json"),
+            serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m35-cs",
+                "title": "M35CS",
+                "engine": "html",
+                "renderModuleId": "M0",
+                "activeDesignId": "d1",
+                "designs": [],
+                "pcEntries": [{ "id": "card", "path": "card.pc", "target": "html", "label": "Card", "active": true }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            proj_c.join("pc/card.pc"),
+            "target html\npublic component Card { render div { text \"c0\" } }\n",
+        )
+        .unwrap();
+        let store_ca = make_store(vec![base.clone()]);
+        let store_cb = make_store(vec![base.clone()]);
+        let (sc_a, _, _) = store_ca
+            .open_session(OpenSessionInput {
+                source_path: Some(proj_c.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let (sc_b, _, _) = store_cb
+            .open_session(OpenSessionInput {
+                source_path: Some(proj_c.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        for next_d in ["d2", "d3"] {
+            let mut tx = WorkspaceTransaction::new("u:a", "user", format!("design {next_d}"));
+            tx.next_meta = Some(ProjectMetaState {
+                engine: Some("html".to_string()),
+                render_module_id: Some("M0".to_string()),
+                active_design_id: next_d.to_string(),
+                pc_entries: vec![make_entry("card.pc", "Card", true)],
+                design_states: BTreeMap::new(),
+                last_style_id: None,
+            });
+            store_ca.apply_workspace_transaction(&sc_a, tx).unwrap();
+        }
+        let mut tx_peer = WorkspaceTransaction::new("u:b", "user", "peer module M1");
+        tx_peer.next_meta = Some(ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("M1".to_string()),
+            active_design_id: "d1".to_string(),
+            pc_entries: vec![make_entry("card.pc", "Card", true)],
+            design_states: BTreeMap::new(),
+            last_style_id: None,
+        });
+        store_cb.apply_workspace_transaction(&sc_b, tx_peer).unwrap();
+
+        // Undo d3 -> d2 (mints sync beat replacing d2 because d2 has child d3!)
+        store_ca.undo(&sc_a).unwrap();
+        let mc1: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(proj_c.join("project.json")).unwrap()).unwrap();
+        assert_eq!(mc1["activeDesignId"], "d2");
+        assert_eq!(mc1["renderModuleId"], "M1");
+
+        // Compact aggressively so sync beat's original parent is dropped and `meta_before` rewritten!
+        let _ = store_ca.history_compact_session(&sc_a, 0).unwrap();
+
+        // Now Undo d2 -> d1: MUST write d1 to disk (NOT compare d1 == d1 and skip!) while keeping M1!
+        store_ca.undo(&sc_a).unwrap();
+        let mc2: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(proj_c.join("project.json")).unwrap()).unwrap();
+        assert_eq!(
+            mc2["activeDesignId"], "d1",
+            "M35 P1-01: Undo after compacting sync beat MUST still revert disk activeDesignId to d1!"
+        );
+        assert_eq!(
+            mc2["renderModuleId"], "M1",
+            "M35 P1-01: Undo after compacting sync beat MUST preserve peer module M1!"
+        );
+
+        // New authored edit on top of synced checkpoint (d1 -> d4), then Undo -> Redo preserves M1!
+        let mut tx_d4 = WorkspaceTransaction::new("u:a", "user", "authored d4 after sync");
+        tx_d4.next_meta = Some(ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("M1".to_string()),
+            active_design_id: "d4".to_string(),
+            pc_entries: vec![make_entry("card.pc", "Card", true)],
+            design_states: BTreeMap::new(),
+            last_style_id: None,
+        });
+        store_ca.apply_workspace_transaction(&sc_a, tx_d4).unwrap();
+        store_ca.undo(&sc_a).unwrap();
+        let mc3: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(proj_c.join("project.json")).unwrap()).unwrap();
+        assert_eq!(mc3["activeDesignId"], "d1");
+        assert_eq!(mc3["renderModuleId"], "M1", "M35 P0-01: Undo of edit after sync preserves M1!");
+    }
+
+    // =========================================================================
+    // 2. P0-02 (Verified staged proposal MUST NOT redirect to root `pc/card.pc`
+    //    when nested `pc/pc/card.pc` is deleted between verify and apply!)
+    //    + P1-04 (Reconciled `PcRemove` on active `.pc` entry blocked by
+    //    `design/meta/activePcEntry` lock!)
+    // =========================================================================
+    {
+        let proj = base.join("m35-p0-02-p1-04");
+        fs::create_dir_all(proj.join("pc/pc")).unwrap();
+        fs::write(
+            proj.join("pc/card.pc"),
+            "target html\npublic component Root { render div { text \"ROOT-INTACT\" } }\n",
+        )
+        .unwrap();
+        fs::write(
+            proj.join("pc/pc/card.pc"),
+            "target html\npublic component Nested { render div { text \"NESTED-ORIG\" } }\n",
+        )
+        .unwrap();
+
+        let store = make_store(vec![base.clone()]);
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let alice = Principal {
+            id: "u:alice".to_string(),
+            policy: ChannelPolicy::Editor,
+            on_behalf_of: None,
+            badge: PrincipalBadge::Guest,
+        };
+        let bob = Principal {
+            id: "u:bob".to_string(),
+            policy: ChannelPolicy::Editor,
+            on_behalf_of: None,
+            badge: PrincipalBadge::Guest,
+        };
+        let hello = |name: &str| -> HelloRequest {
+            serde_json::from_value(serde_json::json!({
+                "protocolVersion": 1,
+                "profile": { "name": name }
+            }))
+            .unwrap()
+        };
+        let _wa = store.join_channel(&sid, alice, &hello("Alice")).unwrap();
+        let wb = store.join_channel(&sid, bob, &hello("Bob")).unwrap();
+
+        // Stage proposal with raw path "pc/card.pc" while nested `pc/pc/card.pc` exists -> binds `pc/pc/card.pc`!
+        let prop = VariationProposal {
+            id: "var-drift".to_string(),
+            label: "Nested target edit".to_string(),
+            rationale: "P0-02 target binding".to_string(),
+            target_scope: None,
+            origin: "u:bob".to_string(),
+            patch: Default::default(),
+            pc_ops: vec![StateOp::PcReplace {
+                path: "pc/card.pc".to_string(),
+                content: "target html\npublic component Nested { render div { text \"CLOBBERED\" } }\n".to_string(),
+            }],
+            code_writes: BTreeMap::new(),
+            asset_writes: BTreeMap::new(),
+            private: true,
+            base_rev: None,
+            thread_id: None,
+            tx_group_id: None,
+            status: "pending".to_string(),
+            preview_data_url: None,
+            pc_paths_normalized: false,
+            staged_pc_target_existed: BTreeMap::new(),
+        };
+        store.upsert_channel_draft(&sid, &wb.session_id, prop).unwrap();
+        let ver1 = store.verify_channel_draft(&sid, &wb.session_id, "var-drift").unwrap();
+        assert_eq!(ver1["ok"], true);
+        assert!(ver1["touchedPaths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("pc/pc/card.pc")));
+
+        // Another session deletes nested `pc/pc/card.pc`!
+        let mut del_nested = WorkspaceTransaction::new("u:alice", "user", "delete nested");
+        del_nested.ops.push(DocOp::Delete {
+            path: "pc/pc/card.pc".to_string(),
+        });
+        store.apply_workspace_transaction(&sid, del_nested).unwrap();
+
+        // Now verify MUST fail AND apply MUST reject — root `pc/card.pc` MUST NOT be overwritten!
+        let ver2 = store.verify_channel_draft(&sid, &wb.session_id, "var-drift").unwrap();
+        assert_eq!(ver2["ok"], false, "M35 P0-02: verify after nested deletion must fail: {ver2}");
+        let apply_res = store
+            .apply_channel_draft(&sid, &wb.session_id, "var-drift", None, None, false)
+            .unwrap();
+        assert!(
+            matches!(apply_res, ChannelBatchOutcome::Rejected { .. }),
+            "M35 P0-02: apply after nested deletion MUST reject instead of redirecting to root! got: {apply_res:?}"
+        );
+        assert!(
+            fs::read_to_string(proj.join("pc/card.pc"))
+                .unwrap()
+                .contains("ROOT-INTACT"),
+            "M35 P0-02: root pc/card.pc MUST NOT be overwritten by drifted staged proposal!"
+        );
+
+        // P1-04: Alice locks `design/meta/activePcEntry` -> Bob's reconciled `PcRemove` on active
+        // `card.pc` MUST be blocked instead of silently removing the active entry!
+        store
+            .set_field_lock(
+                &sid,
+                FieldPath::parse("design/meta/activePcEntry"),
+                Some("u:alice".to_string()),
+                true,
+            )
+            .unwrap();
+        let rm_out = store
+            .reconcile_batch(
+                &sid,
+                Actor::from_origin("u:bob"),
+                "Remove active card.pc",
+                None,
+                vec![StateOp::PcRemove {
+                    path: "card.pc".to_string(),
+                }],
+                ConflictPolicy::RejectOnConflict,
+            )
+            .unwrap();
+        assert!(
+            matches!(rm_out.status, ReconcileStatus::Blocked { .. }),
+            "M35 P1-04: reconciled PcRemove mutating locked design/meta/activePcEntry MUST be blocked! got: {:?}",
+            rm_out.status
+        );
+        assert!(
+            proj.join("pc/card.pc").exists(),
+            "M35 P1-04: active pc/card.pc must remain on disk when activePcEntry is locked!"
+        );
+    }
+
+    // =========================================================================
+    // 3. P1-03: Synchronizing a memory-only host beat preserves explicit
+    //    `MemoryOnly` nonpublication status across sync and repeated restores!
+    // =========================================================================
+    {
+        let proj = base.join("m35-p1-03-memory-only-sync");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        fs::create_dir_all(proj.join("code")).unwrap();
+        fs::write(
+            proj.join("project.json"),
+            serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m35-mem",
+                "title": "M35Mem",
+                "engine": "html",
+                "renderModuleId": "R0",
+                "activeDesignId": "d1",
+                "designs": [],
+                "pcEntries": [{ "id": "card", "path": "card.pc", "target": "html", "label": "Card", "active": true }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            proj.join("pc/card.pc"),
+            "target html\npublic component Card { render div { text \"m0\" } }\n",
+        )
+        .unwrap();
+        fs::write(proj.join("code/a.ts"), "export const v = 0;\n").unwrap();
+
+        let store_a = make_store(vec![base.clone()]);
+        let store_b = make_store(vec![base.clone()]);
+        let (sid_a, _, _) = store_a
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let (sid_b, _, _) = store_b
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Step 1: Keep host file V1
+        store_a.history_create_take(&sid_a, "take/v1", None).unwrap();
+        let mut t1 = WorkspaceTransaction::new("u:a", "user", "Keep V1");
+        t1.ops.push(DocOp::PutText {
+            path: "code/a.ts".to_string(),
+            content: "export const v = 1;\n".to_string(),
+            media_type: Some("text/typescript".to_string()),
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        store_a.history_commit_on_take(&sid_a, "take/v1", t1, None).unwrap();
+        store_a
+            .live_draft_save(&sid_a, Some("take/v1"), None, true, true, "Keep V1", "u:a")
+            .unwrap();
+        assert_eq!(fs::read_to_string(proj.join("code/a.ts")).unwrap(), "export const v = 1;\n");
+
+        // Step 2: Memory-only edit M2 via `write_code_file` (disk stays V1!)
+        store_a
+            .write_code_file(&sid_a, "a.ts", "export const v = 2; // mem-only\n")
+            .unwrap();
+        let m2_beat = store_a.history_beats(&sid_a).unwrap()["liveBeatId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(fs::read_to_string(proj.join("code/a.ts")).unwrap(), "export const v = 1;\n");
+
+        // Step 3: Intervening metadata checkpoint (d1 -> d2)
+        let mut tx_m = WorkspaceTransaction::new("u:a", "user", "meta d2");
+        tx_m.next_meta = Some(ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("R0".to_string()),
+            active_design_id: "d2".to_string(),
+            pc_entries: vec![make_entry("card.pc", "Card", true)],
+            design_states: BTreeMap::new(),
+            last_style_id: None,
+        });
+        store_a.apply_workspace_transaction(&sid_a, tx_m).unwrap();
+
+        // Step 4: Keep host file V3
+        store_a.history_create_take(&sid_a, "take/v3", None).unwrap();
+        let mut t3 = WorkspaceTransaction::new("u:a", "user", "Keep V3");
+        t3.ops.push(DocOp::PutText {
+            path: "code/a.ts".to_string(),
+            content: "export const v = 3;\n".to_string(),
+            media_type: Some("text/typescript".to_string()),
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        store_a.history_commit_on_take(&sid_a, "take/v3", t3, None).unwrap();
+        store_a
+            .live_draft_save(&sid_a, Some("take/v3"), None, true, true, "Keep V3", "u:a")
+            .unwrap();
+        let v3_beat = store_a.history_beats(&sid_a).unwrap()["liveBeatId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(fs::read_to_string(proj.join("code/a.ts")).unwrap(), "export const v = 3;\n");
+
+        // Step 5: Disjoint peer metadata edit on disk + restore M2 -> mints sync beat replacing M2!
+        let mut tx_peer = WorkspaceTransaction::new("u:b", "user", "peer R1");
+        tx_peer.next_meta = Some(ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("R1".to_string()),
+            active_design_id: "d1".to_string(),
+            pc_entries: vec![make_entry("card.pc", "Card", true)],
+            design_states: BTreeMap::new(),
+            last_style_id: None,
+        });
+        store_b.apply_workspace_transaction(&sid_b, tx_peer).unwrap();
+
+        store_a.restore_history(&sid_a, Some(&m2_beat), None).unwrap();
+        let synced_m2_beat = store_a.history_beats(&sid_a).unwrap()["liveBeatId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(synced_m2_beat, m2_beat, "Restoring M2 with peer meta must mint sync beat");
+        assert_eq!(
+            fs::read_to_string(proj.join("code/a.ts")).unwrap(),
+            "export const v = 3;\n",
+            "M35 P1-03: first restore of memory-only M2 must leave disk V3 untouched!"
+        );
+
+        // Step 6: Restore V3, then restore `synced_m2_beat` again -> MUST STILL leave disk V3 untouched!
+        store_a.restore_history(&sid_a, Some(&v3_beat), None).unwrap();
+        store_a.restore_history(&sid_a, Some(&synced_m2_beat), None).unwrap();
+        assert_eq!(
+            fs::read_to_string(proj.join("code/a.ts")).unwrap(),
+            "export const v = 3;\n",
+            "M35 P1-03: restoring synced replacement of memory-only M2 MUST NOT fall through to V1!"
+        );
+    }
+
+    // =========================================================================
+    // 4. P1-06 (Public HTTP & MCP converged Take metadata confirmation)
+    //    + P2-02 (Conflicted ancestor Take consistency across Manifest/Prepare/Keep)
+    // =========================================================================
+    {
+        let proj = base.join("m35-p1-06-p2-02-public-confirm");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        fs::write(
+            proj.join("project.json"),
+            serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m35-pub",
+                "title": "M35Pub",
+                "engine": "html",
+                "renderModuleId": "orig-mod",
+                "activeDesignId": "d1",
+                "designs": [],
+                "pcEntries": [{ "id": "card", "path": "card.pc", "target": "html", "label": "Card", "active": true }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            proj.join("pc/card.pc"),
+            "target html\npublic component Card { render div { text \"pub0\" } }\n",
+        )
+        .unwrap();
+
+        let s1 = make_store(vec![base.clone()]);
+        let (sid1, _, _) = s1
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        s1.history_create_take(&sid1, "take/conv", None).unwrap();
+        let mut t1 = WorkspaceTransaction::new("ai", "ai", "take mod");
+        t1.next_meta = Some(ProjectMetaState {
+            engine: Some("html".to_string()),
+            render_module_id: Some("conv-mod".to_string()),
+            active_design_id: "d1".to_string(),
+            pc_entries: vec![make_entry("card.pc", "Card", true)],
+            design_states: BTreeMap::new(),
+            last_style_id: None,
+        });
+        s1.history_commit_on_take(&sid1, "take/conv", t1, None).unwrap();
+        drop(s1);
+
+        // Restart with disk conflicting (`disk-mod`), hydrating conflict on `take/conv`
+        fs::write(
+            proj.join("project.json"),
+            serde_json::json!({
+                "format": "dotwork.project",
+                "version": 1,
+                "id": "m35-pub",
+                "title": "M35Pub",
+                "engine": "html",
+                "renderModuleId": "disk-mod",
+                "activeDesignId": "d1",
+                "designs": [],
+                "pcEntries": [{ "id": "card", "path": "card.pc", "target": "html", "label": "Card", "active": true }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let s2 = make_store(vec![base.clone()]);
+        let (sid2, _, _) = s2
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Fork `take/conv-fork` BEFORE resolving, resolve `take/conv-fork` and Keep via FullGraph
+        // so `take/conv`'s unresolved tip becomes a graph ancestor of `main` (P2-02!)
+        s2.history_create_take(&sid2, "take/conv-fork", None).unwrap();
+        let conv_tip = s2.live_draft_manifest(&sid2, Some("take/conv")).unwrap()["draftBeatId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        s2.history_create_take(&sid2, "take/conv-desc", Some(&conv_tip)).unwrap();
+        // Confirm `take/conv-desc` via the public confirmation method, then Keep it to `main`!
+        let desc_confirm = s2
+            .history_confirm_take_metadata(
+                &sid2,
+                "take/conv-desc",
+                "u:alice",
+                Some("Confirm descendant"),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(desc_confirm["remainingConflictCount"], 0);
+        s2.live_draft_save(
+            &sid2,
+            Some("take/conv-desc"),
+            None,
+            true,
+            true,
+            "Keep descendant",
+            "u:alice",
+        )
+        .unwrap();
+
+        // Now `take/conv` is an ANCESTOR of `main` (via merge_parent) AND still carries its own
+        // unresolved conflict! Manifest, Prepare, and Keep MUST ALL agree (`P2-02`)!
+        let anc_manifest = s2.live_draft_manifest(&sid2, Some("take/conv")).unwrap();
+        assert_eq!(anc_manifest["hasDraft"], true, "M35 P2-02: conflicted ancestor Take hasDraft=true");
+        let anc_prep = s2.live_draft_prepare(&sid2, Some("take/conv"), None, None).unwrap();
+        assert_eq!(
+            anc_prep["compatibility"], "hasConflicts",
+            "M35 P2-02: conflicted ancestor Take Prepare MUST return hasConflicts, got: {anc_prep}"
+        );
+        let anc_keep_err = s2
+            .live_draft_save(
+                &sid2,
+                Some("take/conv"),
+                None,
+                true,
+                true,
+                "Keep conflicted ancestor",
+                "u:alice",
+            )
+            .expect_err("M35 P2-02: Keep on conflicted ancestor Take MUST fail closed!");
+        assert!(anc_keep_err.contains("conflict"), "got: {anc_keep_err}");
+
+        // Now test P1-06 over REAL HTTP router AND REAL MCP dispatch!
+        let app = dotwork_server::session_routes::standalone_session_router(s2.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::new();
+
+        // Lock `design/meta/renderModuleId` to Bob -> Alice's HTTP confirm MUST fail closed!
+        s2.set_field_lock(
+            &sid2,
+            FieldPath::parse("design/meta/renderModuleId"),
+            Some("u:bob".to_string()),
+            true,
+        )
+        .unwrap();
+        let locked_http = client
+            .post(format!(
+                "http://{addr}/api/dotwork/sessions/{sid2}/history/takes/confirm-metadata"
+            ))
+            .json(&serde_json::json!({
+                "refName": "take/conv",
+                "expectedBeatId": conv_tip,
+                "resolvePaths": ["design/meta/renderModuleId"]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            locked_http.status(),
+            reqwest::StatusCode::BAD_REQUEST,
+            "M35 P1-06: HTTP confirm-metadata MUST enforce FieldLock!"
+        );
+        s2.set_field_lock(
+            &sid2,
+            FieldPath::parse("design/meta/renderModuleId"),
+            Some("u:bob".to_string()),
+            false,
+        )
+        .unwrap();
+
+        // Wrong expectedBeatId MUST fail closed!
+        let wrong_bid_http = client
+            .post(format!(
+                "http://{addr}/api/dotwork/sessions/{sid2}/history/takes/confirm-metadata"
+            ))
+            .json(&serde_json::json!({
+                "refName": "take/conv",
+                "expectedBeatId": "b-999999"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_bid_http.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // Valid HTTP confirm-metadata succeeds and clears the conflict!
+        let ok_http = client
+            .post(format!(
+                "http://{addr}/api/dotwork/sessions/{sid2}/history/takes/confirm-metadata"
+            ))
+            .json(&serde_json::json!({
+                "refName": "take/conv",
+                "expectedBeatId": conv_tip,
+                "label": "Confirm via HTTP"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_http.status(), reqwest::StatusCode::OK);
+        let ok_http_body: serde_json::Value = ok_http.json().await.unwrap();
+        assert_eq!(ok_http_body["ok"], true);
+        assert_eq!(ok_http_body["commit"]["remainingConflictCount"], 0);
+
+        // Also verify MCP `dotwork_take_commit` with `confirmMetadata: true` on a second Take!
+        s2.history_create_take(&sid2, "take/conv-mcp", Some(&conv_tip)).unwrap();
+        assert_eq!(
+            s2.live_draft_prepare(&sid2, Some("take/conv-mcp"), None, None).unwrap()["compatibility"],
+            "hasConflicts"
+        );
+        let mcp_res = client
+            .post(format!("http://{addr}/mcp"))
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 42,
+                "method": "tools/call",
+                "params": {
+                    "name": "dotwork_take_commit",
+                    "arguments": {
+                        "sessionId": sid2,
+                        "refName": "take/conv-mcp",
+                        "confirmMetadata": true,
+                        "expectedBeatId": conv_tip,
+                        "label": "Confirm via MCP"
+                    }
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mcp_res.status(), reqwest::StatusCode::OK);
+        let mcp_rpc: serde_json::Value = mcp_res.json().await.unwrap();
+        assert_eq!(mcp_rpc["result"]["isError"], false);
+        let mcp_payload: serde_json::Value = serde_json::from_str(
+            mcp_rpc["result"]["content"][0]["text"]
+                .as_str()
+                .expect("MCP content[0].text"),
+        )
+        .unwrap();
+        assert_eq!(mcp_payload["ok"], true);
+        assert_eq!(
+            mcp_payload["commit"]["remainingConflictCount"], 0,
+            "M35 P1-06: MCP dotwork_take_commit(confirmMetadata: true) MUST resolve Take conflict! got: {mcp_payload}"
+        );
+        assert_eq!(
+            mcp_payload["commit"]["resolvedPaths"],
+            serde_json::json!(["design/meta/renderModuleId"])
+        );
+        assert_eq!(
+            s2.live_draft_prepare(&sid2, Some("take/conv-mcp"), None, None).unwrap()["compatibility"],
+            "clean",
+            "M35 P1-06: Take confirmed via MCP must now Prepare clean!"
         );
     }
 

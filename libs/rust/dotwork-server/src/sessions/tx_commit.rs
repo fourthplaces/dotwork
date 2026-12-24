@@ -47,6 +47,9 @@ pub(super) struct CommittedStateOps {
     pub combined_remap: BTreeMap<String, String>,
     pub reactor_report: ReactorReport,
     pub anchors_changed: bool,
+    /// M35 (`P1-04`): Effective metadata [`FieldPath`]s mutated by this commit (including induced
+    /// `pc_entries` / `activePcEntry` and post-reactor metadata changes) for reconciler history.
+    pub induced_meta_paths: Vec<crate::reconciler::FieldPath>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -57,11 +60,13 @@ pub(super) fn commit_validated_state_ops(
     reactors: &WorkspaceReactorRegistry,
     allowed_roots: &[PathBuf],
     actor: &Actor,
+    caller_session_id: Option<&str>,
     label: &str,
     validated_ops: Vec<StateOp>,
     now_ms: u64,
     opts: StateOpCommitOptions,
 ) -> Result<CommittedStateOps, String> {
+    let pre_commit_meta = s.workspace.meta().clone();
     // Stage mutations per file so validation errors remain 100% atomic.
     let mut staged_pc: BTreeMap<String, paperclip::Document> = BTreeMap::new();
     // Store parsed Document alongside raw source so PcReplace never double-parses!
@@ -573,10 +578,37 @@ pub(super) fn commit_validated_state_ops(
     // Single authoritative workspace commit & monotonic revision sync (`s.rev == workspace.rev()`).
     // If `s.workspace.commit(tx)` fails, none of `s.designs`, `s.pc_entries`, `s.roster`,
     // `s.reconciler`, or `s.room` have been mutated.
-    tx.next_meta = Some(s.capture_meta_with(
+    let candidate_meta = s.capture_meta_with(
         staged_designs.as_deref(),
         staged_pc_entries.as_deref(),
-    ));
+    );
+    // M35 (`P1-04`): Authorize the ACTUAL staged metadata delta against active locks & leases
+    // right before committing so no reconciled operation can bypass `design/meta/*` locks!
+    if !is_external_fs {
+        let actual_meta_fps: Vec<crate::reconciler::FieldPath> =
+            crate::history_engine::compose::collect_meta_changed_field_paths(
+                &pre_commit_meta,
+                &candidate_meta,
+            )
+            .into_iter()
+            .map(|p| crate::reconciler::FieldPath::parse(&p))
+            .collect();
+        if !actual_meta_fps.is_empty() {
+            if let Err(conflicts) = s.reconciler.check_locks_and_leases_for_paths(
+                actor,
+                caller_session_id,
+                &actual_meta_fps,
+                now_ms,
+            ) {
+                let paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
+                return Err(format!(
+                    "Blocked by lock or lease on induced metadata path(s): {}",
+                    paths.join(", ")
+                ));
+            }
+        }
+    }
+    tx.next_meta = Some(candidate_meta);
     let prev_undo = s.workspace.history().undo_snapshot();
     let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
     s.workspace.history_mut().begin_deferred_compaction();
@@ -672,6 +704,15 @@ pub(super) fn commit_validated_state_ops(
         }
     }
 
+    let induced_meta_paths: Vec<crate::reconciler::FieldPath> =
+        crate::history_engine::compose::collect_meta_changed_field_paths(
+            &pre_commit_meta,
+            s.workspace.meta(),
+        )
+        .into_iter()
+        .map(|p| crate::reconciler::FieldPath::parse(&p))
+        .collect();
+
     Ok(CommittedStateOps {
         rev,
         epoch,
@@ -682,5 +723,6 @@ pub(super) fn commit_validated_state_ops(
         combined_remap,
         reactor_report,
         anchors_changed,
+        induced_meta_paths,
     })
 }

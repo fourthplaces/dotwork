@@ -120,12 +120,15 @@ impl SessionStore {
                     }
                 };
 
-            match s.reconciler.prepare_batch(
+            let induced_meta_paths = s.compute_induced_meta_field_paths(&ops, true);
+            match s.reconciler.prepare_batch_for_session_with_extra_paths(
                 &actor,
+                None,
                 label,
                 effective_base_rev,
                 s.rev,
                 &ops,
+                &induced_meta_paths,
                 policy,
                 now_ms,
             ) {
@@ -171,6 +174,7 @@ impl SessionStore {
                         &self.reactors,
                         &allowed,
                         &actor,
+                        None,
                         label,
                         validated_ops,
                         now_ms,
@@ -197,6 +201,8 @@ impl SessionStore {
                         committed.inverse_stack,
                         reverts_tx_id,
                     );
+                    s.reconciler
+                        .extend_entry_touched_paths(&entry.id, committed.induced_meta_paths);
                     let rev = committed.rev;
                     let snap = s.snapshot_json();
                     let report = committed.reactor_report;

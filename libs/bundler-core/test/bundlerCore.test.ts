@@ -2022,3 +2022,240 @@ test('M34 P1-06 + P2-05: unsubscribed override ref is never resurrected by in-fl
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('M35 P1-07 + P2-01: deterministic barrier tests for compilePc/SSE/gap retirement and bounded generation maps', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-m35-overlay-'));
+  const origFetch = globalThis.fetch;
+  try {
+    let sseController!: ReadableStreamDefaultController<Uint8Array>;
+    let sseConnectedResolve: (() => void) | null = null;
+    const sseConnected = new Promise<void>((resolve) => {
+      sseConnectedResolve = resolve;
+    });
+    const encoder = new TextEncoder();
+
+    type Barrier = { started: Promise<void>; release: () => void };
+    const makeBarrier = (): Barrier => {
+      let release!: () => void;
+      let markStarted!: () => void;
+      const started = new Promise<void>((r) => {
+        markStarted = r;
+      });
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      return {
+        started,
+        release,
+        // internal helper attached via closure map below
+        ...({ _markStarted: markStarted, _gate: gate } as unknown as Record<string, never>),
+      };
+    };
+
+    const barriers = new Map<string, { markStarted: () => void; gate: Promise<void>; started: Promise<void>; release: () => void }>();
+    const armBarrier = (key: string) => {
+      let markStarted!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>((r) => {
+        markStarted = r;
+      });
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      const b = { markStarted, gate, started, release };
+      barriers.set(key, b);
+      return b;
+    };
+    void makeBarrier;
+
+    let compileTree = 'tree-B-T2';
+    let failNextManifestForRef: string | null = null;
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/events')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            sseController = controller;
+            sseConnectedResolve?.();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      if (url.includes('/draft/compile-pc')) {
+        const b = barriers.get('compile');
+        if (b) {
+          barriers.delete('compile');
+          b.markStarted();
+          await b.gate;
+        }
+        const parsed = init?.body ? JSON.parse(String(init.body)) : {};
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            pcPath: parsed.pcPath ?? 'card.pc',
+            refName: parsed.refName ?? 'take/B',
+            treeSha256: compileTree,
+            js: 'export default 1;',
+            css: '',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/draft/manifest')) {
+        const u = new URL(url);
+        const refParam = u.searchParams.get('ref') ?? 'live-bar/draft';
+        const b = barriers.get(`manifest:${refParam}`);
+        if (b) {
+          barriers.delete(`manifest:${refParam}`);
+          b.markStarted();
+          await b.gate;
+        }
+        if (failNextManifestForRef === refParam) {
+          failNextManifestForRef = null;
+          return new Response('boom', { status: 500 });
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            sessionId: 'sess-m35',
+            refName: refParam,
+            hasDraft: true,
+            mainBeatId: 'b-0',
+            mainTreeSha256: 'main-0',
+            draftBeatId: `b-${refParam}`,
+            draftTreeSha256: refParam === 'take/B' ? 'tree-B-T1' : `tree-${refParam}`,
+            changedPaths: [{ path: 'pc/card.pc', changeKind: 'modified' }],
+            pcFiles: ['card.pc'],
+            designerReady: true,
+            designerProvider: 'mock',
+            designerModel: 'mock',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      daemon: {
+        endpoint: 'http://127.0.0.1:41997',
+        sessionId: 'sess-m35',
+        projectRoot: work,
+        token: 'tok-m35',
+      },
+    });
+    const priv = ctrl as unknown as {
+      subscribedOverrideRefs: Set<string>;
+      overrideRefManifests: Map<string, unknown>;
+      overrideRefSubGen: Map<string, number>;
+      overrideRefReqSeq: Map<string, number>;
+      overrideRefAppliedSeq: Map<string, number>;
+      overrideRefInFlight: Map<string, number>;
+    };
+    const events: OverlayUpdateEvent[] = [];
+    ctrl.onUpdate((ev) => events.push(ev));
+
+    // 1. P1-07: Mount override `take/B` at T1, start `compilePc` (returning mismatched T2),
+    //    unsubscribe `take/B` WHILE `compilePc` is suspended at the barrier -> mismatch refresh
+    //    MUST NOT resurrect `take/B`!
+    await ctrl.refreshManifest();
+    await ctrl.refreshManifestForRef('take/B');
+    assert.equal(priv.subscribedOverrideRefs.has('take/B'), true);
+
+    const compileBarrier = armBarrier('compile');
+    compileTree = 'tree-B-T2';
+    const compilePromise = ctrl.compilePc('card.pc', undefined, true, 'take/B');
+    await compileBarrier.started;
+    ctrl.unsubscribeOverrideRef('take/B');
+    compileBarrier.release();
+    const compileRes = await compilePromise;
+    assert.equal(compileRes.ok, false, 'M35 P1-07: retired compilePc MUST fail closed');
+    assert.equal(
+      priv.subscribedOverrideRefs.has('take/B'),
+      false,
+      'M35 P1-07: compilePc mismatch MUST NOT resurrect unsubscribed take/B!',
+    );
+    assert.equal(
+      priv.overrideRefManifests.has('take/B'),
+      false,
+      'M35 P1-07: compilePc MUST NOT repopulate overrideRefManifests for retired take/B!',
+    );
+    assert.equal(priv.overrideRefSubGen.size, 0);
+
+    // 2. P1-07 catch fallback: retire `take/B-fail` while initial manifest fetch fails -> NO placeholder cache!
+    const failBarrier = armBarrier('manifest:take/B-fail');
+    failNextManifestForRef = 'take/B-fail';
+    const failCompile = ctrl.compilePc('card.pc', undefined, true, 'take/B-fail');
+    await failBarrier.started;
+    ctrl.unsubscribeOverrideRef('take/B-fail');
+    failBarrier.release();
+    const failRes = await failCompile;
+    assert.equal(failRes.ok, false);
+    assert.equal(priv.overrideRefManifests.has('take/B-fail'), false);
+    assert.equal(priv.subscribedOverrideRefs.has('take/B-fail'), false);
+
+    // 3. Deterministic SSE & gap-recovery retirement barriers: unsubscribe WHILE each refresh is suspended!
+    await ctrl.refreshManifestForRef('take/sse-race');
+    ctrl.startEventStream();
+    await sseConnected;
+    // Wait for initial connect gap reconcile on `take/sse-race` to finish
+    await new Promise((r) => setTimeout(r, 20));
+    events.length = 0;
+
+    const sseRefreshBarrier = armBarrier('manifest:take/sse-race');
+    sseController.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify({ eventType: 'live_draft_updated', payload: { refName: 'take/sse-race', treeSha256: 'tree-sse-2', changedPaths: ['pc/card.pc'] } })}\n\n`,
+      ),
+    );
+    await sseRefreshBarrier.started;
+    ctrl.unsubscribeOverrideRef('take/sse-race');
+    sseRefreshBarrier.release();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      events.filter((e) => e.refName === 'take/sse-race').length,
+      0,
+      'M35: retiring during suspended SSE refresh MUST NOT emit notification!',
+    );
+    assert.equal(priv.subscribedOverrideRefs.has('take/sse-race'), false);
+    assert.equal(priv.overrideRefManifests.has('take/sse-race'), false);
+
+    // Gap-recovery barrier + clearOverrideRefSubscriptions teardown
+    await ctrl.refreshManifestForRef('take/gap-race');
+    events.length = 0;
+    const gapBarrier = armBarrier('manifest:take/gap-race');
+    sseController.enqueue(
+      encoder.encode(`data: ${JSON.stringify({ eventType: 'resync_required', payload: {} })}\n\n`),
+    );
+    await gapBarrier.started;
+    ctrl.clearOverrideRefSubscriptions();
+    gapBarrier.release();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      events.filter((e) => e.refName === 'take/gap-race').length,
+      0,
+      'M35: clearOverrideRefSubscriptions during suspended gap recovery MUST NOT emit notification!',
+    );
+    assert.equal(priv.subscribedOverrideRefs.size, 0);
+    assert.equal(priv.overrideRefManifests.size, 0);
+    ctrl.stopEventStream();
+
+    // 4. P2-01: Mount and retire 200 distinct Take names -> ALL bookkeeping maps MUST return to 0!
+    for (let i = 0; i < 200; i++) {
+      const r = `take/bounded-${i}`;
+      await ctrl.refreshManifestForRef(r);
+      ctrl.unsubscribeOverrideRef(r);
+    }
+    assert.equal(priv.overrideRefSubGen.size, 0, 'M35 P2-01: overrideRefSubGen must stay strictly bounded (0 at rest)!');
+    assert.equal(priv.overrideRefReqSeq.size, 0, 'M35 P2-01: overrideRefReqSeq must stay 0 at rest!');
+    assert.equal(priv.overrideRefAppliedSeq.size, 0, 'M35 P2-01: overrideRefAppliedSeq must stay 0 at rest!');
+    assert.equal(priv.overrideRefInFlight.size, 0, 'M35 P2-01: overrideRefInFlight must stay 0 at rest!');
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});

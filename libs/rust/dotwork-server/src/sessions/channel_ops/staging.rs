@@ -68,16 +68,25 @@ fn lower_variation_to_state_ops(
         }
     }
 
-    // 2. Paperclip AST / full-file ops — M34 (`P1-05`): Canonicalize EVERY `.pc` path ONCE via
-    //    `s.normalize_pc_rel` so staging, diagnostics, touched paths, lease admission, and final
-    //    publication ALL operate on the exact same canonical relative path!
+    // 2. Paperclip AST / full-file ops — M35 (`P0-02`): When `proposal.pc_paths_normalized` is
+    //    true (all staged drafts admitted via `upsert_channel_draft`), reuse the exact canonical
+    //    target paths bound at staging admission WITHOUT re-running `s.normalize_pc_rel` so a
+    //    concurrent deletion can NEVER silently redirect a verified proposal onto another file!
+    let resolve_rel = |raw: &str| -> Result<String, String> {
+        let rel = if proposal.pc_paths_normalized {
+            raw.to_string()
+        } else {
+            s.normalize_pc_rel(raw)
+        };
+        if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+            return Err(format!("Invalid .pc path \"{raw}\"."));
+        }
+        Ok(rel)
+    };
     for sop in &proposal.pc_ops {
         match sop {
             StateOp::Pc { path, op } => {
-                let rel = s.normalize_pc_rel(path);
-                if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
-                    return Err(format!("Invalid .pc path \"{path}\"."));
-                }
+                let rel = resolve_rel(path)?;
                 touched.push(format!("pc/{rel}"));
                 ops.push(StateOp::Pc {
                     path: rel,
@@ -85,10 +94,7 @@ fn lower_variation_to_state_ops(
                 });
             }
             StateOp::PcReplace { path, content } => {
-                let rel = s.normalize_pc_rel(path);
-                if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
-                    return Err(format!("Invalid .pc path \"{path}\"."));
-                }
+                let rel = resolve_rel(path)?;
                 touched.push(format!("pc/{rel}"));
                 ops.push(StateOp::PcReplace {
                     path: rel,
@@ -96,10 +102,7 @@ fn lower_variation_to_state_ops(
                 });
             }
             StateOp::PcRemove { path } => {
-                let rel = s.normalize_pc_rel(path);
-                if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
-                    return Err(format!("Invalid .pc path \"{path}\"."));
-                }
+                let rel = resolve_rel(path)?;
                 touched.push(format!("pc/{rel}"));
                 ops.push(StateOp::PcRemove { path: rel });
             }
@@ -140,6 +143,38 @@ fn lower_variation_to_state_ops(
     }
 
     Ok((ops, touched))
+}
+
+/// M35 (`P0-02`): Detect whether any canonical `.pc` target bound at staging admission was
+/// concurrently deleted or created before verify/apply so a verified proposal NEVER silently
+/// recreates a deleted target or overwrites an unrelated file.
+fn detect_staged_target_existence_drift(
+    s: &Session,
+    proposal: &VariationProposal,
+) -> Vec<crate::reconciler::FieldConflict> {
+    let mut conflicts = Vec::new();
+    for (rel, existed_at_staging) in &proposal.staged_pc_target_existed {
+        let full = format!("pc/{rel}");
+        let exists_now = s.workspace.read_text(&full).is_some();
+        if exists_now != *existed_at_staging {
+            conflicts.push(crate::reconciler::FieldConflict {
+                path: full.clone(),
+                detail: crate::reconciler::ConflictReason::ConcurrentWrite {
+                    conflicting_rev: s.rev,
+                    by_actor: "workspace".to_string(),
+                    conflicting_path: format!(
+                        "{full} ({})",
+                        if *existed_at_staging {
+                            "verified target was removed before apply"
+                        } else {
+                            "target was created concurrently after staging"
+                        }
+                    ),
+                },
+            });
+        }
+    }
+    conflicts
 }
 
 /// Collect compiler + lint diagnostics from a `ValidationReport` for AI off-screen verification.
@@ -296,6 +331,68 @@ impl SessionStore {
             proposal.status = "pending".to_string();
             let (filtered, _) = enforce_locks(&proposal.patch, &s.focus.locked_params);
             proposal.patch = filtered;
+
+            // M35 (`P0-02`): Bind every Paperclip target path to its typed canonical relative path
+            // and capture target existence ONCE at staging admission so verify and apply NEVER
+            // re-normalize a raw path onto a different file after concurrent deletions!
+            let mut normalized_pc_ops = Vec::with_capacity(proposal.pc_ops.len());
+            let mut target_existed: BTreeMap<String, bool> = BTreeMap::new();
+            for sop in &proposal.pc_ops {
+                match sop {
+                    StateOp::Pc { path, op } => {
+                        let rel = if proposal.pc_paths_normalized {
+                            path.clone()
+                        } else {
+                            s.normalize_pc_rel(path)
+                        };
+                        if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+                            return Err(format!("Invalid .pc path \"{path}\"."));
+                        }
+                        target_existed
+                            .entry(rel.clone())
+                            .or_insert_with(|| s.workspace.read_text(&format!("pc/{rel}")).is_some());
+                        normalized_pc_ops.push(StateOp::Pc {
+                            path: rel,
+                            op: op.clone(),
+                        });
+                    }
+                    StateOp::PcReplace { path, content } => {
+                        let rel = if proposal.pc_paths_normalized {
+                            path.clone()
+                        } else {
+                            s.normalize_pc_rel(path)
+                        };
+                        if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+                            return Err(format!("Invalid .pc path \"{path}\"."));
+                        }
+                        target_existed
+                            .entry(rel.clone())
+                            .or_insert_with(|| s.workspace.read_text(&format!("pc/{rel}")).is_some());
+                        normalized_pc_ops.push(StateOp::PcReplace {
+                            path: rel,
+                            content: content.clone(),
+                        });
+                    }
+                    StateOp::PcRemove { path } => {
+                        let rel = if proposal.pc_paths_normalized {
+                            path.clone()
+                        } else {
+                            s.normalize_pc_rel(path)
+                        };
+                        if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+                            return Err(format!("Invalid .pc path \"{path}\"."));
+                        }
+                        target_existed
+                            .entry(rel.clone())
+                            .or_insert_with(|| s.workspace.read_text(&format!("pc/{rel}")).is_some());
+                        normalized_pc_ops.push(StateOp::PcRemove { path: rel });
+                    }
+                    other => normalized_pc_ops.push(other.clone()),
+                }
+            }
+            proposal.pc_ops = normalized_pc_ops;
+            proposal.pc_paths_normalized = true;
+            proposal.staged_pc_target_existed = target_existed;
 
             if let Some(existing) = s.staging.proposals.iter_mut().find(|p| p.id == proposal.id) {
                 *existing = proposal.clone();
@@ -595,22 +692,25 @@ impl SessionStore {
             }
         }
 
-        // 3. Dry-run stale-base & lease check via a cloned reconciler check (read-only).
+        // 3. Dry-run stale-base, induced-metadata, & target-existence check via a cloned reconciler.
         let actor = actor_from_session(&sess);
         let mut reconciler_clone = s.reconciler.clone();
-        let stale_conflicts = match reconciler_clone.prepare_batch_for_session(
+        let induced_meta_paths = s.compute_induced_meta_field_paths(&ops, true);
+        let mut stale_conflicts = match reconciler_clone.prepare_batch_for_session_with_extra_paths(
             &actor,
             Some(session_id),
             &proposal.label,
             proposal.base_rev,
             s.rev,
             &ops,
+            &induced_meta_paths,
             ConflictPolicy::RejectOnConflict,
             now_ms,
         ) {
             ReconcileDecision::Blocked { conflicts } => conflicts,
             _ => Vec::new(),
         };
+        stale_conflicts.extend(detect_staged_target_existence_drift(s, proposal));
 
         let has_errors = diagnostics
             .iter()
@@ -663,6 +763,16 @@ impl SessionStore {
                 return Err(format!(
                     "Permission denied: private draft \"{variation_id}\" belongs to another participant."
                 ));
+            }
+            if !force {
+                let target_drift = detect_staged_target_existence_drift(s, &proposal);
+                if !target_drift.is_empty() {
+                    return Ok(ChannelBatchOutcome::Rejected {
+                        epoch: s.epoch,
+                        rev: s.rev,
+                        conflicts: target_drift,
+                    });
+                }
             }
             let (ops, _) = lower_variation_to_state_ops(self, workspace_id, s, &proposal)?;
             if ops.is_empty() {

@@ -334,6 +334,53 @@ pub(super) async fn post_history_commit_take(
     let Some(ref_name) = val.get("refName").and_then(Value::as_str) else {
         return err_json(StatusCode::BAD_REQUEST, "Missing `refName`.");
     };
+    let confirm_metadata = val
+        .get("confirmMetadata")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let has_ops = val
+        .get("ops")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty());
+    if confirm_metadata && !has_ops {
+        let label = val.get("label").and_then(Value::as_str);
+        let expected_beat_id = val.get("expectedBeatId").and_then(Value::as_str);
+        let expected_tree_sha256 = val.get("expectedTreeSha256").and_then(Value::as_str);
+        let resolve_paths: Option<Vec<String>> = match val.get("resolvePaths") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(arr)) => {
+                let mut out = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let Some(s) = item.as_str() else {
+                        return err_json(
+                            StatusCode::BAD_REQUEST,
+                            "`resolvePaths` entries must be strings.",
+                        );
+                    };
+                    out.push(s.to_string());
+                }
+                Some(out)
+            }
+            Some(_) => {
+                return err_json(
+                    StatusCode::BAD_REQUEST,
+                    "`resolvePaths` must be an array of strings.",
+                );
+            }
+        };
+        return match store.history_confirm_take_metadata(
+            &id,
+            ref_name,
+            &author,
+            label,
+            expected_beat_id,
+            expected_tree_sha256,
+            resolve_paths.as_deref(),
+        ) {
+            Ok(res) => ok_json(json!({ "ok": true, "commit": res })),
+            Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+        };
+    }
     let external_ref = val
         .get("externalRef")
         .and_then(Value::as_str)
@@ -347,6 +394,66 @@ pub(super) async fn post_history_commit_take(
     tx.author = author.clone();
     tx.actor_id = Some(author);
     match store.history_commit_on_take(&id, ref_name, tx, external_ref) {
+        Ok(res) => ok_json(json!({ "ok": true, "commit": res })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(super) async fn post_history_confirm_take_metadata(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let author = match crate::channel_routes::require_http_write_principal(
+        &headers,
+        None,
+        "agent",
+    ) {
+        Ok(pid) => pid,
+        Err((status, msg)) => return err_json(status, msg),
+    };
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(ref_name) = val.get("refName").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing `refName`.");
+    };
+    let label = val.get("label").and_then(Value::as_str);
+    let expected_beat_id = val.get("expectedBeatId").and_then(Value::as_str);
+    let expected_tree_sha256 = val.get("expectedTreeSha256").and_then(Value::as_str);
+    let resolve_paths: Option<Vec<String>> = match val.get("resolvePaths") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(arr)) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(s) = item.as_str() else {
+                    return err_json(
+                        StatusCode::BAD_REQUEST,
+                        "`resolvePaths` entries must be strings.",
+                    );
+                };
+                out.push(s.to_string());
+            }
+            Some(out)
+        }
+        Some(_) => {
+            return err_json(
+                StatusCode::BAD_REQUEST,
+                "`resolvePaths` must be an array of strings.",
+            );
+        }
+    };
+    match store.history_confirm_take_metadata(
+        &id,
+        ref_name,
+        &author,
+        label,
+        expected_beat_id,
+        expected_tree_sha256,
+        resolve_paths.as_deref(),
+    ) {
         Ok(res) => ok_json(json!({ "ok": true, "commit": res })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }

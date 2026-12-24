@@ -463,7 +463,10 @@ pub struct Session {
     /// Bounded per-file `.pc` revision snapshot ring buffer `(rev, source)` (up to 32 revisions per
     /// file), enabling zero-I/O algebraic 3-way AST merges (`paperclip::merge_pc_documents`) when a
     /// stale `base_rev` `StateOp::PcReplace` arrives concurrently with live Studio edits.
-    pub pc_rev_history: BTreeMap<String, std::collections::VecDeque<(u64, String)>>,
+    /// Bounded ring buffer of recent committed `.pc` source snapshots (`clean_rel -> [(rev, Option<source>)]`)
+    /// where `Some(src)` records file contents at `rev` and `None` records explicit absence/deletion (`M35 P1-05`),
+    /// enabling algebraic 3-way AST merges on stale `base_rev` writes without merging across intervening deletes.
+    pub pc_rev_history: BTreeMap<String, std::collections::VecDeque<(u64, Option<String>)>>,
     /// Pinned per-file Studio flush record (never evicted by the 32-rev `pc_rev_history` ring buffer).
     pub last_flushed_disk_pc: BTreeMap<String, DiskFlushedSnapshot>,
     /// Last observed `.git/HEAD` content for Litmus L7 branch-switch detection.
@@ -486,16 +489,11 @@ pub struct Session {
     /// is hydrated or committed so advancing a Take tip never drops freshness obligations for
     /// earlier still-addressable Take beats.
     pub beat_disk_baselines: BTreeMap<String, BTreeMap<String, String>>,
-    /// Session-resident per-beat published non-`.pc` disk images
-    /// (`beat_id -> ws_path -> (canonical_dst, Option<Vec<u8>>)`), where `Some(bytes)` = exact
-    /// file contents on disk at that beat and `None` = absent/deleted on disk. Recorded ONLY AFTER
-    /// a real disk flush succeeds so:
-    /// - Never-published memory-only edits (`write_code_file`) never touch disk on Undo/Redo/Restore.
-    /// - `1× Undo`, `2× Undo`, and direct `Restore` restore exact pre-publish bytes at the exact
-    ///   published destination path (including intervening IDE edits, `allowDiskOverwrite`, and
-    ///   tree-loaded earlier beats).
-    /// - Intentional deletions (`None`) stay deleted on Redo/Restore and never resurrect V1.
-    pub beat_host_disk_images: BTreeMap<String, BTreeMap<String, (PathBuf, Option<Arc<[u8]>>)>>,
+    /// Session-resident per-beat host disk provenance (`beat_id -> ws_path -> HostDiskProvenance`),
+    /// explicitly separating `Published { dst, bytes }`, `PublishedDeleted { dst }`, and `MemoryOnly`
+    /// (with absence representing `Inherited` from earlier undo-stack beats) so navigation sync beats
+    /// and compaction NEVER lose published bytes, deletion tombstones, OR memory-only suppression (`M35 P1-03`).
+    pub beat_host_disk_images: BTreeMap<String, BTreeMap<String, HostDiskProvenance>>,
     /// Session-resident record of paired `.pc.tsx`/`.pc.css` companions removed when a `.pc` source
     /// was deleted (`pc_rel -> {"tsx", "css"}`) so Undo restores deleted companions alongside `.pc`!
     pub removed_pc_companions: BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -597,45 +595,164 @@ pub struct Session {
     last_style_id: Option<String>,
 }
 
+/// M35 (`P1-03`): Explicit host disk provenance for a non-`.pc` workspace path at a beat
+/// (absence in `beat_host_disk_images[beat_id]` means `Inherited` from an earlier beat).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostDiskProvenance {
+    Published { dst: PathBuf, bytes: Arc<[u8]> },
+    PublishedDeleted { dst: PathBuf },
+    MemoryOnly,
+}
+
 impl Session {
     /// Record a committed `.pc` source snapshot at `rev` (bounded to the 32 most recent revisions
     /// per file) so stale `base_rev` writes can algebraically 3-way merge against their ancestor.
     pub fn record_pc_rev_snapshot(&mut self, clean_rel_path: &str, rev: u64, content: String) {
+        self.record_pc_rev_entry(clean_rel_path, rev, Some(content));
+    }
+
+    /// M35 (`P1-05`): Record an explicit `.pc` absence/deletion tombstone at `rev` so stale
+    /// `base_rev` replacements NEVER resolve to a pre-deletion incarnation of the file!
+    pub fn record_pc_rev_absence(&mut self, clean_rel_path: &str, rev: u64) {
+        self.record_pc_rev_entry(clean_rel_path, rev, None);
+    }
+
+    fn record_pc_rev_entry(&mut self, clean_rel_path: &str, rev: u64, entry: Option<String>) {
         let hist = self
             .pc_rev_history
             .entry(clean_rel_path.to_string())
             .or_default();
         if let Some(last) = hist.back_mut() {
             if last.0 == rev {
-                last.1 = content;
+                last.1 = entry;
                 return;
             }
         }
-        hist.push_back((rev, content));
+        hist.push_back((rev, entry));
         while hist.len() > 32 {
             hist.pop_front();
         }
     }
 
     /// Snapshot all changed `.pc` files (relative paths without `pc/` prefix) at the authoritative
-    /// post-commit workspace revision (`self.workspace.rev()`), NEVER stale `self.rev` (`P0-03`).
+    /// post-commit workspace revision (`self.workspace.rev()`), recording `None` tombstones for
+    /// deleted files so ancestor lookup never crosses a deletion boundary (`M34 P0-03`, `M35 P1-05`).
     pub fn snapshot_pc_files_at_current_rev(&mut self, rel_paths: &[String]) {
         let rev = self.workspace.rev();
         for clean in rel_paths {
             let full = format!("pc/{clean}");
             if let Some(src) = self.workspace.read_text(&full) {
                 self.record_pc_rev_snapshot(clean, rev, src);
+            } else {
+                self.record_pc_rev_absence(clean, rev);
             }
         }
     }
 
     /// Look up the latest recorded `.pc` source for `clean_rel_path` at or before `target_rev`.
+    /// Returns `None` if the latest entry at or before `target_rev` was an explicit deletion tombstone!
     pub fn pc_source_at_rev(&self, clean_rel_path: &str, target_rev: u64) -> Option<&str> {
         let hist = self.pc_rev_history.get(clean_rel_path)?;
         hist.iter()
             .rev()
             .find(|(r, _)| *r <= target_rev)
-            .map(|(_, src)| src.as_str())
+            .and_then(|(_, opt)| opt.as_deref())
+    }
+
+    /// M35 (`P1-05`): True if `clean_rel_path` recorded an explicit deletion tombstone strictly
+    /// after `after_rev` and at or before `up_to_rev` (forbidding ancestor-based 3-way merge across
+    /// a delete-and-recreate boundary!).
+    pub fn pc_had_absence_between(&self, clean_rel_path: &str, after_rev: u64, up_to_rev: u64) -> bool {
+        self.pc_rev_history.get(clean_rel_path).is_some_and(|hist| {
+            hist.iter()
+                .any(|(r, opt)| *r > after_rev && *r <= up_to_rev && opt.is_none())
+        })
+    }
+
+    /// M35 (`P1-04`): Compute metadata [`FieldPath`]s induced by a batch of `StateOp`s (e.g.,
+    /// `PcRemove` removing the active entry -> `design/meta/activePcEntry` + `design/meta/pcEntries/{path}`,
+    /// or `PcReplace`/`Pc` adding/re-targeting a `pc_entries` item) so reconciler lock/lease checks
+    /// authorize the complete effective metadata delta before commit!
+    pub(crate) fn compute_induced_meta_field_paths(
+        &self,
+        ops: &[StateOp],
+        pc_paths_normalized: bool,
+    ) -> Vec<FieldPath> {
+        let has_pc_op = ops.iter().any(|op| {
+            matches!(
+                op,
+                StateOp::Pc { .. } | StateOp::PcReplace { .. } | StateOp::PcRemove { .. }
+            )
+        });
+        if !has_pc_op {
+            return Vec::new();
+        }
+        let mut sim_entries = self.pc_entries.clone();
+        let upsert = |entries: &mut Vec<PcEntrypoint>, clean: &str, target: String| {
+            if let Some(existing) = entries.iter_mut().find(|e| e.path == clean) {
+                existing.target = target;
+            } else {
+                let stem = Path::new(clean)
+                    .file_stem()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .unwrap_or("main")
+                    .to_string();
+                entries.push(PcEntrypoint {
+                    id: stem.clone(),
+                    path: clean.to_string(),
+                    target,
+                    label: stem,
+                    active: false,
+                });
+            }
+        };
+        for op in ops {
+            match op {
+                StateOp::PcRemove { path } => {
+                    let clean = if pc_paths_normalized {
+                        path.clone()
+                    } else {
+                        self.normalize_pc_rel(path)
+                    };
+                    sim_entries.retain(|e| e.path != clean);
+                }
+                StateOp::PcReplace { path, content } => {
+                    let clean = if pc_paths_normalized {
+                        path.clone()
+                    } else {
+                        self.normalize_pc_rel(path)
+                    };
+                    if let Ok(doc) = paperclip::parse_document(content, &clean) {
+                        upsert(&mut sim_entries, &clean, doc.effective_target().to_string());
+                    }
+                }
+                StateOp::Pc { path, .. } => {
+                    let clean = if pc_paths_normalized {
+                        path.clone()
+                    } else {
+                        self.normalize_pc_rel(path)
+                    };
+                    if !sim_entries.iter().any(|e| e.path == clean) {
+                        let full = format!("pc/{clean}");
+                        if let Some(src) = self.workspace.read_text(&full) {
+                            if let Ok(doc) = paperclip::parse_document(&src, &clean) {
+                                upsert(&mut sim_entries, &clean, doc.effective_target().to_string());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if sim_entries == self.pc_entries {
+            return Vec::new();
+        }
+        let pre_meta = self.workspace.meta();
+        let candidate_meta = self.capture_meta_with(None, Some(&sim_entries));
+        crate::history_engine::compose::collect_meta_changed_field_paths(pre_meta, &candidate_meta)
+            .into_iter()
+            .map(|p| FieldPath::parse(&p))
+            .collect()
     }
 
     /// Look up one participant session by ID from the decoupled `SessionRoster` lock.
@@ -714,6 +831,12 @@ pub(super) fn resolve_stale_pc_replace_ops(
                     s.normalize_pc_rel(&path)
                 };
                 let full = format!("pc/{clean}");
+                if s.pc_had_absence_between(&clean, br, s.rev) {
+                    // M35 (`P1-05`): Never 3-way merge across an intervening deletion + recreation!
+                    all_resolved = false;
+                    out_ops.push(StateOp::PcReplace { path, content });
+                    continue;
+                }
                 let base_src = s.pc_source_at_rev(&clean, br);
                 let head_src = s.workspace.read_text(&full);
                 match (base_src, head_src) {
@@ -3365,25 +3488,31 @@ impl Session {
         let mut merged = live_draft::manifest_to_meta_projection(manifest);
         merged.last_style_id = self.workspace.meta().last_style_id.clone();
         if self.workspace.meta() != &merged {
-            // M34 (`P0-02`): Capture effective published host disk images for the current beat
-            // BEFORE minting a navigation/metadata sync beat, then transfer them (including
-            // deletion tombstones `None`!) onto the newly minted beat so subsequent Undo/Redo
-            // never loses published host-file provenance!
+            // M34/M35 (`P0-02`, `P1-03`): Capture complete effective host disk provenance
+            // (`Published`, `PublishedDeleted`, AND `MemoryOnly`!) for the current beat BEFORE
+            // minting a navigation/metadata sync beat, then transfer it onto the newly minted beat
+            // (zero byte cloning via `Arc<[u8]>`) so subsequent Undo/Redo/Restore preserves exact
+            // published bytes, deletion tombstones, AND memory-only nonpublication status!
             let current_beat_id = self.workspace.history().live_beat_id().to_string();
-            let tracked_host_paths: Vec<String> = self
+            let mut tracked_host_paths: std::collections::BTreeSet<String> = self
                 .beat_host_disk_images
                 .values()
                 .flat_map(|m| m.keys().cloned())
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
                 .collect();
-            let effective_host_images: Vec<(String, PathBuf, Option<Arc<[u8]>>)> = tracked_host_paths
+            if let Some(beat) = self.workspace.history().get_beat(&current_beat_id) {
+                for op in &beat.ops {
+                    for p in op.touched_paths() {
+                        if !p.starts_with("pc/") {
+                            tracked_host_paths.insert(p.to_string());
+                        }
+                    }
+                }
+            }
+            let effective_host_provenance: Vec<(String, HostDiskProvenance)> = tracked_host_paths
                 .into_iter()
                 .filter_map(|ws_path| {
-                    self.resolve_published_non_pc_disk_image(&current_beat_id, &ws_path)
-                        .map(|(dst, bytes_opt)| {
-                            (ws_path, dst, bytes_opt.map(Arc::<[u8]>::from))
-                        })
+                    self.resolve_host_disk_provenance(&current_beat_id, &ws_path)
+                        .map(|prov| (ws_path, prov))
                 })
                 .collect();
             let inherited_baselines = self.beat_disk_baselines.get(&current_beat_id).cloned();
@@ -3393,10 +3522,10 @@ impl Session {
                 .history_mut()
                 .sync_live_meta_projection_with_mode(merged, preserve_redo_stack)
             {
-                if !effective_host_images.is_empty() {
+                if !effective_host_provenance.is_empty() {
                     let entry = self.beat_host_disk_images.entry(new_beat_id.clone()).or_default();
-                    for (ws_path, dst, bytes_opt) in effective_host_images {
-                        entry.insert(ws_path, (dst, bytes_opt));
+                    for (ws_path, prov) in effective_host_provenance {
+                        entry.insert(ws_path, prov);
                     }
                 }
                 if let Some(baselines) = inherited_baselines {
@@ -3775,8 +3904,15 @@ impl Session {
                 _ => self
                     .pc_rev_history
                     .get(clean)
-                    .and_then(|h| h.iter().rev().find(|(r, s)| *r < self.rev && s != content))
-                    .map(|(_, s)| s.clone()),
+                    .and_then(|h| {
+                        h.iter()
+                            .rev()
+                            .find_map(|(r, opt)| {
+                                opt.as_ref()
+                                    .filter(|s| *r < self.rev && *s != content)
+                                    .cloned()
+                            })
+                    }),
             };
             self.last_flushed_disk_pc.insert(
                 clean.clone(),
@@ -3849,19 +3985,38 @@ impl Session {
         &mut self,
         explicit_keep_unprotected: Option<usize>,
     ) -> usize {
-        // M27 (`P1-15`): Capture effective host disk images across all undo-stack beats BEFORE
-        // compaction removes intermediate beats and recomputes surviving beats' `ops`.
-        let tracked_host_paths: Vec<String> = self
+        // M35 (`P2-03`): Cheap O(1) short-circuit on ordinary commits below the compaction
+        // threshold — never scan the undo stack or conflict ancestry when no compaction will run!
+        if explicit_keep_unprotected.is_none() && !self.workspace.history().needs_auto_compact() {
+            self.workspace.history_mut().end_deferred_compaction();
+            return 0;
+        }
+        // M27/M35 (`P1-15`, `P1-03`): Capture complete effective host disk provenance
+        // (`Published`, `PublishedDeleted`, AND `MemoryOnly`!) across undo-stack beats BEFORE
+        // compaction removes intermediate beats and recomputes surviving beats' `ops`, keeping
+        // shared `Arc<[u8]>` ownership with zero byte-vector copies (`P2-03`).
+        let mut tracked_host_paths: std::collections::BTreeSet<String> = self
             .beat_host_disk_images
             .values()
             .flat_map(|m| m.keys().cloned())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
             .collect();
-        let mut pre_compact_effective: Vec<(String, String, PathBuf, Option<Arc<[u8]>>)> =
-            Vec::new();
+        let stack_ids: Vec<String> = self.workspace.history().undo_stack().to_vec();
+        {
+            let h = self.workspace.history();
+            for beat_id in &stack_ids {
+                if let Some(beat) = h.get_beat(beat_id) {
+                    for op in &beat.ops {
+                        for p in op.touched_paths() {
+                            if !p.starts_with("pc/") {
+                                tracked_host_paths.insert(p.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut pre_compact_effective: Vec<(String, String, HostDiskProvenance)> = Vec::new();
         if !tracked_host_paths.is_empty() {
-            let stack_ids: Vec<String> = self.workspace.history().undo_stack().to_vec();
             for beat_id in &stack_ids {
                 for ws_path in &tracked_host_paths {
                     if self
@@ -3871,15 +4026,8 @@ impl Session {
                     {
                         continue;
                     }
-                    if let Some((dst, maybe_bytes)) =
-                        self.resolve_published_non_pc_disk_image(beat_id, ws_path)
-                    {
-                        pre_compact_effective.push((
-                            beat_id.clone(),
-                            ws_path.clone(),
-                            dst,
-                            maybe_bytes.map(Arc::<[u8]>::from),
-                        ));
+                    if let Some(prov) = self.resolve_host_disk_provenance(beat_id, ws_path) {
+                        pre_compact_effective.push((beat_id.clone(), ws_path.clone(), prov));
                     }
                 }
             }
@@ -3917,20 +4065,24 @@ impl Session {
         let compacted = removed > 0;
         if compacted && !pre_compact_effective.is_empty() {
             let h = self.workspace.history();
-            for (beat_id, ws_path, dst, bytes_opt) in pre_compact_effective {
+            for (beat_id, ws_path, prov) in pre_compact_effective {
                 if let Some(beat) = h.get_beat(&beat_id) {
                     // Preserve provenance on any surviving beat whose recomputed `ops` now touch
-                    // `ws_path` (or whose ancestor was compacted away).
+                    // `ws_path` (or whose ancestor was compacted away), or when pinning `MemoryOnly`.
                     let touched = beat
                         .ops
                         .iter()
                         .any(|op| op.touched_paths().iter().any(|p| p == &ws_path));
-                    if touched || !beat.compacted_ancestors.is_empty() || beat.compacted_parent_hops > 0 {
+                    if touched
+                        || !beat.compacted_ancestors.is_empty()
+                        || beat.compacted_parent_hops > 0
+                        || matches!(prov, HostDiskProvenance::MemoryOnly)
+                    {
                         self.beat_host_disk_images
                             .entry(beat_id)
                             .or_default()
                             .entry(ws_path)
-                            .or_insert((dst, bytes_opt));
+                            .or_insert(prov);
                     }
                 }
             }
@@ -3960,50 +4112,68 @@ impl Session {
         removed
     }
 
-    /// Resolve the published disk state (`Some((dst, Some(bytes)))` = file bytes, `Some((dst, None))`
-    /// = missing/deleted) for a non-`.pc` path at `target_beat_id`. Returns `None` if
-    /// `target_beat_id` only mutated `ws_path` in memory (never published to disk) or has no
-    /// published disk lineage for `ws_path`.
-    pub(crate) fn resolve_published_non_pc_disk_image(
+    /// M35 (`P1-03`): Resolve the explicit [`HostDiskProvenance`] for a non-`.pc` path at
+    /// `target_beat_id` (distinguishing `Published`, `PublishedDeleted`, `MemoryOnly`, and
+    /// `None` = no published lineage) without copying byte buffers.
+    pub(crate) fn resolve_host_disk_provenance(
         &self,
         target_beat_id: &str,
         ws_path: &str,
-    ) -> Option<(PathBuf, Option<Vec<u8>>)> {
-        if let Some((dst, bytes)) = self
+    ) -> Option<HostDiskProvenance> {
+        if let Some(prov) = self
             .beat_host_disk_images
             .get(target_beat_id)
             .and_then(|m| m.get(ws_path))
         {
-            return Some((dst.clone(), bytes.as_ref().map(|b| b.to_vec())));
+            return Some(prov.clone());
         }
         let h = self.workspace.history();
         // If `target_beat_id` itself directly modified `ws_path` without recording a published
-        // disk image, it was a memory-only edit (`write_code_file`) — NEVER flush it to disk!
+        // disk image, it was a memory-only edit (`write_code_file`) — preserve `MemoryOnly`!
         if let Some(beat) = h.get_beat(target_beat_id) {
             let beat_touched_path = beat
                 .ops
                 .iter()
                 .any(|op| op.touched_paths().iter().any(|p| *p == ws_path));
             if beat_touched_path {
-                return None;
+                return Some(HostDiskProvenance::MemoryOnly);
             }
         }
         // Otherwise walk backwards on `main`'s undo stack from `target_beat_id` to find the
-        // nearest beat with a published disk image for `ws_path` (e.g., an intervening `.pc`-only
-        // beat between two host-file Keeps).
+        // nearest beat with a published disk image for `ws_path` (skipping `MemoryOnly` markers
+        // on earlier beats because memory-only edits did not alter disk state for later beats).
         let stack = h.undo_stack();
         if let Some(pos) = stack.iter().rposition(|id| id == target_beat_id) {
             for earlier_id in stack[..pos].iter().rev() {
-                if let Some((dst, bytes)) = self
+                if let Some(prov) = self
                     .beat_host_disk_images
                     .get(earlier_id)
                     .and_then(|m| m.get(ws_path))
                 {
-                    return Some((dst.clone(), bytes.as_ref().map(|b| b.to_vec())));
+                    if !matches!(prov, HostDiskProvenance::MemoryOnly) {
+                        return Some(prov.clone());
+                    }
                 }
             }
         }
         None
+    }
+
+    /// Resolve the published disk state (`Some((dst, Some(bytes)))` = file bytes, `Some((dst, None))`
+    /// = missing/deleted) for a non-`.pc` path at `target_beat_id`. Returns `None` if
+    /// `target_beat_id` is `MemoryOnly` (never published to disk) or has no published disk lineage.
+    pub(crate) fn resolve_published_non_pc_disk_image(
+        &self,
+        target_beat_id: &str,
+        ws_path: &str,
+    ) -> Option<(PathBuf, Option<Vec<u8>>)> {
+        match self.resolve_host_disk_provenance(target_beat_id, ws_path) {
+            Some(HostDiskProvenance::Published { dst, bytes }) => {
+                Some((dst, Some(bytes.to_vec())))
+            }
+            Some(HostDiskProvenance::PublishedDeleted { dst }) => Some((dst, None)),
+            Some(HostDiskProvenance::MemoryOnly) | None => None,
+        }
     }
 
     /// Compute the complete set of workspace paths affected by navigating `prev_beat_id -> current

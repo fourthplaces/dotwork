@@ -927,6 +927,10 @@ pub fn tools_list_for_profile(profile: dotwork_mcp_schema::ToolProfile) -> Value
                     "refName": { "type": "string" },
                     "label": { "type": "string" },
                     "externalRef": { "type": "string", "description": "Optional external VCS ref (e.g. git commit SHA)." },
+                    "confirmMetadata": { "type": "boolean", "description": "Set true (with omitted or empty `ops`) to explicitly confirm the Take's metadata and record a durable conflict-resolution tombstone beat." },
+                    "expectedBeatId": { "type": "string", "description": "Optional expected Take tip beatId when confirming metadata." },
+                    "expectedTreeSha256": { "type": "string", "description": "Optional expected Take treeSha256 when confirming metadata." },
+                    "resolvePaths": { "type": "array", "items": { "type": "string" }, "description": "Optional subset of conflicted metadata field paths to confirm." },
                     "ops": {
                         "type": "array",
                         "items": {
@@ -947,7 +951,7 @@ pub fn tools_list_for_profile(profile: dotwork_mcp_schema::ToolProfile) -> Value
                         }
                     }
                 },
-                "required": ["sessionId", "refName", "ops"]
+                "required": ["sessionId", "refName"]
             }
         }),
         json!({

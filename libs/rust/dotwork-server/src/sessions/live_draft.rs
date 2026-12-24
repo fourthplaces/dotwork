@@ -199,6 +199,30 @@ pub(super) fn diff_tree_paths(base: &TreeView<'_>, draft: &TreeView<'_>) -> Vec<
     out
 }
 
+/// M35 (`P2-02`): Single canonical resolver for a Take's effective unresolved hydrated metadata
+/// conflicts, shared across Manifest, Prepare (ancestor + non-ancestor), and Keep so all three
+/// agree strictly on conflicted Takes (including conflicted ancestor Takes).
+pub(super) fn collect_effective_take_unresolved_conflicts(
+    s: &super::Session,
+    ref_key: &str,
+    draft_beat: &str,
+) -> Vec<crate::history_engine::CompositionConflict> {
+    let mut out: Vec<crate::history_engine::CompositionConflict> = Vec::new();
+    if let Some(list) = s.draft_hydrated_meta_conflicts.get(ref_key) {
+        for c in list {
+            if !out.iter().any(|e| e.path == c.path && e.reason == c.reason) {
+                out.push(c.clone());
+            }
+        }
+    }
+    for c in s.resolve_beat_hydrated_meta_conflicts(draft_beat) {
+        if !out.iter().any(|e| e.path == c.path && e.reason == c.reason) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// P2.2 + P1-7: Count ALL beats reachable from `ref_name`'s tip (traversing BOTH `parent_id` AND
 /// `merge_parents`) that are NOT reachable from `main`, deduplicating shared `compacted_ancestors`
 /// across diamond DAG paths so displayed unsaved beat counts stay exact across compaction & merges!
@@ -1142,11 +1166,13 @@ pub(super) fn commit_post_publish_disk_images(
     // Seed `prev_main_beat_id` with any already-published non-`.pc` entries from the nearest
     // earlier beat on the undo stack (in case an intervening `.pc`-only beat sat between Keeps).
     if let Some(p_pos) = prev_pos {
-        let mut carried: BTreeMap<String, (PathBuf, Option<std::sync::Arc<[u8]>>)> = BTreeMap::new();
+        let mut carried: BTreeMap<String, super::HostDiskProvenance> = BTreeMap::new();
         for earlier_id in stack[..p_pos].iter().rev() {
             if let Some(m) = s.beat_host_disk_images.get(earlier_id) {
                 for (k, v) in m {
-                    carried.entry(k.clone()).or_insert_with(|| v.clone());
+                    if !matches!(v, super::HostDiskProvenance::MemoryOnly) {
+                        carried.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
                 }
             }
         }
@@ -1159,13 +1185,24 @@ pub(super) fn commit_post_publish_disk_images(
         }
     }
 
+    let make_prov = |dst: &PathBuf, bytes_opt: Option<std::sync::Arc<[u8]>>| -> super::HostDiskProvenance {
+        match bytes_opt {
+            Some(bytes) => super::HostDiskProvenance::Published {
+                dst: dst.clone(),
+                bytes,
+            },
+            None => super::HostDiskProvenance::PublishedDeleted { dst: dst.clone() },
+        }
+    };
+
     for (ws_path, (dst, orig_opt)) in &prev_disk_images {
         let orig_arc: Option<std::sync::Arc<[u8]>> =
             orig_opt.as_ref().map(|v| std::sync::Arc::from(v.as_slice()));
+        let orig_prov = make_prov(dst, orig_arc);
         s.beat_host_disk_images
             .entry(prev_main_beat_id.to_string())
             .or_default()
-            .insert(ws_path.clone(), (dst.clone(), orig_arc.clone()));
+            .insert(ws_path.clone(), orig_prov.clone());
         if let Some(p_pos) = prev_pos {
             for earlier_id in &stack[..p_pos] {
                 let already = s
@@ -1173,9 +1210,9 @@ pub(super) fn commit_post_publish_disk_images(
                     .get(earlier_id)
                     .is_some_and(|m| m.contains_key(ws_path));
                 if !already {
-                    // NEVER backfill a beat that directly mutated `ws_path` in memory
-                    // (`write_code_file`) without publishing to disk — otherwise restoring that
-                    // memory-only beat would flush unpublished bytes to disk!
+                    // M35 (`P1-03`): Explicitly stamp `MemoryOnly` on beats that directly mutated
+                    // `ws_path` in memory (`write_code_file`) without publishing to disk so
+                    // navigation sync and compaction preserve their nonpublication status!
                     let is_memory_only_edit = s
                         .workspace
                         .history()
@@ -1186,14 +1223,18 @@ pub(super) fn commit_post_publish_disk_images(
                                 .any(|op| op.touched_paths().iter().any(|p| *p == ws_path))
                         });
                     if is_memory_only_edit {
+                        s.beat_host_disk_images
+                            .entry(earlier_id.clone())
+                            .or_default()
+                            .insert(ws_path.clone(), super::HostDiskProvenance::MemoryOnly);
                         continue;
                     }
                     // For all non-memory-only earlier beats (including `b0` loaded from disk and
-                    // intervening `.pc`-only beats), disk held `orig_arc` prior to this publish!
+                    // intervening `.pc`-only beats), disk held `orig_prov` prior to this publish!
                     s.beat_host_disk_images
                         .entry(earlier_id.clone())
                         .or_default()
-                        .insert(ws_path.clone(), (dst.clone(), orig_arc.clone()));
+                        .insert(ws_path.clone(), orig_prov.clone());
                 }
             }
         }
@@ -1207,7 +1248,7 @@ pub(super) fn commit_post_publish_disk_images(
     for (ws_path, dst, new_opt) in written_non_pc {
         let new_arc: Option<std::sync::Arc<[u8]>> =
             new_opt.as_ref().map(|v| std::sync::Arc::from(v.as_slice()));
-        new_map.insert(ws_path.clone(), (dst.clone(), new_arc));
+        new_map.insert(ws_path.clone(), make_prov(&dst, new_arc));
     }
     if !new_map.is_empty() {
         s.beat_host_disk_images
@@ -1761,7 +1802,7 @@ pub(super) fn prepare_project_json_meta_disk_op_with_mode(
     allowed_roots: &[PathBuf],
     is_navigation: bool,
 ) -> Result<Option<PlannedProjectManifestMeta>, String> {
-    if pre_meta == post_meta || s.is_archive_session() {
+    if s.is_archive_session() {
         return Ok(None);
     }
     let Some(sp) = s.source_path.as_deref() else {
@@ -1778,6 +1819,42 @@ pub(super) fn prepare_project_json_meta_disk_op_with_mode(
     let mut post_proj = post_meta.clone();
     post_proj.last_style_id = None;
     if pre_proj == post_proj {
+        // M35: On document-only navigation (`is_navigation == true`), `project.json` on disk needs
+        // no write, BUT if a cooperating session updated `project.json` on disk (so disk differs
+        // from the navigated checkpoint's old `meta_after`), return a read-only projection plan
+        // (`disk_op: None`) so the live workspace retains the effective merged manifest projection!
+        if is_navigation {
+            let manifest_path = sp.join("project.json");
+            if let Ok(meta) = std::fs::symlink_metadata(&manifest_path) {
+                if !meta.file_type().is_symlink() && meta.file_type().is_file() {
+                    let canon_manifest = SessionStore::canonical_or_absolute(&manifest_path);
+                    let in_roots = allowed_roots.is_empty()
+                        || allowed_roots
+                            .iter()
+                            .any(|r| canon_manifest.starts_with(&SessionStore::canonical_or_absolute(r)));
+                    if in_roots {
+                        if let Ok(existing_bytes) = std::fs::read(&manifest_path) {
+                            let existing_fp = super::sha256_hex(&existing_bytes);
+                            if let Ok(existing_manifest) =
+                                serde_json::from_slice::<crate::dotproj::DotprojManifest>(&existing_bytes)
+                            {
+                                let mut disk_proj = manifest_to_meta_projection(&existing_manifest);
+                                disk_proj.last_style_id = None;
+                                let mut live_proj = s.workspace.meta().clone();
+                                live_proj.last_style_id = None;
+                                if disk_proj != live_proj {
+                                    return Ok(Some(PlannedProjectManifestMeta {
+                                        disk_op: None,
+                                        next_manifest: existing_manifest,
+                                        next_fp: existing_fp,
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         return Ok(None);
     }
 
@@ -2591,6 +2668,7 @@ impl SessionStore {
                 }
                 tx.next_meta = Some(merged_meta);
             }
+            tmp_history.begin_deferred_compaction();
             let commit_out = tmp_history
                 .commit_tx_on(
                     &take_ref,
@@ -2675,6 +2753,9 @@ impl SessionStore {
         s.draft_requested_scopes = tmp_scopes;
         s.draft_hydrated_meta_conflicts = tmp_hydrated_meta_conflicts;
         s.beat_hydrated_meta_conflicts = tmp_beat_hydrated_meta_conflicts;
+        // M35 (`P1-02`): Run session-aware compaction ONLY AFTER all reconstructed side maps are
+        // installed onto `s`, so threshold auto-compaction preserves beat-keyed conflict provenance!
+        s.maybe_auto_compact_and_prune();
         s.persisted_drafts_hydrated = true;
         s.persisted_draft_generation = loaded_gen;
         s.persisted_draft_head_exists = true;
@@ -2744,11 +2825,9 @@ impl SessionStore {
                     // be visible as active drafts (`hasDraft: true`) in the manifest and Live Bar!
                     let meta_changed = !is_ancestor
                         && draft_view.tree_snapshot().meta != main_view.tree_snapshot().meta;
-                    let has_unresolved_conflicts = s
-                        .draft_hydrated_meta_conflicts
-                        .get(ref_key)
-                        .is_some_and(|v| !v.is_empty())
-                        || !s.resolve_beat_hydrated_meta_conflicts(&draft_beat).is_empty();
+                    let has_unresolved_conflicts =
+                        !collect_effective_take_unresolved_conflicts(s, ref_key, &draft_beat)
+                            .is_empty();
                     let has_any_draft = !changes.is_empty() || meta_changed || has_unresolved_conflicts;
                     let ahead = if is_ancestor {
                         if has_any_draft { 1 } else { 0 }
@@ -3427,7 +3506,9 @@ impl SessionStore {
         // lock-checked, review-requiring changes bound into `draftTreeSha256`!
         if let Some(draft_beat) = h.resolve_ref(ref_key) {
             if h.lca_beat(h.live_beat_id(), draft_beat).as_deref() == Some(draft_beat) {
-                if pending_deletes.is_empty() {
+                let unresolved_conflicts =
+                    collect_effective_take_unresolved_conflicts(s, ref_key, draft_beat);
+                if pending_deletes.is_empty() && unresolved_conflicts.is_empty() {
                     return Ok(json!({
                         "refName": ref_key,
                         "beatId": draft_beat,
@@ -3454,15 +3535,36 @@ impl SessionStore {
                     );
                 let compat = if !locked_conflicts.is_empty() {
                     CommitCompatibility::BlockedByLock
+                } else if !unresolved_conflicts.is_empty() {
+                    CommitCompatibility::HasConflicts
                 } else {
                     CommitCompatibility::Clean
                 };
-                let reason = if !locked_conflicts.is_empty() {
-                    format!("Blocked by FieldLock(s): {}", locked_conflicts.join(", "))
+                let (verdict_status, reason) = if !locked_conflicts.is_empty() {
+                    (
+                        "blocked",
+                        format!("Blocked by FieldLock(s): {}", locked_conflicts.join(", ")),
+                    )
+                } else if !unresolved_conflicts.is_empty() {
+                    (
+                        "blocked",
+                        format!(
+                            "Take has {} unresolved metadata conflict(s): {}",
+                            unresolved_conflicts.len(),
+                            unresolved_conflicts
+                                .iter()
+                                .map(|c| c.reason.as_str())
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        ),
+                    )
                 } else {
-                    format!(
-                        "Deletes {} staged host file(s) from disk.",
-                        pending_deletes.len()
+                    (
+                        "requireReview",
+                        format!(
+                            "Deletes {} staged host file(s) from disk.",
+                            pending_deletes.len()
+                        ),
                     )
                 };
                 return Ok(json!({
@@ -3476,12 +3578,12 @@ impl SessionStore {
                     "affectedComponents": Vec::<String>::new(),
                     "affectedComponentCount": 0,
                     "blastRadius": Vec::<Value>::new(),
-                    "compositionConflicts": Vec::<Value>::new(),
+                    "compositionConflicts": unresolved_conflicts,
                     "missingDependencyPaths": Vec::<String>::new(),
                     "lockedConflicts": locked_conflicts,
                     "diagnostics": Vec::<Value>::new(),
                     "gateVerdict": {
-                        "status": "requireReview",
+                        "status": verdict_status,
                         "reason": reason,
                         "unexpectedComponentCount": 0,
                         "affectedFileCount": pending_deletes.len(),
@@ -3491,16 +3593,18 @@ impl SessionStore {
             }
         }
         let mut prepared = prepare_composition(h, MAIN_REF, &picks, &locked_paths, None)?;
-        if let Some(hydrated_conflicts) = s.draft_hydrated_meta_conflicts.get(ref_key) {
-            for c in hydrated_conflicts {
-                if !prepared.composition_conflicts.iter().any(|e| e.path == c.path && e.reason == c.reason) {
-                    prepared.composition_conflicts.push(c.clone());
+        if let Some(draft_beat) = h.resolve_ref(ref_key) {
+            let hydrated_conflicts =
+                collect_effective_take_unresolved_conflicts(s, ref_key, draft_beat);
+            if !hydrated_conflicts.is_empty() {
+                for c in hydrated_conflicts {
+                    if !prepared.composition_conflicts.iter().any(|e| e.path == c.path && e.reason == c.reason) {
+                        prepared.composition_conflicts.push(c);
+                    }
                 }
-            }
-            if !prepared.composition_conflicts.is_empty()
-                && !matches!(prepared.compatibility, CommitCompatibility::BlockedByLock)
-            {
-                prepared.compatibility = CommitCompatibility::HasConflicts;
+                if !matches!(prepared.compatibility, CommitCompatibility::BlockedByLock) {
+                    prepared.compatibility = CommitCompatibility::HasConflicts;
+                }
             }
         }
         if !pending_deletes.is_empty() {
@@ -3813,14 +3917,30 @@ impl SessionStore {
             // - if `pending_deletes` is non-empty -> publish ONLY `pending_deletes` as a new
             //   undoable `record_disk_delete_checkpoint` on `main`, preserving every newer `main`
             //   file untouched!
-            let take_is_ancestor_of_main = {
+            let (take_is_ancestor_of_main, ancestor_unresolved_conflicts) = {
                 let h = s.workspace.history();
                 if let Some(draft_beat) = h.resolve_ref(&ref_key) {
-                    h.lca_beat(h.live_beat_id(), draft_beat).as_deref() == Some(draft_beat)
+                    let is_anc = h.lca_beat(h.live_beat_id(), draft_beat).as_deref() == Some(draft_beat);
+                    let conflicts =
+                        collect_effective_take_unresolved_conflicts(s, &ref_key, draft_beat);
+                    (is_anc, conflicts)
                 } else {
-                    false
+                    (false, Vec::new())
                 }
             };
+            // M35 (`P2-02`): Manifest, Prepare, and Keep MUST agree on conflicted ancestor Takes —
+            // NEVER silently retire or publish an ancestor Take carrying unresolved metadata conflicts!
+            if take_is_ancestor_of_main && !ancestor_unresolved_conflicts.is_empty() {
+                return Err(format!(
+                    "Save has {} conflict(s): {}",
+                    ancestor_unresolved_conflicts.len(),
+                    ancestor_unresolved_conflicts
+                        .iter()
+                        .map(|c| c.reason.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ));
+            }
             if take_is_ancestor_of_main && pending_deletes.is_empty() {
                 let beat_id = s.workspace.history().live_beat_id().to_string();
                 let tree_sha = s.workspace.history().live_tree_sha256().to_string();
@@ -3901,15 +4021,19 @@ impl SessionStore {
                         &locked_paths,
                         None,
                     )?;
-                    if let Some(hydrated_conflicts) = s.draft_hydrated_meta_conflicts.get(&ref_key) {
+                    let hydrated_conflicts = s
+                        .workspace
+                        .history()
+                        .resolve_ref(&ref_key)
+                        .map(|db| collect_effective_take_unresolved_conflicts(s, &ref_key, db))
+                        .unwrap_or_default();
+                    if !hydrated_conflicts.is_empty() {
                         for c in hydrated_conflicts {
                             if !prepared.composition_conflicts.iter().any(|e| e.path == c.path && e.reason == c.reason) {
-                                prepared.composition_conflicts.push(c.clone());
+                                prepared.composition_conflicts.push(c);
                             }
                         }
-                        if !prepared.composition_conflicts.is_empty()
-                            && !matches!(prepared.compatibility, CommitCompatibility::BlockedByLock)
-                        {
+                        if !matches!(prepared.compatibility, CommitCompatibility::BlockedByLock) {
                             prepared.compatibility = CommitCompatibility::HasConflicts;
                         }
                     }

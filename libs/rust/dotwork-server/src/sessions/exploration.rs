@@ -425,14 +425,24 @@ impl SessionStore {
 
         let take_ref = format!("{EXPLORATION_TAKE_PREFIX}{exploration_id}/{candidate_id}-r{revision}");
         let mut s = self.try_write_session(workspace_id)?;
-        let history = s.workspace.history_mut();
-        if history.create_take(&take_ref, None).is_err() {
+        // M35 (`P1-02`): Route exploration Take staging through deferred session-aware compaction
+        // so threshold auto-compaction NEVER drops beat-keyed conflict/host provenance!
+        s.workspace.history_mut().begin_deferred_compaction();
+        if s.workspace.history_mut().create_take(&take_ref, None).is_err() {
+            s.maybe_auto_compact_and_prune();
             return None;
         }
-        if history
-            .commit_tx_on(&take_ref, tx, BeatKind::AiTurn, true, None, Vec::new(), None)
-            .is_err()
-        {
+        let committed = s.workspace.history_mut().commit_tx_on(
+            &take_ref,
+            tx,
+            BeatKind::AiTurn,
+            true,
+            None,
+            Vec::new(),
+            None,
+        );
+        s.maybe_auto_compact_and_prune();
+        if committed.is_err() {
             return None;
         }
         Some(take_ref)
