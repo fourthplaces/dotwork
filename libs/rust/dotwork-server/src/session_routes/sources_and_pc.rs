@@ -793,6 +793,45 @@ pub(super) async fn get_live_draft_manifest(
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LiveDraftManifestStreamQuery {
+    #[serde(default, alias = "ref")]
+    pub(super) ref_name: Option<String>,
+    #[serde(default)]
+    pub(super) since: Option<String>,
+}
+
+pub(super) async fn get_live_draft_manifest_stream(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(query): Query<LiveDraftManifestStreamQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let ref_name = match parse_optional_draft_ref(query.ref_name.as_deref()) {
+        Ok(r) => r.map(str::to_string),
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e })))
+                .into_response();
+        }
+    };
+    let since = query
+        .since
+        .filter(|s| !s.trim().is_empty())
+        .map(live_view::Cursor);
+    let view = crate::live_views::draft_manifest_live_view(store);
+    crate::live_views::deliver_live_view(
+        view,
+        crate::live_views::DraftManifestQuery {
+            session_id: id,
+            ref_name,
+        },
+        since,
+        &headers,
+    )
+    .await
+}
+
 pub(super) async fn get_live_draft_source_map(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,

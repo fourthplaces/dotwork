@@ -36,6 +36,14 @@ const TS_TARGETS = [
     runtimeImport: '../runtime.ts',
     syncRuntime: false,
   },
+  {
+    name: 'bundler-core',
+    machinesDir: join(ROOT, 'libs/bundler-core/machines'),
+    outDir: join(ROOT, 'libs/bundler-core/src/machines/contexts'),
+    runtimeDir: join(ROOT, 'libs/bundler-core/src/machines'),
+    runtimeImport: '../runtime.ts',
+    syncRuntime: true,
+  },
 ];
 
 export function readPinnedTinkertankRev(root = ROOT) {

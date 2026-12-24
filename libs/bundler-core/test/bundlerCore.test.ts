@@ -2148,14 +2148,6 @@ test('M35 P1-07 + P2-01: deterministic barrier tests for compilePc/SSE/gap retir
         token: 'tok-m35',
       },
     });
-    const priv = ctrl as unknown as {
-      subscribedOverrideRefs: Set<string>;
-      overrideRefManifests: Map<string, unknown>;
-      overrideRefSubGen: Map<string, number>;
-      overrideRefReqSeq: Map<string, number>;
-      overrideRefAppliedSeq: Map<string, number>;
-      overrideRefInFlight: Map<string, number>;
-    };
     const events: OverlayUpdateEvent[] = [];
     ctrl.onUpdate((ev) => events.push(ev));
 
@@ -2164,7 +2156,7 @@ test('M35 P1-07 + P2-01: deterministic barrier tests for compilePc/SSE/gap retir
     //    MUST NOT resurrect `take/B`!
     await ctrl.refreshManifest();
     await ctrl.refreshManifestForRef('take/B');
-    assert.equal(priv.subscribedOverrideRefs.has('take/B'), true);
+    assert.equal(ctrl.getStateSnapshot().subscribedRefs.includes('take/B'), true);
 
     const compileBarrier = armBarrier('compile');
     compileTree = 'tree-B-T2';
@@ -2175,16 +2167,16 @@ test('M35 P1-07 + P2-01: deterministic barrier tests for compilePc/SSE/gap retir
     const compileRes = await compilePromise;
     assert.equal(compileRes.ok, false, 'M35 P1-07: retired compilePc MUST fail closed');
     assert.equal(
-      priv.subscribedOverrideRefs.has('take/B'),
+      ctrl.getStateSnapshot().subscribedRefs.includes('take/B'),
       false,
       'M35 P1-07: compilePc mismatch MUST NOT resurrect unsubscribed take/B!',
     );
     assert.equal(
-      priv.overrideRefManifests.has('take/B'),
+      ctrl.getStateSnapshot().cachedRefs.includes('take/B'),
       false,
-      'M35 P1-07: compilePc MUST NOT repopulate overrideRefManifests for retired take/B!',
+      'M35 P1-07: compilePc MUST NOT repopulate overrideCache for retired take/B!',
     );
-    assert.equal(priv.overrideRefSubGen.size, 0);
+    assert.equal(ctrl.getStateSnapshot().subGenCount, 0);
 
     // 2. P1-07 catch fallback: retire `take/B-fail` while initial manifest fetch fails -> NO placeholder cache!
     const failBarrier = armBarrier('manifest:take/B-fail');
@@ -2195,8 +2187,8 @@ test('M35 P1-07 + P2-01: deterministic barrier tests for compilePc/SSE/gap retir
     failBarrier.release();
     const failRes = await failCompile;
     assert.equal(failRes.ok, false);
-    assert.equal(priv.overrideRefManifests.has('take/B-fail'), false);
-    assert.equal(priv.subscribedOverrideRefs.has('take/B-fail'), false);
+    assert.equal(ctrl.getStateSnapshot().cachedRefs.includes('take/B-fail'), false);
+    assert.equal(ctrl.getStateSnapshot().subscribedRefs.includes('take/B-fail'), false);
 
     // 3. Deterministic SSE & gap-recovery retirement barriers: unsubscribe WHILE each refresh is suspended!
     await ctrl.refreshManifestForRef('take/sse-race');
@@ -2221,8 +2213,8 @@ test('M35 P1-07 + P2-01: deterministic barrier tests for compilePc/SSE/gap retir
       0,
       'M35: retiring during suspended SSE refresh MUST NOT emit notification!',
     );
-    assert.equal(priv.subscribedOverrideRefs.has('take/sse-race'), false);
-    assert.equal(priv.overrideRefManifests.has('take/sse-race'), false);
+    assert.equal(ctrl.getStateSnapshot().subscribedRefs.includes('take/sse-race'), false);
+    assert.equal(ctrl.getStateSnapshot().cachedRefs.includes('take/sse-race'), false);
 
     // Gap-recovery barrier + clearOverrideRefSubscriptions teardown
     await ctrl.refreshManifestForRef('take/gap-race');
@@ -2240,8 +2232,8 @@ test('M35 P1-07 + P2-01: deterministic barrier tests for compilePc/SSE/gap retir
       0,
       'M35: clearOverrideRefSubscriptions during suspended gap recovery MUST NOT emit notification!',
     );
-    assert.equal(priv.subscribedOverrideRefs.size, 0);
-    assert.equal(priv.overrideRefManifests.size, 0);
+    assert.equal(ctrl.getStateSnapshot().subscribedCount, 0);
+    assert.equal(ctrl.getStateSnapshot().cachedCount, 0);
     ctrl.stopEventStream();
 
     // 4. P2-01: Mount and retire 200 distinct Take names -> ALL bookkeeping maps MUST return to 0!
@@ -2250,12 +2242,47 @@ test('M35 P1-07 + P2-01: deterministic barrier tests for compilePc/SSE/gap retir
       await ctrl.refreshManifestForRef(r);
       ctrl.unsubscribeOverrideRef(r);
     }
-    assert.equal(priv.overrideRefSubGen.size, 0, 'M35 P2-01: overrideRefSubGen must stay strictly bounded (0 at rest)!');
-    assert.equal(priv.overrideRefReqSeq.size, 0, 'M35 P2-01: overrideRefReqSeq must stay 0 at rest!');
-    assert.equal(priv.overrideRefAppliedSeq.size, 0, 'M35 P2-01: overrideRefAppliedSeq must stay 0 at rest!');
-    assert.equal(priv.overrideRefInFlight.size, 0, 'M35 P2-01: overrideRefInFlight must stay 0 at rest!');
+    const finalSnap = ctrl.getStateSnapshot();
+    assert.equal(finalSnap.subGenCount, 0, 'M35 P2-01: subGenCount must stay strictly bounded (0 at rest)!');
+    assert.equal(finalSnap.reqSeqCount, 0, 'M35 P2-01: reqSeqCount must stay 0 at rest!');
+    assert.equal(finalSnap.appliedSeqCount, 0, 'M35 P2-01: appliedSeqCount must stay 0 at rest!');
+    assert.equal(finalSnap.inFlightCount, 0, 'M35 P2-01: inFlightCount must stay 0 at rest!');
   } finally {
     globalThis.fetch = origFetch;
     fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('Tinkertank autoVerifyContext chaos fuzzing proves all 4 DraftOverlaySpec properties', async () => {
+  const { autoVerifyContext } = await import('../src/machines/testing.ts');
+  const { DraftOverlaySpec, draftOverlayPure } = await import('../src/index.ts');
+  const sampleManifest = {
+    sessionId: 'sess-fuzz',
+    refName: 'take/fuzz',
+    hasDraft: true,
+    unsavedBeats: 1,
+    mainBeatId: 'b-1',
+    mainTreeSha256: 'main-sha',
+    draftBeatId: 'b-2',
+    draftTreeSha256: 'draft-sha',
+    changedPaths: [],
+    pcFiles: ['card.pc'],
+    designerReady: true,
+    designerProvider: 'local',
+    designerModel: 'none',
+  };
+  const report = await autoVerifyContext(DraftOverlaySpec, draftOverlayPure, {
+    runs: 80,
+    stepsPerRun: 40,
+    seed: 20261224,
+    requiredStates: ['flow.ready'],
+    valueSamples: {
+      LiveDraftManifestVal: [sampleManifest],
+    },
+  });
+  assert.equal(report.steps, 1000);
+  assert.ok(report.visitedStates.includes('flow.ready'));
+  for (const [prop, catches] of Object.entries(report.propertyMutationCatches)) {
+    assert.ok(catches > 0, `expected non-vacuous mutation catches for "${prop}"`);
   }
 });

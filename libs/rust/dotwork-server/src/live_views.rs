@@ -79,6 +79,13 @@ pub struct PcTreeQuery {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DraftManifestQuery {
+    pub session_id: String,
+    pub ref_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RoomThreadsQuery {
     pub session_id: String,
     pub status: Option<ThreadStatus>,
@@ -143,6 +150,22 @@ fn is_staging_topic(event_type: &str) -> bool {
             | "variation_previewed"
             | "variation_applied"
             | "variation_dismissed"
+            | "session_opened"
+            | "session_restored"
+    )
+}
+
+fn is_draft_manifest_topic(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "live_draft_updated"
+            | "live_draft_saved"
+            | "live_draft_discarded"
+            | "reconcile_committed"
+            | "pc_updated"
+            | "pc_files_changed"
+            | "undo"
+            | "redo"
             | "session_opened"
             | "session_restored"
     )
@@ -312,6 +335,38 @@ pub fn pc_tree_live_view(
         },
         move |q: &PcTreeQuery| {
             session_wakeups_for(topic_store.clone(), q.session_id.clone(), is_pc_topic)
+        },
+        None,
+    )
+}
+
+/// Cursor-resumable LiveView of a session's Live Draft Take manifest (HMAC-signed cursor +
+/// automatic `replace` / `unchanged` / `revoke` SSE frames speaking `@fourthplaces/live-view`).
+pub fn draft_manifest_live_view(
+    store: Arc<SessionStore>,
+) -> Defined<DraftManifestQuery, serde_json::Value, Never> {
+    let host = store.live_host().clone();
+    let read_store = store.clone();
+    let topic_store = store;
+    host.define(
+        Binding {
+            reader: "dotwork-local".to_string(),
+            authority_scope: "session".to_string(),
+            representation: "dotwork/draft-manifest/v1".to_string(),
+        },
+        move |q: DraftManifestQuery| {
+            let st = read_store.clone();
+            Box::pin(async move {
+                st.live_draft_manifest(&q.session_id, q.ref_name.as_deref())
+                    .map_err(|_| ReadError::Revoked)
+            })
+        },
+        move |q: &DraftManifestQuery| {
+            session_wakeups_for(
+                topic_store.clone(),
+                q.session_id.clone(),
+                is_draft_manifest_topic,
+            )
         },
         None,
     )

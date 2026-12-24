@@ -1,0 +1,121 @@
+// Tinkertank statechart owning DraftOverlayController's mode, default manifest sequencing,
+// explicit `?take=` override subscription generations, bounded 32-entry LRU manifest cache,
+// and in-flight reference counting.
+//
+// Replaces 12 hand-rolled mutable Maps & sequence counters in `libs/bundler-core/src/overlay.ts`
+// with a single deterministic machine verified by Tinkertank `autoVerifyContext`.
+
+context draftOverlay (layer: domain) {
+  value type LiveDraftManifestVal from "../../overlayTypes.ts"
+
+  struct OverrideCacheEntry {
+    manifest: LiveDraftManifestVal?,
+    treeSha256: string,
+    changedPaths: string[],
+    hasDraft: bool,
+  }
+
+  struct OverrideSubEntry {
+    gen: u64,
+    knownPaths: string[],
+    lastTreeSha: string,
+  }
+
+  struct OverrideAcceptedEntry {
+    manifest: LiveDraftManifestVal,
+    treeSha256: string,
+    changedPaths: string[],
+  }
+
+  struct OverlayStateView {
+    mode: "draft" | "disk",
+    manifest: LiveDraftManifestVal?,
+    manifestReqSeq: u64,
+    appliedManifestReqSeq: u64,
+    watchingExplicitMain: bool,
+    nextSubGen: u64,
+    subscribedCount: u64,
+    cachedCount: u64,
+    subGenCount: u64,
+    reqSeqCount: u64,
+    appliedSeqCount: u64,
+    inFlightCount: u64,
+    subscribedRefs: string[],
+    cachedRefs: string[],
+    overrideSubs: Record<string, OverrideSubEntry>,
+    overrideCache: Record<string, OverrideCacheEntry>,
+    overrideLastAccepted: Record<string, OverrideAcceptedEntry>,
+    overrideReqSeq: Record<string, u64>,
+    overrideAppliedSeq: Record<string, u64>,
+    overrideInFlight: Record<string, u64>,
+  }
+
+  in setMode(mode: "draft" | "disk")
+  in markWatchingExplicitMain
+  in beginMainFetch
+  in commitMainManifest(seq: u64, manifest: LiveDraftManifestVal)
+  in subscribeOverride(refName: string, knownPaths: string[], treeSha256: string)
+  in beginOverrideOp(refName: string, bumpReqSeq: bool)
+  in endOverrideOp(refName: string)
+  in commitOverrideManifest(
+    refName: string,
+    startGen: u64,
+    seq: u64,
+    manifest: LiveDraftManifestVal,
+    treeSha256: string,
+    changedPaths: string[],
+    knownPaths: string[],
+    hasDraft: bool,
+  )
+  in fallbackCacheOverride(
+    refName: string,
+    startGen: u64,
+    fallbackSeq: u64,
+    treeSha256: string,
+    changedPaths: string[],
+    hasDraft: bool,
+  )
+  in unsubscribeOverride(refName: string)
+  in clearOverrideSubscriptions
+
+  machine flow {
+    data {
+      mode: "draft" | "disk" = "draft"
+      manifest: LiveDraftManifestVal? = null
+      manifestReqSeq: u64 = 0
+      appliedManifestReqSeq: u64 = 0
+      watchingExplicitMain: bool = false
+      nextSubGen: u64 = 1
+      overrideSubs: Record<string, OverrideSubEntry> = {}
+      overrideCache: Record<string, OverrideCacheEntry> = {}
+      overrideCacheOrder: string[] = []
+      overrideLastAccepted: Record<string, OverrideAcceptedEntry> = {}
+      overrideReqSeq: Record<string, u64> = {}
+      overrideAppliedSeq: Record<string, u64> = {}
+      overrideInFlight: Record<string, u64> = {}
+    }
+
+    states initial ready {
+      ready {
+        on setMode
+        on markWatchingExplicitMain
+        on beginMainFetch
+        on commitMainManifest
+        on subscribeOverride
+        on beginOverrideOp
+        on endOverrideOp
+        on commitOverrideManifest
+        on fallbackCacheOverride
+        on unsubscribeOverride
+        on clearOverrideSubscriptions
+      }
+    }
+
+    property "override cache never exceeds 32 entries"
+    property "applied main sequence never exceeds issued main sequence"
+    property "override applied sequence never exceeds issued sequence"
+    property "idle retired override ref retains zero sequence or cache bookkeeping"
+  }
+
+  pub view state: OverlayStateView reads flow
+}

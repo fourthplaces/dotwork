@@ -1326,7 +1326,7 @@ for (const f of all) {
 // Wall 2b & 2c: Zero `in command` pass-through escape hatches AND zero dead `pub fact` / `in` wires in `.machine` files
 const nonGenTsCorpus = all
   .filter((f) => /\.(ts|tsx)$/.test(f.rel) && !f.rel.endsWith('.gen.ts') && !f.rel.includes('/test/'))
-  .map((f) => f.code.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, '""'))
+  .map((f) => f.code.replace(/'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*"|`(?:\\.|[^`\\])*`/g, '""'))
   .join('\n');
 const nonGenRustCorpus = walkFiles(join(root, 'libs', 'rust'))
   .filter((f) => f.endsWith('.rs') && !f.endsWith('_gen.rs'))

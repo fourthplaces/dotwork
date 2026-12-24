@@ -170,6 +170,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             get(get_live_draft_manifest),
         )
         .route(
+            "/api/dotwork/sessions/{id}/draft/live-manifest",
+            get(get_live_draft_manifest_stream),
+        )
+        .route(
             "/api/dotwork/sessions/{id}/draft/source-map",
             get(get_live_draft_source_map),
         )

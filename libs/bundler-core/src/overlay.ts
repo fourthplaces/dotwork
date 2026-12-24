@@ -1,59 +1,28 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DaemonHandle } from './daemon.ts';
+import {
+  createDraftOverlayContext,
+  type DraftOverlayContextHandle,
+  type OverlayStateView,
+} from './machines/contexts/draftOverlay.gen.ts';
+import { draftOverlayPure } from './machines/contexts/draftOverlay.pure.ts';
+import type {
+  CompiledPcModule,
+  LiveDraftChangedPath,
+  LiveDraftManifest,
+  OverlayUpdateEvent,
+  OverlayViewMode,
+} from './overlayTypes.ts';
 
-export type OverlayViewMode = 'draft' | 'disk';
-
-export interface LiveDraftChangedPath {
-  path: string;
-  changeKind: 'added' | 'modified' | 'removed';
-  sha256: string;
-  beforeSha256?: string;
-  mediaType?: string;
-  diskPath?: string | null;
-}
-
-export interface LiveDraftManifest {
-  sessionId: string;
-  refName: string;
-  hasDraft: boolean;
-  unsavedBeats: number;
-  mainBeatId: string;
-  mainTreeSha256: string;
-  draftBeatId?: string | null;
-  draftTreeSha256?: string | null;
-  changedPaths: LiveDraftChangedPath[];
-  pcFiles: string[];
-  pcKeyMode?: 'project-relative' | 'dir-relative';
-  pcDirs?: string[];
-  designerReady: boolean;
-  designerProvider: string;
-  designerModel: string;
-  projectRoot?: string | null;
-}
-
-export interface CompiledPcModule {
-  ok: boolean;
-  pcPath: string;
-  refName: string;
-  treeSha256: string;
-  js?: string;
-  tsx?: string;
-  css?: string;
-  dts?: string;
-  components?: Array<{ name: string; variants: string[] }>;
-  error?: string;
-}
-
-export interface OverlayUpdateEvent {
-  kind: 'draft_updated' | 'draft_saved' | 'draft_discarded' | 'compare_toggled';
-  treeSha256: string;
-  mode: OverlayViewMode;
-  changedPaths: string[];
-  liveCssPatch?: Record<string, string>;
-  refName?: string;
-  sessionId?: string;
-}
+export type {
+  CompiledPcModule,
+  LiveDraftChangedPath,
+  LiveDraftManifest,
+  OverlayStateView,
+  OverlayUpdateEvent,
+  OverlayViewMode,
+};
 
 function realpathSafe(p: string): string {
   const resolved = path.resolve(p);
@@ -116,9 +85,6 @@ function parseDotworkTomlPcDirs(projectRoot: string): string[] {
   while ((match = strRe.exec(dirsChunk)) !== null) {
     const entry = (match[1] ?? match[2] ?? '').trim();
     if (entry && !entry.includes('..')) {
-      // M28 (`P1-11`): Keep ALL configured dirs regardless of current filesystem existence so
-      // `isMultiDir` identity matches `dotwork-server`'s `configured_dirs.len() > 1` rule even
-      // before a configured directory has been created on disk!
       const abs = path.resolve(projectRoot, entry);
       dirs.push(realpathSafe(abs));
     }
@@ -129,9 +95,9 @@ function parseDotworkTomlPcDirs(projectRoot: string): string[] {
 /**
  * Virtual-filesystem Draft Take overlay controller shared by Vite, Webpack, and Next.js plugins.
  *
- * Maps BOTH direct `*.pc` imports AND pre-generated `*.pc.tsx` / `*.pc.css` imports (like
- * Mothership) cleanly onto `TreeView(take/live-bar/default)` when `mode === 'draft'` or
- * `TreeView('main')` when `mode === 'disk'`.
+ * All overlay mode, manifest sequencing, override-ref generation fencing, bounded 32-entry LRU
+ * cache, and in-flight reference counting live inside the Tinkertank `draftOverlay` machine
+ * (`libs/bundler-core/machines/draftOverlay.machine`) with runtime property enforcement!
  */
 export class DraftOverlayController {
   readonly daemon: DaemonHandle;
@@ -141,139 +107,10 @@ export class DraftOverlayController {
   readonly tokenPrefix?: string;
 
   private readonly projectRootCanon: string;
-  private mode: OverlayViewMode = 'draft';
-  private manifest: LiveDraftManifest | null = null;
-  private manifestReqSeq = 0;
-  private appliedManifestReqSeq = 0;
+  private readonly stateMachine: DraftOverlayContextHandle;
   private compileCache = new Map<string, CompiledPcModule>();
-  private overrideRefManifests = new Map<
-    string,
-    { manifest?: LiveDraftManifest; treeSha256: string; changedPaths: string[]; hasDraft: boolean }
-  >();
-  // M28/M30 (`P1-09`, `P2-04`, `P2-05`): Independent monotonic request/applied sequence fences,
-  // in-flight counters, and last-accepted snapshots for every watched override ref so out-of-order
-  // responses or fallback evictions can NEVER regress state or return stale data!
-  private overrideRefReqSeq = new Map<string, number>();
-  private overrideRefAppliedSeq = new Map<string, number>();
-  private overrideRefInFlight = new Map<string, number>();
-  private overrideRefLastAccepted = new Map<
-    string,
-    { manifest: LiveDraftManifest; treeSha256: string; changedPaths: string[] }
-  >();
-  // M31/M32/M33 (`P1-09`, `P1-12`, `P1-09`): Separate actively mounted override-ref subscriptions
-  // (and their compact known workspace paths for gap-deletion reconciliation!) from the bounded
-  // 32-entry `overrideRefManifests` data cache. Mounted subscriptions are NEVER silently evicted
-  // by an arbitrary cap; they are retired explicitly on unmount (`unsubscribeOverrideRef` /
-  // `clearOverrideRefSubscriptions`) or when a Take is discarded via SSE.
-  private subscribedOverrideRefs = new Set<string>();
-  private subscribedOverrideKnownPaths = new Map<string, string[]>();
-  private subscribedOverrideLastTree = new Map<string, string>();
-  // M34/M35 (`P1-06`, `P1-07`, `P2-01`): Monotonic controller-wide generation allocator where
-  // `overrideRefSubGen` stores an entry ONLY while a ref is actively subscribed! Unsubscribing or
-  // clearing immediately deletes the key so retired refs are both strictly fenced (`0` !=
-  // captured positive gen, and re-subscription gets a strictly higher `nextSubGen`) AND bounded
-  // (`size <= subscribedOverrideRefs.size` at rest across arbitrarily many Take names!).
-  private nextSubGen = 1;
-  private overrideRefSubGen = new Map<string, number>();
-  // M28 (`P1-10`): Track whether any explicit `?take=main` module has been requested so main
-  // advances invalidate main-qualified modules even while the default overlay stays on a Take!
-  private watchingExplicitMain = false;
   private listeners = new Set<(ev: OverlayUpdateEvent) => void>();
   private sseAbort: AbortController | null = null;
-
-  private currentOverrideSubGen(refName: string): number {
-    return this.overrideRefSubGen.get(refName) ?? 0;
-  }
-
-  private recordSubscribedOverrideRef(
-    refName: string,
-    knownPaths?: string[],
-    treeSha256?: string,
-  ): number {
-    if (!refName || refName === 'main' || refName === this.refName) return 0;
-    let gen = this.overrideRefSubGen.get(refName);
-    if (!this.subscribedOverrideRefs.has(refName) || gen === undefined) {
-      gen = this.nextSubGen++;
-      this.overrideRefSubGen.set(refName, gen);
-    }
-    this.subscribedOverrideRefs.add(refName);
-    if (knownPaths) {
-      this.subscribedOverrideKnownPaths.set(refName, knownPaths);
-    }
-    if (treeSha256 !== undefined) {
-      this.subscribedOverrideLastTree.set(refName, treeSha256);
-    }
-    return gen;
-  }
-
-  private releaseIdleRetiredRefBookkeeping(refName: string): void {
-    if ((this.overrideRefInFlight.get(refName) ?? 0) === 0) {
-      this.overrideRefInFlight.delete(refName);
-      if (!this.overrideRefManifests.has(refName)) {
-        this.overrideRefLastAccepted.delete(refName);
-      }
-      if (!this.subscribedOverrideRefs.has(refName) && !this.overrideRefManifests.has(refName)) {
-        this.overrideRefReqSeq.delete(refName);
-        this.overrideRefAppliedSeq.delete(refName);
-        this.overrideRefSubGen.delete(refName);
-      }
-    }
-  }
-
-  /** Explicitly retire an unmounted or discarded override-ref subscription. */
-  unsubscribeOverrideRef(refName: string): void {
-    if (!refName) return;
-    this.overrideRefSubGen.delete(refName);
-    this.subscribedOverrideRefs.delete(refName);
-    this.subscribedOverrideKnownPaths.delete(refName);
-    this.subscribedOverrideLastTree.delete(refName);
-    this.overrideRefManifests.delete(refName);
-    this.overrideRefLastAccepted.delete(refName);
-    this.releaseIdleRetiredRefBookkeeping(refName);
-  }
-
-  /** Explicitly clear all mounted override-ref subscriptions (e.g., on host teardown). */
-  clearOverrideRefSubscriptions(): void {
-    this.overrideRefSubGen.clear();
-    this.subscribedOverrideRefs.clear();
-    this.subscribedOverrideKnownPaths.clear();
-    this.subscribedOverrideLastTree.clear();
-    this.overrideRefManifests.clear();
-    this.overrideRefLastAccepted.clear();
-    const allTracked = new Set<string>([
-      ...this.overrideRefReqSeq.keys(),
-      ...this.overrideRefAppliedSeq.keys(),
-      ...this.overrideRefInFlight.keys(),
-    ]);
-    for (const refName of allTracked) {
-      this.releaseIdleRetiredRefBookkeeping(refName);
-    }
-  }
-
-  /**
-   * M30 (`P2-07`): Single canonical converter from manifest-relative `pcFiles` entries to
-   * workspace-namespaced `pc/<rel>` paths (unconditionally re-prefixing one `pc/` so multi-dir
-   * projects with a physical `pc/` directory preserve `pc/pc/card.pc` across every event branch).
-   */
-  private toWorkspacePcPaths(pcFiles?: string[]): string[] {
-    return (pcFiles ?? []).map((p) => `pc/${p}`);
-  }
-
-  /**
-   * M30 (`P2-04`): Centralized bounded override-cache eviction preserving monotonic
-   * `overrideRefReqSeq` / `overrideRefAppliedSeq` fences across BOTH normal and fallback paths!
-   */
-  private evictOverrideRefIfFull(incomingRef: string): void {
-    if (this.overrideRefManifests.size >= 32 && !this.overrideRefManifests.has(incomingRef)) {
-      const oldest = this.overrideRefManifests.keys().next().value;
-      if (oldest !== undefined) {
-        this.overrideRefManifests.delete(oldest);
-        if ((this.overrideRefInFlight.get(oldest) ?? 0) === 0) {
-          this.overrideRefLastAccepted.delete(oldest);
-        }
-      }
-    }
-  }
 
   constructor(options: {
     daemon: DaemonHandle;
@@ -284,6 +121,10 @@ export class DraftOverlayController {
     this.refName = options.refName ?? 'take/live-bar/default';
     this.tokenPrefix = options.tokenPrefix;
     this.projectRootCanon = realpathSafe(options.daemon.projectRoot);
+    this.stateMachine = createDraftOverlayContext({
+      pure: draftOverlayPure,
+      enforceProperties: true,
+    });
     const configuredDirs = parseDotworkTomlPcDirs(this.projectRootCanon);
     if (configuredDirs.length > 0) {
       this.pcDirs = configuredDirs;
@@ -298,24 +139,64 @@ export class DraftOverlayController {
     }
   }
 
+  /** Read-only snapshot of the Tinkertank `draftOverlay` state machine view. */
+  getStateSnapshot(): OverlayStateView {
+    return this.stateMachine.views.state();
+  }
+
+  private currentOverrideSubGen(refName: string): number {
+    return this.stateMachine.views.state().overrideSubs[refName]?.gen ?? 0;
+  }
+
+  private isSubscribedOverride(refName: string): boolean {
+    return refName in this.stateMachine.views.state().overrideSubs;
+  }
+
+  private recordSubscribedOverrideRef(
+    refName: string,
+    knownPaths: string[] = [],
+    treeSha256 = '',
+  ): number {
+    if (!refName || refName === 'main' || refName === this.refName) return 0;
+    this.stateMachine.in.subscribeOverride({ refName, knownPaths, treeSha256 });
+    return this.currentOverrideSubGen(refName);
+  }
+
+  /** Explicitly retire an unmounted or discarded override-ref subscription. */
+  unsubscribeOverrideRef(refName: string): void {
+    if (!refName) return;
+    this.stateMachine.in.unsubscribeOverride({ refName });
+  }
+
+  /** Explicitly clear all mounted override-ref subscriptions (e.g., on host teardown). */
+  clearOverrideRefSubscriptions(): void {
+    this.stateMachine.in.clearOverrideSubscriptions();
+  }
+
+  private toWorkspacePcPaths(pcFiles?: ReadonlyArray<string>): string[] {
+    return (pcFiles ?? []).map((p) => `pc/${p}`);
+  }
+
   getMode(): OverlayViewMode {
-    return this.mode;
+    return this.stateMachine.views.state().mode;
   }
 
   getManifest(): LiveDraftManifest | null {
-    return this.manifest;
+    return this.stateMachine.views.state().manifest as LiveDraftManifest | null;
   }
 
   effectiveRefName(): string {
-    if (this.mode === 'disk') return 'main';
-    return this.manifest?.hasDraft ? this.refName : 'main';
+    const st = this.stateMachine.views.state();
+    if (st.mode === 'disk') return 'main';
+    return st.manifest?.hasDraft ? this.refName : 'main';
   }
 
   effectiveTreeSha(): string {
-    if (this.mode === 'disk' || !this.manifest?.hasDraft) {
-      return this.manifest?.mainTreeSha256 ?? 'main';
+    const st = this.stateMachine.views.state();
+    if (st.mode === 'disk' || !st.manifest?.hasDraft) {
+      return st.manifest?.mainTreeSha256 ?? 'main';
     }
-    return this.manifest.draftTreeSha256 ?? this.manifest.mainTreeSha256 ?? 'draft';
+    return st.manifest.draftTreeSha256 ?? st.manifest.mainTreeSha256 ?? 'draft';
   }
 
   onUpdate(listener: (ev: OverlayUpdateEvent) => void): () => void {
@@ -340,26 +221,21 @@ export class DraftOverlayController {
   }
 
   async refreshManifest(): Promise<LiveDraftManifest> {
-    const seq = ++this.manifestReqSeq;
+    this.stateMachine.in.beginMainFetch();
+    const seq = this.stateMachine.views.state().manifestReqSeq;
     const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/manifest?ref=${encodeURIComponent(this.refName)}`;
     const res = await fetch(url, { headers: this.headers() });
     if (!res.ok) {
       throw new Error(`Failed to fetch draft manifest (${res.status})`);
     }
     const next = (await res.json()) as LiveDraftManifest;
-    // P2-5: Monotonic install guard — never let an older overlapping manifest response overwrite
-    // a newer ALREADY-APPLIED manifest, while still allowing an in-order response to install even
-    // if a second request is concurrently in flight!
-    if (seq >= this.appliedManifestReqSeq) {
-      this.appliedManifestReqSeq = seq;
-      this.manifest = next;
-    }
-    return this.manifest ?? next;
+    this.stateMachine.in.commitMainManifest({ seq, manifest: next });
+    return (this.getManifest() ?? next) as LiveDraftManifest;
   }
 
   /**
-   * M27 (`P1-16`, `P1-17`): Fetch and track revision state for an explicit `?take=B` override ref
-   * WITHOUT mutating the default overlay `this.manifest` or `this.mode`.
+   * Fetch and track revision state for an explicit `?take=B` override ref WITHOUT mutating
+   * the default overlay manifest or compare mode.
    */
   async refreshManifestForRef(
     refName: string,
@@ -372,12 +248,13 @@ export class DraftOverlayController {
     retired?: boolean;
   }> {
     const cleanRef = refName.trim();
-    if (opts?.requireActiveSubscription && !this.subscribedOverrideRefs.has(cleanRef)) {
+    if (opts?.requireActiveSubscription && !this.isSubscribedOverride(cleanRef)) {
       return {
-        manifest: (this.manifest ?? {
+        manifest: (this.getManifest() ?? {
           sessionId: this.daemon.sessionId,
           refName: cleanRef,
           hasDraft: false,
+          unsavedBeats: 0,
           mainBeatId: '',
           mainTreeSha256: '',
           draftBeatId: '',
@@ -394,12 +271,14 @@ export class DraftOverlayController {
         retired: true,
       };
     }
+
     const startSubGen = opts?.requireActiveSubscription
       ? this.currentOverrideSubGen(cleanRef)
       : this.recordSubscribedOverrideRef(cleanRef);
-    const seq = (this.overrideRefReqSeq.get(cleanRef) ?? 0) + 1;
-    this.overrideRefReqSeq.set(cleanRef, seq);
-    this.overrideRefInFlight.set(cleanRef, (this.overrideRefInFlight.get(cleanRef) ?? 0) + 1);
+
+    this.stateMachine.in.beginOverrideOp({ refName: cleanRef, bumpReqSeq: true });
+    const seq = this.stateMachine.views.state().overrideReqSeq[cleanRef] ?? 0;
+
     try {
       const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/manifest?ref=${encodeURIComponent(cleanRef)}`;
       const res = await fetch(url, { headers: this.headers() });
@@ -414,13 +293,11 @@ export class DraftOverlayController {
             ? (next.draftTreeSha256 ?? next.mainTreeSha256 ?? '')
             : (next.mainTreeSha256 ?? '');
       const changedPaths = (next.changedPaths ?? []).map((c) => c.path);
-      // M34/M35 (`P1-06`, `P2-01`): If this override ref was unsubscribed/retired while the fetch
-      // was in flight (or re-subscribed under a newer generation), DO NOT repopulate caches or
-      // resurrect its subscription!
+
       if (
         startSubGen === 0 ||
         this.currentOverrideSubGen(cleanRef) !== startSubGen ||
-        !this.subscribedOverrideRefs.has(cleanRef)
+        !this.isSubscribedOverride(cleanRef)
       ) {
         return {
           manifest: next,
@@ -430,27 +307,23 @@ export class DraftOverlayController {
           retired: true,
         };
       }
-      const appliedSeq = this.overrideRefAppliedSeq.get(cleanRef) ?? 0;
-      if (seq >= appliedSeq) {
-        this.overrideRefAppliedSeq.set(cleanRef, seq);
-        this.evictOverrideRefIfFull(cleanRef);
-        this.overrideRefManifests.set(cleanRef, {
-          manifest: next,
-          treeSha256,
-          changedPaths,
-          hasDraft: cleanRef === 'main' ? false : Boolean(next.hasDraft),
-        });
-        this.overrideRefLastAccepted.set(cleanRef, {
-          manifest: next,
-          treeSha256,
-          changedPaths,
-        });
-        // M32 (`P1-12`): Retain compact known workspace paths alongside the subscription so even
-        // after `overrideRefManifests` evicts `cleanRef`, gap recovery can invalidate deleted files!
-        const knownPaths = Array.from(
-          new Set([...changedPaths, ...this.toWorkspacePcPaths(next.pcFiles)].filter(Boolean)),
-        );
-        this.recordSubscribedOverrideRef(cleanRef, knownPaths, treeSha256);
+
+      const appliedBefore = this.stateMachine.views.state().overrideAppliedSeq[cleanRef] ?? 0;
+      const knownPaths = Array.from(
+        new Set([...changedPaths, ...this.toWorkspacePcPaths(next.pcFiles)].filter(Boolean)),
+      );
+      this.stateMachine.in.commitOverrideManifest({
+        refName: cleanRef,
+        startGen: startSubGen,
+        seq,
+        manifest: next,
+        treeSha256,
+        changedPaths,
+        knownPaths,
+        hasDraft: cleanRef === 'main' ? false : Boolean(next.hasDraft),
+      });
+
+      if (seq >= appliedBefore) {
         return {
           manifest: next,
           treeSha256,
@@ -458,24 +331,17 @@ export class DraftOverlayController {
           superseded: false,
         };
       }
-      // M30 (`P2-05`): Never let a superseded/delayed response escape via `?? next` after cache
-      // eviction — return the retained last-accepted snapshot and flag `superseded: true`!
-      const current = this.overrideRefManifests.get(cleanRef);
-      const lastAccepted = this.overrideRefLastAccepted.get(cleanRef);
+      const st = this.stateMachine.views.state();
+      const current = st.overrideCache[cleanRef];
+      const lastAccepted = st.overrideLastAccepted[cleanRef];
       return {
-        manifest: current?.manifest ?? lastAccepted?.manifest ?? next,
+        manifest: (current?.manifest ?? lastAccepted?.manifest ?? next) as LiveDraftManifest,
         treeSha256: current?.treeSha256 ?? lastAccepted?.treeSha256 ?? treeSha256,
-        changedPaths: current?.changedPaths ?? lastAccepted?.changedPaths ?? changedPaths,
+        changedPaths: [...(current?.changedPaths ?? lastAccepted?.changedPaths ?? changedPaths)],
         superseded: true,
       };
     } finally {
-      const remaining = Math.max(0, (this.overrideRefInFlight.get(cleanRef) ?? 1) - 1);
-      if (remaining === 0) {
-        this.overrideRefInFlight.delete(cleanRef);
-        this.releaseIdleRetiredRefBookkeeping(cleanRef);
-      } else {
-        this.overrideRefInFlight.set(cleanRef, remaining);
-      }
+      this.stateMachine.in.endOverrideOp({ refName: cleanRef });
     }
   }
 
@@ -483,11 +349,6 @@ export class DraftOverlayController {
     this.compileCache.clear();
   }
 
-  /**
-   * Synchronously notify `dotwork-serve` that a `.pc` file changed on disk so it ingests
-   * immediately (~1ms) instead of waiting for the background polling watcher.
-   * Returns `true` when the server supports `/draft/sync-disk`, `false` on older servers (404).
-   */
   async syncDiskPcFile(
     pcRel: string,
   ): Promise<{ supported: boolean; ingested: boolean; error?: string }> {
@@ -527,16 +388,17 @@ export class DraftOverlayController {
   }
 
   async setCompareMode(mode: OverlayViewMode): Promise<OverlayUpdateEvent> {
-    this.mode = mode;
+    this.stateMachine.in.setMode({ mode });
     this.compileCache.clear();
-    if (!this.manifest) {
+    if (!this.getManifest()) {
       await this.refreshManifest();
     }
-    const changedPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
+    const manifest = this.getManifest();
+    const changedPaths = (manifest?.changedPaths ?? []).map((c) => c.path);
     const ev: OverlayUpdateEvent = {
       kind: 'compare_toggled',
       treeSha256: this.effectiveTreeSha(),
-      mode: this.mode,
+      mode: this.getMode(),
       changedPaths,
       refName: this.refName,
       sessionId: this.daemon.sessionId,
@@ -545,10 +407,6 @@ export class DraftOverlayController {
     return ev;
   }
 
-  /**
-   * Resolve an absolute disk path (`foo.pc`, `foo.pc.tsx`, or `foo.pc.css`) inside the tracked
-   * Dotwork project into `{ pcRel, kind }`, or `null` if it is outside the `.pc` tree.
-   */
   resolvePcTarget(
     absFilePath: string,
   ): { pcRel: string; kind: 'tsx' | 'css' } | null {
@@ -556,13 +414,8 @@ export class DraftOverlayController {
     return res ? { pcRel: res.pcRel, kind: res.kind } : null;
   }
 
-  /**
-   * Authoritative configured `.pc` directories & key mode (`P1-11`):
-   * Prefer daemon-declared `manifest.pcKeyMode` and `manifest.pcDirs` whenever loaded, falling
-   * back to parsed `dotwork.toml` directories (including dirs not yet created on disk!).
-   */
   private effectivePcDirs(): string[] {
-    const manifestDirs = this.manifest?.pcDirs;
+    const manifestDirs = this.getManifest()?.pcDirs;
     if (Array.isArray(manifestDirs) && manifestDirs.length > 0) {
       const resolved: string[] = [];
       for (const raw of manifestDirs) {
@@ -579,17 +432,12 @@ export class DraftOverlayController {
   }
 
   private isProjectRelativePcKeyMode(): boolean {
-    if (this.manifest?.pcKeyMode === 'project-relative') return true;
-    if (this.manifest?.pcKeyMode === 'dir-relative') return false;
+    const manifest = this.getManifest();
+    if (manifest?.pcKeyMode === 'project-relative') return true;
+    if (manifest?.pcKeyMode === 'dir-relative') return false;
     return this.effectivePcDirs().length > 1;
   }
 
-  /**
-   * Resolve an absolute disk path inside the tracked Dotwork project into `{ pcRel, kind, pcDir }`.
-   * M26/M28 (`P1-13`, `P1-11`): Uses daemon-authoritative `manifest.pcKeyMode` / `pcDirs` (or
-   * configured `dotwork.toml` dirs independent of filesystem existence) so multi-dir projects
-   * never disagree with `dotwork-server` when a configured directory does not exist yet.
-   */
   resolvePcTargetWithDir(
     absFilePath: string,
   ): { pcRel: string; kind: 'tsx' | 'css'; pcDir: string } | null {
@@ -616,10 +464,6 @@ export class DraftOverlayController {
     return null;
   }
 
-  /**
-   * Return canonical absolute `.pc` paths for a `pcRel` key (`P1-13`, `P1-11`): project-root-relative
-   * when in project-relative key mode, `pcDir`-relative otherwise.
-   */
   resolvePcAbsPaths(pcRel: string): string[] {
     if (this.isProjectRelativePcKeyMode()) {
       return [path.join(this.projectRootCanon, pcRel)];
@@ -627,16 +471,12 @@ export class DraftOverlayController {
     return this.effectivePcDirs().map((dir) => path.join(dir, pcRel));
   }
 
-  /**
-   * Check whether a non-`.pc` absolute file path has an active virtual Draft Take overlay.
-   * M27 (`P1-19`): Prefer the server-authoritative `diskPath` from `/draft/manifest` so unrelated
-   * files in parent directories or sibling folders are NEVER shadowed by 3-path guessing!
-   */
   resolveOverlaidHostPath(absFilePath: string): string | null {
-    if (this.mode === 'disk' || !this.manifest?.hasDraft) return null;
+    const manifest = this.getManifest();
+    if (this.getMode() === 'disk' || !manifest?.hasDraft) return null;
     const clean = realpathSafe(absFilePath.split('?')[0]!);
     const root = this.projectRootCanon;
-    for (const item of this.manifest.changedPaths) {
+    for (const item of manifest.changedPaths) {
       if (item.path.startsWith('pc/')) continue;
       if (typeof item.diskPath === 'string' && item.diskPath.trim().length > 0) {
         if (clean === realpathSafe(item.diskPath)) {
@@ -644,7 +484,6 @@ export class DraftOverlayController {
         }
         continue;
       }
-      // Fallback for older servers omitting `diskPath`: confine strictly inside `projectRoot`.
       const stripped = item.path.startsWith('code/') ? item.path.slice(5) : item.path;
       if (
         clean === realpathSafe(path.resolve(root, item.path)) ||
@@ -656,10 +495,6 @@ export class DraftOverlayController {
     return null;
   }
 
-  /**
-   * Compile a `.pc` module strictly from `TreeView(effectiveRef)` with dev provenance enabled,
-   * memoized by `(pcRel, effectiveTreeSha, cssImportPath)`.
-   */
   async compilePc(
     pcRel: string,
     cssImportPath?: string,
@@ -668,15 +503,11 @@ export class DraftOverlayController {
   ): Promise<CompiledPcModule> {
     const trimmedOverride = refNameOverride?.trim() || undefined;
     if (trimmedOverride === 'main') {
-      this.watchingExplicitMain = true;
+      this.stateMachine.in.markWatchingExplicitMain();
     }
     const isExplicitForeignOverride = Boolean(
       trimmedOverride && trimmedOverride !== this.refName && trimmedOverride !== 'main',
     );
-    // M35 (`P1-07`): Capture the override subscription generation at compilation admission and
-    // reference-count the in-flight compilation so EVERY async boundary (`refreshManifest`,
-    // `refreshManifestForRef`, catch fallback, `fetchCompiled`, mismatch retry) fails closed on
-    // retirement and NEVER resurrects an unsubscribed override ref!
     const compileSubGen =
       isExplicitForeignOverride && trimmedOverride
         ? this.recordSubscribedOverrideRef(trimmedOverride)
@@ -687,7 +518,7 @@ export class DraftOverlayController {
           trimmedOverride &&
           (compileSubGen === 0 ||
             this.currentOverrideSubGen(trimmedOverride) !== compileSubGen ||
-            !this.subscribedOverrideRefs.has(trimmedOverride)),
+            !this.isSubscribedOverride(trimmedOverride)),
       );
     const retiredCompileResult = (): CompiledPcModule => ({
       ok: false,
@@ -696,177 +527,208 @@ export class DraftOverlayController {
       treeSha256: '',
       error: `Override subscription for ${trimmedOverride} retired during compile`,
     });
-    if (isExplicitForeignOverride && trimmedOverride) {
-      this.overrideRefInFlight.set(
-        trimmedOverride,
-        (this.overrideRefInFlight.get(trimmedOverride) ?? 0) + 1,
-      );
-    }
-    try {
-    if (!this.manifest) {
-      await this.refreshManifest();
-      if (isOverrideRetired()) {
-        return retiredCompileResult();
-      }
-    }
-    const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/compile-pc`;
-    const fetchCompiled = async (targetRef: string): Promise<CompiledPcModule> => {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: this.headers(),
-        body: JSON.stringify({
-          pcPath: pcRel,
-          refName: targetRef,
-          cssImportPath,
-          emitDevProvenance,
-          tokenPrefix: this.tokenPrefix,
-        }),
-      });
-      let body: CompiledPcModule | null = null;
-      try {
-        body = (await res.json()) as CompiledPcModule;
-      } catch {
-        body = null;
-      }
-      if (!res.ok) {
-        return {
-          ok: false,
-          pcPath: pcRel,
-          refName: typeof body?.refName === 'string' ? body.refName : '',
-          treeSha256: typeof body?.treeSha256 === 'string' ? body.treeSha256 : '',
-          error: body?.error ?? `Compile failed (HTTP ${res.status})`,
-        };
-      }
-      if (!body) {
-        return {
-          ok: false,
-          pcPath: pcRel,
-          refName: '',
-          treeSha256: '',
-          error: 'Daemon returned empty compile response',
-        };
-      }
-      return body;
-    };
-    const hasRevisionIdentity = (m: CompiledPcModule): boolean =>
-      typeof m.refName === 'string' &&
-      m.refName.trim().length > 0 &&
-      typeof m.treeSha256 === 'string' &&
-      m.treeSha256.trim().length > 0;
-    const storeCache = (compiled: CompiledPcModule, key: string) => {
-      if (this.compileCache.size > 256) {
-        const firstKey = this.compileCache.keys().next().value;
-        if (firstKey !== undefined) this.compileCache.delete(firstKey);
-      }
-      this.compileCache.set(key, compiled);
-    };
 
     if (isExplicitForeignOverride && trimmedOverride) {
-      if (!this.overrideRefManifests.has(trimmedOverride)) {
-        const fallbackSeq = this.overrideRefReqSeq.get(trimmedOverride) ?? 0;
+      this.stateMachine.in.beginOverrideOp({ refName: trimmedOverride, bumpReqSeq: false });
+    }
+    try {
+      if (!this.getManifest()) {
+        await this.refreshManifest();
+        if (isOverrideRetired()) {
+          return retiredCompileResult();
+        }
+      }
+      const url = `${this.daemon.endpoint}/api/dotwork/sessions/${encodeURIComponent(this.daemon.sessionId)}/draft/compile-pc`;
+      const fetchCompiled = async (targetRef: string): Promise<CompiledPcModule> => {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: this.headers(),
+          body: JSON.stringify({
+            pcPath: pcRel,
+            refName: targetRef,
+            cssImportPath,
+            emitDevProvenance,
+            tokenPrefix: this.tokenPrefix,
+          }),
+        });
+        let body: CompiledPcModule | null = null;
         try {
-          const initialRefresh = await this.refreshManifestForRef(trimmedOverride, {
-            requireActiveSubscription: true,
-          });
-          if (initialRefresh.retired || isOverrideRetired()) {
-            return retiredCompileResult();
-          }
+          body = (await res.json()) as CompiledPcModule;
         } catch {
-          if (isOverrideRetired()) {
-            return retiredCompileResult();
-          }
-          // Track ref even if initial manifest lookup failed, fenced so we never overwrite a
-          // concurrent fresher manifest installed while we awaited!
-          const appliedSeq = this.overrideRefAppliedSeq.get(trimmedOverride) ?? 0;
-          if (!this.overrideRefManifests.has(trimmedOverride) && appliedSeq <= fallbackSeq) {
-            // M30 (`P2-04`): Use centralized eviction that preserves revision fences!
-            this.evictOverrideRefIfFull(trimmedOverride);
-            this.overrideRefManifests.set(trimmedOverride, {
+          body = null;
+        }
+        if (!res.ok) {
+          return {
+            ok: false,
+            pcPath: pcRel,
+            refName: typeof body?.refName === 'string' ? body.refName : '',
+            treeSha256: typeof body?.treeSha256 === 'string' ? body.treeSha256 : '',
+            error: body?.error ?? `Compile failed (HTTP ${res.status})`,
+          };
+        }
+        if (!body) {
+          return {
+            ok: false,
+            pcPath: pcRel,
+            refName: '',
+            treeSha256: '',
+            error: 'Daemon returned empty compile response',
+          };
+        }
+        return body;
+      };
+      const hasRevisionIdentity = (m: CompiledPcModule): boolean =>
+        typeof m.refName === 'string' &&
+        m.refName.trim().length > 0 &&
+        typeof m.treeSha256 === 'string' &&
+        m.treeSha256.trim().length > 0;
+      const storeCache = (compiled: CompiledPcModule, key: string) => {
+        if (this.compileCache.size > 256) {
+          const firstKey = this.compileCache.keys().next().value;
+          if (firstKey !== undefined) this.compileCache.delete(firstKey);
+        }
+        this.compileCache.set(key, compiled);
+      };
+
+      if (isExplicitForeignOverride && trimmedOverride) {
+        const st = this.stateMachine.views.state();
+        if (!(trimmedOverride in st.overrideCache)) {
+          const fallbackSeq = st.overrideReqSeq[trimmedOverride] ?? 0;
+          try {
+            const initialRefresh = await this.refreshManifestForRef(trimmedOverride, {
+              requireActiveSubscription: true,
+            });
+            if (initialRefresh.retired || isOverrideRetired()) {
+              return retiredCompileResult();
+            }
+          } catch {
+            if (isOverrideRetired()) {
+              return retiredCompileResult();
+            }
+            this.stateMachine.in.fallbackCacheOverride({
+              refName: trimmedOverride,
+              startGen: compileSubGen,
+              fallbackSeq,
               treeSha256: '',
               changedPaths: [],
               hasDraft: true,
             });
           }
         }
+        if (isOverrideRetired()) {
+          return retiredCompileResult();
+        }
       }
+
+      const refName = trimmedOverride || this.effectiveRefName();
+      const expectedOverrideTree = (): string => {
+        if (!trimmedOverride) return '';
+        if (trimmedOverride === 'main') return this.getManifest()?.mainTreeSha256 ?? '';
+        if (trimmedOverride === this.refName) return this.effectiveTreeSha();
+        return this.stateMachine.views.state().overrideCache[trimmedOverride]?.treeSha256 ?? '';
+      };
+      const treeSha = trimmedOverride ? expectedOverrideTree() : this.effectiveTreeSha();
+      const cacheKey = `${pcRel}|${refName}|${treeSha || `override:${refName}`}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
+      if (!trimmedOverride || treeSha) {
+        const hit = this.compileCache.get(cacheKey);
+        if (hit) return hit;
+      }
+
+      const compiled = await fetchCompiled(refName);
       if (isOverrideRetired()) {
         return retiredCompileResult();
       }
-    }
-    const refName = trimmedOverride || this.effectiveRefName();
-    const expectedOverrideTree = (): string => {
-      if (!trimmedOverride) return '';
-      if (trimmedOverride === 'main') return this.manifest?.mainTreeSha256 ?? '';
-      if (trimmedOverride === this.refName) return this.effectiveTreeSha();
-      return this.overrideRefManifests.get(trimmedOverride)?.treeSha256 ?? '';
-    };
-    const treeSha = trimmedOverride ? expectedOverrideTree() : this.effectiveTreeSha();
-    const cacheKey = `${pcRel}|${refName}|${treeSha || `override:${refName}`}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
-    if (!trimmedOverride || treeSha) {
-      const hit = this.compileCache.get(cacheKey);
-      if (hit) return hit;
-    }
-
-    const compiled = await fetchCompiled(refName);
-    if (isOverrideRetired()) {
-      return retiredCompileResult();
-    }
-    if (!compiled.ok) {
-      return compiled;
-    }
-    // P2-4: Never accept an `ok: true` compile result missing revision identity (`refName` / `treeSha256`)!
-    if (!hasRevisionIdentity(compiled)) {
-      return {
-        ok: false,
-        pcPath: pcRel,
-        refName: compiled.refName,
-        treeSha256: compiled.treeSha256,
-        error: 'Daemon returned compile result without revision identity (missing refName or treeSha256)',
-      };
-    }
-
-    // P1.8 + P1.11 + P1-15 + M27 (`P1-16`): Verify the daemon's returned `(refName, treeSha256)`
-    // matches BOTH the pre-fetch target AND the CURRENT live revision for BOTH default AND
-    // explicit `?take=` override refs! If drifted, refresh that ref's manifest and retry ONCE.
-    const returnedKey = `${pcRel}|${compiled.refName}|${compiled.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
-    const preFetchRefMatches = compiled.refName === refName;
-    const preFetchTreeMatches = !treeSha || compiled.treeSha256 === treeSha;
-    const liveRefNow = trimmedOverride ? refName : this.effectiveRefName();
-    const liveTreeNow = trimmedOverride ? expectedOverrideTree() : this.effectiveTreeSha();
-    const liveMatches =
-      compiled.refName === liveRefNow && (!liveTreeNow || compiled.treeSha256 === liveTreeNow);
-    storeCache(compiled, preFetchRefMatches && preFetchTreeMatches ? cacheKey : returnedKey);
-    if (preFetchRefMatches && preFetchTreeMatches && liveMatches) {
-      return compiled;
-    }
-    if (trimmedOverride) {
-      if (!preFetchRefMatches) {
+      if (!compiled.ok) {
+        return compiled;
+      }
+      if (!hasRevisionIdentity(compiled)) {
         return {
           ok: false,
           pcPath: pcRel,
           refName: compiled.refName,
           treeSha256: compiled.treeSha256,
-          error: `Requested ref ${refName} unavailable (daemon fell back to ${compiled.refName})`,
+          error: 'Daemon returned compile result without revision identity (missing refName or treeSha256)',
         };
       }
-      if (isExplicitForeignOverride) {
-        const refreshed = await this.refreshManifestForRef(trimmedOverride, {
-          requireActiveSubscription: true,
-        }).catch(() => null);
-        if (refreshed?.retired || isOverrideRetired()) {
-          return retiredCompileResult();
-        }
-      } else {
-        await this.refreshManifest().catch(() => {});
-      }
-      const freshTree = expectedOverrideTree();
-      if (compiled.refName === refName && (!freshTree || compiled.treeSha256 === freshTree)) {
+
+      const returnedKey = `${pcRel}|${compiled.refName}|${compiled.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
+      const preFetchRefMatches = compiled.refName === refName;
+      const preFetchTreeMatches = !treeSha || compiled.treeSha256 === treeSha;
+      const liveRefNow = trimmedOverride ? refName : this.effectiveRefName();
+      const liveTreeNow = trimmedOverride ? expectedOverrideTree() : this.effectiveTreeSha();
+      const liveMatches =
+        compiled.refName === liveRefNow && (!liveTreeNow || compiled.treeSha256 === liveTreeNow);
+      storeCache(compiled, preFetchRefMatches && preFetchTreeMatches ? cacheKey : returnedKey);
+      if (preFetchRefMatches && preFetchTreeMatches && liveMatches) {
         return compiled;
       }
-      const retry = await fetchCompiled(refName);
-      if (isOverrideRetired()) {
-        return retiredCompileResult();
+
+      if (trimmedOverride) {
+        if (!preFetchRefMatches) {
+          return {
+            ok: false,
+            pcPath: pcRel,
+            refName: compiled.refName,
+            treeSha256: compiled.treeSha256,
+            error: `Requested ref ${refName} unavailable (daemon fell back to ${compiled.refName})`,
+          };
+        }
+        if (isExplicitForeignOverride) {
+          const refreshed = await this.refreshManifestForRef(trimmedOverride, {
+            requireActiveSubscription: true,
+          }).catch(() => null);
+          if (refreshed?.retired || isOverrideRetired()) {
+            return retiredCompileResult();
+          }
+        } else {
+          await this.refreshManifest().catch(() => {});
+        }
+        const freshTree = expectedOverrideTree();
+        if (compiled.refName === refName && (!freshTree || compiled.treeSha256 === freshTree)) {
+          return compiled;
+        }
+        const retry = await fetchCompiled(refName);
+        if (isOverrideRetired()) {
+          return retiredCompileResult();
+        }
+        if (!retry.ok) {
+          return retry;
+        }
+        if (!hasRevisionIdentity(retry)) {
+          return {
+            ok: false,
+            pcPath: pcRel,
+            refName: retry.refName,
+            treeSha256: retry.treeSha256,
+            error: 'Daemon returned retry compile result without revision identity',
+          };
+        }
+        const retryKey = `${pcRel}|${retry.refName}|${retry.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
+        storeCache(retry, retryKey);
+        const postRetryTree = expectedOverrideTree();
+        if (
+          retry.refName === refName &&
+          (!freshTree || retry.treeSha256 === freshTree) &&
+          (!postRetryTree || retry.treeSha256 === postRetryTree)
+        ) {
+          return retry;
+        }
+        return {
+          ok: false,
+          pcPath: pcRel,
+          refName: retry.refName,
+          treeSha256: retry.treeSha256,
+          error: `Revision changed during override compile (expected ${refName}@${postRetryTree || freshTree}, got ${retry.refName}@${retry.treeSha256})`,
+        };
       }
+
+      await this.refreshManifest().catch(() => {});
+      const freshRef = this.effectiveRefName();
+      const freshTree = this.effectiveTreeSha();
+      if (compiled.refName === freshRef && (!freshTree || compiled.treeSha256 === freshTree)) {
+        return compiled;
+      }
+      const retry = await fetchCompiled(freshRef);
       if (!retry.ok) {
         return retry;
       }
@@ -881,11 +743,13 @@ export class DraftOverlayController {
       }
       const retryKey = `${pcRel}|${retry.refName}|${retry.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
       storeCache(retry, retryKey);
-      const postRetryTree = expectedOverrideTree();
+      const postRetryLiveRef = this.effectiveRefName();
+      const postRetryLiveTree = this.effectiveTreeSha();
       if (
-        retry.refName === refName &&
+        retry.refName === freshRef &&
         (!freshTree || retry.treeSha256 === freshTree) &&
-        (!postRetryTree || retry.treeSha256 === postRetryTree)
+        retry.refName === postRetryLiveRef &&
+        (!postRetryLiveTree || retry.treeSha256 === postRetryLiveTree)
       ) {
         return retry;
       }
@@ -894,69 +758,15 @@ export class DraftOverlayController {
         pcPath: pcRel,
         refName: retry.refName,
         treeSha256: retry.treeSha256,
-        error: `Revision changed during override compile (expected ${refName}@${postRetryTree || freshTree}, got ${retry.refName}@${retry.treeSha256})`,
+        error: `Revision changed during compile (expected ${postRetryLiveRef}@${postRetryLiveTree}, got ${retry.refName}@${retry.treeSha256})`,
       };
-    }
-    await this.refreshManifest().catch(() => {});
-    const freshRef = this.effectiveRefName();
-    const freshTree = this.effectiveTreeSha();
-    if (compiled.refName === freshRef && (!freshTree || compiled.treeSha256 === freshTree)) {
-      return compiled;
-    }
-    const retry = await fetchCompiled(freshRef);
-    if (!retry.ok) {
-      return retry;
-    }
-    if (!hasRevisionIdentity(retry)) {
-      return {
-        ok: false,
-        pcPath: pcRel,
-        refName: retry.refName,
-        treeSha256: retry.treeSha256,
-        error: 'Daemon returned retry compile result without revision identity',
-      };
-    }
-    const retryKey = `${pcRel}|${retry.refName}|${retry.treeSha256}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;
-    storeCache(retry, retryKey);
-    const postRetryLiveRef = this.effectiveRefName();
-    const postRetryLiveTree = this.effectiveTreeSha();
-    if (
-      retry.refName === freshRef &&
-      (!freshTree || retry.treeSha256 === freshTree) &&
-      retry.refName === postRetryLiveRef &&
-      (!postRetryLiveTree || retry.treeSha256 === postRetryLiveTree)
-    ) {
-      return retry;
-    }
-    return {
-      ok: false,
-      pcPath: pcRel,
-      refName: retry.refName,
-      treeSha256: retry.treeSha256,
-      error: `Revision changed during compile (expected ${postRetryLiveRef}@${postRetryLiveTree}, got ${retry.refName}@${retry.treeSha256})`,
-    };
     } finally {
       if (isExplicitForeignOverride && trimmedOverride) {
-        const remaining = Math.max(0, (this.overrideRefInFlight.get(trimmedOverride) ?? 1) - 1);
-        if (remaining === 0) {
-          this.overrideRefInFlight.delete(trimmedOverride);
-          this.releaseIdleRetiredRefBookkeeping(trimmedOverride);
-        } else {
-          this.overrideRefInFlight.set(trimmedOverride, remaining);
-        }
+        this.stateMachine.in.endOverrideOp({ refName: trimmedOverride });
       }
     }
   }
 
-  /**
-   * Read a virtual host file from the active overlay with explicit deletion + revision-identity
-   * verification (`P2-7`, `P1-14`):
-   * - `{ kind: 'present', text }` when the overlay serves file text matching live `(ref, treeSha)`,
-   * - `{ kind: 'removed' }` when the active Draft Take explicitly deleted the host file,
-   * - `{ kind: 'unhandled' }` when the file is genuinely absent (HTTP 404 and not a staged delete),
-   * - `{ kind: 'error', error }` on HTTP 5xx, network failure, missing revision headers, or
-   *   unresolvable revision drift (so bundlers fail closed instead of falling back to disk!).
-   */
   async readOverlaidFile(
     wsPath: string,
   ): Promise<
@@ -971,10 +781,11 @@ export class DraftOverlayController {
       | { kind: 'unhandled' }
       | { kind: 'error'; error: string }
     > => {
+      const manifest = this.getManifest();
       const isStagedRemoval =
-        this.mode === 'draft' &&
+        this.getMode() === 'draft' &&
         Boolean(
-          this.manifest?.changedPaths?.some(
+          manifest?.changedPaths?.some(
             (c) => c.path === wsPath && c.changeKind === 'removed',
           ),
         );
@@ -999,15 +810,11 @@ export class DraftOverlayController {
         return { kind: 'present', text, respRef, respTree };
       }
       if (res.status === 404) {
-        if (this.mode === 'draft') {
-          const entry = this.manifest?.changedPaths?.find((c) => c.path === wsPath);
+        if (this.getMode() === 'draft') {
+          const entry = this.getManifest()?.changedPaths?.find((c) => c.path === wsPath);
           if (entry?.changeKind === 'removed') {
             return { kind: 'removed' };
           }
-          // M27 (`P1-18`): If the manifest claims this file is PRESENT (`added`/`modified`) in the
-          // active Draft Take, NEVER silently downgrade HTTP 404 into `{ kind: 'unhandled' }`
-          // (which would fall back to stale disk bytes)! Refresh manifest to check if it became a
-          // staged removal or unoverlaid, and fail closed if the manifest still claims it present.
           if (entry) {
             try {
               await this.refreshManifest();
@@ -1017,11 +824,12 @@ export class DraftOverlayController {
                 error: `HTTP 404 for claimed overlay "${wsPath}" and manifest refresh failed: ${err instanceof Error ? err.message : String(err)}`,
               };
             }
-            const refreshedEntry = this.manifest?.changedPaths?.find((c) => c.path === wsPath);
+            const refreshedManifest = this.getManifest();
+            const refreshedEntry = refreshedManifest?.changedPaths?.find((c) => c.path === wsPath);
             if (refreshedEntry?.changeKind === 'removed') {
               return { kind: 'removed' };
             }
-            if (refreshedEntry && this.manifest?.hasDraft) {
+            if (refreshedEntry && refreshedManifest?.hasDraft) {
               return {
                 kind: 'error',
                 error: `Daemon returned HTTP 404 for overlaid file "${wsPath}" still claimed as "${refreshedEntry.changeKind}" in ref "${this.effectiveRefName()}".`,
@@ -1058,7 +866,6 @@ export class DraftOverlayController {
       return { kind: 'present', text: first.text };
     }
 
-    // Revision drifted while in flight: refresh manifest once and retry cleanly.
     try {
       await this.refreshManifest();
     } catch (err) {
@@ -1085,10 +892,6 @@ export class DraftOverlayController {
     return res.kind === 'present' ? res.text : null;
   }
 
-  /**
-   * Subscribe to live `dotworkd` SSE session events so any draft edit, save, or discard
-   * immediately refreshes the overlay manifest and fires surgical bundler HMR invalidation.
-   */
   startEventStream(): void {
     if (this.sseAbort) return;
     const ctrl = new AbortController();
@@ -1102,19 +905,24 @@ export class DraftOverlayController {
       let backoffMs = 250;
       let hasConnectedOnce = false;
       const reconcileAfterGap = async (forceNotifyOnPaths: boolean) => {
+        const prevManifest = this.getManifest();
         const prevTree = this.effectiveTreeSha();
-        const prevMainTree = this.manifest?.mainTreeSha256 ?? '';
-        const prevPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
-        const prevMainPcPaths = this.toWorkspacePcPaths(this.manifest?.pcFiles);
+        const prevMainTree = prevManifest?.mainTreeSha256 ?? '';
+        const prevPaths = (prevManifest?.changedPaths ?? []).map((c) => c.path);
+        const prevMainPcPaths = this.toWorkspacePcPaths(prevManifest?.pcFiles);
         const prevPathSig = [...prevPaths].sort().join('\0');
         const prevMainPcSig = [...prevMainPcPaths].sort().join('\0');
+
         await this.refreshManifest().catch(() => {});
+
+        const nextManifest = this.getManifest();
         const nextTree = this.effectiveTreeSha();
-        const nextMainTree = this.manifest?.mainTreeSha256 ?? '';
-        const nextPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
-        const nextMainPcPaths = this.toWorkspacePcPaths(this.manifest?.pcFiles);
+        const nextMainTree = nextManifest?.mainTreeSha256 ?? '';
+        const nextPaths = (nextManifest?.changedPaths ?? []).map((c) => c.path);
+        const nextMainPcPaths = this.toWorkspacePcPaths(nextManifest?.pcFiles);
         const nextPathSig = [...nextPaths].sort().join('\0');
         const nextMainPcSig = [...nextMainPcPaths].sort().join('\0');
+
         const changed =
           nextTree !== prevTree ||
           nextPathSig !== prevPathSig ||
@@ -1123,8 +931,7 @@ export class DraftOverlayController {
         if (changed || mainChanged || forceNotifyOnPaths) {
           this.compileCache.clear();
         }
-        // M30 (`P2-06`, `P2-07`): Union BOTH previous and current main PC inventories so
-        // externally deleted main `.pc` files during an SSE gap ARE invalidated on reconnect!
+
         const allPaths = Array.from(
           new Set(
             [...prevPaths, ...nextPaths, ...prevMainPcPaths, ...nextMainPcPaths].filter(Boolean),
@@ -1134,16 +941,15 @@ export class DraftOverlayController {
           this.notify({
             kind: 'draft_updated',
             treeSha256: nextTree,
-            mode: this.mode,
+            mode: this.getMode(),
             changedPaths: allPaths,
             refName: this.refName,
             sessionId: this.daemon.sessionId,
           });
         }
-        // M28 (`P1-10`): Invalidate explicit `?take=main` modules whenever `main` advances
-        // (or on forced gap resync), independent of whether the default overlay is on a Take!
+        const st = this.stateMachine.views.state();
         if (
-          this.watchingExplicitMain &&
+          st.watchingExplicitMain &&
           (mainChanged || (forceNotifyOnPaths && allPaths.length > 0))
         ) {
           this.notify({
@@ -1155,44 +961,36 @@ export class DraftOverlayController {
             sessionId: this.daemon.sessionId,
           });
         }
-        // M27/M30/M31 (`P1-17`, `P2-06`, `P1-09`): Reconcile EVERY live `?take=B` override
-        // subscription on reconnect and `resync_required` (even if its manifest was evicted from
-        // the bounded 32-entry cache!), unioning previous + current PC inventories!
-        const activeOverrideRefs = new Set<string>([
-          ...this.subscribedOverrideRefs,
-          ...this.overrideRefManifests.keys(),
-        ]);
+
+        const activeOverrideRefs = new Set<string>([...st.subscribedRefs, ...st.cachedRefs]);
         for (const oRef of activeOverrideRefs) {
-          if (!this.subscribedOverrideRefs.has(oRef) && !this.overrideRefManifests.has(oRef)) {
+          const curSt = this.stateMachine.views.state();
+          if (!(oRef in curSt.overrideSubs) && !(oRef in curSt.overrideCache)) {
             continue;
           }
           const gapSubGen = this.currentOverrideSubGen(oRef);
-          const prevOverride = this.overrideRefManifests.get(oRef);
-          const prevOverrideTree =
-            prevOverride?.treeSha256 ?? this.subscribedOverrideLastTree.get(oRef) ?? '';
+          const prevOverride = curSt.overrideCache[oRef];
+          const prevSub = curSt.overrideSubs[oRef];
+          const prevOverrideTree = prevOverride?.treeSha256 ?? prevSub?.lastTreeSha ?? '';
           const prevOverridePaths = prevOverride?.changedPaths ?? [];
           const prevOverridePcPaths =
             prevOverride?.manifest?.pcFiles !== undefined
               ? this.toWorkspacePcPaths(prevOverride.manifest.pcFiles)
-              : (this.subscribedOverrideKnownPaths.get(oRef) ?? []);
+              : [...(prevSub?.knownPaths ?? [])];
           const prevOverrideSig = [...prevOverridePaths].sort().join('\0');
           const prevOverridePcSig = [...prevOverridePcPaths].sort().join('\0');
+
           try {
             const refreshed = await this.refreshManifestForRef(oRef, {
               requireActiveSubscription: true,
             });
-            // M34 (`P1-06`): Never resurrect or emit notifications for a ref unmounted while
-            // gap recovery was iterating or awaiting!
             if (
               refreshed.retired ||
               this.currentOverrideSubGen(oRef) !== gapSubGen ||
-              !this.subscribedOverrideRefs.has(oRef)
+              !this.isSubscribedOverride(oRef)
             ) {
               continue;
             }
-            // M33 (`P1-08`): Even when a concurrent direct manifest refresh superseded our gap
-            // fetch (`refreshed.superseded === true`), `refreshed` ALREADY holds the accepted
-            // newer snapshot — NEVER `continue` and drop the pre-refresh deleted-path union!
             const nextOverridePcPaths = this.toWorkspacePcPaths(refreshed.manifest.pcFiles);
             const nextOverrideSig = [...refreshed.changedPaths].sort().join('\0');
             const nextOverridePcSig = [...nextOverridePcPaths].sort().join('\0');
@@ -1236,8 +1034,6 @@ export class DraftOverlayController {
             throw new Error(`SSE status ${res.status}`);
           }
           backoffMs = 250;
-          // P1-16: Always reconcile on FIRST connect as well as reconnects so any edit between
-          // initial `refreshManifest()` and SSE subscription is never missed!
           await reconcileAfterGap(hasConnectedOnce);
           hasConnectedOnce = true;
           const reader = res.body.getReader();
@@ -1288,174 +1084,202 @@ export class DraftOverlayController {
                     }
                   }
                   for (const key of ['path', 'file', 'entry']) {
-                  const val = payload[key];
-                  if (typeof val === 'string' && val.trim()) rawPaths.push(val.trim());
-                }
-                const pcFilesSet = new Set(this.manifest?.pcFiles ?? []);
-                const normalizedPaths = Array.from(
-                  new Set(
-                    rawPaths.map((p) => {
-                      const clean = p.replace(/^\/+/, '');
-                      if (pcFilesSet.has(clean)) {
-                        return `pc/${clean}`;
-                      }
-                      return clean.endsWith('.pc') && !clean.startsWith('pc/')
-                        ? `pc/${clean}`
-                        : clean;
-                    }),
-                  ),
-                );
-                if (normalizedPaths.length === 0 && evType === 'reconcile_committed') {
-                  continue;
-                }
-                this.compileCache.clear();
-                await this.refreshManifest().catch(() => {});
-                const effectivePaths =
-                  normalizedPaths.length > 0
-                    ? normalizedPaths
-                    : this.toWorkspacePcPaths(this.manifest?.pcFiles);
-                this.notify({
-                  kind: 'draft_updated',
-                  treeSha256: this.effectiveTreeSha(),
-                  mode: this.mode,
-                  changedPaths: effectivePaths,
-                  refName: this.refName,
-                  sessionId: this.daemon.sessionId,
-                });
-                // M28 (`P1-10`): Disk/main edits also invalidate explicit `?take=main` modules!
-                if (this.watchingExplicitMain && this.refName !== 'main') {
+                    const val = payload[key];
+                    if (typeof val === 'string' && val.trim()) rawPaths.push(val.trim());
+                  }
+                  const pcFilesSet = new Set(this.getManifest()?.pcFiles ?? []);
+                  const normalizedPaths = Array.from(
+                    new Set(
+                      rawPaths.map((p) => {
+                        const clean = p.replace(/^\/+/, '');
+                        if (pcFilesSet.has(clean)) {
+                          return `pc/${clean}`;
+                        }
+                        return clean.endsWith('.pc') && !clean.startsWith('pc/')
+                          ? `pc/${clean}`
+                          : clean;
+                      }),
+                    ),
+                  );
+                  if (normalizedPaths.length === 0 && evType === 'reconcile_committed') {
+                    continue;
+                  }
+                  this.compileCache.clear();
+                  await this.refreshManifest().catch(() => {});
+                  const effectivePaths =
+                    normalizedPaths.length > 0
+                      ? normalizedPaths
+                      : this.toWorkspacePcPaths(this.getManifest()?.pcFiles);
                   this.notify({
                     kind: 'draft_updated',
-                    treeSha256: this.manifest?.mainTreeSha256 ?? '',
-                    mode: 'disk',
+                    treeSha256: this.effectiveTreeSha(),
+                    mode: this.getMode(),
                     changedPaths: effectivePaths,
-                    refName: 'main',
+                    refName: this.refName,
                     sessionId: this.daemon.sessionId,
                   });
-                }
-              } else if (
-                evType === 'live_draft_updated' ||
-                evType === 'live_draft_saved' ||
-                evType === 'live_draft_discarded'
-              ) {
-                const payload = (parsed.payload as Record<string, unknown> | undefined) ?? parsed;
-                // Strictly filter SSE draft events by active `this.refName` BEFORE clearing caches,
-                // refreshing manifests, or notifying HMR listeners so foreign Takes NEVER leak
-                // into this overlay or alter explicit disk-compare mode!
-                const evRef =
-                  typeof payload.refName === 'string' ? payload.refName.trim() : '';
-                if (!evRef) {
-                  continue;
-                }
-                const payloadPaths = Array.isArray(payload.changedPaths)
-                  ? payload.changedPaths.map((x) =>
-                      typeof x === 'string'
-                        ? x
-                        : typeof x === 'object' && x !== null && 'path' in x
-                          ? String((x as { path: unknown }).path)
-                          : '',
-                    )
-                  : [];
-                // M26 (`P1-15`): If an explicit `?take=B` module override is being watched on
-                // another Take ref, notify bundler listeners scoped strictly to `evRef` WITHOUT
-                // clearing default `this.manifest` or altering default `this.mode`!
-                if (evRef !== this.refName) {
-                  if (evType === 'live_draft_saved' && this.watchingExplicitMain) {
-                    this.compileCache.clear();
-                    await this.refreshManifest().catch(() => {});
-                    const mainPaths = Array.from(
-                      new Set(
-                        [
-                          ...payloadPaths,
-                          ...this.toWorkspacePcPaths(this.manifest?.pcFiles),
-                        ].filter(Boolean),
-                      ),
-                    );
+                  if (this.stateMachine.views.state().watchingExplicitMain && this.refName !== 'main') {
                     this.notify({
-                      kind: 'draft_saved',
-                      treeSha256: this.manifest?.mainTreeSha256 ?? '',
+                      kind: 'draft_updated',
+                      treeSha256: this.getManifest()?.mainTreeSha256 ?? '',
                       mode: 'disk',
-                      changedPaths: mainPaths,
+                      changedPaths: effectivePaths,
                       refName: 'main',
                       sessionId: this.daemon.sessionId,
                     });
                   }
-                  if (
-                    !this.subscribedOverrideRefs.has(evRef) &&
-                    !this.overrideRefManifests.has(evRef)
-                  ) {
+                } else if (
+                  evType === 'live_draft_updated' ||
+                  evType === 'live_draft_saved' ||
+                  evType === 'live_draft_discarded'
+                ) {
+                  const payload = (parsed.payload as Record<string, unknown> | undefined) ?? parsed;
+                  const evRef =
+                    typeof payload.refName === 'string' ? payload.refName.trim() : '';
+                  if (!evRef) {
                     continue;
                   }
-                  const prevOverrideEntry = this.overrideRefManifests.get(evRef);
-                  const prevOverridePaths = prevOverrideEntry?.changedPaths ?? [];
-                  const prevOverridePcPaths =
-                    prevOverrideEntry?.manifest?.pcFiles !== undefined
-                      ? this.toWorkspacePcPaths(prevOverrideEntry.manifest.pcFiles)
-                      : (this.subscribedOverrideKnownPaths.get(evRef) ?? []);
-                  this.compileCache.clear();
-                  let overrideTree =
-                    typeof payload.treeSha256 === 'string' ? payload.treeSha256 : '';
-                  let refreshedOverridePaths: string[] = [];
-                  let refreshedOverridePcPaths: string[] = [];
-                  const sseFallbackSeq = this.overrideRefReqSeq.get(evRef) ?? 0;
-                  const sseSubGen = this.currentOverrideSubGen(evRef);
-                  try {
-                    const refreshed = await this.refreshManifestForRef(evRef, {
-                      requireActiveSubscription: true,
-                    });
-                    if (refreshed.retired || this.currentOverrideSubGen(evRef) !== sseSubGen) {
-                      continue;
-                    }
-                    // M32 (`P2-07`): Even when a concurrent direct manifest refresh superseded our
-                    // fetch (`refreshed.superseded === true`), `refreshed` ALREADY carries the
-                    // newer accepted snapshot — NEVER suppress the HMR invalidation notification!
-                    if (refreshed.treeSha256) overrideTree = refreshed.treeSha256;
-                    refreshedOverridePaths = refreshed.changedPaths;
-                    refreshedOverridePcPaths = this.toWorkspacePcPaths(refreshed.manifest.pcFiles);
-                  } catch {
-                    if (this.currentOverrideSubGen(evRef) !== sseSubGen) {
-                      continue;
-                    }
-                    // M28/M31 (`P1-09`): Fence error fallback against concurrent fresher manifest
-                    // responses AND keep the bounded cache size at <= 32!
-                    const appliedSeq = this.overrideRefAppliedSeq.get(evRef) ?? 0;
-                    if (overrideTree && appliedSeq <= sseFallbackSeq) {
-                      this.evictOverrideRefIfFull(evRef);
-                      this.overrideRefManifests.set(evRef, {
-                        treeSha256: overrideTree,
-                        changedPaths: payloadPaths,
-                        hasDraft: evType !== 'live_draft_discarded',
+                  const payloadPaths = Array.isArray(payload.changedPaths)
+                    ? payload.changedPaths.map((x) =>
+                        typeof x === 'string'
+                          ? x
+                          : typeof x === 'object' && x !== null && 'path' in x
+                            ? String((x as { path: unknown }).path)
+                            : '',
+                      )
+                    : [];
+
+                  if (evRef !== this.refName) {
+                    const stNow = this.stateMachine.views.state();
+                    if (evType === 'live_draft_saved' && stNow.watchingExplicitMain) {
+                      this.compileCache.clear();
+                      await this.refreshManifest().catch(() => {});
+                      const mainPaths = Array.from(
+                        new Set(
+                          [
+                            ...payloadPaths,
+                            ...this.toWorkspacePcPaths(this.getManifest()?.pcFiles),
+                          ].filter(Boolean),
+                        ),
+                      );
+                      this.notify({
+                        kind: 'draft_saved',
+                        treeSha256: this.getManifest()?.mainTreeSha256 ?? '',
+                        mode: 'disk',
+                        changedPaths: mainPaths,
+                        refName: 'main',
+                        sessionId: this.daemon.sessionId,
                       });
-                    } else if (appliedSeq > sseFallbackSeq) {
-                      // A newer direct refresh already populated the cache; notify using that newer
-                      // accepted state so listeners still receive invalidation (`P2-07`).
-                      const newer =
-                        this.overrideRefManifests.get(evRef) ??
-                        this.overrideRefLastAccepted.get(evRef);
-                      if (newer?.treeSha256) overrideTree = newer.treeSha256;
-                      if (newer?.changedPaths) refreshedOverridePaths = newer.changedPaths;
-                      if (newer?.manifest?.pcFiles) {
-                        refreshedOverridePcPaths = this.toWorkspacePcPaths(newer.manifest.pcFiles);
+                    }
+                    if (!(evRef in stNow.overrideSubs) && !(evRef in stNow.overrideCache)) {
+                      continue;
+                    }
+                    const prevOverrideEntry = stNow.overrideCache[evRef];
+                    const prevOverrideSub = stNow.overrideSubs[evRef];
+                    const prevOverridePaths = prevOverrideEntry?.changedPaths ?? [];
+                    const prevOverridePcPaths =
+                      prevOverrideEntry?.manifest?.pcFiles !== undefined
+                        ? this.toWorkspacePcPaths(prevOverrideEntry.manifest.pcFiles)
+                        : [...(prevOverrideSub?.knownPaths ?? [])];
+
+                    this.compileCache.clear();
+                    let overrideTree =
+                      typeof payload.treeSha256 === 'string' ? payload.treeSha256 : '';
+                    let refreshedOverridePaths: string[] = [];
+                    let refreshedOverridePcPaths: string[] = [];
+                    const sseFallbackSeq = stNow.overrideReqSeq[evRef] ?? 0;
+                    const sseSubGen = this.currentOverrideSubGen(evRef);
+
+                    try {
+                      const refreshed = await this.refreshManifestForRef(evRef, {
+                        requireActiveSubscription: true,
+                      });
+                      if (refreshed.retired || this.currentOverrideSubGen(evRef) !== sseSubGen) {
+                        continue;
+                      }
+                      if (refreshed.treeSha256) overrideTree = refreshed.treeSha256;
+                      refreshedOverridePaths = refreshed.changedPaths;
+                      refreshedOverridePcPaths = this.toWorkspacePcPaths(refreshed.manifest.pcFiles);
+                    } catch {
+                      if (this.currentOverrideSubGen(evRef) !== sseSubGen) {
+                        continue;
+                      }
+                      const postErrSt = this.stateMachine.views.state();
+                      const appliedSeq = postErrSt.overrideAppliedSeq[evRef] ?? 0;
+                      if (overrideTree && appliedSeq <= sseFallbackSeq) {
+                        this.stateMachine.in.fallbackCacheOverride({
+                          refName: evRef,
+                          startGen: sseSubGen,
+                          fallbackSeq: sseFallbackSeq,
+                          treeSha256: overrideTree,
+                          changedPaths: payloadPaths,
+                          hasDraft: evType !== 'live_draft_discarded',
+                        });
+                      } else if (appliedSeq > sseFallbackSeq) {
+                        const newer =
+                          postErrSt.overrideCache[evRef] ?? postErrSt.overrideLastAccepted[evRef];
+                        if (newer?.treeSha256) overrideTree = newer.treeSha256;
+                        if (newer?.changedPaths) refreshedOverridePaths = [...newer.changedPaths];
+                        if (newer?.manifest?.pcFiles) {
+                          refreshedOverridePcPaths = this.toWorkspacePcPaths(newer.manifest.pcFiles);
+                        }
                       }
                     }
+
+                    const fallbackPcPaths =
+                      refreshedOverridePcPaths.length > 0
+                        ? refreshedOverridePcPaths
+                        : prevOverridePcPaths.length > 0
+                          ? prevOverridePcPaths
+                          : this.toWorkspacePcPaths(this.getManifest()?.pcFiles);
+                    const overridePaths = Array.from(
+                      new Set(
+                        [
+                          ...prevOverridePaths,
+                          ...payloadPaths,
+                          ...refreshedOverridePaths,
+                          ...prevOverridePcPaths,
+                          ...fallbackPcPaths,
+                        ].filter(Boolean),
+                      ),
+                    );
+                    this.notify({
+                      kind:
+                        evType === 'live_draft_saved'
+                          ? 'draft_saved'
+                          : evType === 'live_draft_discarded'
+                            ? 'draft_discarded'
+                            : 'draft_updated',
+                      treeSha256: overrideTree,
+                      mode: 'draft',
+                      changedPaths: overridePaths,
+                      refName: evRef,
+                      sessionId: this.daemon.sessionId,
+                    });
+                    if (evType === 'live_draft_discarded') {
+                      this.unsubscribeOverrideRef(evRef);
+                    }
+                    continue;
                   }
-                  const fallbackPcPaths =
-                    refreshedOverridePcPaths.length > 0
-                      ? refreshedOverridePcPaths
-                      : prevOverridePcPaths.length > 0
-                        ? prevOverridePcPaths
-                        : this.toWorkspacePcPaths(this.manifest?.pcFiles);
-                  const overridePaths = Array.from(
+
+                  const prevPaths = (this.getManifest()?.changedPaths ?? []).map((c) => c.path);
+                  this.compileCache.clear();
+                  await this.refreshManifest().catch(() => {});
+                  const mergedPaths = Array.from(
                     new Set(
                       [
-                        ...prevOverridePaths,
+                        ...prevPaths,
                         ...payloadPaths,
-                        ...refreshedOverridePaths,
-                        ...prevOverridePcPaths,
-                        ...fallbackPcPaths,
+                        ...(this.getManifest()?.changedPaths ?? []).map((c) => c.path),
                       ].filter(Boolean),
                     ),
                   );
+                  const liveCssPatch =
+                    this.getMode() !== 'disk' &&
+                    typeof payload.liveCssPatch === 'object' &&
+                    payload.liveCssPatch !== null
+                      ? (payload.liveCssPatch as Record<string, string>)
+                      : undefined;
                   this.notify({
                     kind:
                       evType === 'live_draft_saved'
@@ -1463,66 +1287,31 @@ export class DraftOverlayController {
                         : evType === 'live_draft_discarded'
                           ? 'draft_discarded'
                           : 'draft_updated',
-                    treeSha256: overrideTree,
-                    mode: 'draft',
-                    changedPaths: overridePaths,
-                    refName: evRef,
-                    sessionId: this.daemon.sessionId,
-                  });
-                  if (evType === 'live_draft_discarded') {
-                    this.unsubscribeOverrideRef(evRef);
-                  }
-                  continue;
-                }
-                const prevPaths = (this.manifest?.changedPaths ?? []).map((c) => c.path);
-                this.compileCache.clear();
-                await this.refreshManifest().catch(() => {});
-                // Preserve explicit user compare mode (`this.mode`) until the user changes it!
-                const mergedPaths = Array.from(
-                  new Set([
-                    ...prevPaths,
-                    ...payloadPaths,
-                    ...(this.manifest?.changedPaths ?? []).map((c) => c.path),
-                  ].filter(Boolean)),
-                );
-                const liveCssPatch =
-                  this.mode !== 'disk' &&
-                  typeof payload.liveCssPatch === 'object' &&
-                  payload.liveCssPatch !== null
-                    ? (payload.liveCssPatch as Record<string, string>)
-                    : undefined;
-                this.notify({
-                  kind:
-                    evType === 'live_draft_saved'
-                      ? 'draft_saved'
-                      : evType === 'live_draft_discarded'
-                        ? 'draft_discarded'
-                        : 'draft_updated',
-                  treeSha256: this.effectiveTreeSha(),
-                  mode: this.mode,
-                  changedPaths: mergedPaths,
-                  liveCssPatch,
-                  refName: this.refName,
-                  sessionId: this.daemon.sessionId,
-                });
-                if (
-                  evType === 'live_draft_saved' &&
-                  this.watchingExplicitMain &&
-                  this.refName !== 'main'
-                ) {
-                  this.notify({
-                    kind: 'draft_saved',
-                    treeSha256: this.manifest?.mainTreeSha256 ?? '',
-                    mode: 'disk',
+                    treeSha256: this.effectiveTreeSha(),
+                    mode: this.getMode(),
                     changedPaths: mergedPaths,
-                    refName: 'main',
+                    liveCssPatch,
+                    refName: this.refName,
                     sessionId: this.daemon.sessionId,
                   });
+                  if (
+                    evType === 'live_draft_saved' &&
+                    this.stateMachine.views.state().watchingExplicitMain &&
+                    this.refName !== 'main'
+                  ) {
+                    this.notify({
+                      kind: 'draft_saved',
+                      treeSha256: this.getManifest()?.mainTreeSha256 ?? '',
+                      mode: 'disk',
+                      changedPaths: mergedPaths,
+                      refName: 'main',
+                      sessionId: this.daemon.sessionId,
+                    });
+                  }
                 }
               }
             }
           }
-        }
         } catch {
           if (ctrl.signal.aborted) break;
         }

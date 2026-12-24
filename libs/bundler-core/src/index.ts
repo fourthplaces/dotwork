@@ -12,7 +12,10 @@ export {
   type CompiledPcModule,
   type LiveDraftChangedPath,
   type LiveDraftManifest,
+  type OverlayStateView,
   type OverlayUpdateEvent,
   type OverlayViewMode,
 } from './overlay.ts';
+export { DraftOverlaySpec } from './machines/contexts/draftOverlay.gen.ts';
+export { draftOverlayPure } from './machines/contexts/draftOverlay.pure.ts';
 export { stampJsxSourceAttributes } from './jsxSourceStamp.ts';

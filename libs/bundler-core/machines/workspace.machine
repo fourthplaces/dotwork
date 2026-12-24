@@ -1,0 +1,3 @@
+workspace bundlerCore {
+  layers [domain]
+}
