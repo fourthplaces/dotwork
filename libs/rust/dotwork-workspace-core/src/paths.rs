@@ -199,7 +199,7 @@ pub enum PcPathConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct IncarnationId(pub u64);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PcRevEntry {
     pub rev: u64,
     pub state: Option<(IncarnationId, String)>,
@@ -211,7 +211,7 @@ pub struct PcRevEntry {
 /// or [`Self::record_deleted`]. Every ancestor consumer queries it through [`Self::source_at_rev`],
 /// [`Self::had_absence_between`], or [`Self::find_in_current_incarnation`], guaranteeing that NO
 /// merge path ever crosses an intervening deletion tombstone.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PcIncarnationHistory {
     next_incarnation: u64,
     current_incarnation: BTreeMap<PcRelPath, Option<IncarnationId>>,

@@ -129,7 +129,7 @@ pub struct ConcurrencyEntry {
 
 /// Pure concurrency authority combining hard locks, time-bounded leases, stale-`base_rev`
 /// detection, and per-file [`PcIncarnationHistory`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Reconciler {
     locks: BTreeMap<String, FieldLock>,
     leases: BTreeMap<String, FieldLease>,

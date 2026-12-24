@@ -552,6 +552,28 @@ for (const f of all) {
       }
     }
   }
+  // Wall 15g (Workspace Store Isolation): libs/rust/dotwork-workspace-store owns single-owner OS lock,
+  // SQLite WAL ledger, durable host-disk publisher, and WorkspaceCommitKernel — zero HTTP/axum/server/GPU deps.
+  if (f.rel.startsWith('libs/rust/dotwork-workspace-store/')) {
+    if (f.rel.endsWith('Cargo.toml')) {
+      for (const bad of [
+        'dotwork-server',
+        'dotwork-headless-render',
+        'dotwork-player-ffi',
+        'axum',
+        'reqwest',
+        'wgpu',
+        'naga',
+        'paperclip-lsp',
+        'paperclip-html',
+        'paperclip-native',
+      ]) {
+        if (new RegExp(`^\\s*(?:${bad}(?:\\.workspace)?\\s*=|\\[(?:dev-|build-)?dependencies\\.${bad}\\])`, 'm').test(f.text)) {
+          fail(15, f, `dotwork-workspace-store Cargo.toml depends on ${bad} (must stay HTTP/server/GPU-free)`);
+        }
+      }
+    }
+  }
   // Wall 15d: Swift `DotworkDesigner` & `DotworkNativeDesigner` stay 100% pure SwiftUI + Metal (zero WebKit;
   // WebKit lives in isolated DotworkDesignerWebSurface), and `DotworkDesignerView.swift` stays pure `UI = f(state)`.
   if (

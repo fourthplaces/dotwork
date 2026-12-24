@@ -471,6 +471,73 @@ impl HistoryGraph {
         &self.blobs
     }
 
+    pub fn blobs_iter(&self) -> impl Iterator<Item = (&String, &Arc<[u8]>)> {
+        self.blobs.blobs.iter()
+    }
+
+    pub fn trees_iter(&self) -> impl Iterator<Item = (&String, &Arc<TreeSnapshot>)> {
+        self.trees.iter()
+    }
+
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    /// Reconstruct a [`HistoryGraph`] losslessly from verified persisted parts (e.g. SQLite WAL).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_persisted_parts(
+        blobs: Vec<(String, Vec<u8>)>,
+        trees: Vec<(String, TreeSnapshot)>,
+        beats: Vec<HistoryBeat>,
+        refs: BTreeMap<String, String>,
+        live_beat_id: String,
+        live_tree_sha256: String,
+        undo_stack: Vec<String>,
+        undo_cursor: usize,
+        rev: u64,
+        next_seq: u64,
+    ) -> Result<Self, HistoryError> {
+        let mut blob_store = MemoryBlobStore::default();
+        for (expected_sha, raw) in blobs {
+            let actual = sha256_hex(&raw);
+            if actual != expected_sha {
+                return Err(HistoryError::BlobHashMismatch {
+                    expected: expected_sha,
+                    actual,
+                });
+            }
+            blob_store.blobs.insert(expected_sha, Arc::from(raw));
+        }
+        let mut tree_map = HashMap::with_capacity(trees.len());
+        for (sha, snap) in trees {
+            tree_map.insert(sha, Arc::new(snap));
+        }
+        if !tree_map.contains_key(&live_tree_sha256) {
+            return Err(HistoryError::MissingBlob(live_tree_sha256));
+        }
+        let mut beat_index = HashMap::with_capacity(beats.len());
+        for (i, b) in beats.iter().enumerate() {
+            beat_index.insert(b.id.clone(), i);
+        }
+        if !beat_index.contains_key(&live_beat_id) {
+            return Err(HistoryError::UnknownBeat(live_beat_id));
+        }
+        Ok(Self {
+            blobs: blob_store,
+            trees: tree_map,
+            beats,
+            beat_index,
+            refs,
+            live_beat_id,
+            live_tree_sha256,
+            undo_stack,
+            undo_cursor: undo_cursor.min(usize::MAX),
+            rev: rev.max(1),
+            next_seq,
+            defer_auto_compact: false,
+        })
+    }
+
     pub fn beats(&self) -> &[HistoryBeat] {
         &self.beats
     }

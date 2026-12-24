@@ -686,3 +686,14 @@ test('wall 15f keeps dotwork-workspace-core strictly pure zero-I/O', () => {
   assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/src\/bad\.rs.*std::fs/, bad.output);
   assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/src\/bad\.rs.*SystemTime/, bad.output);
 });
+
+test('wall 15g keeps dotwork-workspace-store free of axum, dotwork-server, and GPU crates', () => {
+  const bad = check({
+    'libs/rust/dotwork-workspace-store/Cargo.toml':
+      '[dependencies]\naxum = "0.8"\ndotwork-server.workspace = true\nwgpu = "24"\n',
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-store\/Cargo\.toml.*axum/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-store\/Cargo\.toml.*dotwork-server/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-store\/Cargo\.toml.*wgpu/, bad.output);
+});

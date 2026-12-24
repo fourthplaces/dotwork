@@ -28,6 +28,9 @@ members = [
     # Pure, zero-I/O workspace history DAG, beat-owned provenance, reconciler, attest receipts,
     # and Tinkertank-verified lifecycle state machines (zero std::fs, tokio, axum, rusqlite).
     "dotwork-workspace-core",
+    # Single-owner SQLite WAL ledger, OS project-root lock, durable host-disk publisher,
+    # and single WorkspaceCommitKernel write funnel (zero axum/HTTP/dotwork-server).
+    "dotwork-workspace-store",
     # Lean WASM bindings over dotwork-designer-core (kept strictly separate from `dotwork-wasm` / `pkg-player`).
     "dotwork-designer-wasm",
     # Lean C-ABI bindings over dotwork-designer-core for Apple XCFramework (`DotworkDesignerFFI`).
@@ -68,6 +71,7 @@ dotwork-runtime = { path = "dotwork-runtime", default-features = false }
 dotwork-brushwork = { path = "dotwork-brushwork" }
 dotwork-designer-core = { path = "dotwork-designer-core" }
 dotwork-workspace-core = { path = "dotwork-workspace-core" }
+dotwork-workspace-store = { path = "dotwork-workspace-store" }
 dotwork-compiler = { path = "dotwork-compiler" }
 dotwork-headless-render = { path = "dotwork-headless-render", default-features = false }
 dotwork-player-ffi = { path = "dotwork-player-ffi" }
