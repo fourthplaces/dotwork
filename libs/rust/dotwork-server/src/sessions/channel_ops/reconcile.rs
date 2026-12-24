@@ -34,7 +34,7 @@ pub(super) struct StagedProposalApplyGuard<'a> {
     pub variation_id: &'a str,
     pub expected_seq: Option<u64>,
     pub is_private: bool,
-    pub public_snapshot_ids: std::collections::BTreeSet<String>,
+    pub public_snapshot_seqs: std::collections::BTreeMap<String, Option<u64>>,
     pub force: bool,
     pub expected_pc_existed: &'a std::collections::BTreeMap<String, bool>,
     pub expected_pc_incarnations: &'a std::collections::BTreeMap<String, Option<u64>>,
@@ -446,12 +446,29 @@ impl SessionStore {
                             s.staging.staged_seqs.remove(sg.variation_id);
                             s.staging.staged_receipts.remove(sg.variation_id);
                         } else {
-                            s.staging
-                                .proposals
-                                .retain(|p| p.private || !sg.public_snapshot_ids.contains(&p.id));
-                            for removed_id in &sg.public_snapshot_ids {
-                                s.staging.staged_seqs.remove(removed_id);
-                                s.staging.staged_receipts.remove(removed_id);
+                            // C6 audit (`P0-05`): Remove ONLY public proposals whose exact
+                            // `(id, staged_seq)` matches the pre-apply snapshot so a sibling
+                            // public proposal replaced (`B1 -> B2`) between locks is NEVER deleted!
+                            let mut removed_ids = Vec::new();
+                            s.staging.proposals.retain(|p| {
+                                if p.private {
+                                    return true;
+                                }
+                                let live_seq = s.staging.staged_seqs.get(&p.id).copied();
+                                let matches_snap = sg
+                                    .public_snapshot_seqs
+                                    .get(&p.id)
+                                    .is_some_and(|exp_seq| *exp_seq == live_seq);
+                                if matches_snap {
+                                    removed_ids.push(p.id.clone());
+                                    false
+                                } else {
+                                    true
+                                }
+                            });
+                            for removed_id in removed_ids {
+                                s.staging.staged_seqs.remove(&removed_id);
+                                s.staging.staged_receipts.remove(&removed_id);
                             }
                         }
                         if s.staging.previewing_id.as_deref() == Some(sg.variation_id)

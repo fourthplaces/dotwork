@@ -35,10 +35,18 @@ pub enum HostPublishOp {
         rel_host_path: String,
         bytes: Vec<u8>,
         sha256: String,
+        /// Exact prior host-file SHA-256 captured at commit time (`None` = file expected absent).
+        /// Enforced during outbox delivery/recovery so a newer external developer edit made while
+        /// the daemon was crashed is NEVER silently overwritten (kills C6 audit P0-10!).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_prior_sha256: Option<String>,
     },
     Delete {
         workspace_path: WorkspacePath,
         rel_host_path: String,
+        /// Exact prior host-file SHA-256 captured at commit time (`None` = file expected absent).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_prior_sha256: Option<String>,
     },
 }
 
@@ -145,6 +153,7 @@ async fn apply_host_publish_batch(
                 rel_host_path,
                 bytes,
                 sha256,
+                expected_prior_sha256,
                 ..
             } => {
                 let actual = sha256_hex(bytes);
@@ -155,12 +164,46 @@ async fn apply_host_publish_batch(
                 }
                 let dst = resolve_safe_host_path(&root, rel_host_path)
                     .map_err(|e| durable::Failure::permanent(e.to_string()))?;
+                // C6 audit (`P0-10`): Guard against overwriting newer external edits during crash
+                // recovery while remaining 100% idempotent when replaying already-applied bytes!
+                let current_hash = match fs::read(&dst) {
+                    Ok(cur) => Some(sha256_hex(&cur)),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(durable::Failure::retryable(e.to_string())),
+                };
+                if current_hash.as_deref() == Some(sha256.as_str()) {
+                    // Already converged to the exact committed bytes (idempotent replay).
+                    continue;
+                }
+                if current_hash != *expected_prior_sha256 {
+                    return Err(durable::Failure::permanent(format!(
+                        "refusing outbox clobber for `{rel_host_path}`: host disk changed externally since commit"
+                    )));
+                }
                 atomic_write_file(&dst, bytes)
                     .map_err(|e| durable::Failure::retryable(e.to_string()))?;
             }
-            HostPublishOp::Delete { rel_host_path, .. } => {
+            HostPublishOp::Delete {
+                rel_host_path,
+                expected_prior_sha256,
+                ..
+            } => {
                 let dst = resolve_safe_host_path(&root, rel_host_path)
                     .map_err(|e| durable::Failure::permanent(e.to_string()))?;
+                let current_hash = match fs::read(&dst) {
+                    Ok(cur) => Some(sha256_hex(&cur)),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(durable::Failure::retryable(e.to_string())),
+                };
+                if current_hash.is_none() {
+                    // Already deleted (idempotent replay).
+                    continue;
+                }
+                if current_hash != *expected_prior_sha256 {
+                    return Err(durable::Failure::permanent(format!(
+                        "refusing outbox delete for `{rel_host_path}`: host disk changed externally since commit"
+                    )));
+                }
                 match fs::remove_file(&dst) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -214,20 +257,24 @@ impl HostDiskPublisher {
         })
     }
 
-    /// Pre-validate EVERY path and payload hash and capture exact pre-mutation and post-mutation
-    /// host disk images for ALL paths (both `.pc` and non-`.pc`) BEFORE committing the SQLite
-    /// ledger + transactional outbox!
-    pub fn prepare_batch(&self, ops: &[HostPublishOp]) -> Result<HostPublishReport, StoreError> {
+    /// Pre-validate EVERY path and payload hash, capture exact pre-mutation and post-mutation
+    /// host disk images for ALL paths (both `.pc` and non-`.pc`), AND stamp `expected_prior_sha256`
+    /// onto every `HostPublishOp` BEFORE committing the SQLite ledger + transactional outbox!
+    pub fn prepare_batch(
+        &self,
+        ops: &mut [HostPublishOp],
+    ) -> Result<HostPublishReport, StoreError> {
         let mut prev_disk_images = BTreeMap::new();
         let mut written_images = BTreeMap::new();
 
-        for op in ops {
+        for op in ops.iter_mut() {
             let (ws_path, rel_host) = match op {
                 HostPublishOp::Write {
                     workspace_path,
                     rel_host_path,
                     bytes,
                     sha256,
+                    ..
                 } => {
                     let actual = sha256_hex(bytes);
                     if &actual != sha256 {
@@ -235,40 +282,53 @@ impl HostDiskPublisher {
                             "publish payload hash mismatch for {rel_host_path}"
                         )));
                     }
-                    (workspace_path, rel_host_path)
+                    (workspace_path.clone(), rel_host_path.clone())
                 }
                 HostPublishOp::Delete {
                     workspace_path,
                     rel_host_path,
-                } => (workspace_path, rel_host_path),
+                    ..
+                } => (workspace_path.clone(), rel_host_path.clone()),
             };
-            let dst = resolve_safe_host_path(&self.canonical_root, rel_host)?;
+            let dst = resolve_safe_host_path(&self.canonical_root, &rel_host)?;
             let canonical_dst = dst.to_string_lossy().into_owned();
 
-            match fs::read(&dst) {
+            let prior_hash = match fs::read(&dst) {
                 Ok(existing) => {
+                    let h = sha256_hex(&existing);
                     prev_disk_images.insert(
                         ws_path.clone(),
                         HostDiskState::published(&canonical_dst, existing),
                     );
+                    Some(h)
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     prev_disk_images.insert(
                         ws_path.clone(),
                         HostDiskState::published_deleted(&canonical_dst),
                     );
+                    None
                 }
                 Err(e) => return Err(StoreError::Io(e)),
-            }
+            };
 
             match op {
-                HostPublishOp::Write { bytes, .. } => {
+                HostPublishOp::Write {
+                    bytes,
+                    expected_prior_sha256,
+                    ..
+                } => {
+                    *expected_prior_sha256 = prior_hash;
                     written_images.insert(
                         ws_path.clone(),
                         HostDiskState::published(&canonical_dst, bytes.clone()),
                     );
                 }
-                HostPublishOp::Delete { .. } => {
+                HostPublishOp::Delete {
+                    expected_prior_sha256,
+                    ..
+                } => {
+                    *expected_prior_sha256 = prior_hash;
                     written_images.insert(
                         ws_path.clone(),
                         HostDiskState::published_deleted(&canonical_dst),
@@ -332,9 +392,9 @@ impl HostDiskPublisher {
     pub async fn publish_batch(
         &self,
         batch_id: &str,
-        ops: Vec<HostPublishOp>,
+        mut ops: Vec<HostPublishOp>,
     ) -> Result<HostPublishReport, StoreError> {
-        let report = self.prepare_batch(&ops)?;
+        let report = self.prepare_batch(&mut ops)?;
         self.deliver_committed_batch(batch_id, ops).await?;
         Ok(report)
     }

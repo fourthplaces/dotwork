@@ -10,7 +10,7 @@ mod doodle;
 mod presence;
 mod reconcile;
 mod room;
-mod staging;
+pub(super) mod staging;
 
 pub(in crate::sessions) use disk::{collect_doc_source_ids, dedupe_element_names};
 pub(in crate::sessions) use reconcile::sanitize_workspace_write_path;

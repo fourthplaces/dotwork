@@ -73,6 +73,11 @@ pub(super) fn commit_validated_state_ops(
     let mut staged_pc_raw: BTreeMap<String, (String, Option<paperclip::Document>)> =
         BTreeMap::new();
     let mut staged_pc_removed: Vec<String> = Vec::new();
+    // C6 audit (`P0-07`): Track EVERY `.pc` path deleted during this batch even if a subsequent
+    // `PcReplace` in the SAME batch recreates it so `pc_incarnations` ALWAYS records the deletion
+    // tombstone and bumps `IncarnationId`!
+    let mut pc_incarnation_breaks: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     let mut staged_ws_text: BTreeMap<String, String> = BTreeMap::new();
     let mut staged_ws_blob: BTreeMap<String, (String, Vec<u8>)> = BTreeMap::new();
     let mut staged_ws_removed: Vec<String> = Vec::new();
@@ -187,6 +192,7 @@ pub(super) fn commit_validated_state_ops(
                     return Err(format!("Paperclip file \"{full}\" not found to remove."));
                 }
                 staged_pc_removed.push(clean.clone());
+                pc_incarnation_breaks.insert(clean.clone());
                 forward_applied.push(StateOp::PcRemove {
                     path: clean.clone(),
                 });
@@ -638,16 +644,70 @@ pub(super) fn commit_validated_state_ops(
             return Err(err);
         }
     };
-    let prev_designs = staged_designs.map(|next| std::mem::replace(&mut s.designs, next));
-    let prev_pc_entries = staged_pc_entries.map(|next| std::mem::replace(&mut s.pc_entries, next));
+    let prev_designs_all = s.designs.clone();
+    let prev_pc_entries_all = s.pc_entries.clone();
+    let prev_html_cache = s.html_cache.clone();
+    if let Some(next) = staged_designs {
+        s.designs = next;
+    }
+    if let Some(next) = staged_pc_entries {
+        s.pc_entries = next;
+    }
     let prev_engine = s.engine.clone();
     let prev_rev = s.rev;
     s.rev = commit.rev;
     let rev = s.rev;
     let epoch = s.epoch;
 
-    // Flush committed `.pc` edits back to disk BEFORE finalizing in-memory echoes/reactors so a
-    // failed disk write rolls back cleanly instead of reporting false success.
+    // C6 audit (`P0-02`, `P0-03`): Run reactors and authorize ALL reactor-induced metadata
+    // (`inferred_engine`, `skin_param_updates`, `pc_entries`) BEFORE writing ANY file to host
+    // disk, remapping IDs, or recording incarnation snapshots! If any reactor-induced path is
+    // blocked by a lock/lease, roll back the entire in-memory commit cleanly (zero disk writes,
+    // zero history/design/engine/rev divergence!).
+    let mut reactor_report = if changed_full_paths.is_empty() {
+        ReactorReport::default()
+    } else {
+        s.run_reactors(reactors, &changed_full_paths, WorkspaceChangeReason::Commit)
+    };
+    if !is_external_fs {
+        let post_reactor_fps: Vec<crate::reconciler::FieldPath> =
+            crate::history_engine::compose::collect_meta_changed_field_paths(
+                &pre_commit_meta,
+                s.workspace.meta(),
+            )
+            .into_iter()
+            .map(|p| crate::reconciler::FieldPath::parse(&p))
+            .collect();
+        if !post_reactor_fps.is_empty() {
+            if let Err(conflicts) = s.reconciler.check_locks_and_leases_for_paths(
+                actor,
+                caller_session_id,
+                &post_reactor_fps,
+                now_ms,
+            ) {
+                let _ = s
+                    .workspace
+                    .history_mut()
+                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                s.designs = prev_designs_all;
+                s.pc_entries = prev_pc_entries_all;
+                s.html_cache = prev_html_cache;
+                s.engine = prev_engine;
+                s.rev = prev_rev;
+                let restored_meta = s.workspace.meta().clone();
+                s.apply_meta(&restored_meta);
+                s.maybe_auto_compact_and_prune();
+                let paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
+                return Err(format!(
+                    "Blocked by lock or lease on reactor-induced metadata path(s): {}",
+                    paths.join(", ")
+                ));
+            }
+        }
+    }
+
+    // Flush committed `.pc` edits back to disk ONLY AFTER authorization + reactors pass; a failed
+    // disk write rolls back the entire commit cleanly instead of reporting false success.
     let mut durability_warning: Option<String> = None;
     if is_external_fs {
         for clean in &touched_pc_paths {
@@ -666,23 +726,17 @@ pub(super) fn commit_validated_state_ops(
                 durability_warning = warn;
             }
             Err(err) => {
-                if s.workspace
+                let _ = s
+                    .workspace
                     .history_mut()
-                    .rollback_failed_commit_with_undo(prev_rev, prev_undo)
-                    .is_some()
-                {
-                    let next_meta = s.workspace.meta().clone();
-                    s.apply_meta(&next_meta);
-                    s.rev = prev_rev;
-                } else {
-                    s.rev = prev_rev;
-                }
-                if let Some(orig) = prev_designs {
-                    s.designs = orig;
-                }
-                if let Some(orig) = prev_pc_entries {
-                    s.pc_entries = orig;
-                }
+                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                s.designs = prev_designs_all;
+                s.pc_entries = prev_pc_entries_all;
+                s.html_cache = prev_html_cache;
+                s.engine = prev_engine;
+                s.rev = prev_rev;
+                let next_meta = s.workspace.meta().clone();
+                s.apply_meta(&next_meta);
                 return Err(format!("Failed to persist committed .pc files to disk: {err}"));
             }
         }
@@ -699,51 +753,13 @@ pub(super) fn commit_validated_state_ops(
             .reattach_or_remap_anchors(clean, present_ids, remap, now_ms);
     }
 
+    // C6 audit (`P0-07`): Record single-batch delete+recreate incarnation breaks BEFORE
+    // snapshotting final post-commit `.pc` sources!
+    for broken in &pc_incarnation_breaks {
+        s.record_pc_rev_absence(broken, s.rev);
+    }
     s.snapshot_pc_files_at_current_rev(&touched_pc_paths);
 
-    let mut reactor_report = if changed_full_paths.is_empty() {
-        ReactorReport::default()
-    } else {
-        s.run_reactors(reactors, &changed_full_paths, WorkspaceChangeReason::Commit)
-    };
-    // C6 (`P1-05`): Enforce locks & leases over ALL post-reactor induced metadata changes
-    // (`inferred_engine`, `skin_param_updates`, `pc_entries`) so NO reactor-derived mutation can
-    // bypass lock/lease admission! If blocked, roll back the reactor-induced metadata fields and
-    // commit cleanly.
-    if !is_external_fs {
-        let post_reactor_fps: Vec<crate::reconciler::FieldPath> =
-            crate::history_engine::compose::collect_meta_changed_field_paths(
-                &pre_commit_meta,
-                s.workspace.meta(),
-            )
-            .into_iter()
-            .map(|p| crate::reconciler::FieldPath::parse(&p))
-            .collect();
-        if !post_reactor_fps.is_empty() {
-            if let Err(conflicts) = s.reconciler.check_locks_and_leases_for_paths(
-                actor,
-                caller_session_id,
-                &post_reactor_fps,
-                now_ms,
-            ) {
-                // Revert reactor-induced metadata mutations so locked engine/params are NEVER changed!
-                s.engine = prev_engine;
-                if let Some(orig) = prev_designs {
-                    s.designs = orig;
-                }
-                if let Some(orig) = prev_pc_entries {
-                    s.pc_entries = orig;
-                }
-                let restored_meta = s.capture_meta();
-                s.workspace.update_current_meta(restored_meta);
-                let paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
-                return Err(format!(
-                    "Blocked by lock or lease on reactor-induced metadata path(s): {}",
-                    paths.join(", ")
-                ));
-            }
-        }
-    }
     if let Some(warn) = durability_warning {
         reactor_report.events.push(crate::workspace_reactors::ReactorEvent {
             event_type: "durability_warning".to_string(),

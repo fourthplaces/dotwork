@@ -1089,8 +1089,88 @@ fn check_direct_metadata_locks(
                     }
                     p.origin = cmd_actor.id.clone();
                     p.status = "pending".to_string();
+                    if p.base_rev.is_none() {
+                        p.base_rev = Some(s.rev);
+                    }
                     let (filtered, _) = enforce_locks(&p.patch, &s.focus.locked_params);
                     p.patch = filtered;
+                    // C6 audit (`P0-06`): Normalize `pc_ops`, capture target existence +
+                    // `IncarnationId`, bump monotonic `staged_seq`, and mint an `attest` receipt
+                    // identically to `upsert_channel_draft` so legacy upserts can NEVER defeat the
+                    // staging identity fence!
+                    let mut normalized_pc_ops = Vec::with_capacity(p.pc_ops.len());
+                    let mut target_existed: BTreeMap<String, bool> = BTreeMap::new();
+                    let mut target_incarnations: BTreeMap<String, Option<u64>> = BTreeMap::new();
+                    for sop in &p.pc_ops {
+                        match sop {
+                            StateOp::Pc { path, op } => {
+                                let rel = if p.pc_paths_normalized {
+                                    path.clone()
+                                } else {
+                                    s.normalize_pc_rel(path)
+                                };
+                                target_existed.entry(rel.clone()).or_insert_with(|| {
+                                    s.workspace.read_text(&format!("pc/{rel}")).is_some()
+                                });
+                                target_incarnations.entry(rel.clone()).or_insert_with(|| {
+                                    s.pc_current_incarnation(&rel).map(|id| id.0)
+                                });
+                                normalized_pc_ops.push(StateOp::Pc {
+                                    path: rel,
+                                    op: op.clone(),
+                                });
+                            }
+                            StateOp::PcReplace { path, content } => {
+                                let rel = if p.pc_paths_normalized {
+                                    path.clone()
+                                } else {
+                                    s.normalize_pc_rel(path)
+                                };
+                                target_existed.entry(rel.clone()).or_insert_with(|| {
+                                    s.workspace.read_text(&format!("pc/{rel}")).is_some()
+                                });
+                                target_incarnations.entry(rel.clone()).or_insert_with(|| {
+                                    s.pc_current_incarnation(&rel).map(|id| id.0)
+                                });
+                                normalized_pc_ops.push(StateOp::PcReplace {
+                                    path: rel,
+                                    content: content.clone(),
+                                });
+                            }
+                            StateOp::PcRemove { path } => {
+                                let rel = if p.pc_paths_normalized {
+                                    path.clone()
+                                } else {
+                                    s.normalize_pc_rel(path)
+                                };
+                                target_existed.entry(rel.clone()).or_insert_with(|| {
+                                    s.workspace.read_text(&format!("pc/{rel}")).is_some()
+                                });
+                                target_incarnations.entry(rel.clone()).or_insert_with(|| {
+                                    s.pc_current_incarnation(&rel).map(|id| id.0)
+                                });
+                                normalized_pc_ops.push(StateOp::PcRemove { path: rel });
+                            }
+                            other => normalized_pc_ops.push(other.clone()),
+                        }
+                    }
+                    p.pc_ops = normalized_pc_ops;
+                    p.pc_paths_normalized = true;
+                    p.staged_pc_target_existed = target_existed;
+                    p.staged_pc_target_incarnations = target_incarnations;
+                    s.staging.next_staged_seq = s.staging.next_staged_seq.saturating_add(1);
+                    let seq = s.staging.next_staged_seq;
+                    s.staging.staged_seqs.insert(p.id.clone(), seq);
+                    if let Some(receipt) =
+                        super::channel_ops::staging::build_staged_proposal_attest_receipt(
+                            session_id,
+                            &p,
+                        )
+                    {
+                        s.staging.staged_receipts.insert(p.id.clone(), receipt);
+                    } else {
+                        s.staging.staged_receipts.remove(&p.id);
+                    }
                     if let Some(existing) = s.staging.proposals.iter_mut().find(|v| v.id == p.id) {
                         *existing = p;
                     } else {
@@ -1135,6 +1215,65 @@ fn check_direct_metadata_locks(
                         return Err(format!(
                             "Permission denied: private draft \"{vid}\" belongs to another participant."
                         ));
+                    }
+                    // C6 audit (`P0-04`): Enforce staged target existence, `IncarnationId`,
+                    // `attest` receipt, and stale-base incarnation checks on legacy
+                    // `variations.apply` matching `apply_channel_draft`!
+                    let target_drift =
+                        super::channel_ops::staging::detect_staged_target_existence_drift(
+                            s, &proposal,
+                        );
+                    if !target_drift.is_empty() {
+                        return Err(format!(
+                            "Staged variation \"{vid}\" rejected due to target incarnation drift."
+                        ));
+                    }
+                    if let Some(receipt) = s.staging.staged_receipts.get(vid).cloned() {
+                        if let Some(live_basis) =
+                            super::channel_ops::staging::build_live_staged_proposal_basis(
+                                session_id,
+                                s,
+                                &proposal,
+                                proposal.base_rev.unwrap_or(0),
+                            )
+                        {
+                            if let Err(err) = dotwork_workspace_core::verify_staged_draft_receipt(
+                                &receipt,
+                                &live_basis,
+                            ) {
+                                return Err(format!(
+                                    "Staged variation \"{vid}\" failed attest receipt verification: {err}"
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(br) = proposal.base_rev {
+                        if br > s.rev {
+                            return Err(format!(
+                                "Staged variation \"{vid}\" has future baseRev {br} > current rev {}.",
+                                s.rev
+                            ));
+                        }
+                        if br > 0 && br < s.rev {
+                            for sop in &proposal.pc_ops {
+                                let raw_p = match sop {
+                                    StateOp::Pc { path, .. }
+                                    | StateOp::PcReplace { path, .. }
+                                    | StateOp::PcRemove { path } => path,
+                                    _ => continue,
+                                };
+                                let clean = if proposal.pc_paths_normalized {
+                                    raw_p.clone()
+                                } else {
+                                    s.normalize_pc_rel(raw_p)
+                                };
+                                if s.pc_had_absence_between(&clean, br, s.rev) {
+                                    return Err(format!(
+                                        "Staged variation \"{vid}\" rejected: `pc/{clean}` was deleted or recreated since rev {br}."
+                                    ));
+                                }
+                            }
+                        }
                     }
                     let (patch, _) = enforce_locks(&proposal.patch, &s.focus.locked_params);
                     let lbl = if proposal.label.trim().is_empty() {
@@ -1202,7 +1341,11 @@ fn check_direct_metadata_locks(
                                     }
                                 }
                                 StateOp::PcReplace { path, content } => {
-                                    let rel = s.normalize_pc_rel(path);
+                                    let rel = if proposal.pc_paths_normalized {
+                                        path.clone()
+                                    } else {
+                                        s.normalize_pc_rel(path)
+                                    };
                                     if rel.is_empty() || rel.contains("..") {
                                         return Err(format!("Invalid .pc path \"{path}\"."));
                                     }
@@ -1212,7 +1355,11 @@ fn check_direct_metadata_locks(
                                     pc_docs.insert(rel, parsed);
                                 }
                                 StateOp::PcRemove { path } => {
-                                    let rel = s.normalize_pc_rel(path);
+                                    let rel = if proposal.pc_paths_normalized {
+                                        path.clone()
+                                    } else {
+                                        s.normalize_pc_rel(path)
+                                    };
                                     if !rel.is_empty() && !rel.contains("..") {
                                         candidate_lock_paths.push(format!("pc/{rel}"));
                                         pc_docs.remove(&rel);

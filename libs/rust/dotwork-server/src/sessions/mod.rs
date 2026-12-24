@@ -885,7 +885,48 @@ pub(super) fn resolve_stale_pc_replace_ops(
             },
         }]);
     }
-    if br >= s.rev || !ops.iter().any(|o| matches!(o, StateOp::PcReplace { .. })) {
+    if br >= s.rev {
+        return Ok((ops, base_rev));
+    }
+
+    // C6 audit (`P0-08`): Enforce incarnation-boundary rejection for ALL Paperclip operations
+    // (`PcReplace`, `Pc`, AND `PcRemove`) whenever an intervening deletion/recreation occurred
+    // between `br` and `s.rev`, even for same-session delayed requests!
+    if policy != ConflictPolicy::LastWriteWins {
+        let mut inc_conflicts = Vec::new();
+        for op in &ops {
+            let raw_path = match op {
+                StateOp::Pc { path, .. }
+                | StateOp::PcReplace { path, .. }
+                | StateOp::PcRemove { path } => path,
+                _ => continue,
+            };
+            let clean = if pc_paths_normalized {
+                raw_path.clone()
+            } else {
+                s.normalize_pc_rel(raw_path)
+            };
+            if s.pc_had_absence_between(&clean, br, s.rev) {
+                let full = format!("pc/{clean}");
+                inc_conflicts.push(FieldConflict {
+                    path: full.clone(),
+                    detail: crate::reconciler::ConflictReason::ConcurrentWrite {
+                        conflicting_rev: s.rev,
+                        by_actor: "workspace:incarnation".to_string(),
+                        conflicting_path: format!(
+                            "`{full}` was deleted or recreated between rev {br} and rev {}",
+                            s.rev
+                        ),
+                    },
+                });
+            }
+        }
+        if !inc_conflicts.is_empty() {
+            return Err(inc_conflicts);
+        }
+    }
+
+    if !ops.iter().any(|o| matches!(o, StateOp::PcReplace { .. })) {
         return Ok((ops, base_rev));
     }
 

@@ -1415,15 +1415,27 @@ export class DraftOverlayController {
                 cursor = frame.cursor;
               }
               if (frame.kind === 'replace' && frame.value && typeof frame.value === 'object') {
+                // C6 audit (`P1-13`): Never blindly stamp a delayed SSE `replace` frame with a
+                // fresh local sequence over a newer accepted HTTP manifest — reconcile through the
+                // serialized `refreshManifest()` gate against live server HEAD!
                 const prevTree = this.effectiveTreeSha();
                 const prevPaths = (this.getManifest()?.changedPaths ?? []).map((c) => c.path);
                 const prevMainPcPaths = this.toWorkspacePcPaths(this.getManifest()?.pcFiles);
-                this.stateMachine.in.beginMainFetch();
-                const seq = this.stateMachine.views.state().manifestReqSeq;
-                this.stateMachine.in.commitMainManifest({ seq, manifest: frame.value });
+                const frameTree =
+                  this.getMode() === 'disk' || !frame.value.hasDraft
+                    ? frame.value.mainTreeSha256
+                    : frame.value.draftTreeSha256;
+                if (!this.getManifest()) {
+                  this.stateMachine.in.beginMainFetch();
+                  const seq = this.stateMachine.views.state().manifestReqSeq;
+                  this.stateMachine.in.commitMainManifest({ seq, manifest: frame.value });
+                } else if (frameTree && frameTree !== prevTree) {
+                  await this.refreshManifest().catch(() => {});
+                }
+                const nextManifest = this.getManifest();
                 const nextTree = this.effectiveTreeSha();
-                const nextPaths = (frame.value.changedPaths ?? []).map((c) => c.path);
-                const nextMainPcPaths = this.toWorkspacePcPaths(frame.value.pcFiles);
+                const nextPaths = (nextManifest?.changedPaths ?? []).map((c) => c.path);
+                const nextMainPcPaths = this.toWorkspacePcPaths(nextManifest?.pcFiles);
                 if (nextTree !== prevTree) {
                   this.compileCache.clear();
                   const mergedPaths = Array.from(

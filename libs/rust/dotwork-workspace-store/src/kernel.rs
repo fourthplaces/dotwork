@@ -802,6 +802,7 @@ impl WorkspaceCommitKernel {
                             workspace_path: path.clone(),
                             bytes,
                             sha256,
+                            expected_prior_sha256: None,
                         });
                     }
                     tx.ops.push(DocOp::PutText {
@@ -827,6 +828,7 @@ impl WorkspaceCommitKernel {
                             workspace_path: path.clone(),
                             bytes: bytes.clone(),
                             sha256,
+                            expected_prior_sha256: None,
                         });
                     }
                     tx.ops.push(DocOp::PutBlob {
@@ -850,6 +852,7 @@ impl WorkspaceCommitKernel {
                         publish_ops.push(HostPublishOp::Delete {
                             rel_host_path: path.as_str().to_string(),
                             workspace_path: path.clone(),
+                            expected_prior_sha256: None,
                         });
                     }
                     tx.ops.push(DocOp::Delete { path });
@@ -857,15 +860,17 @@ impl WorkspaceCommitKernel {
             }
         }
 
-        // 2b. Pre-validate EVERY host-publish path & hash and snapshot prior host images BEFORE
-        //     mutating graph or committing SQLite (kills P0-06 & P0-07!).
+        // 2b. Pre-validate EVERY host-publish path & hash, capture prior host images, AND stamp
+        //     `expected_prior_sha256` BEFORE mutating graph or committing SQLite (kills P0-06,
+        //     P0-07, and P0-10!).
         let prepared_host_report = if is_main && !publish_ops.is_empty() {
-            Some(self.publisher.prepare_batch(&publish_ops)?)
+            Some(self.publisher.prepare_batch(&mut publish_ops)?)
         } else {
             None
         };
 
-        // 3. Commit onto HistoryGraph with atomic abort snapshot!
+        // 3. Snapshot ALL mutable in-memory authorities BEFORE mutating anything so a SQLite
+        //    persistence failure rolls back 100% cleanly (kills C6 audit P0-11!).
         let prev_main_beat_id = self.graph.live_beat_id().to_string();
         let main_snap = if is_main {
             Some(self.graph.main_abort_snapshot())
@@ -877,6 +882,11 @@ impl WorkspaceCommitKernel {
         } else {
             None
         };
+        let prev_reconciler = self.reconciler.clone();
+        let prev_staged_drafts = self.staged_drafts.clone();
+        let prev_prepared_keeps = self.prepared_keeps.clone();
+        let prev_take_machines = self.take_machines.clone();
+        let prev_draft_machines = self.draft_machines.clone();
 
         self.graph.begin_deferred_compaction();
         let outcome = match self
@@ -894,6 +904,19 @@ impl WorkspaceCommitKernel {
                 return Err(StoreError::History(e));
             }
         };
+
+        // C6 audit (`P0-09`): If the graph recorded NO mutation (`!outcome.mutated` / `beat_id: None`),
+        // NEVER enqueue or execute host writes/deletions without a history beat!
+        if !outcome.mutated || outcome.beat_id.is_none() {
+            let _ = self.graph.maybe_auto_compact();
+            return Ok(KernelOutcome {
+                rev: outcome.rev,
+                ref_name: target_ref.to_string(),
+                beat_id: outcome.beat_id,
+                changed_paths: outcome.changed_paths,
+                mutated: false,
+            });
+        }
 
         // 4. Record pre-publish and post-publish host images directly onto beats BEFORE SQLite commit.
         if let (Some(report), Some(ref new_bid)) = (&prepared_host_report, &outcome.beat_id) {
@@ -950,15 +973,47 @@ impl WorkspaceCommitKernel {
         }
 
         // 6. SINGLE ACID COMMIT POINT: persist graph + reconciler + staged draft status + pending
-        //    host-publish outbox in ONE SQLite WAL transaction, then deliver host files idempotently!
+        //    host-publish outbox in ONE SQLite WAL transaction; if SQLite fails, roll back ALL
+        //    in-memory state cleanly BEFORE returning (kills P0-11!), then deliver host files!
         let batch_id = format!(
             "{}:beat:{}",
             self.workspace_id,
             outcome.beat_id.as_deref().unwrap_or("noop")
         );
         let outbox_ops = if is_main { publish_ops } else { Vec::new() };
-        self.persist_and_deliver_outbox(&batch_id, outbox_ops, now_ms)
-            .await?;
+        let outbox_ref = if outbox_ops.is_empty() {
+            None
+        } else {
+            Some((batch_id.as_str(), outbox_ops.as_slice(), now_ms))
+        };
+        if let Err(e) = self.ledger.save_all_with_outbox(
+            &self.workspace_id,
+            &self.canonical_root,
+            &self.graph,
+            &self.reconciler,
+            &self.staged_drafts,
+            &self.prepared_keeps,
+            outbox_ref,
+        ) {
+            if let Some(s) = main_snap {
+                self.graph.rollback_main(s);
+            }
+            if let Some(s) = take_snap {
+                self.graph.rollback_take(s);
+            }
+            self.reconciler = prev_reconciler;
+            self.staged_drafts = prev_staged_drafts;
+            self.prepared_keeps = prev_prepared_keeps;
+            self.take_machines = prev_take_machines;
+            self.draft_machines = prev_draft_machines;
+            return Err(e);
+        }
+        if !outbox_ops.is_empty() {
+            self.publisher
+                .deliver_committed_batch(&batch_id, outbox_ops)
+                .await?;
+            self.ledger.mark_publish_batch_complete(&batch_id)?;
+        }
 
         Ok(KernelOutcome {
             rev: outcome.rev,
@@ -978,6 +1033,12 @@ impl WorkspaceCommitKernel {
         resolved_meta: ProjectMetaState,
         resolved_paths: Vec<String>,
     ) -> Result<KernelOutcome, StoreError> {
+        // C6 audit (`P1-07`): Reject `main`, blank, or `git/*` refs on ConfirmTakeMetadata!
+        if ref_name == MAIN_REF || ref_name.trim().is_empty() || ref_name.starts_with("git/") {
+            return Err(StoreError::InvalidTransition(format!(
+                "confirm_take_metadata is only valid on Take refs, not `{ref_name}`"
+            )));
+        }
         let intent = EffectiveTakeIntent::compute(&self.graph, ref_name)?;
         if intent.draft_beat_id != expected_beat_id
             || intent.effective_review_sha256 != expected_review_sha256
@@ -1175,6 +1236,7 @@ impl WorkspaceCommitKernel {
                     workspace_path: p.clone(),
                     bytes: bytes.clone(),
                     sha256,
+                    expected_prior_sha256: None,
                 });
                 match doc_ref.kind {
                     DocKind::Text => {
@@ -1209,12 +1271,13 @@ impl WorkspaceCommitKernel {
             publish_ops.push(HostPublishOp::Delete {
                 rel_host_path: p.as_str().to_string(),
                 workspace_path: p.clone(),
+                expected_prior_sha256: None,
             });
             tx.ops.push(DocOp::Delete { path: p.clone() });
         }
 
         let prepared_host_report = if !publish_ops.is_empty() {
-            match self.publisher.prepare_batch(&publish_ops) {
+            match self.publisher.prepare_batch(&mut publish_ops) {
                 Ok(r) => Some(r),
                 Err(e) => {
                     if let Some(tm) = self.take_machines.get_mut(ref_name) {
@@ -1357,12 +1420,14 @@ impl WorkspaceCommitKernel {
                         workspace_path: p.clone(),
                         bytes: bytes.to_vec(),
                         sha256: bytes_sha256,
+                        expected_prior_sha256: None,
                     });
                 }
                 Some(HostDiskState::PublishedDeleted { .. }) => {
                     publish_ops.push(HostPublishOp::Delete {
                         rel_host_path: p.as_str().to_string(),
                         workspace_path: p.clone(),
+                        expected_prior_sha256: None,
                     });
                 }
                 Some(HostDiskState::MemoryOnly) | None => {
@@ -1372,7 +1437,7 @@ impl WorkspaceCommitKernel {
         }
 
         if !publish_ops.is_empty() {
-            if let Err(e) = self.publisher.prepare_batch(&publish_ops) {
+            if let Err(e) = self.publisher.prepare_batch(&mut publish_ops) {
                 self.graph.rollback_main(main_snap);
                 return Err(e);
             }

@@ -1153,6 +1153,10 @@ export function mountLiveDesignBarApp(
         connectSse(data.sessionId);
       } else if (prevRefName && prevRefName !== data.refName) {
         dropFlightCss();
+        if (data.sessionId) {
+          liveManifestCursor = '';
+          connectLiveManifestSse(data.sessionId);
+        }
       }
       // M26 (`P1-16`): If an authoritative config fetch started strictly AFTER `setFlightCss`
       // reports a different live `treeSha` (or disk/no-draft mode), any delayed older flight CSS
@@ -2015,11 +2019,12 @@ export function mountLiveDesignBarApp(
       es.close();
       if (liveManifestSource !== es || destroyed) return;
       liveManifestSource = null;
-      // Reconnect with the latest HMAC-signed `?since=<cursor>` for gapless resumption!
-      if (liveManifestCursor && liveManifestReconnectTimer === null) {
+      // Reconnect with the latest HMAC-signed `?since=<cursor>` (or fresh stream before first
+      // cursor) for gapless resumption — using real `config?.sessionId` (kills C6 audit P1-12!).
+      if (liveManifestReconnectTimer === null) {
         liveManifestReconnectTimer = window.setTimeout(() => {
           liveManifestReconnectTimer = null;
-          if (!destroyed && activeSessionId === sessionId) {
+          if (!destroyed && config?.sessionId === sessionId) {
             connectLiveManifestSse(sessionId);
           }
         }, 500);

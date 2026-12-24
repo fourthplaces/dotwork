@@ -539,6 +539,7 @@ async fn c5_store_hardening_lock_root_scoping_pc_memory_only_undo_and_outbox_rec
             rel_host_path: "code/recovered.ts".into(),
             sha256: sha256_hex(&payload),
             bytes: payload,
+            expected_prior_sha256: None,
         }];
         ledger
             .save_all_with_outbox(

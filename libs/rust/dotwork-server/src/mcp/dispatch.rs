@@ -2089,16 +2089,17 @@ pub async fn dispatch_session_tool(
                             .filter(|s| !s.is_empty())
                             .map(str::to_string);
                         let sha = obj
-                            .get("expectedTreeSha256")
+                            .get("effectiveTreeSha256")
+                            .or_else(|| obj.get("expectedTreeSha256"))
                             .and_then(Value::as_str)
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .ok_or_else(|| {
-                                "`pickGuards` entries require a non-empty `expectedTreeSha256` string."
+                                "`pickGuards` entries require a non-empty `effectiveTreeSha256` or `expectedTreeSha256` string."
                                     .to_string()
                             })?;
                         let guard_key = match source_ref {
-                            Some(sr) => format!("{sr}@{beat_id}"),
+                            Some(sr) => format!("{beat_id}@{sr}"),
                             None => beat_id.to_string(),
                         };
                         if let Some(prev) = expected_pick_trees.get(&guard_key) {

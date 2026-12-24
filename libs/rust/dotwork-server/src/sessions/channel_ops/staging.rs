@@ -17,7 +17,7 @@ use crate::sessions::channel_ops::reconcile::sanitize_workspace_write_path;
 
 /// Build an unforgeable `dotwork-workspace-core` (`attest`) staged-draft receipt bound to the
 /// proposal's `base_rev`, canonical `.pc` targets, and captured `IncarnationId`s at admission time.
-pub(super) fn build_staged_proposal_attest_receipt(
+pub(in crate::sessions) fn build_staged_proposal_attest_receipt(
     workspace_id: &str,
     proposal: &VariationProposal,
 ) -> Option<dotwork_workspace_core::SerializedReceipt> {
@@ -43,7 +43,7 @@ pub(super) fn build_staged_proposal_attest_receipt(
 
 /// Build the live `dotwork-workspace-core::StagedDraftBasis` under the write lock to verify the
 /// proposal's `attest` receipt against LIVE `.pc` incarnations!
-pub(super) fn build_live_staged_proposal_basis(
+pub(in crate::sessions) fn build_live_staged_proposal_basis(
     workspace_id: &str,
     s: &Session,
     proposal: &VariationProposal,
@@ -248,7 +248,7 @@ pub(super) fn detect_staged_target_existence_drift_maps(
     conflicts
 }
 
-fn detect_staged_target_existence_drift(
+pub(in crate::sessions) fn detect_staged_target_existence_drift(
     s: &Session,
     proposal: &VariationProposal,
 ) -> Vec<crate::reconciler::FieldConflict> {
@@ -344,6 +344,30 @@ impl SessionStore {
                     || p.origin == sess.principal.id
                     || (include_private && is_owner)
             })
+            .cloned()
+            .collect();
+        let previewing_id = s
+            .staging
+            .previewing_id
+            .clone()
+            .filter(|id| proposals.iter().any(|p| p.id == *id));
+        Ok(StagingSet {
+            proposals,
+            previewing_id,
+            ..Default::default()
+        })
+    }
+
+    /// Public-only staging projection safe for room-wide `"staging_updated"` broadcasts
+    /// (NEVER includes ANY participant's `private: true` drafts — kills C6 audit P0-01!).
+    pub fn list_public_channel_staging(&self, workspace_id: &str) -> Result<StagingSet, String> {
+        let guard = self.read_session(workspace_id)?;
+        let s = &*guard;
+        let proposals: Vec<VariationProposal> = s
+            .staging
+            .proposals
+            .iter()
+            .filter(|p| !p.private)
             .cloned()
             .collect();
         let previewing_id = s
@@ -513,7 +537,7 @@ impl SessionStore {
         };
 
         if emit_public {
-            let public_staging = self.list_channel_staging(workspace_id, session_id, false)?;
+            let public_staging = self.list_public_channel_staging(workspace_id)?;
             self.emit(
                 workspace_id,
                 "staging_updated",
@@ -861,7 +885,7 @@ impl SessionStore {
             effective_tx_group,
             is_private,
             expected_seq,
-            public_snapshot_ids,
+            public_snapshot_seqs,
             attest_receipt,
         ) = {
             let guard = self.read_session(workspace_id)?;
@@ -906,16 +930,17 @@ impl SessionStore {
                 .unwrap_or_else(|| format!("draft-{variation_id}-{now_ms}"));
             let is_private = proposal.private;
             let expected_seq = s.staging.staged_seqs.get(variation_id).copied();
-            let public_snapshot_ids: std::collections::BTreeSet<String> = if is_private {
-                std::collections::BTreeSet::new()
-            } else {
-                s.staging
-                    .proposals
-                    .iter()
-                    .filter(|p| !p.private)
-                    .map(|p| p.id.clone())
-                    .collect()
-            };
+            let public_snapshot_seqs: std::collections::BTreeMap<String, Option<u64>> =
+                if is_private {
+                    std::collections::BTreeMap::new()
+                } else {
+                    s.staging
+                        .proposals
+                        .iter()
+                        .filter(|p| !p.private)
+                        .map(|p| (p.id.clone(), s.staging.staged_seqs.get(&p.id).copied()))
+                        .collect()
+                };
             let attest_receipt = s.staging.staged_receipts.get(variation_id).cloned();
             (
                 proposal,
@@ -925,7 +950,7 @@ impl SessionStore {
                 tx_group,
                 is_private,
                 expected_seq,
-                public_snapshot_ids,
+                public_snapshot_seqs,
                 attest_receipt,
             )
         };
@@ -937,13 +962,13 @@ impl SessionStore {
         };
 
         // Route through the ONE canonical reconciler kernel passing BOTH staged proposal identity
-        // (`expected_seq`, `public_snapshot_ids`, `attest_receipt`) AND staged target existence +
-        // incarnation maps into the SINGLE write lock — killing C4 audit P0-02!
+        // (`expected_seq`, `public_snapshot_seqs`, `attest_receipt`) AND staged target existence +
+        // incarnation maps into the SINGLE write lock — killing C4 audit P0-02 & C6 audit P0-05!
         let apply_guard = super::reconcile::StagedProposalApplyGuard {
             variation_id,
             expected_seq,
             is_private,
-            public_snapshot_ids,
+            public_snapshot_seqs,
             force,
             expected_pc_existed: &proposal.staged_pc_target_existed,
             expected_pc_incarnations: &proposal.staged_pc_target_incarnations,
@@ -965,7 +990,7 @@ impl SessionStore {
         )?;
 
         if let ChannelBatchOutcome::Committed { rev, .. } = &outcome {
-            if let Ok(staging) = self.list_channel_staging(workspace_id, session_id, false) {
+            if let Ok(staging) = self.list_public_channel_staging(workspace_id) {
                 self.emit(
                     workspace_id,
                     "staging_updated",
@@ -1033,7 +1058,7 @@ impl SessionStore {
             (s.rev, before.saturating_sub(s.staging.proposals.len()))
         };
         if removed > 0 {
-            if let Ok(staging) = self.list_channel_staging(workspace_id, session_id, false) {
+            if let Ok(staging) = self.list_public_channel_staging(workspace_id) {
                 self.emit(
                     workspace_id,
                     "staging_updated",
