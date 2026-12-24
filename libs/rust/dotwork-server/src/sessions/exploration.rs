@@ -712,6 +712,8 @@ impl SessionStore {
                 });
             }
 
+            let prev_pc_entries = s.pc_entries.clone();
+            let prev_engine = s.engine.clone();
             if let Some(ref active_pc) = patch.active_pc_path {
                 let clean = active_pc.trim_start_matches('/').trim_start_matches("pc/");
                 let target = patch
@@ -739,7 +741,14 @@ impl SessionStore {
             }
 
             tx.next_meta = Some(s.capture_meta());
-            let commit = s.commit_workspace_preserving_provenance(tx)?;
+            let commit = match s.commit_workspace_preserving_provenance(tx) {
+                Ok(c) => c,
+                Err(err) => {
+                    s.pc_entries = prev_pc_entries;
+                    s.engine = prev_engine;
+                    return Err(err);
+                }
+            };
             s.rev = commit.rev;
             let report = s.run_reactors(
                 &self.reactors,

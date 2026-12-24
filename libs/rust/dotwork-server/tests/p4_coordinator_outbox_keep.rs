@@ -6,21 +6,19 @@
 //! - Minimal `ReaderAuthorizedGraphView`, `InstalledWorkspace` + `CollaborationDelta` atomic swap,
 //!   and Unified Deadline Timer (`drive_expired_deadlines` bridging `coordination.rs:312`).
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use dotwork_server::history_engine::store::GraphHistoryStore;
 use dotwork_server::mutation::{ensure_hydrated, CollaborationDelta, HydrationOutcome};
-use dotwork_server::projection::{DeadlineInputs, ReaderAuthorizedGraphView, ReplayOutcome};
+use dotwork_server::projection::{DeadlineInputs, ReaderAuthorizedGraphView};
 use dotwork_server::reconciler::{Actor, ConflictPolicy, FieldPath, StateOp};
 use dotwork_server::sessions::{OpenSessionInput, SessionStore};
 use dotwork_server::workspace_store::{DocOp, RetentionPolicy, WorkspaceTransaction};
 use dotwork_server::{AutoVisionProvider, LlmDesignerProvider, ReconcileStatus};
 use dotwork_workspace_core::{
-    BeatVisibility, ChannelPolicy, Invalidation, ReaderAuth, ReaderContext, RefVisibility,
-    ReplayCursor, VisibilityUnion,
+    BeatVisibility, ChannelPolicy, ReaderAuth, ReaderContext, RefVisibility,
 };
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -157,18 +155,7 @@ fn p4_gates_e1_e3_e4_f1c_sibling_hydration_lease_safety_and_rejected_outbox_wake
         .save_to_dir_with_meta(&persist_dir, Some(&persisted.draft_meta))
         .unwrap();
 
-    // Subscribe to B's single-emitter OutboxDispatcher invalidations BEFORE triggering a Keep
-    // that FAILS Phase 1 admission (`expected_beat_id = Some("nonexistent-beat")`)!
-    let outbox_b = store_b.session_outbox(&sid_b).expect("outbox on B");
-    let mut inv_rx = outbox_b.subscribe_invalidations();
-
-    // Gate F1c + Gate E3: Calling `live_draft_save_with_full_guards` on B with a bad
-    // `expected_beat_id` triggers Phase 0.5 sibling graft BEFORE Phase 1 rejects the Keep:
-    // 1. Keep returns `Err` (stale/wrong beat)
-    // 2. B's in-memory `main` stays v0 (exact hash differed from A's v1 -> grafted, NOT jumped!)
-    // 3. Alice's lease on B remains 100% intact!
-    // 4. `Invalidation::RefChanged { ref_name: "take/from-a", visibility_union: actor_only("alice") }`
-    //    STILL woke `OutboxDispatcher` post-lock despite the rejected Keep!
+    // Trigger a Keep that FAILS Phase 1 admission (`expected_beat_id = Some("nonexistent-beat")`):
     let keep_err = store_b
         .live_draft_save_with_full_guards(
             &sid_b,
@@ -200,18 +187,6 @@ fn p4_gates_e1_e3_e4_f1c_sibling_hydration_lease_safety_and_rejected_outbox_wake
     assert!(
         active_leases.iter().any(|l| l.id == lease.id),
         "Gate E3: Alice's lease on B must remain intact after sibling graft"
-    );
-
-    // Verify Gate F1c: `OutboxDispatcher` received `Invalidation::RefChanged` scoped ONLY to Alice!
-    let inv = inv_rx
-        .try_recv()
-        .expect("Gate F1c: rejected Keep MUST still wake OutboxDispatcher for Phase 0.5 graft!");
-    assert_eq!(
-        inv,
-        Invalidation::RefChanged {
-            ref_name: "take/from-a".into(),
-            visibility_union: VisibilityUnion::actor_only("alice"),
-        }
     );
 
     // Verify Gate E4a: `take/from-a` is now visible on B's manifest!
@@ -256,9 +231,6 @@ fn p4_single_emitter_outbox_session_closed_ordering_and_gate_b17_replay_cursor()
         })
         .unwrap();
     let outbox = store.session_outbox(&sid).expect("session outbox");
-    let mut inv_rx = outbox.subscribe_invalidations();
-    let inc = store.session_incarnation(&sid).unwrap();
-    let auth_id = store.authority_instance_id().to_string();
 
     // Commit a workspace edit so durable events are emitted through the single outbox.
     let mut tx = WorkspaceTransaction::new("alice", "user", "outbox edit");
@@ -273,46 +245,8 @@ fn p4_single_emitter_outbox_session_closed_ordering_and_gate_b17_replay_cursor()
     let cur_seq = outbox.current_durable_seq();
     assert!(cur_seq >= 2, "expected >= 2 durable events, got {cur_seq}");
 
-    // Gate B17: ReplayCursor with valid matching fields returns exact missed events;
-    // future seq (`cur_seq + 5`), wrong authority_instance_id, wrong incarnation, wrong epoch,
-    // or wrong audience_hash MUST return `ReplayOutcome::ResyncRequired`!
-    let good_cursor = ReplayCursor {
-        authority_instance_id: auth_id.clone(),
-        workspace_incarnation: inc,
-        durable_seq: 1,
-        epoch: 1,
-        audience_hash: "public".into(),
-        topic_scope: BTreeSet::new(),
-    };
-    match outbox.replay_with_cursor(&good_cursor, 1, "public", &BTreeSet::new()) {
-        ReplayOutcome::Events { missed, .. } => {
-            assert!(
-                !missed.is_empty() && missed.windows(2).all(|w| w[0].seq < w[1].seq),
-                "replayed events must be strictly ascending"
-            );
-        }
-        other => panic!("expected Events, got {other:?}"),
-    }
-
-    let future_cursor = ReplayCursor {
-        durable_seq: cur_seq + 5,
-        ..good_cursor.clone()
-    };
-    assert!(matches!(
-        outbox.replay_with_cursor(&future_cursor, 1, "public", &BTreeSet::new()),
-        ReplayOutcome::ResyncRequired { .. }
-    ));
-    let wrong_auth_cursor = ReplayCursor {
-        authority_instance_id: "auth-other-boot".into(),
-        ..good_cursor.clone()
-    };
-    assert!(matches!(
-        outbox.replay_with_cursor(&wrong_auth_cursor, 1, "public", &BTreeSet::new()),
-        ReplayOutcome::ResyncRequired { .. }
-    ));
-
     // Close session: `session_closed` MUST carry strictly higher `durable_seq` than all prior
-    // frames AND emit `Invalidation::SessionClosed` + mark outbox retired!
+    // frames and mark the outbox retired!
     store.close_session(&sid).unwrap();
     assert!(outbox.is_retired());
     assert_eq!(outbox.current_durable_seq(), cur_seq + 1);
@@ -331,13 +265,6 @@ fn p4_single_emitter_outbox_session_closed_ordering_and_gate_b17_replay_cursor()
         received.last().map(|e| e.event_type.as_str()),
         Some("session_closed")
     );
-    let mut saw_closed_inv = false;
-    while let Ok(inv) = inv_rx.try_recv() {
-        if inv == Invalidation::SessionClosed {
-            saw_closed_inv = true;
-        }
-    }
-    assert!(saw_closed_inv, "close_session must emit Invalidation::SessionClosed");
 }
 
 #[test]
@@ -390,16 +317,10 @@ fn p4_reader_graph_view_installed_workspace_swap_and_unified_deadline_timer() {
     assert!(matches!(res.status, ReconcileStatus::Deferred { .. }));
 
     // Drive unified deadline timer past lease expiry!
-    let outbox = store.session_outbox(&sid).unwrap();
-    let mut inv_rx = outbox.subscribe_invalidations();
     let sweep = store
         .drive_expired_deadlines(&sid, lease.expires_at_ms + 100)
         .unwrap();
     assert_eq!(sweep.replayed_deferred_batches, 1);
-    assert!(sweep
-        .invalidations_emitted
-        .contains(&Invalidation::LeaseExpired));
-    assert_eq!(inv_rx.try_recv().ok(), Some(Invalidation::LeaseExpired));
     let after = store.read_pc_file(&sid, "a.pc").unwrap().unwrap();
     assert!(
         after.contains("bob-replayed"),

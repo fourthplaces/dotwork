@@ -3,9 +3,9 @@ import { describe, it } from 'node:test';
 
 import { createDraftOverlayContext } from '../src/machines/contexts/draftOverlay.gen.ts';
 import {
-  connectFetchSse,
   DraftOverlayController,
   draftOverlayPure,
+  parseSseBuffer,
   type LiveDraftManifest,
 } from '../src/index.ts';
 
@@ -211,44 +211,17 @@ describe('Phase 7 Client Authority Gates (G16, G17, G18, B13, B15, fetch-SSE)', 
     }
   });
 
-  it('Shared fetch-SSE transport parses frames and stops permanently on revoke frame', async () => {
-    let connectAttempts = 0;
-    const received: string[] = [];
-    let revokedCount = 0;
-
-    const fakeFetch = (async () => {
-      connectAttempts += 1;
-      const enc = new TextEncoder();
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(enc.encode('event: draft_updated\ndata: {"v":1}\n\n'));
-          controller.enqueue(enc.encode('event: session_closed\ndata: {"reason":"closed"}\n\n'));
-          controller.close();
-        },
-      });
-      return new Response(stream, {
-        status: 200,
-        headers: { 'content-type': 'text/event-stream' },
-      });
-    }) as typeof globalThis.fetch;
-
-    const handle = connectFetchSse({
-      url: 'http://127.0.0.1:9999/events',
-      fetchImpl: fakeFetch,
-      initialBackoffMs: 10,
-      onFrame(frame) {
-        received.push(`${frame.event}:${frame.data}`);
-      },
-      onRevoke() {
-        revokedCount += 1;
-      },
-    });
-
-    await new Promise((r) => setTimeout(r, 60));
-    assert.deepEqual(received, ['draft_updated:{"v":1}']);
-    assert.equal(revokedCount, 1);
-    assert.equal(handle.revoked, true);
-    assert.equal(handle.closed, true);
-    assert.equal(connectAttempts, 1, 'revoked SSE stream must NEVER reconnect');
+  it('Shared SSE buffer parser handles chunked frames and multi-line data', () => {
+    const state: { event: string; dataLines: string[]; id?: string } = {
+      event: '',
+      dataLines: [],
+    };
+    const r1 = parseSseBuffer('event: draft_updated\ndata: {"v":1}\n\nevent: session_clo', state);
+    assert.deepEqual(r1.frames, [{ event: 'draft_updated', data: '{"v":1}', id: undefined }]);
+    const r2 = parseSseBuffer(r1.remainder + 'sed\ndata: {"reason":"closed"}\n\n', state);
+    assert.deepEqual(r2.frames, [
+      { event: 'session_closed', data: '{"reason":"closed"}', id: undefined },
+    ]);
+    assert.equal(r2.remainder, '');
   });
 });

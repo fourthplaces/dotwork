@@ -63,7 +63,6 @@ Concise orientation for AI coding agents and human contributors working in this 
 
 ### Fractal Architecture & Executable Contracts
 - See [`.fractal/PROJECT.md`](./.fractal/PROJECT.md), [`.fractal/FLOOR.md`](./.fractal/FLOOR.md), [`.fractal/USE-CASES.md`](./.fractal/USE-CASES.md), [`.fractal/gradesheets/architecture.md`](./.fractal/gradesheets/architecture.md), and [`contracts/README.md`](./contracts/README.md) for settled rulings, demand ledger, and executable verification contracts.
-- **Active Plan (server/client organ refactor):** [`docs/plans/clean-room-organ-blueprint.md`](./docs/plans/clean-room-organ-blueprint.md) (Phases 0–7; remove pointer once graduated to `.fractal/FLOOR.md` and `contracts/`).
 
 ---
 

@@ -27,6 +27,7 @@ export type LiveBarCoreAction =
   | { type: 'set_compare_mode'; mode: 'draft' | 'disk' }
   | { type: 'advance_cursor'; cursor: string }
   | { type: 'reset_cursor' }
+  | { type: 'reset_session' }
   | { type: 'revoke' }
   | { type: 'accept_manifest'; fence: LiveBarManifestFence }
   | { type: 'set_flight_css'; treeSha: string }
@@ -87,6 +88,14 @@ export function reduceLiveBarCore(
       return { ...state, liveManifestCursor: action.cursor };
     case 'reset_cursor':
       return { ...state, liveManifestCursor: '' };
+    case 'reset_session':
+      return {
+        ...state,
+        liveManifestCursor: '',
+        revoked: false,
+        lastManifestFence: null,
+        flightCssTreeSha: null,
+      };
     case 'revoke':
       return { ...state, revoked: true, flightCssTreeSha: null };
     case 'accept_manifest':

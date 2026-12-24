@@ -1,73 +1,24 @@
-//! Complete 13-Planner Mutation Inventory & Phase 5 Coordinator Entrypoints
-//! (Contract 1.2, `docs/plans/clean-room-organ-blueprint.md` Section 3).
+//! Live mutation coordinator helpers for `dotwork-server::mutation`.
 //!
-//! Every writer in `dotwork-server` maps to one explicit planner family:
-//! 1. `ReconcilePlan` · 2. `WorkspaceTxPlan` · 3. `KeepTakePlan` · 4. `ComposeHistoryPlan`
-//! 5. `NavigateMainPlan` (+ `refresh_from_cas`) · 6. `ExternalObservePlan` · 7. `StreamCommitPlan`
-//! 8. `DesignCatalogPlan` · 9. `CompactionPlan` · 10. `GitHistoryImportPlan`
-//! 11. `HistoryAnnotationPlan` · 12. `CollaborationStatePlan` · 13. `ArtifactStorePlan`
-//! + `SameBackingSavePlan` / `RemoteArchiveExport`.
+//! Contains only actively called production helpers:
+//! - `replay_deferred_via_reconcile_plan`: replays expired deferred batches after lease expiry
+//! - `execute_refresh_from_cas`: reloads locked CAS `head.json` without clobbering host edits
+//! - `execute_design_catalog_import` + `apply_{title_set,design_select,design_remove}_via_installed`
+//! - `write_artifact_files_locked`: host-global leaf-locked atomic persistence for artifacts/sidecars.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use dotwork_workspace_core::{Invalidation, VisibilityUnion};
 use dotwork_workspace_store::{
     acquire_persist_lock, acquire_physical_dest_locks, canonical_or_absolute,
-    create_dir_all_durable, fsync_dir_checked, sha256_hex, write_file_synced, StartupDisposition,
+    create_dir_all_durable, fsync_dir_checked, write_file_synced, StartupDisposition,
 };
 use serde_json::{json, Value};
 
-use crate::history_engine::store::{GraphHistoryStore, MAIN_REF};
 use crate::reconciler::DeferredBatch;
 use crate::sessions::{SessionDesign, SessionStore};
 
-/// Closed enumeration of all 13 planner families + archive/save boundaries (Contract 1.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MutationPlannerKind {
-    ReconcilePlan,
-    WorkspaceTxPlan,
-    KeepTakePlan,
-    ComposeHistoryPlan,
-    NavigateMainPlan,
-    ExternalObservePlan,
-    StreamCommitPlan,
-    DesignCatalogPlan,
-    CompactionPlan,
-    GitHistoryImportPlan,
-    HistoryAnnotationPlan,
-    CollaborationStatePlan,
-    ArtifactStorePlan,
-    SameBackingSavePlan,
-    RemoteArchiveExport,
-}
-
-impl MutationPlannerKind {
-    /// True iff this planner family is a CAS-Head-Owned Operation that checks & bumps
-    /// `cas_generation` under `PersistDirGuard` (Contract 1.2).
-    pub fn is_cas_head_owned(&self) -> bool {
-        matches!(
-            self,
-            Self::KeepTakePlan
-                | Self::ComposeHistoryPlan
-                | Self::NavigateMainPlan
-                | Self::CompactionPlan
-                | Self::GitHistoryImportPlan
-                | Self::HistoryAnnotationPlan
-        )
-    }
-
-    /// True iff journaled host or CAS writes under this planner require `PersistDirGuard`.
-    pub fn requires_persist_lock_for_host_or_cas(&self) -> bool {
-        !matches!(
-            self,
-            Self::CollaborationStatePlan | Self::ArtifactStorePlan | Self::RemoteArchiveExport
-        )
-    }
-}
-
-/// Planner #1 (`ReconcilePlan`): replay expired deferred batches drained by the Unified Deadline
-/// Timer (Phase 5 flip from raw `coordination.rs:312`).
+/// Replay expired deferred batches drained by the deadline sweep.
 pub fn replay_deferred_via_reconcile_plan(
     store: &SessionStore,
     session_id: &str,
@@ -81,13 +32,8 @@ pub fn replay_deferred_via_reconcile_plan(
     Ok(count)
 }
 
-/// Planner #5 (`NavigateMainPlan` paired recovery): explicit non-clobbering `session.refresh_from_cas`
-/// (Contract 2.2 Rule 1, Gate E2).
-///
-/// When an already-hydrated session fails a CAS-head-owned write with `StaleCasGen` ("updated by
-/// another session"), the caller invokes `refresh_from_cas` to explicitly reload the latest locked
-/// `head.json` generation and Takes WITHOUT closing/reopening the session or clobbering unsaved
-/// host edits!
+/// Explicit non-clobbering `session.refresh_from_cas`: reloads the latest locked `head.json`
+/// generation and Takes without closing/reopening the session or clobbering unsaved host edits.
 pub fn execute_refresh_from_cas(
     store: &SessionStore,
     session_id: &str,
@@ -116,19 +62,17 @@ pub fn execute_refresh_from_cas(
                 "rev": s.rev,
             }));
         }
-        // Reset hydration flags under SessionWriteGuard + PersistDirGuard so the canonical loader
-        // re-reads the latest locked generation cleanly (exact-hash resume if untouched, or
-        // non-clobbering sibling Take graft if main diverged!).
         let prev_gen = s.persisted_draft_generation;
+        let prev_hydrated = s.persisted_drafts_hydrated;
+        let prev_head_exists = s.persisted_draft_head_exists;
         s.persisted_drafts_hydrated = false;
         s.persisted_draft_head_exists = false;
         let disp = match store.run_phase05_refresh_locked(s, &dir, &lock) {
             Ok(d) => d,
             Err(err) => {
-                // Restore prior state on read error (fail closed!).
                 s.persisted_draft_generation = prev_gen;
-                s.persisted_drafts_hydrated = true;
-                s.persisted_draft_head_exists = true;
+                s.persisted_drafts_hydrated = prev_hydrated;
+                s.persisted_draft_head_exists = prev_head_exists;
                 return Err(err);
             }
         };
@@ -139,18 +83,13 @@ pub fn execute_refresh_from_cas(
                 grafted_take_refs,
             } => (persisted_generation, grafted_take_refs, false),
             StartupDisposition::FreshNoHead => (0, Vec::new(), false),
-            StartupDisposition::CorruptStore { error } => return Err(error),
+            StartupDisposition::CorruptStore { error } => {
+                s.persisted_draft_generation = prev_gen;
+                s.persisted_drafts_hydrated = prev_hydrated;
+                s.persisted_draft_head_exists = prev_head_exists;
+                return Err(error);
+            }
         };
-        s.outbox.enqueue_invalidation(Invalidation::RefChanged {
-            ref_name: MAIN_REF.to_string(),
-            visibility_union: VisibilityUnion::public(),
-        });
-        for r in &grafted {
-            s.outbox.enqueue_invalidation(Invalidation::RefChanged {
-                ref_name: r.clone(),
-                visibility_union: VisibilityUnion::public(),
-            });
-        }
         (gen_out, s.rev, grafted, resumed, s.outbox.clone())
     };
     let _ = outbox.drain();
@@ -164,8 +103,8 @@ pub fn execute_refresh_from_cas(
     }))
 }
 
-/// Planner #8 (`DesignCatalogPlan`): atomic design import routing (`export.rs:29` cutover)
-/// installing Bucket 1 via `InstalledWorkspace` + `SessionStore::apply_installed_workspace_with_delta`!
+/// Atomic design import routing (`export.rs`) installing Bucket 1 via `InstalledWorkspace` +
+/// `SessionStore::apply_installed_workspace_with_delta`.
 pub fn execute_design_catalog_import(
     store: &SessionStore,
     session_id: &str,
@@ -208,9 +147,7 @@ pub fn execute_design_catalog_import(
     Ok((out_rev, snap, out_design_id))
 }
 
-/// Planner #8 (`DesignCatalogPlan`): in-lock atomic Bucket 1 install helpers for `title.set`,
-/// `design.select`, and `design.remove` (routed through `InstalledWorkspace` so `room_commands.rs`
-/// has zero direct Bucket 1 design/title mutations!).
+/// In-lock atomic Bucket 1 install helpers for `title.set`, `design.select`, and `design.remove`.
 pub fn apply_title_set_via_installed(s: &mut crate::sessions::Session, title: &str) {
     let mut next = crate::mutation::InstalledWorkspace::capture_from_session(s);
     next.title = title.to_string();
@@ -251,12 +188,9 @@ pub fn apply_design_remove_via_installed(s: &mut crate::sessions::Session, desig
     changed
 }
 
-/// Planner #13 (`ArtifactStorePlan`): host-global leaf-locked atomic persistence for exploration
-/// artifact blobs, metadata, and `workspace_taste` (Contract 1.2 & 2.1 — zero unlocked writes,
-/// propagating ALL I/O errors!).
-pub fn write_artifact_files_locked(
-    files: &[(PathBuf, Vec<u8>)],
-) -> Result<(), String> {
+/// Host-global leaf-locked atomic persistence for exploration records/artifacts/taste,
+/// channel blobs, and `dotwork.toml` updates (zero unlocked `.tmp` writes; propagates errors).
+pub fn write_artifact_files_locked(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
     if files.is_empty() {
         return Ok(());
     }
@@ -288,70 +222,4 @@ pub fn write_artifact_files_locked(
         fsync_dir_checked(&dir)?;
     }
     Ok(())
-}
-
-/// `RemoteArchiveExport` helper (Gate B9): validates optional expected destination fingerprints
-/// under host-global leaf `SortedPhysicalDestGuards` before replacing remote Save-As files!
-pub fn write_remote_export_checked(
-    dst: &Path,
-    bytes: &[u8],
-    expected_prior_fp: Option<&str>,
-) -> Result<String, String> {
-    let canon = canonical_or_absolute(dst);
-    let mut set = BTreeSet::new();
-    set.insert(canon.clone());
-    let _guards = acquire_physical_dest_locks(&set)?;
-    if let Some(expected) = expected_prior_fp {
-        let actual = match std::fs::read(&canon) {
-            Ok(raw) => sha256_hex(&raw),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                dotwork_workspace_store::MISSING_DISK_FP.to_string()
-            }
-            Err(e) => return Err(format!("read remote export target {}: {e}", canon.display())),
-        };
-        if actual != expected {
-            return Err(format!(
-                "Remote export target `{}` changed on disk (expected `{expected}`, found `{actual}`). Refusing to clobber.",
-                canon.display()
-            ));
-        }
-    }
-    if let Some(parent) = canon.parent() {
-        create_dir_all_durable(parent)
-            .map_err(|e| format!("create export parent {}: {e}", parent.display()))?;
-    }
-    let tmp = canon.with_extension(format!("dw-exp-{}.tmp", std::process::id()));
-    write_file_synced(&tmp, bytes).map_err(|e| format!("write export temp {}: {e}", tmp.display()))?;
-    if let Err(e) = std::fs::rename(&tmp, &canon) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("install remote export {}: {e}", canon.display()));
-    }
-    if let Some(parent) = canon.parent() {
-        fsync_dir_checked(parent)?;
-    }
-    Ok(sha256_hex(bytes))
-}
-
-/// Pure helper confirming detached `GraphHistoryStore` remains freely mutable for pure planners
-/// & tests (Wall 29 explicitly permits detached `GraphHistoryStore` while banning production
-/// Bucket 1 bypasses outside `crate::mutation`!).
-pub fn planner_inventory_complete() -> [MutationPlannerKind; 15] {
-    let _ = std::marker::PhantomData::<GraphHistoryStore>;
-    [
-        MutationPlannerKind::ReconcilePlan,
-        MutationPlannerKind::WorkspaceTxPlan,
-        MutationPlannerKind::KeepTakePlan,
-        MutationPlannerKind::ComposeHistoryPlan,
-        MutationPlannerKind::NavigateMainPlan,
-        MutationPlannerKind::ExternalObservePlan,
-        MutationPlannerKind::StreamCommitPlan,
-        MutationPlannerKind::DesignCatalogPlan,
-        MutationPlannerKind::CompactionPlan,
-        MutationPlannerKind::GitHistoryImportPlan,
-        MutationPlannerKind::HistoryAnnotationPlan,
-        MutationPlannerKind::CollaborationStatePlan,
-        MutationPlannerKind::ArtifactStorePlan,
-        MutationPlannerKind::SameBackingSavePlan,
-        MutationPlannerKind::RemoteArchiveExport,
-    ]
 }

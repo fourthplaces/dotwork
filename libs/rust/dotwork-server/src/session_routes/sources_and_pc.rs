@@ -1901,7 +1901,10 @@ pub(super) fn write_standards_for_root(
     let existing_text = std::fs::read_to_string(&toml_path).unwrap_or_default();
     let snippet = standards.to_toml_snippet();
     let updated_text = upsert_paperclip_lint_toml_section(&existing_text, &snippet);
-    if let Err(e) = std::fs::write(&toml_path, &updated_text) {
+    if let Err(e) = crate::mutation::write_artifact_files_locked(&[(
+        toml_path.clone(),
+        updated_text.into_bytes(),
+    )]) {
         return err_json(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed to write {}: {e}", toml_path.display()),

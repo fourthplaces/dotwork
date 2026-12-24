@@ -1200,9 +1200,7 @@ impl SessionStore {
         out
     }
 
-    /// Unified Deadline Timer sweep (Contract 4.3): sweeps expired leases/deferred batches
-    /// (bridging `coordination.rs:312` until Phase 5 flips replay to `ReconcilePlan`) and
-    /// expired streaming buffers, emitting typed `Invalidation`s post-lock!
+    /// Deadline sweep: replays expired deferred batches and prunes idle streaming buffers.
     pub fn drive_expired_deadlines(
         &self,
         session_id: &str,
@@ -1213,10 +1211,6 @@ impl SessionStore {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
             let deferred = s.reconciler.take_pending_deferred(now_ms);
-            if !deferred.is_empty() {
-                s.outbox
-                    .enqueue_invalidation(dotwork_workspace_core::Invalidation::LeaseExpired);
-            }
             let before_streams = s.streaming_pc_buffers.len();
             const STREAM_IDLE_TTL_MS: u64 = 120_000;
             s.streaming_pc_buffers
@@ -1227,17 +1221,10 @@ impl SessionStore {
                     s.clear_live_html_cache();
                 }
                 report.expired_streams_pruned = pruned_streams;
-                s.outbox
-                    .enqueue_invalidation(dotwork_workspace_core::Invalidation::StreamExpired {
-                        audience_key: "public".to_string(),
-                    });
             }
             (deferred, s.outbox.clone())
         };
-        // Drain sweep invalidations strictly post-lock BEFORE replay so they are delivered in
-        // exact causal order (LeaseExpired -> replayed batch events)!
-        let (_, invs) = outbox.drain();
-        report.invalidations_emitted = invs;
+        let _ = outbox.drain();
         if !expired_deferred.is_empty() {
             report.replayed_deferred_batches =
                 crate::mutation::replay_deferred_via_reconcile_plan(

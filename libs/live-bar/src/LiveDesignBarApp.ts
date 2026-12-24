@@ -2088,7 +2088,7 @@ export function mountLiveDesignBarApp(
 
   function connectSse(sessionId: string) {
     eventSource?.close();
-    coreState = reduceLiveBarCore(coreState, { type: 'reset_cursor' });
+    coreState = reduceLiveBarCore(coreState, { type: 'reset_session' });
     connectLiveManifestSse(sessionId);
     const es = new EventSource(
       `/__dotwork/api/sessions/${encodeURIComponent(sessionId)}/events`,

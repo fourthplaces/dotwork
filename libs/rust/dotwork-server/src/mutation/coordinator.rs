@@ -10,9 +10,6 @@
 //!   AND `history_apply_with_guards(target == main)` through the coordinator with typed
 //!   `DiskExpectation`, archive refusal, `OutboxWakeGuard`, and post-lock ordered outbox drains!
 
-use std::collections::BTreeSet;
-
-use dotwork_workspace_core::{Invalidation, RefVisibility, VisibilityUnion, WorkspaceDocKey};
 use dotwork_workspace_store::StartupDisposition;
 use serde_json::Value;
 
@@ -20,15 +17,6 @@ use crate::history_engine::compose::DraftPick;
 use crate::history_engine::store::MAIN_REF;
 use crate::projection::OutboxWakeGuard;
 use crate::sessions::{LiveDraftStrategyInput, SessionStore};
-
-fn visibility_union_for_ref(vis: &RefVisibility) -> VisibilityUnion {
-    match vis {
-        RefVisibility::Public => VisibilityUnion::public(),
-        RefVisibility::ActorPrivate { owner }
-        | RefVisibility::SessionScoped { owner, .. } => VisibilityUnion::actor_only(owner.clone()),
-        RefVisibility::SystemHidden => VisibilityUnion::default(),
-    }
-}
 
 /// Outcome of a Phase 0.5 [`ensure_hydrated`] check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,11 +102,6 @@ pub fn ensure_hydrated(
             StartupDisposition::FreshNoHead => HydrationOutcome::NoHeadYet,
             StartupDisposition::CorruptStore { error } => return Err(error),
             StartupDisposition::ResumedExact { generation } => {
-                let vis = s.workspace.history().ref_visibility(target_ref);
-                s.outbox.enqueue_invalidation(Invalidation::RefChanged {
-                    ref_name: target_ref.to_string(),
-                    visibility_union: visibility_union_for_ref(&vis),
-                });
                 wake_guard.mark_wake();
                 HydrationOutcome::ResumedWholesale { generation }
             }
@@ -126,20 +109,6 @@ pub fn ensure_hydrated(
                 persisted_generation,
                 grafted_take_refs,
             } => {
-                for r in &grafted_take_refs {
-                    let vis = s.workspace.history().ref_visibility(r);
-                    s.outbox.enqueue_invalidation(Invalidation::RefChanged {
-                        ref_name: r.clone(),
-                        visibility_union: visibility_union_for_ref(&vis),
-                    });
-                }
-                if grafted_take_refs.is_empty() {
-                    let vis = s.workspace.history().ref_visibility(target_ref);
-                    s.outbox.enqueue_invalidation(Invalidation::RefChanged {
-                        ref_name: target_ref.to_string(),
-                        visibility_union: visibility_union_for_ref(&vis),
-                    });
-                }
                 wake_guard.mark_wake();
                 HydrationOutcome::GraftedSiblingTakes {
                     generation: persisted_generation,
@@ -248,27 +217,8 @@ pub fn execute_keep_take(
         ),
     }?;
 
-    // Phase 7 post-lock invalidation drain: emit `Invalidation::MainCommitted` with real changed
-    // paths extracted from the Keep/Apply result via the single-emitter outbox!
+    // Phase 7 post-lock outbox drain: ensure any pending durable events flush post-lock.
     if let Some(outbox) = store.session_outbox(session_id) {
-        let mut paths = BTreeSet::new();
-        for key in ["changedPaths", "diskWrittenPaths", "writtenFiles", "removedFiles"] {
-            if let Some(arr) = result.get(key).and_then(Value::as_array) {
-                for item in arr {
-                    let raw = item
-                        .as_str()
-                        .or_else(|| item.get("path").and_then(Value::as_str))
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-                    if let Some(p) = raw {
-                        if let Ok(doc_key) = WorkspaceDocKey::from_canonical(p) {
-                            paths.insert(doc_key);
-                        }
-                    }
-                }
-            }
-        }
-        outbox.enqueue_invalidation(Invalidation::MainCommitted { paths });
         let _ = outbox.drain();
     }
     Ok(result)

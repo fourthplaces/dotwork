@@ -433,16 +433,16 @@ impl ExplorationService {
         let Some(root) = self.persist_root.read().clone() else {
             return;
         };
-        let dir = root.join("explorations");
-        if std::fs::create_dir_all(&dir).is_err() {
-            return;
-        }
-        let fname = format!("{}.json", safe_disk_name(&rec.exploration_id));
-        let path = dir.join(&fname);
-        let tmp = dir.join(format!("{fname}.tmp"));
+        let path = root
+            .join("explorations")
+            .join(format!("{}.json", safe_disk_name(&rec.exploration_id)));
         if let Ok(bytes) = serde_json::to_vec(rec) {
-            if std::fs::write(&tmp, &bytes).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
+            if let Err(err) = crate::mutation::write_artifact_files_locked(&[(path.clone(), bytes)])
+            {
+                eprintln!(
+                    "[dotwork-server] failed to persist exploration record {}: {err}",
+                    path.display()
+                );
             }
         }
     }
@@ -451,19 +451,19 @@ impl ExplorationService {
         let Some(root) = self.persist_root.read().clone() else {
             return;
         };
-        let dir = root.join("taste");
-        if std::fs::create_dir_all(&dir).is_err() {
-            return;
-        }
-        let fname = format!("{}.json", safe_disk_name(workspace_id));
-        let path = dir.join(&fname);
-        let tmp = dir.join(format!("{fname}.tmp"));
+        let path = root
+            .join("taste")
+            .join(format!("{}.json", safe_disk_name(workspace_id)));
         if let Ok(bytes) = serde_json::to_vec(&json!({
             "workspaceId": workspace_id,
             "taste": snap,
         })) {
-            if std::fs::write(&tmp, &bytes).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
+            if let Err(err) = crate::mutation::write_artifact_files_locked(&[(path.clone(), bytes)])
+            {
+                eprintln!(
+                    "[dotwork-server] failed to persist workspace taste {}: {err}",
+                    path.display()
+                );
             }
         }
     }

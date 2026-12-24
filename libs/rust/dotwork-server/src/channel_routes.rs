@@ -957,6 +957,7 @@ pub(crate) fn schedule_volatile_expiry(store: Arc<SessionStore>, workspace_id: S
                 }
             }
             let _ = store.prune_expired_volatile_signals(&workspace_id, None);
+            let _ = store.drive_expired_deadlines(&workspace_id, crate::observe::now_epoch_ms());
             let after_now = crate::observe::now_epoch_ms();
             let mut guard = map.lock();
             match guard.get_mut(&workspace_id) {

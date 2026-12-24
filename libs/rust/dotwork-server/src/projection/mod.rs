@@ -8,7 +8,7 @@ pub mod surfaces;
 
 pub use deadline_timer::{DeadlineInputs, DeadlineSweepReport};
 pub use graph_view::ReaderAuthorizedGraphView;
-pub use outbox::{OutboxDispatcher, OutboxWakeGuard, ReplayOutcome};
+pub use outbox::{OutboxDispatcher, OutboxWakeGuard};
 pub use surfaces::{
     PUBLIC_AUDIENCE_KEY, ProjectionSurface, SessionProjection, cache_control_for_artifact,
 };

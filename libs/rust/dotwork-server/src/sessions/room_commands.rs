@@ -1984,7 +1984,6 @@ fn check_direct_metadata_locks(
                 let final_meta = s.workspace.meta().clone();
                 s.apply_meta(&final_meta);
                 s.rev = s.workspace.rev();
-                s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
                 let prev_last_disk_flushed_non_pc = s.last_disk_flushed_non_pc.clone();
                 prepared_nav.apply_non_pc_flushed_fps_for_cas(s);
                 // Audit P1-6 + C9 (`P1-02`): Two-phase atomic host + CAS head commit!
@@ -2040,6 +2039,8 @@ fn check_direct_metadata_locks(
                     }
                 }
                 let _ = prepared_nav.commit_session_trackers(s);
+                // Invalidate actor-undo entries ONLY AFTER both host disk & CAS head succeed!
+                s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
                 // C6 (`P1-04`): Rebuild derived projections (`html_cache`, bundler HMR) WITHOUT
                 // mutating authoritative restored checkpoint metadata (`allow_meta_mutation = false`)!
                 let report = s.run_reactors_with_meta_policy(

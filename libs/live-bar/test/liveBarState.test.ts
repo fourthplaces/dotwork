@@ -61,5 +61,8 @@ describe('LiveBar pure state core (Phase 7 / Gate B13 & Revoke)', () => {
       },
     });
     assert.equal(st.revoked, true, 'revoke must remain permanent even after accept_manifest');
+    st = reduceLiveBarCore(st, { type: 'reset_session' });
+    assert.equal(st.revoked, false, 'switching to a new session resets revoked state cleanly');
+    assert.equal(st.liveManifestCursor, '');
   });
 });

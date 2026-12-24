@@ -1171,6 +1171,10 @@ export class DraftOverlayController {
       while (!ctrl.signal.aborted) {
         try {
           const res = await fetch(url, { headers, signal: ctrl.signal });
+          if (res.status === 401 || res.status === 403 || res.status === 410) {
+            ctrl.abort();
+            break;
+          }
           if (!res.ok || !res.body) {
             throw new Error(`SSE status ${res.status}`);
           }
@@ -1200,6 +1204,10 @@ export class DraftOverlayController {
                 continue;
               }
               const evType = (parsed.eventType as string | undefined) ?? sseFrame.event;
+              if (evType === 'session_closed' || evType === 'revoke' || evType === 'session_revoked') {
+                ctrl.abort();
+                break;
+              }
               if (evType === 'resync_required') {
                 await reconcileAfterGap(true);
                 continue;

@@ -108,6 +108,7 @@ export function createHmrRouter(params: {
   ): Promise<boolean> => {
     const overlay = getOverlay();
     if (!overlay || myGen !== (latestGenByRef.get(refBucket) ?? hmrGeneration)) return false;
+    if (ev.kind === 'draft_discarded' && ev.refName) depGraph.clearRef(ev.refName);
     const isOverrideRefEvent = Boolean(ev.refName && ev.refName !== overlay.refName);
     const resolvedRef =
       ev.resolvedRef ??
