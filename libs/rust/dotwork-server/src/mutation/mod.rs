@@ -18,7 +18,8 @@ pub use materialize::{
     PathExistenceSnapshot,
 };
 pub use planners::{
-    execute_design_catalog_import, execute_refresh_from_cas, planner_inventory_complete,
-    replay_deferred_via_reconcile_plan, write_artifact_files_locked, write_remote_export_checked,
-    MutationPlannerKind,
+    apply_design_remove_via_installed, apply_design_select_via_installed,
+    apply_title_set_via_installed, execute_design_catalog_import, execute_refresh_from_cas,
+    planner_inventory_complete, replay_deferred_via_reconcile_plan, write_artifact_files_locked,
+    write_remote_export_checked, MutationPlannerKind,
 };

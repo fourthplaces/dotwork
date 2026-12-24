@@ -544,3 +544,203 @@ fn p6_draft_compile_pc_dependencies_strict_ref_and_complete_9tuple_cache_gate_b1
         "compile_cache must invalidate when projection_gen bumps on the same tree"
     );
 }
+
+#[test]
+fn p6_audit_remediation_auto_hidden_explore_element_fork_events_and_atomic_undo_rollback() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let dir = TempDir::new().expect("tempdir");
+    let hist_dir = dir.path().join("hist");
+    let proj_dir = dir.path().join("proj");
+    let pc_dir = proj_dir.join("pc");
+    fs::create_dir_all(&pc_dir).unwrap();
+    let v1_pc = "target html\npublic component Card {\n  render div root { text \"v1\" }\n}\n";
+    let v2_pc = "target html\npublic component Card {\n  render div root { text \"v2_main\" }\n}\n";
+    let explore_pc = "target html\npublic component Card {\n  render div root { text \"AUTO_HIDDEN_EXPLORE_SECRET\" }\n}\n";
+    fs::write(pc_dir.join("card.pc"), v1_pc).unwrap();
+    fs::write(
+        proj_dir.join("project.json"),
+        serde_json::to_string_pretty(&json!({
+            "format": "dotwork.project",
+            "version": 1,
+            "id": "p6-audit",
+            "title": "P6 Audit",
+            "engine": "html",
+            "activeDesignId": "d1",
+            "designs": [],
+            "pcEntries": [{ "id": "card", "path": "card.pc", "target": "html", "label": "Card", "active": true }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let store = make_store(vec![proj_dir.clone()]);
+    let prev_hist = std::env::var_os("DOTWORK_HISTORY_DIR");
+    std::env::set_var("DOTWORK_HISTORY_DIR", &hist_dir);
+    let sid = open_html_session(&store, Some(&proj_dir));
+
+    // P1-1: Stage directly onto `explore/auto-hidden` WITHOUT ever calling `set_take_visibility`!
+    let stage = store
+        .live_draft_stage_files(
+            &sid,
+            Some("explore/auto-hidden"),
+            vec![("pc/card.pc".into(), explore_pc.into())],
+            vec![],
+            "AUTO_HIDDEN_LABEL",
+            "bot",
+            None,
+        )
+        .expect("stage onto explore/auto-hidden");
+    let explore_beat_id = stage["beatId"].as_str().unwrap().to_string();
+    let explore_blob_sha = dotwork_workspace_store::sha256_hex(explore_pc.as_bytes());
+
+    // Public DAG, blob, element timeline, and element preview MUST ALL fail closed automatically!
+    let pub_dag = serde_json::to_string(&store.history_beats(&sid).unwrap()).unwrap();
+    assert!(!pub_dag.contains("explore/auto-hidden"), "auto-hidden explore ref leaked into public DAG");
+    assert!(!pub_dag.contains("AUTO_HIDDEN_LABEL"), "auto-hidden explore beat leaked into public DAG");
+    assert!(
+        store.history_blob(&sid, &explore_blob_sha).unwrap().is_none(),
+        "auto-hidden explore blob must be denied publicly"
+    );
+    assert!(
+        store
+            .history_element_beats_on_ref(&sid, "card.pc", "root", Some("explore/auto-hidden"))
+            .is_err(),
+        "P0-2: public element beats on hidden ref must fail closed"
+    );
+    let unfiltered_elem = serde_json::to_string(
+        &store
+            .history_element_beats_on_ref(&sid, "card.pc", "root", None)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        !unfiltered_elem.contains(&explore_beat_id),
+        "P0-2: unfiltered element beats must omit hidden beat"
+    );
+    assert!(
+        store
+            .history_element_preview(&sid, &explore_beat_id, "card.pc", "root", None)
+            .is_err(),
+        "P0-2: public element preview on hidden beat must fail closed"
+    );
+
+    // P1-2: Public fork from hidden ref/beat must fail closed WITHOUT leaking hidden ref names;
+    // trusted-local fork from hidden ref preserves SystemHidden visibility (never launders to public!).
+    let fork_err = store
+        .history_create_take_with_source_ref(
+            &sid,
+            "take/laundered",
+            None,
+            Some("explore/auto-hidden"),
+        )
+        .expect_err("public fork from explore/auto-hidden must fail closed");
+    assert!(
+        !fork_err.contains("AUTO_HIDDEN_LABEL"),
+        "fork error must not leak hidden labels: {fork_err}"
+    );
+    let local_reader = store.trusted_local_reader_context(&sid).unwrap();
+    store
+        .history_create_take_with_source_ref_for_reader(
+            &sid,
+            "take/forked-from-explore",
+            None,
+            Some("explore/auto-hidden"),
+            &local_reader,
+        )
+        .expect("trusted local can fork hidden explore ref");
+    let pub_dag_after_fork = serde_json::to_string(&store.history_beats(&sid).unwrap()).unwrap();
+    assert!(
+        !pub_dag_after_fork.contains("take/forked-from-explore"),
+        "P1-2: forked ref from SystemHidden source must stay hidden from public readers"
+    );
+
+    // P1-3: Live SSE/WS/channel event projection strips exploration_event & private/hidden ref events!
+    let explore_ev = dotwork_server::sessions::SessionEvent {
+        seq: 1,
+        session_id: sid.clone(),
+        rev: 2,
+        event_type: "exploration_event".into(),
+        payload: json!({ "secret": "hidden-run" }),
+        ephemeral: false,
+    };
+    assert!(
+        store.project_event_for_public(&sid, &explore_ev).is_none(),
+        "P1-3: exploration_event must be stripped for public readers"
+    );
+    let hidden_draft_ev = dotwork_server::sessions::SessionEvent {
+        seq: 2,
+        session_id: sid.clone(),
+        rev: 2,
+        event_type: "live_draft_updated".into(),
+        payload: json!({ "refName": "explore/auto-hidden", "treeSha256": "abc" }),
+        ephemeral: false,
+    };
+    assert!(
+        store.project_event_for_public(&sid, &hidden_draft_ev).is_none(),
+        "P1-3: live_draft_updated on hidden ref must be stripped for public readers"
+    );
+    assert!(
+        store
+            .project_event_for_reader(&sid, &hidden_draft_ev, &local_reader)
+            .is_some(),
+        "P1-3: trusted local reader still receives authorized live_draft_updated"
+    );
+
+    // P0-1: `title.set` & `session.refreshFromCas` command parity via single coordinator/InstalledWorkspace!
+    let (_rev, snap) = store
+        .dispatch_command(&sid, "title.set", &json!({ "title": "Updated Title" }), "user", None)
+        .expect("title.set via InstalledWorkspace");
+    assert_eq!(snap["title"], json!("Updated Title"));
+    let (_rev, _) = store
+        .dispatch_command(&sid, "session.refreshFromCas", &json!({}), "user", None)
+        .expect("session.refreshFromCas command");
+
+    // P1-6: Atomic two-phase Undo rollback on pre-rename CAS head failure!
+    // Commit v2 to main via Keep, then inject FailBeforeCasRename during Undo.
+    store
+        .live_draft_stage_files(
+            &sid,
+            Some("take/live-bar/default"),
+            vec![("pc/card.pc".into(), v2_pc.into())],
+            vec![],
+            "edit v2",
+            "user",
+            None,
+        )
+        .expect("stage v2");
+    store
+        .live_draft_save(&sid, Some("take/live-bar/default"), None, false, true, "Keep v2", "user")
+        .expect("keep v2 to disk + CAS");
+    assert_eq!(fs::read_to_string(pc_dir.join("card.pc")).unwrap(), v2_pc);
+
+    let rev_before_failed_undo = store.snapshot(&sid).unwrap().0;
+    {
+        let _fault = dotwork_workspace_store::__test_install_disk_batch_fault(
+            dotwork_workspace_store::TestDiskBatchFault::FailBeforeCasRename,
+        );
+        let undo_err = store
+            .undo(&sid)
+            .expect_err("P1-6: Undo must fail when CAS head pre-rename fails");
+        assert!(
+            undo_err.to_lowercase().contains("rolled back")
+                || undo_err.to_lowercase().contains("history head")
+                || undo_err.to_lowercase().contains("pre-rename"),
+            "unexpected undo failure message: {undo_err}"
+        );
+    }
+    // Host file MUST be rolled back to v2_pc (ZERO split-brain host write!) and rev preserved!
+    assert_eq!(
+        fs::read_to_string(pc_dir.join("card.pc")).unwrap(),
+        v2_pc,
+        "P1-6: host card.pc MUST roll back atomically to v2_pc when CAS head persistence fails"
+    );
+    assert_eq!(
+        store.snapshot(&sid).unwrap().0,
+        rev_before_failed_undo,
+        "P1-6: session rev must roll back cleanly on failed Undo"
+    );
+    match prev_hist {
+        Some(v) => std::env::set_var("DOTWORK_HISTORY_DIR", v),
+        None => std::env::remove_var("DOTWORK_HISTORY_DIR"),
+    }
+}

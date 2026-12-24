@@ -628,6 +628,11 @@ impl SessionStore {
                     self.restore_history_checked_with_rev(session_id, cp_id, cursor, expected_rev)?;
                 return Ok((rev, snap));
             }
+            "session.refreshFromCas" => {
+                let _ = self.refresh_from_cas(session_id)?;
+                let (rev, snap) = self.snapshot(session_id)?;
+                return Ok((rev, snap));
+            }
             _ => {}
         }
         let (rev, snap, restored_payload, restored_events) = {
@@ -697,7 +702,7 @@ fn check_direct_metadata_locks(
                             &cmd_actor.id,
                             &["design/meta/title".to_string()],
                         )?;
-                        s.title = t.to_string();
+                        crate::mutation::apply_title_set_via_installed(s, t);
                     }
                 }
                 "design.select" => {
@@ -713,8 +718,7 @@ fn check_direct_metadata_locks(
                         &cmd_actor.id,
                         &["design/meta/activeDesignId".to_string()],
                     )?;
-                    if s.active_design_id != id {
-                        s.active_design_id = id.to_string();
+                    if crate::mutation::apply_design_select_via_installed(s, id) {
                         post_checkpoint = Some((format!("Selected design {id}"), "user"));
                     }
                 }
@@ -731,20 +735,7 @@ fn check_direct_metadata_locks(
                             format!("design/{id}"),
                         ],
                     )?;
-                    let before_len = s.designs.len();
-                    let mut kept = Vec::with_capacity(s.designs.len());
-                    for d in s.designs.drain(..) {
-                        if d.id == id {
-                            s.removed_designs.insert(d.id.clone(), d);
-                        } else {
-                            kept.push(d);
-                        }
-                    }
-                    s.designs = kept;
-                    if s.active_design_id == id {
-                        s.active_design_id = s.designs.first().map(|d| d.id.clone()).unwrap_or_default();
-                    }
-                    if s.designs.len() != before_len {
+                    if crate::mutation::apply_design_remove_via_installed(s, id) {
                         post_checkpoint = Some((format!("Removed design {id}"), "user"));
                     }
                 }
@@ -1945,44 +1936,110 @@ fn check_direct_metadata_locks(
                 };
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
-                match s.persist_changed_workspace_pc_to_disk_for_navigation(
-                    &nav_changed_paths,
-                    &allowed_roots,
-                    verified_fps.as_ref(),
-                    &pre_mutation_tree_sha,
-                    &prev_live_beat_id,
-                    held_persist_lock.as_ref(),
-                ) {
-                    Ok((_, warn)) => {
-                        if let Some(w) = warn {
-                            durability_warnings.push(w);
+                let nav_tx_id = format!(
+                    "nav-{}-{}-{}",
+                    std::process::id(),
+                    now_epoch_ms(),
+                    s.rev
+                );
+                let nav_cas_marker = match held_persist_lock.as_ref() {
+                    Some(lock) => {
+                        let Some(root) = s.draft_persist_anchor().map(std::path::Path::to_path_buf)
+                        else {
+                            s.restore_rollback_snapshot(rollback_snap);
+                            return Err(format!("{op_label} missing persist anchor for held lock."));
+                        };
+                        let dir = super::live_draft::live_draft_persist_dir(&root);
+                        match crate::history_engine::persist::next_head_generation_strict(&dir) {
+                            Ok(target_gen) => Some(DiskTxCasCommitMarker {
+                                cas_dir: lock.dir().to_string_lossy().to_string(),
+                                target_generation: target_gen,
+                                tx_id: nav_tx_id.clone(),
+                            }),
+                            Err(err) => {
+                                s.restore_rollback_snapshot(rollback_snap);
+                                return Err(format!("{op_label} failed reading CAS head: {err}"));
+                            }
                         }
                     }
+                    None => None,
+                };
+                let (prepared_nav, disk_guard_opt) = match s
+                    .persist_changed_workspace_pc_to_disk_for_navigation_two_phase(
+                        &nav_changed_paths,
+                        &allowed_roots,
+                        verified_fps.as_ref(),
+                        &pre_mutation_tree_sha,
+                        &prev_live_beat_id,
+                        held_persist_lock.as_ref(),
+                        nav_cas_marker,
+                    ) {
+                    Ok(pair) => pair,
                     Err(err) => {
                         s.restore_rollback_snapshot(rollback_snap);
                         return Err(format!("{op_label} failed to persist files to disk: {err}"));
                     }
-                }
+                };
                 s.maybe_auto_compact_and_prune();
                 let final_meta = s.workspace.meta().clone();
                 s.apply_meta(&final_meta);
                 s.rev = s.workspace.rev();
                 s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
-                // C9 (`P1-02`): Durably publish the new history position, `undo_cursor`, and host
-                // provenance to the persistent history head while holding `held_persist_lock` so
-                // `Keep -> restart -> Undo -> restart -> Redo` preserves exact history continuity!
-                if let Some(ref lock) = held_persist_lock {
+                let prev_last_disk_flushed_non_pc = s.last_disk_flushed_non_pc.clone();
+                prepared_nav.apply_non_pc_flushed_fps_for_cas(s);
+                // Audit P1-6 + C9 (`P1-02`): Two-phase atomic host + CAS head commit!
+                // Install CAS `head.json` carrying `nav_tx_id` BEFORE unlinking `pending.json`.
+                // If CAS head persistence fails BEFORE head rename, roll back BOTH host files
+                // AND in-memory state cleanly (ZERO split-brain host-write + warning!).
+                let cas_warn = if let Some(ref lock) = held_persist_lock {
                     if let Some(root) = s.draft_persist_anchor().map(std::path::Path::to_path_buf) {
                         let dir = super::live_draft::live_draft_persist_dir(&root);
-                        match self.persist_live_draft_store_full_with_held_lock(s, &dir, lock) {
-                            Ok(Some(w)) => durability_warnings.push(w),
-                            Ok(None) => {}
-                            Err(err) => durability_warnings.push(format!(
-                                "{op_label} updated host files, but failed to persist history head: {err}"
-                            )),
+                        let tx_arg = disk_guard_opt.as_ref().map(|_| nav_tx_id.as_str());
+                        match self.persist_live_draft_store_full_with_held_lock_and_tx(
+                            s, &dir, lock, tx_arg,
+                        ) {
+                            Ok(warn) => warn,
+                            Err(err) => {
+                                let final_err = if let Some(guard) = disk_guard_opt {
+                                    match guard.rollback(format!(
+                                        "{op_label} failed to persist history head after staging host files: {err}"
+                                    )) {
+                                        Err(rb_err) => rb_err,
+                                        Ok(_) => format!(
+                                            "{op_label} rolled back host files because history head persistence failed: {err}"
+                                        ),
+                                    }
+                                } else {
+                                    format!("{op_label} failed to persist history head: {err}")
+                                };
+                                s.last_disk_flushed_non_pc = prev_last_disk_flushed_non_pc;
+                                s.restore_rollback_snapshot(rollback_snap);
+                                return Err(final_err);
+                            }
                         }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(w) = cas_warn.as_ref() {
+                    durability_warnings.push(w.clone());
+                }
+                if let Some(guard) = disk_guard_opt {
+                    let disk_finalize_warn = if held_persist_lock.is_some() {
+                        guard.finalize_after_cas_commit(cas_warn.is_none())
+                    } else {
+                        match guard.finalize_disk_only() {
+                            Ok(w) => w,
+                            Err(e) => Some(e),
+                        }
+                    };
+                    if let Some(w) = disk_finalize_warn {
+                        durability_warnings.push(w);
                     }
                 }
+                let _ = prepared_nav.commit_session_trackers(s);
                 // C6 (`P1-04`): Rebuild derived projections (`html_cache`, bundler HMR) WITHOUT
                 // mutating authoritative restored checkpoint metadata (`allow_meta_mutation = false`)!
                 let report = s.run_reactors_with_meta_policy(

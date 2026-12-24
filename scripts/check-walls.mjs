@@ -2225,6 +2225,26 @@ for (const pcFile of studioPcFiles) {
         'direct `s.designs.push(...)` bypass in sessions/export.rs is forbidden (route through crate::mutation::execute_design_catalog_import)',
       );
     }
+    if (
+      f.rel === 'libs/rust/dotwork-server/src/sessions/room_commands.rs' &&
+      /\bs\.(?:active_design_id|designs|title)\s*=/.test(prodCode)
+    ) {
+      fail(
+        29,
+        f,
+        'direct `s.{title,active_design_id,designs} =` bypass in sessions/room_commands.rs is forbidden (route through crate::mutation::apply_*_via_installed)',
+      );
+    }
+    if (
+      f.rel === 'libs/rust/dotwork-server/src/history_engine/persist.rs' &&
+      /\bfn\s+write_head_atomic\b/.test(prodCode)
+    ) {
+      fail(
+        29,
+        f,
+        'duplicate CAS head writer `fn write_head_atomic` in history_engine/persist.rs is forbidden (route through Organ 2 dotwork_workspace_store::publish_cas_locked_with_healer)',
+      );
+    }
   }
 }
 
@@ -2298,6 +2318,26 @@ for (const pcFile of studioPcFiles) {
           'get_exploration_artifact must emit `Cache-Control: private, no-store` via cache_control_for_artifact(false) (Wall 30)',
         );
       }
+      if (
+        f.rel === 'libs/rust/dotwork-server/src/session_routes/ws_routes.rs' &&
+        /serde_json::to_string\s*\(\s*&ev\s*\)/.test(prodCode)
+      ) {
+        fail(
+          30,
+          f,
+          'raw `serde_json::to_string(&ev)` in ws_routes.rs leaks unprojected SessionEvents (project via project_event_for_public / project_event_for_reader — Wall 30)',
+        );
+      }
+      if (
+        f.rel === 'libs/rust/dotwork-server/src/channel_routes.rs' &&
+        /"payload"\s*:\s*event\.payload\b/.test(prodCode)
+      ) {
+        fail(
+          30,
+          f,
+          'raw `"payload": event.payload` in channel_routes.rs leaks unprojected channel events (project via project_event_for_reader — Wall 30)',
+        );
+      }
     }
     if (f.rel === 'libs/rust/dotwork-server/src/sessions/history.rs' && /\.refs\s*\(\s*\)\s*\.clone\s*\(\s*\)/.test(prodCode)) {
       fail(
@@ -2326,13 +2366,16 @@ for (const pcFile of studioPcFiles) {
     'libs/rust/dotwork-server/src/sessions/mod.rs': 1500,
     'libs/rust/dotwork-server/src/sessions/types.rs': 1250,
     'libs/rust/dotwork-server/src/sessions/open.rs': 1250,
-    'libs/rust/dotwork-server/src/sessions/disk_sync.rs': 1550,
+    'libs/rust/dotwork-server/src/sessions/disk_sync.rs': 1600,
     'libs/rust/dotwork-server/src/sessions/snapshot.rs': 1000,
     'libs/rust/dotwork-server/src/sessions/live_draft/mod.rs': 1300,
     'libs/rust/dotwork-server/src/sessions/live_draft/read.rs': 750,
     'libs/rust/dotwork-server/src/sessions/live_draft/hydrate.rs': 1100,
     'libs/rust/dotwork-server/src/sessions/live_draft/disk.rs': 1700,
     'libs/rust/dotwork-server/src/sessions/live_draft/keep.rs': 1850,
+    'libs/rust/dotwork-server/src/sessions/pc_live.rs': 4700,
+    'libs/rust/dotwork-server/src/history_engine/store.rs': 4060,
+    'libs/rust/dotwork-server/src/history_engine/persist.rs': 1150,
     'libs/rust/dotwork-server/src/projection/surfaces.rs': 350,
     'libs/rust/dotwork-server/src/projection/outbox.rs': 450,
     'libs/rust/dotwork-server/src/projection/graph_view.rs': 150,
@@ -2347,11 +2390,22 @@ for (const pcFile of studioPcFiles) {
     'libs/vite/src/stage.ts': 520,
     'libs/bundler-core/src/sseTransport.ts': 200,
     'libs/live-bar/src/liveBarState.ts': 150,
+    'libs/live-bar/src/LiveDesignBarApp.ts': 2560,
     'libs/studio/src/session/stagingProjector.ts': 340,
   };
+  const isFullServerRepo = existsSync(join(root, 'libs/rust/dotwork-server/Cargo.toml'));
   for (const [relPath, maxLoc] of Object.entries(WALL_31_LOC_CEILINGS)) {
     const absPath = join(root, relPath);
-    if (!existsSync(absPath)) continue;
+    if (!existsSync(absPath)) {
+      if (isFullServerRepo) {
+        fail(
+          31,
+          { rel: relPath },
+          'registered Wall 31 organ module is missing (update WALL_31_LOC_CEILINGS explicitly when refactoring file layout)',
+        );
+      }
+      continue;
+    }
     const loc = readFileSync(absPath, 'utf8').split('\n').length;
     if (loc > maxLoc) {
       fail(

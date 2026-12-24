@@ -164,15 +164,18 @@ impl BlobStore {
 
         if let Some(dir) = persist_dir.filter(|p| p.is_dir()) {
             let blobs_dir = dir.join("blobs");
-            if std::fs::create_dir_all(&blobs_dir).is_ok() {
-                let data_path = blobs_dir.join(&sha256);
-                let mime_path = blobs_dir.join(format!("{sha256}.mime"));
-                if !data_path.exists() {
-                    let _ = std::fs::write(&data_path, raw);
-                }
-                if !mime_path.exists() {
-                    let _ = std::fs::write(&mime_path, media_type.as_bytes());
-                }
+            let data_path = blobs_dir.join(&sha256);
+            let mime_path = blobs_dir.join(format!("{sha256}.mime"));
+            let mut to_write = Vec::new();
+            if !data_path.exists() {
+                to_write.push((data_path, raw.to_vec()));
+            }
+            if !mime_path.exists() {
+                to_write.push((mime_path, media_type.as_bytes().to_vec()));
+            }
+            if !to_write.is_empty() {
+                // P1-7: Persist channel blobs under host-global leaf locks and propagate errors!
+                crate::mutation::write_artifact_files_locked(&to_write)?;
             }
         }
 

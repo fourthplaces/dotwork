@@ -910,6 +910,5 @@ pub use dotwork_workspace_store::{
 pub(crate) use dotwork_workspace_store::{
     acquire_physical_dest_locks, apply_disk_batch_atomic_two_phase,
     apply_disk_batch_atomic_with_journal_checked, check_no_unresolved_dest_owner_locked,
-    maybe_inject_test_cas_dir_sync_fault, maybe_inject_test_cas_pre_rename_fault,
     recover_pending_disk_tx_if_present, DiskBatchOp, DiskTxCasCommitMarker, PreparedDiskTxCommit,
 };

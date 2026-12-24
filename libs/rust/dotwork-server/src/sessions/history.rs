@@ -323,7 +323,8 @@ impl SessionStore {
         self.history_element_beats_on_ref(session_id, file, element_id, None)
     }
 
-    /// Filter beats strictly along `ref_name`'s lineage (defaults to `"main"`).
+    /// Filter beats strictly along `ref_name`'s lineage (defaults to `"main"`), enforcing
+    /// [`crate::projection::ReaderAuthorizedGraphView`] on both `ref_name` and returned beat IDs (P0-2).
     pub fn history_element_beats_on_ref(
         &self,
         session_id: &str,
@@ -331,25 +332,43 @@ impl SessionStore {
         element_id: &str,
         ref_name: Option<&str>,
     ) -> Result<Value, String> {
+        let reader = self.public_reader_context(session_id)?;
+        self.history_element_beats_on_ref_for_reader(session_id, file, element_id, ref_name, &reader)
+    }
+
+    pub fn history_element_beats_on_ref_for_reader(
+        &self,
+        session_id: &str,
+        file: &str,
+        element_id: &str,
+        ref_name: Option<&str>,
+        reader: &dotwork_workspace_core::ReaderContext,
+    ) -> Result<Value, String> {
         self.ensure_persisted_drafts_hydrated_for_ref(session_id, ref_name)?;
-        let history_snapshot = {
+        let (history_snapshot, authorized_ids) = {
             let guard = self.read_session(session_id)?;
             let s = &*guard;
-            s.workspace.history().clone()
+            let gv = crate::projection::ReaderAuthorizedGraphView::new(
+                s.workspace.history(),
+                reader,
+            );
+            if let Some(rn) = ref_name.map(str::trim).filter(|r| !r.is_empty()) {
+                gv.authorize_ref(rn)?;
+            }
+            let auth_ids: std::collections::HashSet<String> = gv
+                .authorized_beats()
+                .into_iter()
+                .map(|b| b.id)
+                .collect();
+            (s.workspace.history().clone(), auth_ids)
         };
-        let beats = filter_beats_for_element_on_ref(&history_snapshot, file, element_id, ref_name)?;
+        let mut beats = filter_beats_for_element_on_ref(&history_snapshot, file, element_id, ref_name)?;
+        beats.retain(|b| authorized_ids.contains(&b.beat_id));
         serde_json::to_value(&beats).map_err(|e| format!("Serialize element beats: {e}"))
     }
 
     /// Ephemeral `Fork` Element-Scoped Time Machine preview — strictly universal across all 3 engine
-    /// execution classes with ZERO custom-engine boilerplate:
-    /// 1. `html` / `any`: in-process `< 2ms` AST splice → `{ mode: "htmlSplice", patches, output }`.
-    /// 2. Streamed / external-compiler native targets (`swiftui`, `compose`, or any custom engine
-    ///    declaring `engines/*/runner.json`): `{ mode: "nativeCrop", output: { historyElementCrop } }`
-    ///    so `NativeSurfaceHost` runs 0ms Fast Crop while dragging + 350ms Background Truth splice!
-    /// 3. All in-process visual engines (`dotwork/brushwork`, `dotwork/skin`, `custom/lottie`,
-    ///    `custom/svg-studio`, and any vibe-coded `defineWebEngine` / `defineGpuEngine`): compiles
-    ///    the spliced `TreeView` directly in `< 5ms` → `{ mode: "payloadSplice", output, mountedArtifacts }`.
+    /// execution classes with ZERO custom-engine boilerplate, enforcing beat authorization (P0-2):
     pub fn history_element_preview(
         &self,
         session_id: &str,
@@ -357,6 +376,26 @@ impl SessionStore {
         file: &str,
         element_id: &str,
         canvas_path: Option<&str>,
+    ) -> Result<Value, String> {
+        let reader = self.public_reader_context(session_id)?;
+        self.history_element_preview_for_reader(
+            session_id,
+            beat_id,
+            file,
+            element_id,
+            canvas_path,
+            &reader,
+        )
+    }
+
+    pub fn history_element_preview_for_reader(
+        &self,
+        session_id: &str,
+        beat_id: &str,
+        file: &str,
+        element_id: &str,
+        canvas_path: Option<&str>,
+        reader: &dotwork_workspace_core::ReaderContext,
     ) -> Result<Value, String> {
         let canvas = canvas_path.unwrap_or(file);
         let canvas_ws = if canvas.starts_with("pc/") {
@@ -377,6 +416,13 @@ impl SessionStore {
         ) = {
             let guard = self.read_session(session_id)?;
             let s = &*guard;
+            let gv = crate::projection::ReaderAuthorizedGraphView::new(
+                s.workspace.history(),
+                reader,
+            );
+            if gv.project_beat(beat_id).is_none() {
+                return Err(format!("Unknown beat `{beat_id}`."));
+            }
             let h = s.workspace.history();
             let live_view = h.live_view();
             let target = live_view
@@ -519,6 +565,24 @@ impl SessionStore {
         from_beat_id: Option<&str>,
         explicit_source_ref: Option<&str>,
     ) -> Result<Value, String> {
+        let reader = self.public_reader_context(session_id)?;
+        self.history_create_take_with_source_ref_for_reader(
+            session_id,
+            ref_name,
+            from_beat_id,
+            explicit_source_ref,
+            &reader,
+        )
+    }
+
+    pub fn history_create_take_with_source_ref_for_reader(
+        &self,
+        session_id: &str,
+        ref_name: &str,
+        from_beat_id: Option<&str>,
+        explicit_source_ref: Option<&str>,
+        reader: &dotwork_workspace_core::ReaderContext,
+    ) -> Result<Value, String> {
         let ref_key = ref_name.trim();
         if ref_key.is_empty() || ref_key == MAIN_REF {
             return Err("Take `refName` must be a non-empty name other than `main`.".to_string());
@@ -562,19 +626,23 @@ impl SessionStore {
             }
             let prev_side_state = s.snapshot_take_side_state();
 
+            let fork_reader = reader.clone();
             let resolve_raw_beat_source_take = |beat_id: &str| -> Result<Option<String>, String> {
                 // When branching explicitly from `main`'s live beat ID, do NOT mistake sibling
                 // empty Takes sitting on `main` for an ambiguous Take fork!
                 if beat_id == s.workspace.history().live_beat_id() {
                     return Ok(None);
                 }
-                let matching: Vec<String> = s
-                    .workspace
-                    .history()
-                    .refs()
-                    .iter()
+                let gv = crate::projection::ReaderAuthorizedGraphView::new(
+                    s.workspace.history(),
+                    &fork_reader,
+                );
+                // P1-2: Only consider reader-authorized refs so hidden Take names NEVER leak!
+                let matching: Vec<String> = gv
+                    .authorized_refs()
+                    .into_iter()
                     .filter(|(k, v)| k.as_str() != MAIN_REF && v.as_str() == beat_id)
-                    .map(|(k, _)| k.clone())
+                    .map(|(k, _)| k)
                     .collect();
                 if matching.len() > 1 {
                     return Err(format!(
@@ -587,8 +655,14 @@ impl SessionStore {
 
             let (resolved_from_beat, source_take_ref): (Option<String>, Option<String>) =
                 if let Some(raw_src) = explicit_source_ref {
+                    let gv = crate::projection::ReaderAuthorizedGraphView::new(
+                        s.workspace.history(),
+                        &fork_reader,
+                    );
                     if let Some(beat) = s.workspace.history().resolve_ref(raw_src).map(str::to_string)
                     {
+                        // P1-2: Authorize source ref BEFORE allowing fork (prevents laundering `explore/*` or private Takes!).
+                        gv.authorize_ref(raw_src)?;
                         let take_src = if raw_src != MAIN_REF {
                             Some(raw_src.to_string())
                         } else {
@@ -596,11 +670,25 @@ impl SessionStore {
                         };
                         (Some(beat), take_src)
                     } else {
-                        // Treat as raw beat ID if it does not match a ref name.
+                        // Treat as raw beat ID if it does not match a ref name; authorize beat visibility!
+                        if gv.project_beat(raw_src).is_none() {
+                            return Err(format!(
+                                "Cannot fork Take `{ref_key}` from unknown or unauthorized beat `{raw_src}`"
+                            ));
+                        }
                         let src_take = resolve_raw_beat_source_take(raw_src)?;
                         (Some(raw_src.to_string()), src_take)
                     }
                 } else if let Some(fb) = from_beat_id {
+                    let gv = crate::projection::ReaderAuthorizedGraphView::new(
+                        s.workspace.history(),
+                        &fork_reader,
+                    );
+                    if gv.project_beat(fb).is_none() {
+                        return Err(format!(
+                            "Cannot fork Take `{ref_key}` from unknown or unauthorized beat `{fb}`"
+                        ));
+                    }
                     let src_take = resolve_raw_beat_source_take(fb)?;
                     (Some(fb.to_string()), src_take)
                 } else {

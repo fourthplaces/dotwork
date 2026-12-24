@@ -90,13 +90,13 @@ export function reduceLiveBarCore(
     case 'revoke':
       return { ...state, revoked: true, flightCssTreeSha: null };
     case 'accept_manifest':
+      if (state.revoked) return state;
       if (!shouldAcceptLiveBarManifest(state.lastManifestFence, action.fence)) {
         return state;
       }
       return {
         ...state,
         lastManifestFence: action.fence,
-        revoked: false,
       };
     case 'set_flight_css':
       if (state.compareMode === 'disk' || state.revoked) return state;

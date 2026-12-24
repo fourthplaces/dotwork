@@ -51,5 +51,15 @@ describe('LiveBar pure state core (Phase 7 / Gate B13 & Revoke)', () => {
     assert.equal(st.revoked, true);
     st = reduceLiveBarCore(st, { type: 'advance_cursor', cursor: 'cur-2' });
     assert.equal(st.liveManifestCursor, 'cur-1', 'revoked state ignores subsequent cursor advances');
+    st = reduceLiveBarCore(st, {
+      type: 'accept_manifest',
+      fence: {
+        authorityInstanceId: 'auth-2',
+        sessionIncarnation: 2,
+        refName: 'take/live-bar/default',
+        manifestVersion: 1,
+      },
+    });
+    assert.equal(st.revoked, true, 'revoke must remain permanent even after accept_manifest');
   });
 });

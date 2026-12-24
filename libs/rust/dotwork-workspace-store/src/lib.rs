@@ -46,9 +46,10 @@ pub use locks::{
 };
 pub use path_guard::resolve_safe_host_path;
 pub use publish::{
-    lock_and_observe, prepare, publish, BlobHealingProvider, CasPublicationRequest, HostDeleteOp,
-    HostWriteOp, JournalWriteOp, LockedObservation, PrepareError, PreparedPublication,
-    PublishOutcome, RejectReason, SealedCasPayload, MISSING_DISK_FP,
+    lock_and_observe, prepare, publish, publish_cas_locked, publish_cas_locked_with_healer,
+    BlobHealingProvider, CasObjectHealers, CasPublicationRequest, HostDeleteOp, HostWriteOp,
+    JournalWriteOp, LockedObservation, PrepareError, PreparedPublication, PublishOutcome,
+    RejectReason, SealedCasPayload, MISSING_DISK_FP,
 };
 pub use resolver::{PhysicalPathResolver, ReservedStoreRoots};
 pub use startup::{OpenResult, RecoveryFailure, StartupDisposition};

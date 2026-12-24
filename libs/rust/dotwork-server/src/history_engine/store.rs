@@ -1688,10 +1688,27 @@ impl GraphHistoryStore {
             return Err(format!("Invalid Take ref name `{ref_name}`"));
         }
         let target_beat = from_beat_id.unwrap_or(&self.live_beat_id);
-        if self.get_beat(target_beat).is_none() {
+        let Some(src_beat) = self.get_beat(target_beat) else {
             return Err(format!("Cannot fork Take `{name}` from unknown beat `{target_beat}`"));
-        }
+        };
+        let inherited_vis = match &src_beat.visibility {
+            BeatVisibility::Public => None,
+            BeatVisibility::ActorPrivate { owner } => {
+                Some(RefVisibility::ActorPrivate { owner: owner.clone() })
+            }
+            BeatVisibility::SessionScoped {
+                owner,
+                channel_session_id,
+            } => Some(RefVisibility::SessionScoped {
+                owner: owner.clone(),
+                channel_session_id: channel_session_id.clone(),
+            }),
+            BeatVisibility::SystemHidden => Some(RefVisibility::SystemHidden),
+        };
         self.refs.insert(name.to_string(), target_beat.to_string());
+        if let Some(vis) = inherited_vis {
+            self.ref_visibilities.insert(name.to_string(), vis);
+        }
         Ok(target_beat.to_string())
     }
 
@@ -2234,6 +2251,53 @@ impl GraphHistoryStore {
         self.next_seq += 1;
         let beat_id = format!("b-{}", self.next_seq);
         let parent_id = Some(base_beat_id);
+        // P1-1: Inherit beat visibility from the target ref (`explore/*` -> SystemHidden,
+        // ActorPrivate -> ActorPrivate, etc.) and automatically mark public promotions from
+        // non-public parents or merge parents as `EdgeDisclosure::PrivateProvenance` (Gate F2)!
+        let inherited_beat_vis = match self.ref_visibility(ref_name) {
+            RefVisibility::Public => BeatVisibility::Public,
+            RefVisibility::ActorPrivate { owner } => BeatVisibility::ActorPrivate { owner },
+            RefVisibility::SessionScoped {
+                owner,
+                channel_session_id,
+            } => BeatVisibility::SessionScoped {
+                owner,
+                channel_session_id,
+            },
+            RefVisibility::SystemHidden => BeatVisibility::SystemHidden,
+        };
+        let edge_disclosure_for_parent = |vis: &BeatVisibility| -> Option<EdgeDisclosure> {
+            match vis {
+                BeatVisibility::Public => None,
+                BeatVisibility::ActorPrivate { owner }
+                | BeatVisibility::SessionScoped { owner, .. } => {
+                    Some(EdgeDisclosure::PrivateProvenance {
+                        owner: owner.clone(),
+                    })
+                }
+                BeatVisibility::SystemHidden => Some(EdgeDisclosure::SystemHiddenProvenance),
+            }
+        };
+        let parent_disclosure = if matches!(inherited_beat_vis, BeatVisibility::Public) {
+            parent_id
+                .as_deref()
+                .and_then(|pid| self.get_beat(pid))
+                .and_then(|pb| edge_disclosure_for_parent(&pb.visibility))
+                .unwrap_or(EdgeDisclosure::PublicAncestry)
+        } else {
+            EdgeDisclosure::PublicAncestry
+        };
+        let mut merge_parent_disclosures = BTreeMap::new();
+        if matches!(inherited_beat_vis, BeatVisibility::Public) {
+            for mp in &merge_parents {
+                if let Some(disc) = self
+                    .get_beat(mp)
+                    .and_then(|mb| edge_disclosure_for_parent(&mb.visibility))
+                {
+                    merge_parent_disclosures.insert(mp.clone(), disc);
+                }
+            }
+        }
         let beat = HistoryBeat {
             id: beat_id.clone(),
             parent_id,
@@ -2260,9 +2324,9 @@ impl GraphHistoryStore {
             is_meta_sync: false,
             authored_meta_before: Some(meta_before),
             authored_meta: Some(meta_after),
-            visibility: BeatVisibility::Public,
-            parent_disclosure: EdgeDisclosure::PublicAncestry,
-            merge_parent_disclosures: BTreeMap::new(),
+            visibility: inherited_beat_vis,
+            parent_disclosure,
+            merge_parent_disclosures,
             private_compacted_parent_hops: 0,
             private_compacted_ancestors: BTreeSet::new(),
             private_compacted_owner: None,

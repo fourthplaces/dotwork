@@ -111,8 +111,9 @@ describe('Phase 7 Client Authority Gates (G16, G17, G18, B13, B15, fetch-SSE)', 
           sessionId: 'sess-1',
           token: 'tok',
           projectRoot: process.cwd(),
-          pid: 1,
-          stop: async () => {},
+          repoRoot: process.cwd(),
+          spawned: false,
+          close: async () => {},
         },
       });
       await ctrl.refreshManifest();
@@ -177,8 +178,9 @@ describe('Phase 7 Client Authority Gates (G16, G17, G18, B13, B15, fetch-SSE)', 
           sessionId: 'sess-1',
           token: 'tok',
           projectRoot: process.cwd(),
-          pid: 1,
-          stop: async () => {},
+          repoRoot: process.cwd(),
+          spawned: false,
+          close: async () => {},
         },
       });
       const m1 = await ctrl.refreshManifest();

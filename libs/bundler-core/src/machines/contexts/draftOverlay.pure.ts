@@ -374,11 +374,9 @@ export const draftOverlayPure = defineDraftOverlayPure({
         const keys = Object.keys(after.flowData.overrideCache);
         return (
           keys.length <= MAX_OVERRIDE_CACHE_SIZE &&
-          after.flowData.overrideCacheOrder.length === keys.length
+          after.flowData.overrideCacheOrder.length === keys.length &&
+          Object.keys(after.flowData.overrideSubs).length <= MAX_OVERRIDE_SUBS_SIZE
         );
-      },
-      'override subscriptions never exceed 512 entries'(_before, after) {
-        return Object.keys(after.flowData.overrideSubs).length <= MAX_OVERRIDE_SUBS_SIZE;
       },
       'applied main sequence never exceeds issued main sequence'(_before, after) {
         return after.flowData.appliedManifestReqSeq <= after.flowData.manifestReqSeq;

@@ -555,16 +555,50 @@ fn cleanup_tx_journal(
     Ok(dir_sync_warn)
 }
 
-fn ensure_cas_objects_with_healing(
+fn prune_old_journals(dir: &Path, keep_name: &str) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str != keep_name
+            && (name_str == "journal.jsonl"
+                || (name_str.starts_with("journal-g") && name_str.ends_with(".jsonl")))
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Optional borrowed healers for zero-copy server CAS publication through [`publish_cas_locked_with_healer`].
+pub struct CasObjectHealers<'a> {
+    pub blob_healer: &'a dyn Fn(&str) -> Result<Vec<u8>, String>,
+    pub verify_tree_shas: &'a BTreeSet<String>,
+    pub tree_validator: &'a dyn Fn(&[u8], &str) -> bool,
+    pub tree_healer: &'a dyn Fn(&str) -> Result<Vec<u8>, String>,
+}
+
+fn ensure_cas_objects_with_healing_inner(
     persist_dir: &Path,
     cas: &SealedCasPayload,
+    healers: Option<&CasObjectHealers<'_>>,
 ) -> Result<(), String> {
+    let extra_trees = healers.map(|h| h.verify_tree_shas.len()).unwrap_or(0);
+    if cas.required_blobs.is_empty()
+        && cas.verify_blob_shas.is_empty()
+        && cas.required_trees.is_empty()
+        && extra_trees == 0
+    {
+        return Ok(());
+    }
     let blobs_dir = persist_dir.join("blobs");
     let trees_dir = persist_dir.join("trees");
     create_dir_all_durable(&blobs_dir).map_err(|e| format!("create blobs dir: {e}"))?;
     create_dir_all_durable(&trees_dir).map_err(|e| format!("create trees dir: {e}"))?;
 
-    let mut blobs_wrote = false;
     for (sha, bytes) in &cas.required_blobs {
         let p = blobs_dir.join(sha);
         if matches!(fs::symlink_metadata(&p), Ok(m) if m.is_file() && m.len() as usize == bytes.len())
@@ -577,7 +611,6 @@ fn ensure_cas_objects_with_healing(
             let _ = fs::remove_file(&tmp);
             return Err(format!("rename blob {sha}: {e}"));
         }
-        blobs_wrote = true;
     }
 
     // Verify every reachable blob SHA on disk, healing any missing or corrupt blob via provider!
@@ -585,17 +618,25 @@ fn ensure_cas_objects_with_healing(
         let p = blobs_dir.join(sha);
         let ok_on_disk = match fs::read(&p) {
             Ok(raw) => sha256_hex(&raw) == *sha,
-            Err(_) => false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => {
+                return Err(format!(
+                    "CAS integrity error reading existing blob `{sha}`: {e}"
+                ));
+            }
         };
         if !ok_on_disk {
-            let Some(ref healer) = cas.blob_healer else {
+            let healed = if let Some(h) = healers {
+                (h.blob_healer)(sha)?
+            } else if let Some(ref healer) = cas.blob_healer {
+                healer(sha).ok_or_else(|| {
+                    format!(
+                        "Missing or corrupt CAS blob `{sha}` on disk and healer could not supply bytes."
+                    )
+                })?
+            } else {
                 return Err(format!(
                     "Missing or corrupt CAS blob `{sha}` on disk and no healing provider available."
-                ));
-            };
-            let Some(healed) = healer(sha) else {
-                return Err(format!(
-                    "Missing or corrupt CAS blob `{sha}` on disk and healer could not supply bytes."
                 ));
             };
             if sha256_hex(&healed) != *sha {
@@ -609,14 +650,9 @@ fn ensure_cas_objects_with_healing(
                 let _ = fs::remove_file(&tmp);
                 return Err(format!("rename healed blob {sha}: {e}"));
             }
-            blobs_wrote = true;
         }
     }
-    if blobs_wrote {
-        fsync_dir_checked(&blobs_dir)?;
-    }
 
-    let mut trees_wrote = false;
     for (sha, bytes) in &cas.required_trees {
         let p = trees_dir.join(format!("{sha}.json"));
         if matches!(fs::symlink_metadata(&p), Ok(m) if m.is_file() && m.len() as usize == bytes.len())
@@ -629,12 +665,140 @@ fn ensure_cas_objects_with_healing(
             let _ = fs::remove_file(&tmp);
             return Err(format!("rename tree {sha}: {e}"));
         }
-        trees_wrote = true;
     }
-    if trees_wrote {
-        fsync_dir_checked(&trees_dir)?;
+
+    if let Some(h) = healers {
+        for sha in h.verify_tree_shas {
+            let p = trees_dir.join(format!("{sha}.json"));
+            let ok_on_disk = match fs::read(&p) {
+                Ok(raw) => (h.tree_validator)(&raw, sha),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => {
+                    return Err(format!(
+                        "CAS integrity error reading existing tree `{sha}`: {e}"
+                    ));
+                }
+            };
+            if !ok_on_disk {
+                let bytes = (h.tree_healer)(sha)?;
+                let tmp = trees_dir.join(format!(".{sha}.{}.heal.tmp", std::process::id()));
+                write_file_synced(&tmp, &bytes).map_err(|e| format!("write tree {sha}: {e}"))?;
+                if let Err(e) = fs::rename(&tmp, &p) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(format!("rename tree {sha}: {e}"));
+                }
+            }
+        }
     }
+
+    // P1.2: Always fsync BOTH object directories even when pre-existing object bytes already
+    // matched on disk, so a retry after an earlier object-directory fsync failure still
+    // establishes namespace durability before `head.json` is installed!
+    fsync_dir_checked(&blobs_dir)?;
+    fsync_dir_checked(&trees_dir)?;
     Ok(())
+}
+
+/// Single live CAS publication authority shared by [`publish`] AND `dotwork-server`'s
+/// `history_engine::persist` (eliminating dual CAS write paths — Audit P0-1!).
+///
+/// Requires a held [`PersistDirGuard`] proving exclusive ownership of `persist_dir`.
+/// Returns `Ok((next_gen, dir_sync_warning))` once `head.json` has been atomically renamed.
+/// Any failure BEFORE `fs::rename(&tmp_head, head.json)` returns `Err(...)`.
+/// Any directory-fsync failure AFTER `head.json` rename returns `Ok((next_gen, Some(warning)))`
+/// so callers NEVER roll back after the irreversible CAS commit point!
+pub fn publish_cas_locked(
+    persist_guard: &PersistDirGuard,
+    cas: &SealedCasPayload,
+) -> Result<(u64, Option<String>), String> {
+    publish_cas_locked_with_healer(persist_guard, cas, None)
+}
+
+/// Zero-copy borrowed-healer variant of [`publish_cas_locked`] used by `history_engine::persist`.
+pub fn publish_cas_locked_with_healer(
+    persist_guard: &PersistDirGuard,
+    cas: &SealedCasPayload,
+    healers: Option<&CasObjectHealers<'_>>,
+) -> Result<(u64, Option<String>), String> {
+    let persist_dir = persist_guard.dir();
+    let pid = std::process::id();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    ensure_cas_objects_with_healing_inner(persist_dir, cas, healers)?;
+    let full_journal_keep: Option<&str> = match &cas.journal_op {
+        JournalWriteOp::WriteFull {
+            journal_file,
+            bytes,
+        } => {
+            let jpath = persist_dir.join(journal_file);
+            let tmp = persist_dir.join(format!(".{journal_file}.{pid}.{nonce}.tmp"));
+            write_file_synced(&tmp, bytes)
+                .map_err(|e| format!("write journal {journal_file}: {e}"))?;
+            if let Err(e) = fs::rename(&tmp, &jpath) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("rename journal {journal_file}: {e}"));
+            }
+            fsync_dir_checked(persist_dir)?;
+            Some(journal_file.as_str())
+        }
+        JournalWriteOp::Append {
+            journal_file,
+            expected_prev_len,
+            append_bytes,
+        } => {
+            let jpath = persist_dir.join(journal_file);
+            let meta = fs::metadata(&jpath)
+                .map_err(|e| format!("stat active journal {journal_file}: {e}"))?;
+            if meta.len() != *expected_prev_len {
+                return Err(format!(
+                    "Active journal `{journal_file}` length drift (expected {expected_prev_len}, found {}).",
+                    meta.len()
+                ));
+            }
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .open(&jpath)
+                .map_err(|e| format!("open journal {journal_file} for append: {e}"))?;
+            f.write_all(append_bytes)
+                .map_err(|e| format!("append journal {journal_file}: {e}"))?;
+            f.sync_all()
+                .map_err(|e| format!("sync journal {journal_file}: {e}"))?;
+            None
+        }
+    };
+
+    let tmp_head = persist_dir.join(format!(".head-{pid}-{nonce}.json.tmp"));
+    write_file_synced(&tmp_head, &cas.sealed_head_json)
+        .map_err(|e| format!("write temp head.json: {e}"))?;
+    if let Err(e) = maybe_inject_test_cas_pre_rename_fault() {
+        let _ = fs::remove_file(&tmp_head);
+        return Err(e);
+    }
+    // ATOMIC COMMIT POINT!
+    if let Err(e) = fs::rename(&tmp_head, persist_dir.join("head.json")) {
+        let _ = fs::remove_file(&tmp_head);
+        return Err(format!("atomic rename head.json: {e}"));
+    }
+
+    // POST-COMMIT POINT (IRREVERSIBLE): directory fsync failure yields a warning, NEVER Err!
+    let head_sync_warn = match maybe_inject_test_cas_dir_sync_fault()
+        .and_then(|_| fsync_dir_checked(persist_dir))
+    {
+        Ok(()) => None,
+        Err(e) => Some(format!(
+            "head.json installed at {}, but directory fsync failed: {e}",
+            persist_dir.join("head.json").display()
+        )),
+    };
+    if head_sync_warn.is_none() {
+        if let Some(keep_name) = full_journal_keep {
+            prune_old_journals(persist_dir, keep_name);
+        }
+    }
+    Ok((cas.next_gen, head_sync_warn))
 }
 
 /// Phase 6 store primitive: executes the prepared 2PC publication under the held guards,
@@ -866,82 +1030,30 @@ pub fn publish(prepared: PreparedPublication) -> PublishOutcome {
         };
     };
 
-    // 4. CAS publication phase (objects + healing + journal + pre-rename fault -> ATOMIC head.json!).
-    let cas_pre_swap = (|| -> Result<(), String> {
-        ensure_cas_objects_with_healing(&persist_dir, &cas)?;
-        match &cas.journal_op {
-            JournalWriteOp::WriteFull {
-                journal_file,
-                bytes,
-            } => {
-                let jpath = persist_dir.join(journal_file);
-                let tmp = persist_dir.join(format!(".{journal_file}.{pid}.{nonce}.tmp"));
-                write_file_synced(&tmp, bytes)
-                    .map_err(|e| format!("write journal {journal_file}: {e}"))?;
-                if let Err(e) = fs::rename(&tmp, &jpath) {
-                    let _ = fs::remove_file(&tmp);
-                    return Err(format!("rename journal {journal_file}: {e}"));
-                }
+    // 4. CAS publication phase — delegates to the single `publish_cas_locked` authority!
+    let cas_res = publish_cas_locked(&obs.persist_guard, &cas);
+    let (next_gen, cas_dir_warn) = match cas_res {
+        Ok(pair) => pair,
+        Err(err) => {
+            if has_host_ops {
+                return rollback_host_ops(
+                    &applied,
+                    &tx_dir,
+                    &locked_dsts,
+                    &req.tx_id,
+                    RejectReason::IoFailure(err),
+                );
             }
-            JournalWriteOp::Append {
-                journal_file,
-                expected_prev_len,
-                append_bytes,
-            } => {
-                let jpath = persist_dir.join(journal_file);
-                let meta = fs::metadata(&jpath)
-                    .map_err(|e| format!("stat active journal {journal_file}: {e}"))?;
-                if meta.len() != *expected_prev_len {
-                    return Err(format!(
-                        "Active journal `{journal_file}` length drift (expected {expected_prev_len}, found {}).",
-                        meta.len()
-                    ));
-                }
-                let mut f = fs::OpenOptions::new()
-                    .append(true)
-                    .open(&jpath)
-                    .map_err(|e| format!("open journal {journal_file} for append: {e}"))?;
-                f.write_all(append_bytes)
-                    .map_err(|e| format!("append journal {journal_file}: {e}"))?;
-                f.sync_all()
-                    .map_err(|e| format!("sync journal {journal_file}: {e}"))?;
-            }
+            return PublishOutcome::RejectedClean {
+                reason: RejectReason::IoFailure(err),
+            };
         }
-        let tmp_head = persist_dir.join(format!(".head-{pid}-{nonce}.json.tmp"));
-        write_file_synced(&tmp_head, &cas.sealed_head_json)
-            .map_err(|e| format!("write temp head.json: {e}"))?;
-        if let Err(e) = maybe_inject_test_cas_pre_rename_fault() {
-            let _ = fs::remove_file(&tmp_head);
-            return Err(e);
-        }
-        // ATOMIC COMMIT POINT!
-        if let Err(e) = fs::rename(&tmp_head, persist_dir.join("head.json")) {
-            let _ = fs::remove_file(&tmp_head);
-            return Err(format!("atomic rename head.json: {e}"));
-        }
-        Ok(())
-    })();
-
-    if let Err(err) = cas_pre_swap {
-        if has_host_ops {
-            return rollback_host_ops(
-                &applied,
-                &tx_dir,
-                &locked_dsts,
-                &req.tx_id,
-                RejectReason::IoFailure(err),
-            );
-        }
-        return PublishOutcome::RejectedClean {
-            reason: RejectReason::IoFailure(err),
-        };
-    }
+    };
 
     // 5. POST-CAS FINALIZER — IRREVERSIBLE! NEVER roll back host files after `head.json` swapped!
     let mut warnings = Vec::new();
-    if let Err(e) = maybe_inject_test_cas_dir_sync_fault().and_then(|_| fsync_dir_checked(&persist_dir))
-    {
-        warnings.push(format!("CAS dir fsync unconfirmed: {e}"));
+    if let Some(w) = cas_dir_warn {
+        warnings.push(w);
     }
     if has_host_ops {
         match cleanup_tx_journal(&tx_dir, &locked_dsts, &req.tx_id) {
@@ -958,7 +1070,7 @@ pub fn publish(prepared: PreparedPublication) -> PublishOutcome {
     let write_fenced = warning.is_some();
 
     PublishOutcome::CommittedCas {
-        generation: cas.next_gen,
+        generation: next_gen,
         tx_id: req.tx_id,
         host_written: has_host_ops,
         warning,

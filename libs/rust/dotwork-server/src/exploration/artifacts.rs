@@ -153,7 +153,11 @@ impl ExplorationArtifactStore {
                 }
             }
             if !to_write.is_empty() {
-                let _ = crate::mutation::write_artifact_files_locked(&to_write);
+                if let Err(err) = crate::mutation::write_artifact_files_locked(&to_write) {
+                    eprintln!(
+                        "[dotwork-server] failed to persist exploration artifact {workspace_id}/{digest}: {err}"
+                    );
+                }
             }
         }
 

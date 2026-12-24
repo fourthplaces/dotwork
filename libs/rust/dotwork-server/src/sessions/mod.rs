@@ -1004,6 +1004,45 @@ impl SessionStore {
         Ok(f(&proj))
     }
 
+    /// Project a live broadcast [`SessionEvent`] strictly for `reader` (P1-3, Surfaces #3–#8).
+    /// Returns `None` if the event must be suppressed for `reader` (e.g. `exploration_event` on a
+    /// public stream) or if the event carries unauthorized private fields.
+    pub fn project_event_for_reader(
+        &self,
+        session_id: &str,
+        ev: &SessionEvent,
+        reader: &dotwork_workspace_core::ReaderContext,
+    ) -> Option<SessionEvent> {
+        let projected_payload = if let Some(guard) = self.try_read_session(session_id) {
+            crate::projection::SessionProjection::new(&guard, reader)
+                .project_event_payload(&ev.event_type, &ev.payload)?
+        } else {
+            // Session already closed (e.g., `session_closed` tail event): suppress private events,
+            // allow terminal lifecycle frames through cleanly.
+            if matches!(
+                ev.event_type.as_str(),
+                "exploration_event" | "exploration_updated" | "exploration_candidate"
+            ) && matches!(reader.auth, dotwork_workspace_core::ReaderAuth::PublicAnonymous)
+            {
+                return None;
+            }
+            ev.payload.clone()
+        };
+        let mut out = ev.clone();
+        out.payload = projected_payload;
+        Some(out)
+    }
+
+    /// Convenience helper projecting a live event for the `PublicAnonymous` audience (SSE / legacy WS).
+    pub fn project_event_for_public(&self, session_id: &str, ev: &SessionEvent) -> Option<SessionEvent> {
+        let inc = self.session_incarnation(session_id).unwrap_or(0);
+        let reader = dotwork_workspace_core::ReaderContext::public(
+            self.authority_instance_id.clone(),
+            inc,
+        );
+        self.project_event_for_reader(session_id, ev, &reader)
+    }
+
     /// Acquire a session write guard while atomically verifying its monotonic incarnation (`C6 P1-11`).
     pub(super) fn write_session_for_incarnation(
         &self,

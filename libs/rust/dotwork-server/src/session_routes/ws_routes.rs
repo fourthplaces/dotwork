@@ -56,13 +56,20 @@ pub(super) async fn session_events(
         Ok(Event::default().data(json!({ "type": "ready", "sessionId": ready_id }).to_string()))
     });
     let filter_id = id;
+    let store_for_sse = store.clone();
     let updates = stream::unfold(rx, move |mut rx| {
         let filter_id = filter_id.clone();
+        let store_for_sse = store_for_sse.clone();
         async move {
             loop {
                 match rx.recv().await {
                     Ok(ev) if ev.session_id == filter_id => {
-                        let data = serde_json::to_string(&ev).unwrap_or_default();
+                        let Some(projected) =
+                            store_for_sse.project_event_for_public(&filter_id, &ev)
+                        else {
+                            continue;
+                        };
+                        let data = serde_json::to_string(&projected).unwrap_or_default();
                         return Some((Ok(Event::default().data(data)), rx));
                     }
                     Ok(_) => continue,
@@ -177,7 +184,11 @@ pub(super) async fn drive_session_ws(
             ev = rx.recv() => {
                 match ev {
                     Ok(ev) if ev.session_id == session_id => {
-                        let text = serde_json::to_string(&ev).unwrap_or_default();
+                        let Some(projected) = store.project_event_for_public(&session_id, &ev)
+                        else {
+                            continue;
+                        };
+                        let text = serde_json::to_string(&projected).unwrap_or_default();
                         if socket.send(Message::Text(text.into())).await.is_err() {
                             break;
                         }

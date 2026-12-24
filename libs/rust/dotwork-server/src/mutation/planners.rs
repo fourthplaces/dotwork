@@ -164,40 +164,91 @@ pub fn execute_refresh_from_cas(
     }))
 }
 
-/// Planner #8 (`DesignCatalogPlan`): atomic design import routing (`export.rs:29` cutover),
-/// replacing direct `s.designs.push(design)` outside `crate::mutation`!
+/// Planner #8 (`DesignCatalogPlan`): atomic design import routing (`export.rs:29` cutover)
+/// installing Bucket 1 via `InstalledWorkspace` + `SessionStore::apply_installed_workspace_with_delta`!
 pub fn execute_design_catalog_import(
     store: &SessionStore,
     session_id: &str,
     mut design: SessionDesign,
     activate: bool,
 ) -> Result<(u64, Value, String), String> {
-    let (rev, snap, design_id, outbox) = {
-        let mut guard = store.write_session(session_id)?;
-        let s = &mut *guard;
-        if s.designs.iter().any(|d| d.id == design.id) {
+    let mut out_rev = 0u64;
+    let mut out_design_id = String::new();
+    store.apply_installed_workspace_with_delta(session_id, |next_ws| {
+        if next_ws.designs.iter().any(|d| d.id == design.id) {
             let mut idx = 2usize;
             let base = design.id.clone();
-            while s.designs.iter().any(|d| d.id == format!("{base}-{idx}")) {
+            while next_ws
+                .designs
+                .iter()
+                .any(|d| d.id == format!("{base}-{idx}"))
+            {
                 idx += 1;
             }
             design.id = format!("{base}-{idx}");
         }
-        let design_id = design.id.clone();
-        s.designs.push(design);
-        if activate || s.active_design_id.is_empty() {
-            s.active_design_id = design_id.clone();
+        out_design_id = design.id.clone();
+        next_ws.designs.push(design);
+        if activate || next_ws.active_design_id.is_empty() {
+            next_ws.active_design_id = out_design_id.clone();
         }
-        s.rev += 1;
-        s.outbox.enqueue_event(
+        next_ws.rev += 1;
+        out_rev = next_ws.rev;
+        None
+    })?;
+    if let Some(outbox) = store.session_outbox(session_id) {
+        outbox.enqueue_event(
             "dotwork_imported",
-            s.rev,
-            json!({ "designId": design_id, "rev": s.rev }),
+            out_rev,
+            json!({ "designId": out_design_id, "rev": out_rev }),
         );
-        (s.rev, s.snapshot_json(), design_id, s.outbox.clone())
-    };
-    let _ = outbox.drain();
-    Ok((rev, snap, design_id))
+        let _ = outbox.drain();
+    }
+    let (_rev, snap) = store.snapshot(session_id)?;
+    Ok((out_rev, snap, out_design_id))
+}
+
+/// Planner #8 (`DesignCatalogPlan`): in-lock atomic Bucket 1 install helpers for `title.set`,
+/// `design.select`, and `design.remove` (routed through `InstalledWorkspace` so `room_commands.rs`
+/// has zero direct Bucket 1 design/title mutations!).
+pub fn apply_title_set_via_installed(s: &mut crate::sessions::Session, title: &str) {
+    let mut next = crate::mutation::InstalledWorkspace::capture_from_session(s);
+    next.title = title.to_string();
+    next.install_into_session(s, None);
+}
+
+pub fn apply_design_select_via_installed(s: &mut crate::sessions::Session, design_id: &str) -> bool {
+    if s.active_design_id == design_id {
+        return false;
+    }
+    let mut next = crate::mutation::InstalledWorkspace::capture_from_session(s);
+    next.active_design_id = design_id.to_string();
+    next.install_into_session(s, None);
+    true
+}
+
+pub fn apply_design_remove_via_installed(s: &mut crate::sessions::Session, design_id: &str) -> bool {
+    let before_len = s.designs.len();
+    let mut next = crate::mutation::InstalledWorkspace::capture_from_session(s);
+    let mut kept = Vec::with_capacity(next.designs.len());
+    for d in next.designs.drain(..) {
+        if d.id == design_id {
+            next.removed_designs.insert(d.id.clone(), d);
+        } else {
+            kept.push(d);
+        }
+    }
+    next.designs = kept;
+    if next.active_design_id == design_id {
+        next.active_design_id = next
+            .designs
+            .first()
+            .map(|d| d.id.clone())
+            .unwrap_or_default();
+    }
+    let changed = next.designs.len() != before_len;
+    next.install_into_session(s, None);
+    changed
 }
 
 /// Planner #13 (`ArtifactStorePlan`): host-global leaf-locked atomic persistence for exploration

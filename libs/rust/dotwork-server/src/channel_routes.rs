@@ -609,16 +609,46 @@ async fn drive_workspace_channel(
                             if !subscribed_topics.contains(&topic) {
                                 continue;
                             }
-                            let wire_seq = if event.ephemeral { 0 } else { event.seq };
+                            let channel_reader = dotwork_workspace_core::ReaderContext {
+                                authority_instance_id: store.authority_instance_id().to_string(),
+                                workspace_incarnation: store
+                                    .session_incarnation(&workspace_id)
+                                    .unwrap_or(0),
+                                auth: dotwork_workspace_core::ReaderAuth::VerifiedHttpPrincipal {
+                                    principal_id: principal.id.clone(),
+                                    policy: match principal.policy {
+                                        crate::channel::ChannelPolicy::Owner => {
+                                            dotwork_workspace_core::ChannelPolicy::Owner
+                                        }
+                                        crate::channel::ChannelPolicy::Editor => {
+                                            dotwork_workspace_core::ChannelPolicy::Editor
+                                        }
+                                        crate::channel::ChannelPolicy::Commenter => {
+                                            dotwork_workspace_core::ChannelPolicy::Commenter
+                                        }
+                                        crate::channel::ChannelPolicy::Viewer => {
+                                            dotwork_workspace_core::ChannelPolicy::Viewer
+                                        }
+                                    },
+                                },
+                            };
+                            let Some(projected) = store.project_event_for_reader(
+                                &workspace_id,
+                                &event,
+                                &channel_reader,
+                            ) else {
+                                continue;
+                            };
+                            let wire_seq = if projected.ephemeral { 0 } else { projected.seq };
                             let wire = json!({
                                 "type": "feed",
                                 "lane": "durable",
-                                "durable": !event.ephemeral,
+                                "durable": !projected.ephemeral,
                                 "topic": topic,
                                 "seq": wire_seq,
-                                "eventType": event.event_type,
-                                "rev": event.rev,
-                                "payload": event.payload,
+                                "eventType": projected.event_type,
+                                "rev": projected.rev,
+                                "payload": projected.payload,
                             });
                             if socket.send(Message::Text(wire.to_string().into())).await.is_err() {
                                 break;

@@ -203,96 +203,12 @@ pub struct LoadedHistoryWithMeta {
     pub had_embedded_meta: bool,
 }
 
-/// Single live persistence-directory lock authority (re-exported from `dotwork-workspace-store`
-/// so server & store share ONE process-wide condvar table and OS `.dotwork-persist.lock`!).
+/// Single live persistence-directory lock & CAS publication authority (re-exported from
+/// `dotwork-workspace-store` so server & store share ONE process-wide condvar table, ONE OS
+/// `.dotwork-persist.lock`, and ONE CAS object/journal/head publication path!).
 pub use dotwork_workspace_store::{
     acquire_persist_lock, acquire_persist_lock_with_timeout, PersistDirGuard as PersistDirLock,
 };
-pub(crate) use dotwork_workspace_store::create_dir_all_durable;
-
-fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        let d = fs::File::open(dir)?;
-        d.sync_all()?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-    }
-    Ok(())
-}
-
-fn write_file_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if let Some(parent) = dst.parent() {
-        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = parent.join(format!(".dotwork-hist-tmp-{}-{seq}", std::process::id()));
-        {
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&tmp)?;
-            f.write_all(bytes)?;
-            f.sync_all()?;
-        }
-        if let Err(err) = fs::rename(&tmp, dst) {
-            let _ = fs::remove_file(&tmp);
-            return Err(err);
-        }
-        sync_dir(parent)?;
-        return Ok(());
-    }
-    let mut f = fs::File::create(dst)?;
-    f.write_all(bytes)?;
-    f.sync_all()
-}
-
-/// Atomically install `head.json`: returns `Err` ONLY if temp write or `rename` fails (before
-/// `head.json` changes on disk). Once `fs::rename` succeeds, `head.json` IS installed at the new
-/// generation; if the subsequent parent-directory `sync_dir` fails, returns `Ok(Some(warning))`
-/// instead of `Err` so callers reconcile `persisted_draft_gen` and NEVER roll back in-memory refs
-/// against an already-advanced on-disk head!
-fn write_head_atomic(dst: &Path, bytes: &[u8]) -> std::io::Result<Option<String>> {
-    use std::io::Write;
-    static HEAD_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if let Some(parent) = dst.parent() {
-        let seq = HEAD_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = parent.join(format!(".dotwork-head-tmp-{}-{seq}", std::process::id()));
-        {
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&tmp)?;
-            f.write_all(bytes)?;
-            f.sync_all()?;
-        }
-        if let Err(err) = fs::rename(&tmp, dst) {
-            let _ = fs::remove_file(&tmp);
-            return Err(err);
-        }
-        if let Err(err) = crate::sessions::maybe_inject_test_cas_dir_sync_fault() {
-            return Ok(Some(format!(
-                "head.json installed at {}, but directory fsync failed: {err}",
-                dst.display()
-            )));
-        }
-        if let Err(err) = sync_dir(parent) {
-            return Ok(Some(format!(
-                "head.json installed at {}, but directory fsync failed: {err}",
-                dst.display()
-            )));
-        }
-        return Ok(None);
-    }
-    let mut f = fs::File::create(dst)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    Ok(None)
-}
 
 const LEGACY_JOURNAL_FILE: &str = "journal.jsonl";
 const MAX_COMMITTED_TX_RING: usize = 64;
@@ -442,62 +358,6 @@ fn ensure_no_conflicting_pending_disk_tx(
     }
 }
 
-/// P0.2: Verify existing on-disk CAS blob bytes match `sha`; if missing or truncated/corrupted,
-/// retrieve verified bytes via `blobs.get_checked(sha)` and atomically write/heal `blobs/<sha>`!
-fn ensure_cas_blob_verified(
-    blobs_dir: &Path,
-    sha: &str,
-    blobs: &BlobStore,
-    context: &str,
-) -> Result<(), String> {
-    let p = blobs_dir.join(sha);
-    match fs::read(&p) {
-        Ok(existing) => {
-            if crate::dotproj::sha256_hex(&existing) == sha {
-                return Ok(());
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(format!(
-                "CAS integrity error reading existing blob `{sha}` ({context}): {e}"
-            ));
-        }
-    }
-    let bytes = blobs
-        .get_checked(sha)
-        .map_err(|e| format!("Cannot persist {context}: {e}"))?;
-    write_file_atomic(&p, bytes.as_ref()).map_err(|e| format!("write blob {sha}: {e}"))
-}
-
-/// P0.2: Verify existing on-disk CAS tree JSON parses and matches `tree_sha`; if missing or
-/// corrupted, serialize `tree` and atomically write/heal `trees/<tree_sha>.json`!
-fn ensure_cas_tree_verified(
-    trees_dir: &Path,
-    tree_sha: &str,
-    tree: &TreeSnapshot,
-) -> Result<(), String> {
-    let p = trees_dir.join(format!("{tree_sha}.json"));
-    match fs::read(&p) {
-        Ok(existing) => {
-            if serde_json::from_slice::<TreeSnapshot>(&existing)
-                .ok()
-                .is_some_and(|parsed| parsed.compute_hash() == tree_sha)
-            {
-                return Ok(());
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(format!(
-                "CAS integrity error reading existing tree `{tree_sha}`: {e}"
-            ));
-        }
-    }
-    let raw = serde_json::to_vec(tree).map_err(|e| format!("serialize tree {tree_sha}: {e}"))?;
-    write_file_atomic(&p, &raw).map_err(|e| format!("write tree {tree_sha}: {e}"))
-}
-
 pub fn read_head_generation(dir: &Path) -> Option<u64> {
     read_head_generation_strict(dir).ok().flatten()
 }
@@ -506,24 +366,6 @@ pub(crate) fn next_head_generation_strict(dir: &Path) -> Result<u64, String> {
     Ok(read_head_generation_strict(dir)?
         .unwrap_or(0)
         .saturating_add(1))
-}
-
-fn prune_old_journals(dir: &Path, keep_name: &str) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if name_str != keep_name
-            && (name_str == LEGACY_JOURNAL_FILE
-                || (name_str.starts_with("journal-g") && name_str.ends_with(".jsonl")))
-        {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
 }
 
 impl GraphHistoryStore {
@@ -552,93 +394,92 @@ impl GraphHistoryStore {
         self.save_to_dir_with_meta_and_tx_locked(dir, &lock, draft_meta, committed_tx_id)
     }
 
-    /// P1.1 + P1.2: Shared object verification & directory durability barrier used by BOTH full
-    /// and incremental CAS publication so every tree and blob that `load_from_dir_with_meta`
-    /// requires is verified/healed on disk AND both `blobs/` and `trees/` directories are
-    /// unconditionally fsynced before `head.json` can advance (closing retry durability windows).
-    fn ensure_cas_objects_verified(
+    /// Collect the canonical hierarchical closure of reachable blob SHAs and tree SHAs required
+    /// for `load_from_dir_with_meta`, then hand off object verification/healing + journal + atomic
+    /// `head.json` publication to the single Organ 2 authority `dotwork_workspace_store::publish_cas_locked_with_healer`!
+    fn collect_cas_closure(
         &self,
-        blobs_dir: &Path,
-        trees_dir: &Path,
         include_unreferenced_pool: bool,
         draft_meta: Option<&PersistedDraftMeta>,
-    ) -> Result<(), String> {
-        create_dir_all_durable(blobs_dir).map_err(|e| format!("create blobs dir: {e}"))?;
-        create_dir_all_durable(trees_dir).map_err(|e| format!("create trees dir: {e}"))?;
-
-        let mut verified_blobs: BTreeSet<String> = BTreeSet::new();
-        let mut verified_trees: BTreeSet<String> = BTreeSet::new();
-        let mut check_blob = |sha: &str, context: &str| -> Result<(), String> {
-            if verified_blobs.insert(sha.to_string()) {
-                ensure_cas_blob_verified(blobs_dir, sha, &self.blobs, context)?;
-            }
-            Ok(())
-        };
-
+    ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+        let mut verify_blobs = BTreeSet::new();
+        let mut verify_trees = BTreeSet::new();
         if include_unreferenced_pool {
             for sha in self.blobs.all_hashes() {
-                check_blob(&sha, "store blob")?;
+                verify_blobs.insert(sha);
             }
         }
-
-        // Verify the exact canonical hierarchical closure `load_from_dir_with_meta` requires:
-        // live tree, every journaled beat's tree (doc blobs + DesignMembership::Explicit asset &
-        // slot blobs), every beat's surface snapshots, AND draft_meta blob refs (`PublishedBlob` +
-        // beat-keyed `companion_states`).
-        let mut required_tree_shas: Vec<&str> = Vec::with_capacity(self.beats.len() + 1);
-        required_tree_shas.push(&self.live_tree_sha256);
+        verify_trees.insert(self.live_tree_sha256.clone());
         for beat in &self.beats {
-            required_tree_shas.push(&beat.tree_sha256);
-        }
-        if include_unreferenced_pool {
-            for sha in self.trees.keys() {
-                required_tree_shas.push(sha.as_str());
-            }
-        }
-        for tree_sha in required_tree_shas {
-            if !verified_trees.insert(tree_sha.to_string()) {
-                continue;
-            }
-            let tree = self.trees.get(tree_sha).ok_or_else(|| {
-                format!("CAS integrity error: required tree `{tree_sha}` missing from store.")
-            })?;
-            let mut tree_blobs = BTreeSet::new();
-            tree.collect_reachable_blobs(&mut tree_blobs);
-            for blob_sha in tree_blobs {
-                check_blob(&blob_sha, &format!("tree `{tree_sha}` reachable blob"))?;
-            }
-            ensure_cas_tree_verified(trees_dir, tree_sha, tree.as_ref())?;
-        }
-        for beat in &self.beats {
+            verify_trees.insert(beat.tree_sha256.clone());
             for snap in &beat.surface_snaps {
-                check_blob(
-                    &snap.png_sha256,
-                    &format!("beat `{}` surface snap png", beat.id),
-                )?;
+                verify_blobs.insert(snap.png_sha256.clone());
                 if let Some(ref rects_sha) = snap.rects_sha256 {
-                    check_blob(
-                        rects_sha,
-                        &format!("beat `{}` surface snap rects", beat.id),
-                    )?;
+                    verify_blobs.insert(rects_sha.clone());
                 }
             }
         }
-        if let Some(meta) = draft_meta {
-            let mut meta_blobs = BTreeSet::new();
-            meta.collect_reachable_blobs(&mut meta_blobs);
-            for sha in meta_blobs {
-                check_blob(&sha, "draft_meta provenance/companion blob")?;
+        if include_unreferenced_pool {
+            for sha in self.trees.keys() {
+                verify_trees.insert(sha.clone());
             }
         }
+        for tree_sha in &verify_trees {
+            let tree = self.trees.get(tree_sha).ok_or_else(|| {
+                format!("CAS integrity error: required tree `{tree_sha}` missing from store.")
+            })?;
+            tree.collect_reachable_blobs(&mut verify_blobs);
+        }
+        if let Some(meta) = draft_meta {
+            meta.collect_reachable_blobs(&mut verify_blobs);
+        }
+        Ok((verify_blobs, verify_trees))
+    }
 
-        // P1.2: Always fsync both object directories even when pre-existing object bytes already
-        // matched on disk, so a retry after an earlier object-directory fsync failure still
-        // establishes namespace durability before `head.json` is installed!
-        sync_dir(blobs_dir)
-            .map_err(|e| format!("fsync CAS blobs directory {}: {e}", blobs_dir.display()))?;
-        sync_dir(trees_dir)
-            .map_err(|e| format!("fsync CAS trees directory {}: {e}", trees_dir.display()))?;
-        Ok(())
+    fn publish_cas_via_store(
+        &self,
+        lock: &PersistDirLock,
+        expected_prev_gen: Option<u64>,
+        next_gen: u64,
+        journal_op: dotwork_workspace_store::JournalWriteOp,
+        sealed_head_json: Vec<u8>,
+        verify_blob_shas: BTreeSet<String>,
+        verify_tree_shas: BTreeSet<String>,
+    ) -> Result<(u64, Option<String>), String> {
+        let payload = dotwork_workspace_store::SealedCasPayload {
+            expected_prev_gen,
+            next_gen,
+            required_blobs: BTreeMap::new(),
+            required_trees: BTreeMap::new(),
+            verify_blob_shas,
+            blob_healer: None,
+            journal_op,
+            sealed_head_json,
+        };
+        let blob_healer = |sha: &str| -> Result<Vec<u8>, String> {
+            self.blobs
+                .get_checked(sha)
+                .map(|b| b.as_ref().to_vec())
+                .map_err(|e| format!("Cannot persist CAS blob `{sha}`: {e}"))
+        };
+        let tree_validator = |raw: &[u8], sha: &str| -> bool {
+            serde_json::from_slice::<TreeSnapshot>(raw)
+                .ok()
+                .is_some_and(|parsed| parsed.compute_hash() == sha)
+        };
+        let tree_healer = |sha: &str| -> Result<Vec<u8>, String> {
+            let tree = self.trees.get(sha).ok_or_else(|| {
+                format!("CAS integrity error: required tree `{sha}` missing from store.")
+            })?;
+            serde_json::to_vec(tree.as_ref()).map_err(|e| format!("serialize tree {sha}: {e}"))
+        };
+        let healers = dotwork_workspace_store::CasObjectHealers {
+            blob_healer: &blob_healer,
+            verify_tree_shas: &verify_tree_shas,
+            tree_validator: &tree_validator,
+            tree_healer: &tree_healer,
+        };
+        dotwork_workspace_store::publish_cas_locked_with_healer(lock, &payload, Some(&healers))
     }
 
     fn requires_v2_head_format(
@@ -784,9 +625,7 @@ impl GraphHistoryStore {
     ) -> Result<(u64, Option<String>), String> {
         lock.assert_matches(dir)?;
         ensure_no_conflicting_pending_disk_tx(dir, committed_tx_id)?;
-        let blobs_dir = dir.join("blobs");
-        let trees_dir = dir.join("trees");
-        self.ensure_cas_objects_verified(&blobs_dir, &trees_dir, true, draft_meta)?;
+        let (verify_blobs, verify_trees) = self.collect_cas_closure(true, draft_meta)?;
         let mut journal = String::new();
         for beat in &self.beats {
             let line = serde_json::to_string(beat)
@@ -795,11 +634,8 @@ impl GraphHistoryStore {
             journal.push('\n');
         }
         let prev_info = read_head_commit_info_strict(dir)?;
-        let generation = prev_info
-            .as_ref()
-            .map(|(g, _, _)| *g)
-            .unwrap_or(0)
-            .saturating_add(1);
+        let prev_gen = prev_info.as_ref().map(|(g, _, _)| *g);
+        let generation = prev_gen.unwrap_or(0).saturating_add(1);
         let (prev_last_tx, prev_ring) = match prev_info {
             Some((_, last_tx, ring)) => (last_tx, ring),
             None => (None, Vec::new()),
@@ -810,10 +646,7 @@ impl GraphHistoryStore {
         let committed_tx_ids = push_committed_tx_ring(prev_ring, prev_last_tx, committed_tx_id);
 
         let journal_file = format!("journal-g{generation}.jsonl");
-        write_file_atomic(&dir.join(&journal_file), journal.as_bytes())
-            .map_err(|e| format!("write journal: {e}"))?;
         let committed_journal_bytes = journal.len() as u64;
-
         let head_json = self.serialize_head_json(
             generation,
             &journal_file,
@@ -823,13 +656,18 @@ impl GraphHistoryStore {
             draft_meta,
             false,
         )?;
-        crate::sessions::maybe_inject_test_cas_pre_rename_fault()?;
-        let head_sync_warn = write_head_atomic(&dir.join("head.json"), &head_json)
-            .map_err(|e| format!("write head.json: {e}"))?;
-        if head_sync_warn.is_none() {
-            prune_old_journals(dir, &journal_file);
-        }
-        Ok((generation, head_sync_warn))
+        self.publish_cas_via_store(
+            lock,
+            prev_gen,
+            generation,
+            dotwork_workspace_store::JournalWriteOp::WriteFull {
+                journal_file,
+                bytes: journal.into_bytes(),
+            },
+            head_json,
+            verify_blobs,
+            verify_trees,
+        )
     }
 
     /// Durable incremental persistence for `HistoryAnnotationPlan` (`bookmark_beat` /
@@ -843,7 +681,6 @@ impl GraphHistoryStore {
         beat_id: &str,
         draft_meta: Option<&PersistedDraftMeta>,
     ) -> Result<(u64, Option<String>), String> {
-        use std::io::Write as _;
         lock.assert_matches(dir)?;
         ensure_no_conflicting_pending_disk_tx(dir, None)?;
         let Some(beat) = self.get_beat(beat_id) else {
@@ -907,18 +744,7 @@ impl GraphHistoryStore {
         let mut line = serde_json::to_string(&rec)
             .map_err(|e| format!("serialize annotation mutation for {beat_id}: {e}"))?;
         line.push('\n');
-        let mut f = fs::OpenOptions::new()
-            .append(true)
-            .open(&journal_path)
-            .map_err(|e| format!("open journal for annotation append: {e}"))?;
-        f.write_all(line.as_bytes())
-            .map_err(|e| format!("append annotation mutation: {e}"))?;
-        f.sync_all()
-            .map_err(|e| format!("sync journal after annotation append: {e}"))?;
-        let committed_journal_bytes = f
-            .metadata()
-            .map_err(|e| format!("stat journal: {e}"))?
-            .len();
+        let committed_journal_bytes = physical_len.saturating_add(line.len() as u64);
         let next_gen = prev.generation.saturating_add(1);
         let committed_tx_ids =
             push_committed_tx_ring(prev.committed_tx_ids, prev.last_committed_tx_id.clone(), None);
@@ -931,9 +757,19 @@ impl GraphHistoryStore {
             draft_meta,
             true,
         )?;
-        let head_sync_warn = write_head_atomic(&head_path, &head_json)
-            .map_err(|e| format!("write head.json: {e}"))?;
-        Ok((next_gen, head_sync_warn))
+        self.publish_cas_via_store(
+            lock,
+            Some(prev.generation),
+            next_gen,
+            dotwork_workspace_store::JournalWriteOp::Append {
+                journal_file,
+                expected_prev_len: physical_len,
+                append_bytes: line.into_bytes(),
+            },
+            head_json,
+            BTreeSet::new(),
+            BTreeSet::new(),
+        )
     }
 
     /// Incremental persistence: writes newly added blobs/trees for the latest beat and referenced
@@ -961,11 +797,8 @@ impl GraphHistoryStore {
         lock: &PersistDirLock,
         draft_meta: Option<&PersistedDraftMeta>,
     ) -> Result<(u64, Option<String>), String> {
-        use std::io::Write as _;
         lock.assert_matches(dir)?;
         ensure_no_conflicting_pending_disk_tx(dir, None)?;
-        let blobs_dir = dir.join("blobs");
-        let trees_dir = dir.join("trees");
         let head_path = dir.join("head.json");
         let head_raw = match fs::read(&head_path) {
             Ok(raw) => raw,
@@ -1047,23 +880,11 @@ impl GraphHistoryStore {
         if needs_full_sync {
             return self.save_to_dir_with_meta_and_tx_locked(dir, lock, draft_meta, None);
         }
-        self.ensure_cas_objects_verified(&blobs_dir, &trees_dir, false, draft_meta)?;
+        let (verify_blobs, verify_trees) = self.collect_cas_closure(false, draft_meta)?;
         let mut line = serde_json::to_string(latest)
             .map_err(|e| format!("serialize beat {}: {e}", latest.id))?;
         line.push('\n');
-        let mut f = fs::OpenOptions::new()
-            .append(true)
-            .open(&journal_path)
-            .map_err(|e| format!("open journal for append: {e}"))?;
-        f.write_all(line.as_bytes())
-            .map_err(|e| format!("append journal: {e}"))?;
-        f.sync_all()
-            .map_err(|e| format!("sync journal: {e}"))?;
-        let committed_journal_bytes = f
-            .metadata()
-            .map_err(|e| format!("stat journal: {e}"))?
-            .len();
-
+        let committed_journal_bytes = physical_len.saturating_add(line.len() as u64);
         let next_gen = prev.generation.saturating_add(1);
         let committed_tx_ids =
             push_committed_tx_ring(prev.committed_tx_ids, prev.last_committed_tx_id.clone(), None);
@@ -1076,9 +897,19 @@ impl GraphHistoryStore {
             draft_meta,
             prev_was_v2,
         )?;
-        let head_sync_warn = write_head_atomic(&dir.join("head.json"), &head_json)
-            .map_err(|e| format!("write head.json: {e}"))?;
-        Ok((next_gen, head_sync_warn))
+        self.publish_cas_via_store(
+            lock,
+            Some(prev.generation),
+            next_gen,
+            dotwork_workspace_store::JournalWriteOp::Append {
+                journal_file,
+                expected_prev_len: physical_len,
+                append_bytes: line.into_bytes(),
+            },
+            head_json,
+            verify_blobs,
+            verify_trees,
+        )
     }
 
     pub fn load_from_dir(dir: &Path) -> Result<Self, String> {

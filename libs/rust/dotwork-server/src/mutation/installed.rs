@@ -211,6 +211,19 @@ impl InstalledWorkspace {
             for lease_id in &delta.revoke_lease_ids {
                 let _ = s.reconciler.release_lease(lease_id);
             }
+            if !delta.anchor_remaps.is_empty() {
+                for thread in s.room.threads.values_mut() {
+                    if let Some(crate::room::ThreadAnchor::Html {
+                        source_id_hint: Some(ref mut cur_id),
+                        ..
+                    }) = thread.anchor.as_mut()
+                    {
+                        if let Some(new_id) = delta.anchor_remaps.get(cur_id.as_str()) {
+                            *cur_id = new_id.clone();
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -480,7 +480,7 @@ export function mountLiveDesignBarApp(
   let sourceMap: PcSourceMap | null = null;
   let armed = false;
   let targeting = false;
-  let compareMode: 'draft' | 'disk' = 'draft';
+  let coreState = createLiveBarCoreState();
   let hoverHit: LiveDomHit | null = null;
   let activeHit: LiveDomHit | null = null;
   let pins: LivePinRecord[] = [];
@@ -1098,8 +1098,6 @@ export function mountLiveDesignBarApp(
     return cfg.manifest?.draftTreeSha256 ?? cfg.manifest?.mainTreeSha256 ?? '';
   }
 
-  let coreState = createLiveBarCoreState();
-
   async function refreshConfig(): Promise<boolean> {
     const reqSeq = ++configReqSeq;
     try {
@@ -1171,7 +1169,7 @@ export function mountLiveDesignBarApp(
       }
       appliedTreeSha = nextTreeSha;
       config = data;
-      compareMode = data.mode;
+      coreState = reduceLiveBarCore(coreState, { type: 'set_compare_mode', mode: data.mode });
       // P1-13 + P1.12: Clear stale sourceMap immediately on (sessionId, refName, mode, treeSha)
       // change so old provenance NEVER leaks across config or revision changes!
       if (contextChanged) {
@@ -1190,7 +1188,7 @@ export function mountLiveDesignBarApp(
       } else if (prevRefName && prevRefName !== data.refName) {
         dropFlightCss();
         if (data.sessionId) {
-          liveManifestCursor = '';
+          coreState = reduceLiveBarCore(coreState, { type: 'reset_cursor' });
           connectLiveManifestSse(data.sessionId);
         }
       }
@@ -1376,7 +1374,7 @@ export function mountLiveDesignBarApp(
       if (
         isValidPinSuccess &&
         pinStillCurrent &&
-        compareMode !== 'disk' &&
+        coreState.compareMode !== 'disk' &&
         data.liveCssPatch &&
         data.treeSha256
       ) {
@@ -1401,7 +1399,7 @@ export function mountLiveDesignBarApp(
         const isPinModalContextCurrent = () =>
           !destroyed &&
           pinReqSeq === strategyPrepareSeq &&
-          compareMode !== 'disk' &&
+          coreState.compareMode !== 'disk' &&
           config?.sessionId === pinSessionId &&
           config?.refName === pinRefName;
         if (isPinModalContextCurrent()) {
@@ -1486,11 +1484,11 @@ export function mountLiveDesignBarApp(
 
   async function handleToggleCompare() {
     const reqSeq = ++compareReqSeq;
-    const prevMode = compareMode;
-    const nextMode: 'draft' | 'disk' = compareMode === 'draft' ? 'disk' : 'draft';
+    const prevMode = coreState.compareMode;
+    const nextMode: 'draft' | 'disk' = coreState.compareMode === 'draft' ? 'disk' : 'draft';
     strategyPrepareSeq += 1;
     dropFlightCss();
-    compareMode = nextMode;
+    coreState = reduceLiveBarCore(coreState, { type: 'set_compare_mode', mode: nextMode });
     render();
     try {
       const result = await toggleCompareMode(fetch, nextMode);
@@ -1499,7 +1497,7 @@ export function mountLiveDesignBarApp(
         return;
       }
       if (!result.ok) {
-        compareMode = prevMode;
+        coreState = reduceLiveBarCore(coreState, { type: 'set_compare_mode', mode: prevMode });
         await refreshConfig().catch(() => {});
         if (!destroyed && reqSeq === compareReqSeq) {
           render();
@@ -1512,7 +1510,7 @@ export function mountLiveDesignBarApp(
       if (destroyed || reqSeq !== compareReqSeq) {
         return;
       }
-      compareMode = prevMode;
+      coreState = reduceLiveBarCore(coreState, { type: 'set_compare_mode', mode: prevMode });
       await refreshConfig().catch(() => {});
       if (!destroyed && reqSeq === compareReqSeq) {
         render();
@@ -1674,7 +1672,7 @@ export function mountLiveDesignBarApp(
       dropFlightCss();
       const postRefreshSeq = ++strategyPrepareSeq;
       saveState = null;
-      compareMode = 'draft';
+      coreState = reduceLiveBarCore(coreState, { type: 'set_compare_mode', mode: 'draft' });
       await refreshConfig();
       if (
         destroyed ||
@@ -1739,7 +1737,7 @@ export function mountLiveDesignBarApp(
       saveState = null;
       pins = [];
       activePinId = null;
-      compareMode = 'draft';
+      coreState = reduceLiveBarCore(coreState, { type: 'set_compare_mode', mode: 'draft' });
       await refreshConfig();
       if (
         !destroyed &&
@@ -2001,9 +1999,9 @@ export function mountLiveDesignBarApp(
     commentBtn.button.title = targeting
       ? 'Click any element to comment (Esc)'
       : 'Pick element to comment';
-    compareBtn.handle.update({ tone: compareMode === 'disk' ? 'accent' : 'ghost' });
+    compareBtn.handle.update({ tone: coreState.compareMode === 'disk' ? 'accent' : 'ghost' });
     compareBtn.button.title =
-      compareMode === 'disk' ? 'Back to live changes' : 'Compare against disk';
+      coreState.compareMode === 'disk' ? 'Back to live changes' : 'Compare against disk';
     keepBtn.button.disabled = saving;
     keepBtn.setLabel(saving ? 'Applying…' : 'Keep');
     if (config?.editorHandoff) {
@@ -2014,7 +2012,6 @@ export function mountLiveDesignBarApp(
   // ── SSE subscription (events + cursor-resumable `/draft/live-manifest` LiveView) ──
   let eventSource: EventSource | null = null;
   let liveManifestSource: EventSource | null = null;
-  let liveManifestCursor = '';
   let liveManifestReconnectTimer: number | null = null;
 
   function connectLiveManifestSse(sessionId: string) {
@@ -2026,7 +2023,7 @@ export function mountLiveDesignBarApp(
     }
     const qs = new URLSearchParams();
     if (config?.refName) qs.set('ref', config.refName);
-    if (liveManifestCursor) qs.set('since', liveManifestCursor);
+    if (coreState.liveManifestCursor) qs.set('since', coreState.liveManifestCursor);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     const es = new EventSource(
       `/__dotwork/api/sessions/${encodeURIComponent(sessionId)}/draft/live-manifest${suffix}`,
@@ -2048,14 +2045,22 @@ export function mountLiveDesignBarApp(
         const incomingCursor =
           typeof frame.cursor === 'string' && frame.cursor.length > 0 ? frame.cursor : '';
         if (frame.type === 'unchanged') {
-          if (incomingCursor) liveManifestCursor = incomingCursor;
+          if (incomingCursor) {
+            coreState = reduceLiveBarCore(coreState, {
+              type: 'advance_cursor',
+              cursor: incomingCursor,
+            });
+          }
           return;
         }
         if (frame.type === 'replace') {
           dropFlightCss();
           void refreshConfig().then((applied) => {
             if (applied && incomingCursor && liveManifestSource === es && !destroyed) {
-              liveManifestCursor = incomingCursor;
+              coreState = reduceLiveBarCore(coreState, {
+                type: 'advance_cursor',
+                cursor: incomingCursor,
+              });
             }
           });
         }
@@ -2083,7 +2088,7 @@ export function mountLiveDesignBarApp(
 
   function connectSse(sessionId: string) {
     eventSource?.close();
-    liveManifestCursor = '';
+    coreState = reduceLiveBarCore(coreState, { type: 'reset_cursor' });
     connectLiveManifestSse(sessionId);
     const es = new EventSource(
       `/__dotwork/api/sessions/${encodeURIComponent(sessionId)}/events`,
@@ -2130,7 +2135,7 @@ export function mountLiveDesignBarApp(
           const matchesActiveRef = !config?.refName || (evRef.length > 0 && evRef === config.refName);
           if (!matchesActiveRef) return;
           if (
-            compareMode !== 'disk' &&
+            coreState.compareMode !== 'disk' &&
             parsed.payload?.liveCssPatch &&
             parsed.payload.treeSha256
           ) {

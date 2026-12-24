@@ -252,6 +252,25 @@ impl<'a> SessionProjection<'a> {
                     "refs": refs,
                 }))
             }
+            "live_draft_updated" | "live_draft_saved" | "live_draft_discarded" => {
+                if let Some(ref_name) = payload
+                    .get("refName")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if self.session.workspace.history().resolve_ref(ref_name).is_some() {
+                        if self.graph_view().authorize_ref(ref_name).is_err() {
+                            return None;
+                        }
+                    } else if ref_name.starts_with("explore/")
+                        && !matches!(self.reader.auth, ReaderAuth::TrustedLocalCaller)
+                    {
+                        return None;
+                    }
+                }
+                Some(payload.clone())
+            }
             "exploration_event" | "exploration_updated" | "exploration_candidate" => {
                 // Exploration events are private to authorized non-anonymous readers or local caller.
                 if matches!(self.reader.auth, ReaderAuth::PublicAnonymous) {
@@ -263,6 +282,18 @@ impl<'a> SessionProjection<'a> {
                 // Strip any private staging or unauthorized refs embedded in generic payloads.
                 let mut out = payload.clone();
                 if let Some(obj) = out.as_object_mut() {
+                    if let Some(ref_name) = obj
+                        .get("refName")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if self.session.workspace.history().resolve_ref(ref_name).is_some()
+                            && self.graph_view().authorize_ref(ref_name).is_err()
+                        {
+                            return None;
+                        }
+                    }
                     if obj.contains_key("refs") {
                         obj.insert("refs".to_string(), json!(self.authorized_refs()));
                     }

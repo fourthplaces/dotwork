@@ -126,6 +126,24 @@ pub(super) async fn get_history_beats(
     }
 }
 
+/// Explicit non-clobbering CAS refresh route (`POST /api/dotwork/sessions/{id}/history/refresh-cas`,
+/// Gate E2 / P1-4) so stale hydrated sessions can recover in place without clobbering host edits.
+pub(super) async fn post_history_refresh_cas(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err((status, msg)) =
+        crate::channel_routes::require_http_write_principal(&headers, None, "human:designer")
+    {
+        return err_json(status, msg);
+    }
+    match store.refresh_from_cas(&id) {
+        Ok(report) => ok_json(json!({ "ok": true, "refresh": report })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct HistoryBlobQuery {
     #[serde(default)]

@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use dotwork_workspace_core::{Invalidation, RefVisibility, VisibilityUnion};
+use dotwork_workspace_core::{Invalidation, RefVisibility, VisibilityUnion, WorkspaceDocKey};
 use dotwork_workspace_store::StartupDisposition;
 use serde_json::Value;
 
@@ -248,11 +248,27 @@ pub fn execute_keep_take(
         ),
     }?;
 
-    // Phase 7 post-lock invalidation drain: emit `Invalidation::MainCommitted` via single-emitter outbox!
+    // Phase 7 post-lock invalidation drain: emit `Invalidation::MainCommitted` with real changed
+    // paths extracted from the Keep/Apply result via the single-emitter outbox!
     if let Some(outbox) = store.session_outbox(session_id) {
-        outbox.enqueue_invalidation(Invalidation::MainCommitted {
-            paths: BTreeSet::new(),
-        });
+        let mut paths = BTreeSet::new();
+        for key in ["changedPaths", "diskWrittenPaths", "writtenFiles", "removedFiles"] {
+            if let Some(arr) = result.get(key).and_then(Value::as_array) {
+                for item in arr {
+                    let raw = item
+                        .as_str()
+                        .or_else(|| item.get("path").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(p) = raw {
+                        if let Ok(doc_key) = WorkspaceDocKey::from_canonical(p) {
+                            paths.insert(doc_key);
+                        }
+                    }
+                }
+            }
+        }
+        outbox.enqueue_invalidation(Invalidation::MainCommitted { paths });
         let _ = outbox.drain();
     }
     Ok(result)

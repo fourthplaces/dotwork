@@ -177,6 +177,14 @@ export function createHmrRouter(params: {
       }
     }
     const allAffectedPcRels = depGraph.expandTransitiveDependents(resolvedRef, changedPcRels);
+    // P1-5 (Gate A21): In global `disk` mode (`resolvedRef === 'main'`), pinned `?take=<defaultRef>`
+    // modules still depend on `overlay.refName`'s dependency graph! Expand both graphs cleanly so
+    // pinned Take modules NEVER miss transitive dependency updates in disk mode.
+    if (!isOverrideRefEvent && overlay.refName && overlay.refName !== resolvedRef) {
+      for (const rel of depGraph.expandTransitiveDependents(overlay.refName, changedPcRels)) {
+        allAffectedPcRels.add(rel);
+      }
+    }
 
     for (const rel of allAffectedPcRels) {
       const candidatePcAbs = overlay.resolvePcAbsPaths(rel);
@@ -244,28 +252,65 @@ export function createHmrRouter(params: {
           else jsMods.push(m);
         }
 
-        let jsChanged = true;
-        const prevJs = !isOverrideRefEvent
-          ? (lastServedJs.get(`implicit-default|${pcBaseDir}|${rel}`) ??
-            lastServedJs.get(`${pcBaseDir}|${rel}`) ??
-            lastServedJs.get(rel))
-          : undefined;
-        if (jsMods.length > 0 && prevJs) {
+        // P1-5 (Gate A21): Evaluate JS-unchanged optimization strictly PER mount identity!
+        // When `explicit-default-take` (`?take=<defaultRef>`) and `implicit-default` are mounted
+        // simultaneously in global `disk` mode, checking only `implicit-default`'s hash against
+        // `main` would wrongly skip JS HMR for the pinned `explicit-default-take` module!
+        const checkJsChangedForIdentity = async (
+          identity: MountRefIdentity,
+          targetRefOverride?: string,
+        ): Promise<boolean> => {
+          const prev = !isOverrideRefEvent
+            ? (lastServedJs.get(`${identity}|${pcBaseDir}|${rel}`) ??
+              (identity === 'implicit-default'
+                ? (lastServedJs.get(`${pcBaseDir}|${rel}`) ?? lastServedJs.get(rel))
+                : undefined))
+            : undefined;
+          if (!prev) return true;
           try {
-            const recompiled = await overlay.compilePc(rel, prevJs.cssImportPath, true);
+            const recompiled = await overlay.compilePc(
+              rel,
+              prev.cssImportPath,
+              true,
+              targetRefOverride,
+            );
             if (myGen !== (latestGenByRef.get(refBucket) ?? hmrGeneration)) return false;
             if (recompiled.ok) {
-              const nextCode = prevJs.isDirectPc
+              const nextCode = prev.isDirectPc
                 ? (recompiled.js ?? recompiled.tsx ?? '')
                 : (recompiled.tsx ?? '');
-              if (hashText(nextCode) === prevJs.hash) {
-                jsChanged = false;
+              if (hashText(nextCode) === prev.hash) {
+                return false;
               }
             }
           } catch {
             if (myGen !== (latestGenByRef.get(refBucket) ?? hmrGeneration)) return false;
-            jsChanged = true;
+            return true;
           }
+          return true;
+        };
+
+        const jsModsByIdentity = new Map<MountRefIdentity, ViteModuleNodeLike[]>();
+        for (const jsMod of jsMods) {
+          const rawQuery = (jsMod.id ?? '').split('?')[1] ?? '';
+          const modTake = rawQuery ? new URLSearchParams(rawQuery).get('take')?.trim() : undefined;
+          const modIdentity = resolveMountIdentity(modTake, overlay.refName);
+          const bucket = jsModsByIdentity.get(modIdentity) ?? [];
+          bucket.push(jsMod);
+          jsModsByIdentity.set(modIdentity, bucket);
+        }
+
+        const identityJsChanged = new Map<MountRefIdentity, boolean>();
+        for (const identity of jsModsByIdentity.keys()) {
+          const targetOverride =
+            identity === 'explicit-default-take'
+              ? overlay.refName
+              : identity === 'explicit-main'
+                ? 'main'
+                : undefined;
+          const changed = await checkJsChangedForIdentity(identity, targetOverride);
+          if (myGen !== (latestGenByRef.get(refBucket) ?? hmrGeneration)) return false;
+          identityJsChanged.set(identity, changed);
         }
 
         for (const cssMod of cssMods) {
@@ -273,10 +318,12 @@ export function createHmrRouter(params: {
           addUpdate(cssMod.type === 'css' ? 'css-update' : 'js-update', cssMod.url, cssMod.url);
         }
 
-        if (jsChanged) {
-          for (const jsMod of jsMods) {
-            if (propagateHmr(jsMod, new Set())) {
-              needFullReload = true;
+        for (const [identity, mods] of jsModsByIdentity.entries()) {
+          if (identityJsChanged.get(identity) !== false) {
+            for (const jsMod of mods) {
+              if (propagateHmr(jsMod, new Set())) {
+                needFullReload = true;
+              }
             }
           }
         }

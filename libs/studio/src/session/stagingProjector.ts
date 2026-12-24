@@ -256,7 +256,8 @@ export function createLosslessStagingProjector(): LosslessStagingProjector {
         const vid =
           typeof p.variationId === 'string' && p.variationId.length > 0 ? p.variationId : null;
         const target = vid ? current.proposals.find((item) => item.id === vid) ?? null : null;
-        const fp = fingerprintStaging(current.proposals, vid);
+        const nextPreviewId = target ? target.id : null;
+        const fp = fingerprintStaging(current.proposals, nextPreviewId);
         if (
           state.lastCanonicalFingerprint === fp &&
           typeof ev.rev === 'number' &&
@@ -266,8 +267,8 @@ export function createLosslessStagingProjector(): LosslessStagingProjector {
         }
         return {
           kind: 'preview',
-          previewingId: vid,
-          restoreBaseline: !vid,
+          previewingId: nextPreviewId,
+          restoreBaseline: !target,
           previewPatch: target ? target.patch : null,
         };
       }

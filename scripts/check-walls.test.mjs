@@ -744,19 +744,25 @@ test('wall 15g keeps dotwork-workspace-store free of axum, dotwork-server, and G
   assert.match(bad.output, /wall 15 .*dotwork-workspace-store\/Cargo\.toml.*paperclip-html/, bad.output);
 });
 
-test('wall 29 forbids retired sessions/disk_tx.rs, escape hatch, set_preview_png_silent, and export.rs designs.push bypass (with #[cfg(test)] exemption)', () => {
+test('wall 29 forbids retired sessions/disk_tx.rs, escape hatch, set_preview_png_silent, duplicate CAS writer, and direct Bucket 1 mutations (with #[cfg(test)] exemption)', () => {
   const bad = check({
     'libs/rust/dotwork-server/src/sessions/disk_tx.rs': 'pub fn legacy() {}\n',
     'libs/rust/dotwork-server/src/sessions/bad_escape.rs':
       'pub fn f(w: &mut W) { w.legacy_installed_mut_escape_hatch(); s.set_preview_png_silent(&[]); }\n',
     'libs/rust/dotwork-server/src/sessions/export.rs':
       'pub fn imp(s: &mut S, d: D) { s.designs.push(d); }\n',
+    'libs/rust/dotwork-server/src/sessions/room_commands.rs':
+      'pub fn cmd(s: &mut S) { s.active_design_id = "x".into(); }\n',
+    'libs/rust/dotwork-server/src/history_engine/persist.rs':
+      'fn write_head_atomic() {}\n',
   });
   assert.equal(bad.status, 1, bad.output);
   assert.match(bad.output, /wall 29 .*sessions\/disk_tx\.rs/, bad.output);
   assert.match(bad.output, /wall 29 .*bad_escape\.rs.*legacy_installed_mut_escape_hatch/, bad.output);
   assert.match(bad.output, /wall 29 .*bad_escape\.rs.*set_preview_png_silent/, bad.output);
   assert.match(bad.output, /wall 29 .*export\.rs.*designs\.push/, bad.output);
+  assert.match(bad.output, /wall 29 .*room_commands\.rs.*active_design_id/, bad.output);
+  assert.match(bad.output, /wall 29 .*persist\.rs.*write_head_atomic/, bad.output);
 
   // Positive control: #[cfg(test)] modules are explicitly exempted.
   const good = check({
@@ -778,6 +784,10 @@ test('wall 30 enforces 27-surface privacy projection boundaries across routes, M
       'pub fn takes(s: &S) { let _ = s.workspace.history().refs().clone(); let _ = summarize_active_takes(s.workspace.history()); }\n',
     'libs/rust/dotwork-server/src/session_routes/sources_and_pc.rs':
       'pub async fn get_exploration_artifact() { let _ = "private, immutable, max-age=31536000"; }\n',
+    'libs/rust/dotwork-server/src/session_routes/ws_routes.rs':
+      'pub async fn stream(ev: Ev) { let _ = serde_json::to_string(&ev); }\n',
+    'libs/rust/dotwork-server/src/channel_routes.rs':
+      'pub fn row(event: Ev) -> V { json!({ "payload": event.payload }) }\n',
   });
   assert.equal(bad.status, 1, bad.output);
   assert.match(bad.output, /wall 30 .*bad_dispatch\.rs.*obs\.staging\.proposals/, bad.output);
@@ -787,6 +797,8 @@ test('wall 30 enforces 27-surface privacy projection boundaries across routes, M
   assert.match(bad.output, /wall 30 .*history\.rs.*\.refs\(\)\.clone/, bad.output);
   assert.match(bad.output, /wall 30 .*history\.rs.*summarize_active_takes/, bad.output);
   assert.match(bad.output, /wall 30 .*sources_and_pc\.rs.*private, no-store/, bad.output);
+  assert.match(bad.output, /wall 30 .*ws_routes\.rs.*serde_json::to_string/, bad.output);
+  assert.match(bad.output, /wall 30 .*channel_routes\.rs.*event\.payload/, bad.output);
 
   // Positive control: projection/ and mutation/ internals may inspect raw graph state directly.
   const good = check({

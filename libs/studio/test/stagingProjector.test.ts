@@ -123,4 +123,25 @@ describe('Lossless Studio Staging Compatibility Projector (Phase 6 / Contract 4.
     assert.deepEqual(liveSignalTopicsForEvent('staging.applied'), ['staging']);
     assert.deepEqual(liveSignalTopicsForEvent('staging.discarded'), ['staging']);
   });
+
+  it('clears previewingId to null when legacy variations.preview references an unknown or unauthorized id', () => {
+    const projector = createLosslessStagingProjector();
+    const prop: VariationProposal = {
+      id: 'pub-1',
+      label: 'Public A',
+      patch: { setParams: { 'style.bg': '#fff' } },
+    };
+    const action = projector.project(
+      {
+        seq: 20,
+        rev: 6,
+        eventType: 'command_applied',
+        payload: { command: 'variations.preview', params: { variationId: 'private-secret-id' } },
+      },
+      { proposals: [prop], previewingId: 'pub-1' },
+    );
+    assert.equal(action.kind, 'preview');
+    assert.equal(action.previewingId, null);
+    assert.equal(action.restoreBaseline, true);
+  });
 });

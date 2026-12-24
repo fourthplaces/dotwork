@@ -970,10 +970,13 @@ impl Session {
         )
     }
 
-    /// M33 (`P0-03`) + Clean-break (`P0-01`): Navigation-aware disk persistence wrapper for global
-    /// Undo / Redo / Restore using exact DAG authored metadata transitions (`from_beat_id -> target`).
+    /// M33 (`P0-03`) + Clean-break (`P0-01`) + Audit P1-6: Two-phase navigation-aware disk
+    /// persistence for global Undo / Redo / Restore! Stages host files under `PreparedDiskTxCommit`
+    /// with a `DiskTxCasCommitMarker` so the caller can atomically persist CAS `head.json` BEFORE
+    /// finalizing `disk-tx/pending.json`, rolling back host files cleanly if CAS head persistence
+    /// fails before rename!
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn persist_changed_workspace_pc_to_disk_for_navigation(
+    pub(crate) fn persist_changed_workspace_pc_to_disk_for_navigation_two_phase(
         &mut self,
         changed_paths: &[String],
         allowed_roots: &[PathBuf],
@@ -981,13 +984,14 @@ impl Session {
         pre_mutation_tree_sha: &str,
         from_beat_id: &str,
         held_persist_lock: Option<&crate::history_engine::persist::PersistDirLock>,
-    ) -> Result<(Vec<String>, Option<String>), String> {
+        cas_commit_marker: Option<DiskTxCasCommitMarker>,
+    ) -> Result<(PreparedNavDiskCommit, Option<PreparedDiskTxCommit>), String> {
         let target_beat_id = self.workspace.history().live_beat_id().to_string();
         let (nav_pre, nav_post) = self
             .workspace
             .history()
             .navigation_meta_transition(from_beat_id, &target_beat_id);
-        self.persist_changed_workspace_pc_to_disk_inner(
+        self.persist_changed_workspace_pc_to_disk_two_phase_inner(
             changed_paths,
             allowed_roots,
             expected_prior_fps,
@@ -996,6 +1000,7 @@ impl Session {
             Some(&nav_post),
             held_persist_lock,
             true,
+            cas_commit_marker,
         )
     }
 
@@ -1011,10 +1016,40 @@ impl Session {
         held_persist_lock: Option<&crate::history_engine::persist::PersistDirLock>,
         preserve_redo_stack: bool,
     ) -> Result<(Vec<String>, Option<String>), String> {
+        let (prepared, disk_guard_opt) = self.persist_changed_workspace_pc_to_disk_two_phase_inner(
+            changed_paths,
+            allowed_roots,
+            expected_prior_fps,
+            pre_mutation_tree_sha,
+            pre_meta,
+            explicit_post_meta,
+            held_persist_lock,
+            preserve_redo_stack,
+            None,
+        )?;
+        let durability_warning = if let Some(guard) = disk_guard_opt {
+            guard.finalize_disk_only()?
+        } else {
+            None
+        };
+        let persisted_pc = prepared.commit_session_trackers(self);
+        Ok((persisted_pc, durability_warning))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn persist_changed_workspace_pc_to_disk_two_phase_inner(
+        &mut self,
+        changed_paths: &[String],
+        allowed_roots: &[PathBuf],
+        expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
+        pre_mutation_tree_sha: &str,
+        pre_meta: Option<&crate::workspace_store::ProjectMetaState>,
+        explicit_post_meta: Option<&crate::workspace_store::ProjectMetaState>,
+        held_persist_lock: Option<&crate::history_engine::persist::PersistDirLock>,
+        preserve_redo_stack: bool,
+        cas_commit_marker: Option<DiskTxCasCommitMarker>,
+    ) -> Result<(PreparedNavDiskCommit, Option<PreparedDiskTxCommit>), String> {
         if self.is_archive_session() {
-            // C6 (`P1-04`): Archive sessions skip loose-file host disk writes, but MUST still
-            // record `.pc` snapshots/tombstones in `pc_incarnations` so archive Undo/Redo/Restore
-            // never loses incarnation boundaries!
             let archive_clean: Vec<String> = changed_paths
                 .iter()
                 .filter_map(|p| p.strip_prefix("pc/").map(str::to_string))
@@ -1022,7 +1057,7 @@ impl Session {
             if !archive_clean.is_empty() {
                 self.snapshot_pc_files_at_current_rev(&archive_clean);
             }
-            return Ok((Vec::new(), None));
+            return Ok((PreparedNavDiskCommit::empty(preserve_redo_stack), None));
         }
         let mut written: Vec<(String, String)> = Vec::new();
         let mut removed: Vec<String> = Vec::new();
@@ -1037,8 +1072,6 @@ impl Session {
         {
             let live_view = self.workspace.history().live_view();
             for full in changed_paths {
-                // P0.3: NEVER delete or mutate a published `ImmutableSource` document on disk
-                // during history Undo/Redo/Restore (whether under `pc/` or any non-`.pc` path)!
                 if live_view.effective_doc_ref(full).map(|d| d.retention)
                     == Some(RetentionPolicy::ImmutableSource)
                 {
@@ -1057,8 +1090,6 @@ impl Session {
                         ));
                     }
                 } else if live_draft::is_publishable_non_pc_path(full) {
-                    // NEVER touch disk on Undo/Redo/Restore for non-`.pc` paths that Dotwork never
-                    // flushed to disk (e.g., memory-only `write_code_file` edits on existing host files)!
                     if !self.last_disk_flushed_non_pc.contains_key(full) {
                         continue;
                     }
@@ -1089,11 +1120,6 @@ impl Session {
                 }
             }
         }
-        // M27 (`P0-1`, `P0-3`, `P1-11`) + M34 (`P0-01`): Plan any authored `project.json` metadata
-        // delta inside the EXACT SAME atomic disk batch as `.pc`, companion, and host-file writes!
-        // For navigation (`preserve_redo_stack == true`), use the target checkpoint's original
-        // authored metadata (`historical_meta_for_navigation`) so repeated Undo/Redo never treats
-        // previously synced peer fields as authored reversals!
         let post_meta = if let Some(explicit) = explicit_post_meta {
             explicit.clone()
         } else if preserve_redo_stack {
@@ -1133,12 +1159,10 @@ impl Session {
             && non_pc_writes.is_empty()
             && proj_meta_planned.is_none()
         {
-            return Ok((Vec::new(), None));
+            return Ok((PreparedNavDiskCommit::empty(preserve_redo_stack), None));
         }
         let (mut batch_ops, persisted_written, persisted_removed, persisted_pc) =
             self.prepare_pc_disk_ops(&written, &removed, allowed_roots)?;
-        // Regenerate or remove paired `.pc.tsx`/`.pc.css` companions INSIDE the same atomic batch,
-        // failing closed on compile errors or externally modified companions (P0-3)!
         let (companion_ops, removed_companions, restored_companions, companion_expected_fps) =
             live_draft::prepare_companion_disk_ops(
                 self,
@@ -1196,80 +1220,31 @@ impl Session {
             }
             _ => None,
         };
-        let durability_warning = if batch_ops.is_empty() {
+        let disk_guard_opt = if batch_ops.is_empty() {
             None
         } else {
-            apply_disk_batch_atomic_with_journal_checked(
+            Some(apply_disk_batch_atomic_two_phase(
                 &batch_ops,
                 tx_journal,
                 merged_expected_fps.as_ref(),
-            )?
+                cas_commit_marker,
+            )?)
         };
-        if let Some(updated_manifest) = flushed_project_manifest {
-            self.sync_live_meta_from_manifest_with_mode(&updated_manifest.0, preserve_redo_stack);
-            self.observed_project_manifest = Some(updated_manifest);
-        }
-        self.record_persisted_companion_fps(&batch_ops);
-        for (rel, ext) in removed_companions {
-            self.removed_pc_companions
-                .entry(rel)
-                .or_default()
-                .insert(ext);
-        }
-        for (rel, ext) in restored_companions {
-            if let Some(set) = self.removed_pc_companions.get_mut(&rel) {
-                set.remove(&ext);
-                if set.is_empty() {
-                    self.removed_pc_companions.remove(&rel);
-                }
-            }
-        }
-        self.record_persisted_pc_flush(&persisted_written, &persisted_removed);
-        // M32 (`P1-08`): Advance watcher baselines & durable deep-file probe subscriptions on
-        // internal disk publication so subsequent unpublished Studio edits before the next poll
-        // are never overwritten by the watcher!
-        if !self.is_archive_session() {
-            for (rel, _) in &persisted_written {
-                self.watched_disk_pc_rels.insert(rel.clone());
-                self.admitted_deep_disk_pc_rels.insert(rel.clone());
-            }
-            for rel in &persisted_removed {
-                self.watched_disk_pc_rels.remove(rel);
-            }
-        }
-        for (ws_path, dst, maybe_bytes) in &non_pc_writes {
-            let fp = match maybe_bytes {
-                Some(bytes) => sha256_hex(bytes),
-                None => "__MISSING__".to_string(),
-            };
-            self.last_disk_flushed_non_pc
-                .insert(ws_path.clone(), fp.clone());
-            self.initial_host_disk_fps
-                .insert(SessionStore::canonical_or_absolute(dst), fp.clone());
-            if !self.is_archive_session()
-                && (ws_path.starts_with("code/") || ws_path.starts_with("engines/"))
-            {
-                if maybe_bytes.is_some() {
-                    self.watched_disk_code_fps.insert(ws_path.clone(), fp);
-                    self.admitted_deep_disk_code_paths.insert(ws_path.clone());
-                } else {
-                    self.watched_disk_code_fps.remove(ws_path);
-                }
-            }
-        }
-        let hashes: Vec<(String, String)> = written
-            .iter()
-            .map(|(clean, text)| (clean.clone(), sha256_hex(text.as_bytes())))
-            .collect();
-        channel_ops::record_studio_pc_hashes(self, hashes, &removed);
-        self.snapshot_pc_files_at_current_rev(&touched_clean);
-        for clean in &persisted_pc {
-            if let Some(snap) = self.last_flushed_disk_pc.get_mut(clean) {
-                snap.prev_source = None;
-                snap.flushed_at_ms = 0;
-            }
-        }
-        Ok((persisted_pc, durability_warning))
+        let prepared = PreparedNavDiskCommit {
+            preserve_redo_stack,
+            written,
+            removed,
+            touched_clean,
+            persisted_written,
+            persisted_removed,
+            persisted_pc,
+            non_pc_writes,
+            batch_ops,
+            removed_companions,
+            restored_companions,
+            flushed_project_manifest,
+        };
+        Ok((prepared, disk_guard_opt))
     }
 
     /// Record updated companion fingerprints into `tracked_companion_disk_fps` after a disk batch
@@ -1481,4 +1456,118 @@ impl Session {
         self.initial_host_unscanned_files = unscanned_files;
     }
 
+}
+
+/// Deferred session-tracker updates for a two-phase navigation/disk flush (`Audit P1-6`), applied
+/// ONLY AFTER both host disk staging AND CAS head persistence succeed!
+pub(crate) struct PreparedNavDiskCommit {
+    preserve_redo_stack: bool,
+    written: Vec<(String, String)>,
+    removed: Vec<String>,
+    touched_clean: Vec<String>,
+    persisted_written: Vec<(String, String)>,
+    persisted_removed: Vec<String>,
+    persisted_pc: Vec<String>,
+    non_pc_writes: Vec<(String, PathBuf, Option<Vec<u8>>)>,
+    batch_ops: Vec<DiskBatchOp>,
+    removed_companions: Vec<(String, String)>,
+    restored_companions: Vec<(String, String)>,
+    flushed_project_manifest: Option<(crate::dotproj::DotprojManifest, String)>,
+}
+
+impl PreparedNavDiskCommit {
+    fn empty(preserve_redo_stack: bool) -> Self {
+        Self {
+            preserve_redo_stack,
+            written: Vec::new(),
+            removed: Vec::new(),
+            touched_clean: Vec::new(),
+            persisted_written: Vec::new(),
+            persisted_removed: Vec::new(),
+            persisted_pc: Vec::new(),
+            non_pc_writes: Vec::new(),
+            batch_ops: Vec::new(),
+            removed_companions: Vec::new(),
+            restored_companions: Vec::new(),
+            flushed_project_manifest: None,
+        }
+    }
+
+    /// Stage updated `last_disk_flushed_non_pc` fingerprints BEFORE CAS `head.json` serialization
+    /// so persisted `PersistedDraftMeta` reflects the post-navigation disk state (`C9 P1-02`).
+    pub(crate) fn apply_non_pc_flushed_fps_for_cas(&self, s: &mut Session) {
+        for (ws_path, _dst, maybe_bytes) in &self.non_pc_writes {
+            let fp = match maybe_bytes {
+                Some(bytes) => sha256_hex(bytes),
+                None => "__MISSING__".to_string(),
+            };
+            s.last_disk_flushed_non_pc.insert(ws_path.clone(), fp);
+        }
+    }
+
+    pub(crate) fn commit_session_trackers(self, s: &mut Session) -> Vec<String> {
+        if let Some(updated_manifest) = self.flushed_project_manifest {
+            s.sync_live_meta_from_manifest_with_mode(&updated_manifest.0, self.preserve_redo_stack);
+            s.observed_project_manifest = Some(updated_manifest);
+        }
+        s.record_persisted_companion_fps(&self.batch_ops);
+        for (rel, ext) in self.removed_companions {
+            s.removed_pc_companions
+                .entry(rel)
+                .or_default()
+                .insert(ext);
+        }
+        for (rel, ext) in self.restored_companions {
+            if let Some(set) = s.removed_pc_companions.get_mut(&rel) {
+                set.remove(&ext);
+                if set.is_empty() {
+                    s.removed_pc_companions.remove(&rel);
+                }
+            }
+        }
+        s.record_persisted_pc_flush(&self.persisted_written, &self.persisted_removed);
+        if !s.is_archive_session() {
+            for (rel, _) in &self.persisted_written {
+                s.watched_disk_pc_rels.insert(rel.clone());
+                s.admitted_deep_disk_pc_rels.insert(rel.clone());
+            }
+            for rel in &self.persisted_removed {
+                s.watched_disk_pc_rels.remove(rel);
+            }
+        }
+        for (ws_path, dst, maybe_bytes) in &self.non_pc_writes {
+            let fp = match maybe_bytes {
+                Some(bytes) => sha256_hex(bytes),
+                None => "__MISSING__".to_string(),
+            };
+            s.last_disk_flushed_non_pc
+                .insert(ws_path.clone(), fp.clone());
+            s.initial_host_disk_fps
+                .insert(SessionStore::canonical_or_absolute(dst), fp.clone());
+            if !s.is_archive_session()
+                && (ws_path.starts_with("code/") || ws_path.starts_with("engines/"))
+            {
+                if maybe_bytes.is_some() {
+                    s.watched_disk_code_fps.insert(ws_path.clone(), fp);
+                    s.admitted_deep_disk_code_paths.insert(ws_path.clone());
+                } else {
+                    s.watched_disk_code_fps.remove(ws_path);
+                }
+            }
+        }
+        let hashes: Vec<(String, String)> = self
+            .written
+            .iter()
+            .map(|(clean, text)| (clean.clone(), sha256_hex(text.as_bytes())))
+            .collect();
+        channel_ops::record_studio_pc_hashes(s, hashes, &self.removed);
+        s.snapshot_pc_files_at_current_rev(&self.touched_clean);
+        for clean in &self.persisted_pc {
+            if let Some(snap) = s.last_flushed_disk_pc.get_mut(clean) {
+                snap.prev_source = None;
+                snap.flushed_at_ms = 0;
+            }
+        }
+        self.persisted_pc
+    }
 }

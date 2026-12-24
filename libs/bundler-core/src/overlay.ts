@@ -7,6 +7,7 @@ import {
   type OverlayStateView,
 } from './machines/contexts/draftOverlay.gen.ts';
 import { draftOverlayPure } from './machines/contexts/draftOverlay.pure.ts';
+import { parseSseBuffer } from './sseTransport.ts';
 import type {
   CompiledPcModule,
   LiveDraftChangedPath,
@@ -1179,85 +1180,80 @@ export class DraftOverlayController {
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
           let buf = '';
-          let currentEvent = '';
+          const sseState: { event: string; dataLines: string[]; id?: string } = {
+            event: '',
+            dataLines: [],
+          };
           while (!ctrl.signal.aborted) {
             const { done, value } = await reader.read();
             if (done) break;
             buf += decoder.decode(value, { stream: true });
-            let idx: number;
-            while ((idx = buf.indexOf('\n')) !== -1) {
-              const line = buf.slice(0, idx).trim();
-              buf = buf.slice(idx + 1);
-              if (!line) {
-                currentEvent = '';
+            const { frames, remainder } = parseSseBuffer(buf, sseState);
+            buf = remainder;
+            for (const sseFrame of frames) {
+              const raw = sseFrame.data.trim();
+              if (!raw) continue;
+              let parsed: Record<string, unknown> | null = null;
+              try {
+                parsed = JSON.parse(raw) as Record<string, unknown>;
+              } catch {
                 continue;
               }
-              if (line.startsWith('event:')) {
-                currentEvent = line.slice(6).trim();
-              } else if (line.startsWith('data:')) {
-                const raw = line.slice(5).trim();
-                if (!raw) continue;
-                let parsed: Record<string, unknown> | null = null;
-                try {
-                  parsed = JSON.parse(raw) as Record<string, unknown>;
-                } catch {
-                  continue;
-                }
-                const evType = (parsed.eventType as string | undefined) ?? currentEvent;
-                if (evType === 'resync_required') {
-                  await reconcileAfterGap(true);
-                  continue;
-                }
-                if (
-                  evType === 'reconcile_committed' ||
-                  evType === 'pc_updated' ||
-                  evType === 'pc_files_changed'
-                ) {
-                  const payload = (parsed.payload as Record<string, unknown> | undefined) ?? parsed;
-                  const rawPaths: string[] = [];
-                  for (const key of ['changedFiles', 'affectedFiles', 'changedPaths']) {
-                    const arr = payload[key];
-                    if (Array.isArray(arr)) {
-                      for (const item of arr) {
-                        if (typeof item === 'string' && item.trim()) rawPaths.push(item.trim());
-                      }
+              const evType = (parsed.eventType as string | undefined) ?? sseFrame.event;
+              if (evType === 'resync_required') {
+                await reconcileAfterGap(true);
+                continue;
+              }
+              if (
+                evType === 'reconcile_committed' ||
+                evType === 'pc_updated' ||
+                evType === 'pc_files_changed'
+              ) {
+                const payload = (parsed.payload as Record<string, unknown> | undefined) ?? parsed;
+                const rawPaths: string[] = [];
+                for (const key of ['changedFiles', 'affectedFiles', 'changedPaths']) {
+                  const arr = payload[key];
+                  if (Array.isArray(arr)) {
+                    for (const item of arr) {
+                      if (typeof item === 'string' && item.trim()) rawPaths.push(item.trim());
                     }
                   }
-                  for (const key of ['path', 'file', 'entry']) {
-                    const val = payload[key];
-                    if (typeof val === 'string' && val.trim()) rawPaths.push(val.trim());
-                  }
-                  const pcFilesSet = new Set(this.getManifest()?.pcFiles ?? []);
-                  const normalizedPaths = Array.from(
-                    new Set(
-                      rawPaths.map((p) => {
-                        const clean = p.replace(/^\/+/, '');
-                        if (pcFilesSet.has(clean)) {
-                          return `pc/${clean}`;
-                        }
-                        return clean.endsWith('.pc') && !clean.startsWith('pc/')
-                          ? `pc/${clean}`
-                          : clean;
-                      }),
-                    ),
-                  );
-                  if (normalizedPaths.length === 0 && evType === 'reconcile_committed') {
-                    continue;
-                  }
-                  this.compileCache.clear();
-                  await this.refreshManifest().catch(() => {});
-                  const effectivePaths =
-                    normalizedPaths.length > 0
-                      ? normalizedPaths
-                      : this.toWorkspacePcPaths(this.getManifest()?.pcFiles);
-                  this.notify({
-                    kind: 'draft_updated',
-                    treeSha256: this.effectiveTreeSha(),
-                    mode: this.getMode(),
-                    changedPaths: effectivePaths,
-                    refName: this.refName,
-                    sessionId: this.daemon.sessionId,
-                  });
+                }
+                for (const key of ['path', 'file', 'entry']) {
+                  const val = payload[key];
+                  if (typeof val === 'string' && val.trim()) rawPaths.push(val.trim());
+                }
+                const pcFilesSet = new Set(this.getManifest()?.pcFiles ?? []);
+                const normalizedPaths = Array.from(
+                  new Set(
+                    rawPaths.map((p) => {
+                      const clean = p.replace(/^\/+/, '');
+                      if (pcFilesSet.has(clean)) {
+                        return `pc/${clean}`;
+                      }
+                      return clean.endsWith('.pc') && !clean.startsWith('pc/')
+                        ? `pc/${clean}`
+                        : clean;
+                    }),
+                  ),
+                );
+                if (normalizedPaths.length === 0 && evType === 'reconcile_committed') {
+                  continue;
+                }
+                this.compileCache.clear();
+                await this.refreshManifest().catch(() => {});
+                const effectivePaths =
+                  normalizedPaths.length > 0
+                    ? normalizedPaths
+                    : this.toWorkspacePcPaths(this.getManifest()?.pcFiles);
+                this.notify({
+                  kind: 'draft_updated',
+                  treeSha256: this.effectiveTreeSha(),
+                  mode: this.getMode(),
+                  changedPaths: effectivePaths,
+                  refName: this.refName,
+                  sessionId: this.daemon.sessionId,
+                });
                   if (this.stateMachine.views.state().watchingExplicitMain && this.refName !== 'main') {
                     this.notify({
                       kind: 'draft_updated',
@@ -1483,7 +1479,6 @@ export class DraftOverlayController {
                     });
                   }
                 }
-              }
             }
           }
         } catch {
@@ -1531,16 +1526,18 @@ export class DraftOverlayController {
           const decoder = new TextDecoder();
           let buf = '';
           let revoked = false;
+          const lvSseState: { event: string; dataLines: string[]; id?: string } = {
+            event: '',
+            dataLines: [],
+          };
           while (!ctrl.signal.aborted) {
             const { done, value } = await reader.read();
             if (done) break;
             buf += decoder.decode(value, { stream: true });
-            const lines = buf.split('\n');
-            buf = lines.pop() ?? '';
-            for (const rawLine of lines) {
-              const line = rawLine.trim();
-              if (!line.startsWith('data:')) continue;
-              const jsonStr = line.slice(5).trim();
+            const { frames, remainder } = parseSseBuffer(buf, lvSseState);
+            buf = remainder;
+            for (const sseFrame of frames) {
+              const jsonStr = sseFrame.data.trim();
               if (!jsonStr) continue;
               let frame: {
                 type?: string;
