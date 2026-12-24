@@ -139,7 +139,7 @@ mod brushwork_bundle_tests {
             let s = &*guard;
             // Committed html_cache MUST remain untouched during ephemeral streaming!
             assert_eq!(s.html_cache, committed_before);
-            assert!(s.live_html_cache.is_some());
+            assert!(s.has_live_html_cache());
         }
 
         // Abort stream -> drops live_html_cache cleanly and leaves committed state identical
@@ -150,7 +150,7 @@ mod brushwork_bundle_tests {
         {
             let guard = store.read_session(&sid).unwrap();
             let s = &*guard;
-            assert!(s.live_html_cache.is_none());
+            assert!(!s.has_live_html_cache());
             assert!(s.streaming_pc_buffers.is_empty());
             assert_eq!(s.html_cache, committed_before);
         }
@@ -256,7 +256,7 @@ mod brushwork_bundle_tests {
             let s = &*guard;
             assert_eq!(s.html_cache, committed_before);
             let live_json = serde_json::to_string(
-                s.live_html_cache.as_ref().unwrap().get("app.pc").unwrap(),
+                s.live_html_cache_public().unwrap().get("app.pc").unwrap(),
             )
             .unwrap();
             assert!(live_json.contains("Atelier"), "{live_json}");
@@ -293,7 +293,7 @@ mod brushwork_bundle_tests {
         {
             let guard = store.read_session(&sid).unwrap();
             let s = &*guard;
-            let live_out = s.live_html_cache.as_ref().unwrap().get("app.pc").unwrap();
+            let live_out = s.live_html_cache_public().unwrap().get("app.pc").unwrap();
             let live_json = serde_json::to_string(live_out).unwrap();
             let live_css = paperclip_html::render_output_css(live_out);
             assert!(live_css.contains("32px"), "human edit immediately reflected in live cache");
@@ -333,7 +333,7 @@ mod brushwork_bundle_tests {
             let guard = store.read_session(&sid).unwrap();
             let s = &*guard;
             let live_json = serde_json::to_string(
-                s.live_html_cache.as_ref().unwrap().get("app.pc").unwrap(),
+                s.live_html_cache_public().unwrap().get("app.pc").unwrap(),
             )
             .unwrap();
             assert!(live_json.contains("$99.9K"), "Worker 1 snapped to final committed state");
@@ -347,7 +347,7 @@ mod brushwork_bundle_tests {
             let guard = store.read_session(&sid).unwrap();
             let s = &*guard;
             let live_json = serde_json::to_string(
-                s.live_html_cache.as_ref().unwrap().get("app.pc").unwrap(),
+                s.live_html_cache_public().unwrap().get("app.pc").unwrap(),
             )
             .unwrap();
             assert!(!live_json.contains("Publish Now"), "aborted Worker 3 must vanish cleanly");
@@ -385,7 +385,7 @@ mod brushwork_bundle_tests {
         {
             let guard = store.read_session(&sid).unwrap();
             let s = &*guard;
-            assert!(s.live_html_cache.is_none(), "live_html_cache must drop after last stream commits");
+            assert!(!s.has_live_html_cache(), "live_html_cache must drop after last stream commits");
             assert!(s.streaming_pc_buffers.is_empty());
             let final_json = serde_json::to_string(s.html_cache.get("app.pc").unwrap()).unwrap();
             assert!(final_json.contains("Atelier"));

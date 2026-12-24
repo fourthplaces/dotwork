@@ -74,6 +74,8 @@ mod export;
 mod helpers;
 pub(crate) mod history;
 mod live_draft;
+mod live_draft_read;
+pub use live_draft_read::DraftCompileError;
 mod pc_live;
 mod presence;
 mod room_commands;
@@ -396,12 +398,34 @@ pub(crate) struct TakeSideStateSnapshot {
     pub last_disk_flushed_non_pc: BTreeMap<String, String>,
 }
 
+/// Complete 9-tuple compile cache key (Contract 5.1, Gate B15).
+/// Any change to authority boot, session incarnation, file path, resolved ref, effective tree/review
+/// hash, same-tree `projection_gen`, CSS import path, dev provenance flag, or token prefix produces
+/// a distinct cache key.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CompileCacheKey {
+    pub authority_instance_id: String,
+    pub workspace_incarnation: u64,
+    pub pc_rel: String,
+    pub resolved_ref: String,
+    pub effective_tree_sha256: String,
+    pub projection_gen: u64,
+    pub css_import_path: Option<String>,
+    pub emit_dev_provenance: bool,
+    pub token_prefix: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Session {
     pub id: String,
     /// Monotonic incarnation ID assigned on every `open_session` so grants or handles bound to a
     /// prior closed session with the same `id` can never be replayed (`P1-02`).
     pub incarnation: u64,
+    /// Monotonic manifest version bumped on any state change affecting `LiveDraftManifest` (Contract 3.4, Gate B13).
+    pub manifest_version: u64,
+    /// Monotonic same-tree projection generation bumped whenever non-tree compile/projection inputs
+    /// change (fonts, global styles, token prefix, compiler flags, preview, roles, config, leases) (Gate A20/B15).
+    pub projection_gen: u64,
     pub title: String,
     pub engine: Option<String>,
     pub render_module_id: Option<String>,
@@ -425,12 +449,17 @@ pub struct Session {
     pub workspace: WorkspaceDocumentStore,
     /// Committed HTML lowering baseline (never mutated by ephemeral streaming chunks!).
     pub html_cache: BTreeMap<String, paperclip_html::HtmlCssOutput>,
-    /// Ephemeral HTML lowering cache active ONLY while live streaming buffers exist.
-    /// Dropped cleanly on `abort`, idle TTL expiry, or final `commit` so `html_cache` stays pure.
-    pub live_html_cache: Option<BTreeMap<String, paperclip_html::HtmlCssOutput>>,
-    /// Per-entry compiled engine payload cache keyed by `clean_path -> (session_rev, compiled_json)`.
-    /// Auto-invalidated whenever `self.rev` bumps and bypassed while streaming buffers are active.
-    pub compile_cache: BTreeMap<String, (u64, Arc<Value>)>,
+    /// Audience-partitioned ephemeral HTML lowering cache active ONLY while live streaming buffers
+    /// exist (Surface #27, keyed by `audience_key`, e.g. `"public"` or per-principal audience).
+    /// Dropped cleanly on `abort`, idle TTL expiry, or final `commit` so `html_cache` stays pure
+    /// and private audience overlays never bleed into public viewers.
+    pub live_html_cache: BTreeMap<String, BTreeMap<String, paperclip_html::HtmlCssOutput>>,
+    /// Per-entry compiled engine payload cache keyed by complete 9-tuple [`CompileCacheKey`] (Gate B15).
+    /// Auto-invalidated whenever tree SHA, `projection_gen`, or compile flags change and bypassed
+    /// while streaming buffers are active.
+    pub compile_cache: BTreeMap<CompileCacheKey, Arc<Value>>,
+    /// Read-lock-safe compiled draft `.pc` cache keyed by complete 9-tuple [`CompileCacheKey`] (Gate B15).
+    pub draft_compile_cache: CloneableMutex<BTreeMap<CompileCacheKey, Arc<Value>>>,
     /// Content-hashed parsed AST cache decoupled behind its own `Mutex` so read-only endpoints
     /// (`compile_pc_engine_arc`, `pc_inspect_node`, `pc_layer_tree`, `pc_interface`, `pc_outline`)
     /// only acquire `sessions.read()` instead of blocking the entire `SessionStore`.
@@ -2031,6 +2060,104 @@ impl SessionStore {
         Ok(cell.write_arc())
     }
 
+    /// Construct a `PublicAnonymous` [`ReaderContext`] bound to the session's current incarnation.
+    pub fn public_reader_context(
+        &self,
+        session_id: &str,
+    ) -> Result<dotwork_workspace_core::ReaderContext, String> {
+        let inc = self
+            .session_incarnation(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(dotwork_workspace_core::ReaderContext::public(
+            self.authority_instance_id.clone(),
+            inc,
+        ))
+    }
+
+    /// Construct a `TrustedLocalCaller` [`ReaderContext`] bound to the session's current incarnation.
+    pub fn trusted_local_reader_context(
+        &self,
+        session_id: &str,
+    ) -> Result<dotwork_workspace_core::ReaderContext, String> {
+        let inc = self
+            .session_incarnation(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(dotwork_workspace_core::ReaderContext {
+            authority_instance_id: self.authority_instance_id.clone(),
+            workspace_incarnation: inc,
+            auth: dotwork_workspace_core::ReaderAuth::TrustedLocalCaller,
+        })
+    }
+
+    /// Update `project_global_styles` on a session and bump `projection_gen` + `manifest_version`
+    /// so same-tree compile caches immediately refresh (Gate A20 & B15).
+    pub fn update_project_global_styles(
+        &self,
+        session_id: &str,
+        styles: Vec<String>,
+    ) -> Result<u64, String> {
+        let mut guard = self.write_session(session_id)?;
+        guard.project_global_styles = styles;
+        guard.bump_projection_gen();
+        Ok(guard.projection_gen)
+    }
+
+    /// Bump same-tree `projection_gen` (and `manifest_version`) and clear compile caches (Gate A20 & B15).
+    pub fn bump_session_projection_gen(&self, session_id: &str) -> Result<u64, String> {
+        let mut guard = self.write_session(session_id)?;
+        guard.bump_projection_gen();
+        Ok(guard.projection_gen)
+    }
+
+    /// Set ref and head-beat visibility on an existing Take (`ActorPrivate`, `SessionScoped`, `SystemHidden`).
+    pub fn set_take_visibility(
+        &self,
+        session_id: &str,
+        ref_name: &str,
+        ref_visibility: dotwork_workspace_core::RefVisibility,
+        beat_visibility: dotwork_workspace_core::BeatVisibility,
+    ) -> Result<(), String> {
+        let mut guard = self.write_session(session_id)?;
+        let h = guard.workspace.history_mut();
+        let beat_id = h
+            .resolve_ref(ref_name)
+            .ok_or_else(|| format!("Unknown Take ref `{ref_name}`."))?
+            .to_string();
+        h.set_ref_visibility(ref_name, ref_visibility);
+        h.set_beat_visibility(&beat_id, beat_visibility);
+        guard.bump_manifest_version();
+        Ok(())
+    }
+
+    /// Seed an audience-partitioned `live_html_cache` entry (Surface #27).
+    pub fn set_live_html_cache_partition(
+        &self,
+        session_id: &str,
+        audience_key: &str,
+        canvas: &str,
+        output: paperclip_html::HtmlCssOutput,
+    ) -> Result<(), String> {
+        let mut guard = self.write_session(session_id)?;
+        guard
+            .live_html_cache
+            .entry(audience_key.to_string())
+            .or_default()
+            .insert(canvas.to_string(), output);
+        Ok(())
+    }
+
+    /// Run a read-only projection closure through [`crate::projection::SessionProjection`].
+    pub fn with_session_projection<R>(
+        &self,
+        session_id: &str,
+        reader: &dotwork_workspace_core::ReaderContext,
+        f: impl FnOnce(&crate::projection::SessionProjection<'_>) -> R,
+    ) -> Result<R, String> {
+        let guard = self.read_session(session_id)?;
+        let proj = crate::projection::SessionProjection::new(&guard, reader);
+        Ok(f(&proj))
+    }
+
     /// Acquire a session write guard while atomically verifying its monotonic incarnation (`C6 P1-11`).
     pub(super) fn write_session_for_incarnation(
         &self,
@@ -2969,6 +3096,8 @@ impl SessionStore {
         let mut session = Session {
             id: id.clone(),
             incarnation,
+            manifest_version: 1,
+            projection_gen: 0,
             title,
             engine,
             render_module_id,
@@ -2987,8 +3116,9 @@ impl SessionStore {
             pc_entries,
             workspace,
             html_cache: BTreeMap::new(),
-            live_html_cache: None,
+            live_html_cache: BTreeMap::new(),
             compile_cache: BTreeMap::new(),
+            draft_compile_cache: CloneableMutex::new(BTreeMap::new()),
             pc_ast_cache: CloneableMutex::new(paperclip::ParsedDocCache::new()),
             diagnostics_cache: CloneableMutex::new(BTreeMap::new()),
             mount_index: crate::engine_policy::MountDependencyIndex::default(),
@@ -3356,7 +3486,7 @@ impl SessionStore {
             let pruned_streams = before_streams.saturating_sub(s.streaming_pc_buffers.len());
             if pruned_streams > 0 {
                 if s.streaming_pc_buffers.is_empty() {
-                    s.live_html_cache = None;
+                    s.clear_live_html_cache();
                 }
                 report.expired_streams_pruned = pruned_streams;
                 s.outbox
@@ -5058,7 +5188,65 @@ impl Session {
     pub(crate) fn evict_expired_streams(&mut self, now_ms: u64) {
         self.prune_idle_stream_slots(now_ms);
         if self.streaming_pc_buffers.is_empty() {
-            self.live_html_cache = None;
+            self.clear_live_html_cache();
+        }
+    }
+
+    pub fn has_live_html_cache(&self) -> bool {
+        !self.live_html_cache.is_empty()
+    }
+
+    pub fn live_html_cache_public(&self) -> Option<&BTreeMap<String, paperclip_html::HtmlCssOutput>> {
+        self.live_html_cache
+            .get(crate::projection::PUBLIC_AUDIENCE_KEY)
+    }
+
+    pub fn live_html_cache_for(
+        &self,
+        audience_key: &str,
+    ) -> Option<&BTreeMap<String, paperclip_html::HtmlCssOutput>> {
+        self.live_html_cache.get(audience_key)
+    }
+
+    pub fn clear_live_html_cache(&mut self) {
+        self.live_html_cache.clear();
+    }
+
+    pub fn bump_manifest_version(&mut self) {
+        self.manifest_version = self.manifest_version.saturating_add(1);
+    }
+
+    /// Bump `projection_gen` (and `manifest_version`) whenever same-tree projection inputs change
+    /// (fonts, global styles, token prefix, compiler flags, preview, roles, config, leases).
+    pub fn bump_projection_gen(&mut self) {
+        self.projection_gen = self.projection_gen.saturating_add(1);
+        self.manifest_version = self.manifest_version.saturating_add(1);
+        self.compile_cache.clear();
+        self.draft_compile_cache.lock().clear();
+    }
+
+    /// Construct the complete 9-tuple [`CompileCacheKey`] for a `.pc` compile (Gate B15).
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_cache_key(
+        &self,
+        authority_instance_id: &str,
+        pc_rel: &str,
+        resolved_ref: &str,
+        effective_tree_sha256: &str,
+        css_import_path: Option<&str>,
+        emit_dev_provenance: bool,
+        token_prefix: Option<&str>,
+    ) -> CompileCacheKey {
+        CompileCacheKey {
+            authority_instance_id: authority_instance_id.to_string(),
+            workspace_incarnation: self.incarnation,
+            pc_rel: pc_rel.to_string(),
+            resolved_ref: resolved_ref.to_string(),
+            effective_tree_sha256: effective_tree_sha256.to_string(),
+            projection_gen: self.projection_gen,
+            css_import_path: css_import_path.map(str::to_string),
+            emit_dev_provenance,
+            token_prefix: token_prefix.map(str::to_string),
         }
     }
 
@@ -5526,7 +5714,7 @@ impl Session {
     ///   `prev_live -> new committed html_cache` (zero duplicate nodes / index mismatch), then
     ///   drop `self.live_html_cache`.
     fn reconcile_live_html_after_commit(&mut self, report: &mut ReactorReport) {
-        if self.live_html_cache.is_none() {
+        if self.live_html_cache.is_empty() {
             return;
         }
         let now = now_epoch_ms();
@@ -5542,7 +5730,7 @@ impl Session {
         let canvases: Vec<String> = canvas_set.into_iter().collect();
         if canvases.is_empty() {
             if self.streaming_pc_buffers.is_empty() {
-                self.live_html_cache = None;
+                self.live_html_cache.clear();
             }
             return;
         }
@@ -5552,8 +5740,8 @@ impl Session {
             let live_view = self.workspace.history().live_view();
             let live_cache = self
                 .live_html_cache
-                .as_mut()
-                .expect("live_html_cache present");
+                .entry(crate::projection::PUBLIC_AUDIENCE_KEY.to_string())
+                .or_insert_with(|| self.html_cache.clone());
             let batch = crate::workspace_reactors::lower_and_diff_html_entries_with_overlays(
                 &live_view,
                 &canvases,
@@ -5573,8 +5761,9 @@ impl Session {
         } else {
             let prev_live = self
                 .live_html_cache
-                .take()
-                .expect("live_html_cache present");
+                .remove(crate::projection::PUBLIC_AUDIENCE_KEY)
+                .unwrap_or_default();
+            self.live_html_cache.clear();
             let mut bridged_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>> =
                 BTreeMap::new();
             let mut first_patches: Option<Vec<paperclip_html::HtmlPatch>> = None;

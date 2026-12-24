@@ -2099,11 +2099,19 @@ public component {comp_name} {{\n\
             let guard = self.read_session(session_id)?;
             let s = &*guard;
             let has_streaming = !s.streaming_pc_buffers.is_empty();
+            let main_tree_sha = s.workspace.history().live_tree_sha256().to_string();
+            let cache_key = s.compile_cache_key(
+                self.authority_instance_id(),
+                clean,
+                "main",
+                &main_tree_sha,
+                None,
+                false,
+                None,
+            );
             if !has_streaming {
-                if let Some((cached_rev, cached_val)) = s.compile_cache.get(clean) {
-                    if *cached_rev == s.rev {
-                        return Ok(Arc::clone(cached_val));
-                    }
+                if let Some(cached_val) = s.compile_cache.get(&cache_key) {
+                    return Ok(Arc::clone(cached_val));
                 }
             }
             let pc_files = s.effective_pc_files();
@@ -2324,8 +2332,17 @@ public component {comp_name} {{\n\
                     s.html_cache.insert(clean.to_string(), html_out);
                 }
                 s.mount_index.record_canvas_compile(clean, &compiled, &graph);
-                s.compile_cache
-                    .insert(clean.to_string(), (snap_rev, Arc::clone(&out)));
+                let main_tree_sha = s.workspace.history().live_tree_sha256().to_string();
+                let cache_key = s.compile_cache_key(
+                    self.authority_instance_id(),
+                    clean,
+                    "main",
+                    &main_tree_sha,
+                    None,
+                    false,
+                    None,
+                );
+                s.compile_cache.insert(cache_key, Arc::clone(&out));
             }
             out
         };
@@ -3113,7 +3130,7 @@ public component {comp_name} {{\n\
                         *g = g.saturating_add(1);
                         s.prune_idle_stream_slots(now_epoch_ms());
                         if s.streaming_pc_buffers.is_empty() {
-                            s.live_html_cache = None;
+                            s.clear_live_html_cache();
                         }
                     }
                     o
@@ -3430,7 +3447,10 @@ public component {comp_name} {{\n\
                 let mut revert_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>> =
                     BTreeMap::new();
                 let mut first_revert_patches: Option<Vec<paperclip_html::HtmlPatch>> = None;
-                if let Some(live_cache) = s.live_html_cache.as_mut() {
+                if let Some(live_cache) = s
+                    .live_html_cache
+                    .get_mut(crate::projection::PUBLIC_AUDIENCE_KEY)
+                {
                     for (canvas, committed_out) in &s.html_cache {
                         if let Some(ephemeral_out) = live_cache.get(canvas) {
                             let patches =
@@ -3444,7 +3464,7 @@ public component {comp_name} {{\n\
                         }
                     }
                 }
-                s.live_html_cache = None;
+                s.clear_live_html_cache();
                 let mut revert_artifacts = BTreeMap::new();
                 for key in s
                     .mount_index
@@ -3571,12 +3591,12 @@ public component {comp_name} {{\n\
             }
         }
 
-        // Seed isolated `live_html_cache` lazily from committed `s.html_cache` so streaming
-        // never contaminates the committed baseline!
-        if s.live_html_cache.is_none() {
-            s.live_html_cache = Some(s.html_cache.clone());
-        }
-        let live_cache = s.live_html_cache.as_mut().expect("live_html_cache seeded");
+        // Seed audience-partitioned `live_html_cache` lazily from committed `s.html_cache` so
+        // streaming never contaminates the committed baseline or other audiences!
+        let live_cache = s
+            .live_html_cache
+            .entry(crate::projection::PUBLIC_AUDIENCE_KEY.to_string())
+            .or_insert_with(|| s.html_cache.clone());
         let batch = crate::workspace_reactors::lower_and_diff_html_entries_with_overlays(
             &mem,
             &html_entries,

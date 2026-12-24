@@ -102,6 +102,11 @@ export function liveSignalTopicsForEvent(
     case 'command_applied':
       return ['pc'];
     case 'staging_updated':
+    case 'staging.updated':
+    case 'staging.proposed':
+    case 'staging.previewed':
+    case 'staging.applied':
+    case 'staging.discarded':
     case 'variation_proposed':
     case 'variation_previewed':
     case 'variation_applied':

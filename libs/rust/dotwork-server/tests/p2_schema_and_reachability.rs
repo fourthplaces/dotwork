@@ -921,7 +921,22 @@ fn p2_gate_f1a_private_take_graft_preserves_visibility_and_metadata_across_resta
     // Trigger hydration via live_draft_manifest
     let _ = store2.live_draft_manifest(&sid2, Some("take/secret")).unwrap();
 
-    let main_beats = store2.history_beats(&sid2).unwrap();
+    // Phase 6 privacy verification: public `history_beats` MUST hide the grafted private Take beat!
+    let public_beats = store2.history_beats(&sid2).unwrap();
+    assert!(
+        !public_beats["beats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["label"].as_str() == Some("alice-secret-label")),
+        "public history_beats must hide grafted ActorPrivate beat"
+    );
+
+    // Authorized trusted-local reader sees the grafted beat with full preserved privacy metadata!
+    let local_reader = store2.trusted_local_reader_context(&sid2).unwrap();
+    let main_beats = store2
+        .history_beats_for_reader(&sid2, &local_reader)
+        .unwrap();
     let grafted_beat = main_beats["beats"]
         .as_array()
         .unwrap()

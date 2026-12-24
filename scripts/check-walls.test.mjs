@@ -765,3 +765,33 @@ test('wall 29 forbids retired sessions/disk_tx.rs, escape hatch, set_preview_png
   });
   assert.equal(good.status, 0, good.output);
 });
+
+test('wall 30 enforces 27-surface privacy projection boundaries across routes, MCP, presence, and history', () => {
+  const bad = check({
+    'libs/rust/dotwork-server/src/mcp/bad_dispatch.rs':
+      'pub fn f(obs: &Obs) { for p in &obs.staging.proposals {} }\n',
+    'libs/rust/dotwork-server/src/session_routes/bad_route.rs':
+      'pub fn r(h: &H, s: &S) { let _ = h.refs().clone(); let _ = h.beats(); let _ = s.history().beats(); }\n',
+    'libs/rust/dotwork-server/src/sessions/presence.rs':
+      'pub fn obs(s: &S) -> O { O { staging: s.staging.clone() } }\n',
+    'libs/rust/dotwork-server/src/sessions/history.rs':
+      'pub fn takes(s: &S) { let _ = s.workspace.history().refs().clone(); let _ = summarize_active_takes(s.workspace.history()); }\n',
+    'libs/rust/dotwork-server/src/session_routes/sources_and_pc.rs':
+      'pub async fn get_exploration_artifact() { let _ = "private, immutable, max-age=31536000"; }\n',
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /wall 30 .*bad_dispatch\.rs.*obs\.staging\.proposals/, bad.output);
+  assert.match(bad.output, /wall 30 .*bad_route\.rs.*\.refs\(\)\.clone/, bad.output);
+  assert.match(bad.output, /wall 30 .*bad_route\.rs.*\.beats\(\)/, bad.output);
+  assert.match(bad.output, /wall 30 .*presence\.rs.*s\.staging\.clone/, bad.output);
+  assert.match(bad.output, /wall 30 .*history\.rs.*\.refs\(\)\.clone/, bad.output);
+  assert.match(bad.output, /wall 30 .*history\.rs.*summarize_active_takes/, bad.output);
+  assert.match(bad.output, /wall 30 .*sources_and_pc\.rs.*private, no-store/, bad.output);
+
+  // Positive control: projection/ and mutation/ internals may inspect raw graph state directly.
+  const good = check({
+    'libs/rust/dotwork-server/src/projection/ok_view.rs':
+      'pub fn v(h: &H) { let _ = h.refs().clone(); let _ = h.beats(); }\n',
+  });
+  assert.equal(good.status, 0, good.output);
+});

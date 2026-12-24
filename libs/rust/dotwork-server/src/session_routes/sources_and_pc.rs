@@ -865,24 +865,50 @@ pub(super) fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LiveDraftCompilePcQuery {
+    #[serde(default, alias = "strictRef")]
+    pub(super) strict_ref: Option<String>,
+}
+
 pub(super) async fn post_live_draft_compile_pc(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    Query(query): Query<LiveDraftCompilePcQuery>,
     Json(body): Json<LiveDraftCompilePcRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let ref_name = parse_optional_draft_ref(body.ref_name.as_deref())
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    let strict_ref = matches!(
+        query.strict_ref.as_deref().map(str::trim),
+        Some("1" | "true" | "TRUE" | "yes")
+    );
     store
-        .live_draft_compile_pc(
+        .live_draft_compile_pc_with_options(
             &id,
             &body.pc_path,
             ref_name,
             body.css_import_path.as_deref(),
             body.emit_dev_provenance,
             body.token_prefix.as_deref(),
+            strict_ref,
         )
         .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
+        .map_err(|e| match e {
+            crate::sessions::DraftCompileError::RefNotFound { ref_name } => (
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "ok": false,
+                    "code": "RefNotFound",
+                    "refName": ref_name,
+                    "error": format!("Draft ref `{ref_name}` not found."),
+                })),
+            ),
+            crate::sessions::DraftCompileError::Other(msg) => {
+                (StatusCode::BAD_REQUEST, Json(json!({ "error": msg })))
+            }
+        })
 }
 
 pub(super) async fn get_live_draft_file(
@@ -2832,7 +2858,10 @@ pub(super) async fn get_exploration_artifact(
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, media_type),
-                (header::CACHE_CONTROL, "private, immutable, max-age=31536000".to_string()),
+                (
+                    header::CACHE_CONTROL,
+                    crate::projection::cache_control_for_artifact(false).to_string(),
+                ),
             ],
             bytes,
         )

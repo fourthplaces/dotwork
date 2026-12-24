@@ -572,7 +572,7 @@ impl SessionStore {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
             let now = now_epoch_ms();
-            let first_live_frame = s.live_html_cache.is_none();
+            let first_live_frame = !s.has_live_html_cache();
             s.evict_expired_streams(now);
             // M30 (`P1-03`): Reject reusing an active whole-file stream ID for component-slice
             // streaming, and key slices by `(actor_id, stream_id, path, component_name)` so

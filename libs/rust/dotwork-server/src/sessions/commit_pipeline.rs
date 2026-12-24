@@ -36,7 +36,7 @@ pub(super) struct SessionRollbackSnapshot {
     pub prev_removed_designs: BTreeMap<String, SessionDesign>,
     pub prev_pc_entries: Vec<PcEntrypoint>,
     pub prev_html_cache: BTreeMap<String, paperclip_html::HtmlCssOutput>,
-    pub prev_live_html_cache: Option<BTreeMap<String, paperclip_html::HtmlCssOutput>>,
+    pub prev_live_html_cache: BTreeMap<String, BTreeMap<String, paperclip_html::HtmlCssOutput>>,
     pub prev_mount_index: MountDependencyIndex,
     pub prev_engine: Option<String>,
     pub prev_render_module_id: Option<String>,

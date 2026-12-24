@@ -13,10 +13,24 @@ impl SessionStore {
     /// Observe live Studio state, strictly scoping focus & `live_studio_attached` to the
     /// live UI window eligible for `window_id` so headless/paired agents never read another
     /// bound window's active file, selection, or canvas.
+    ///
+    /// Gate G12 (Surface #9): projects staged variations through [`crate::projection::SessionProjection`]
+    /// for the public/default reader so private proposals NEVER leak via `observe_for_window` or MCP!
     pub fn observe_for_window(
         &self,
         session_id: &str,
         window_id: Option<&str>,
+    ) -> Result<SessionObservation, String> {
+        let reader = self.public_reader_context(session_id)?;
+        self.observe_for_window_as_reader(session_id, window_id, &reader)
+    }
+
+    /// Reader-authorized observation of live Studio state (Contract 4.2, Surface #9).
+    pub fn observe_for_window_as_reader(
+        &self,
+        session_id: &str,
+        window_id: Option<&str>,
+        reader: &dotwork_workspace_core::ReaderContext,
     ) -> Result<SessionObservation, String> {
         let now = now_epoch_ms();
         let guard = self.read_session(session_id)?;
@@ -51,11 +65,12 @@ impl SessionStore {
                 }
             }
         }
+        let projected_staging = crate::projection::SessionProjection::new(s, reader).staging();
         Ok(SessionObservation {
             snapshot: s.snapshot_json(),
             focus,
             awareness: s.unified_presence_list(now),
-            staging: s.staging.clone(),
+            staging: projected_staging,
             preview_png: s.preview_png(),
             live_studio_attached,
         })

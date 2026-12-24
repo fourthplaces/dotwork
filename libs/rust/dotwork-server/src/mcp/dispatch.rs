@@ -620,7 +620,7 @@ pub async fn dispatch_session_tool(
             if render_previews && store.live_bridge().has_live_client(&sid) {
                 let obs = store.observe(&sid)?;
                 let mut frames = Vec::new();
-                for p in &obs.staging.proposals {
+                for p in obs.staging.public_only_projection().proposals {
                     let plan = CapturePlan::Single {
                         at_secs: None,
                         preview_patch: Some(p.patch.clone()),

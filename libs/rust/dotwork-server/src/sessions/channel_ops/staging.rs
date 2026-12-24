@@ -558,6 +558,13 @@ impl SessionStore {
             if proposal.id.trim().is_empty() {
                 proposal.id = format!("draft-{now_ms}-{}", s.staging.proposals.len() + 1);
             }
+            let was_public = s
+                .staging
+                .proposals
+                .iter()
+                .find(|p| p.id == proposal.id)
+                .map(|existing| !existing.private)
+                .unwrap_or(false);
             if let Some(existing) = s.staging.proposals.iter().find(|p| p.id == proposal.id) {
                 if existing.private
                     && existing.origin != principal_id
@@ -577,7 +584,10 @@ impl SessionStore {
             let (filtered, _) = enforce_locks(&proposal.patch, &s.focus.locked_params);
             proposal.patch = filtered;
             let stored = install_staged_proposal_into_session(workspace_id, s, proposal)?;
-            let emit_public = !stored.private;
+            // Gate G11: Emit replacement public snapshot both when storing a public draft AND
+            // when a previously public proposal transitions to private (so public viewers remove
+            // ONLY the privatized proposal without globally discarding sibling public proposals!).
+            let emit_public = !stored.private || was_public;
             (s.rev, stored, emit_public)
         };
 

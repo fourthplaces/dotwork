@@ -108,30 +108,25 @@ fn resolve_pick_source_metadata(
 }
 
 impl SessionStore {
-    /// Full DAG history state: beats, named Takes (`refs`), live beat ID, tree SHA-256, and undo cursor.
+    /// Full DAG history state projected for the public/default reader (Contract 4.2, Surface #18).
+    /// Excludes `ActorPrivate`, `SessionScoped`, and ownerless `SystemHidden` (`explore/*`) refs/beats,
+    /// preserves Gate C1 compaction provenance split, and redacts Gate F2 `before` fields on public beats
+    /// forked/promoted from private parents.
     pub fn history_beats(&self, session_id: &str) -> Result<Value, String> {
+        let reader = self.public_reader_context(session_id)?;
+        self.history_beats_for_reader(session_id, &reader)
+    }
+
+    /// Full DAG history state projected strictly for `reader` via [`crate::projection::SessionProjection`].
+    pub fn history_beats_for_reader(
+        &self,
+        session_id: &str,
+        reader: &dotwork_workspace_core::ReaderContext,
+    ) -> Result<Value, String> {
         self.ensure_persisted_drafts_hydrated_for_ref(session_id, None)?;
         let guard = self.read_session(session_id)?;
         let s = &*guard;
-        let h = s.workspace.history();
-        let public_refs: std::collections::BTreeMap<_, _> = h
-            .refs()
-            .iter()
-            .filter(|(name, _)| !name.starts_with(super::exploration::EXPLORATION_TAKE_PREFIX))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        Ok(json!({
-            "rev": s.rev,
-            "liveBeatId": h.live_beat_id(),
-            "liveTreeSha256": h.live_tree_sha256(),
-            "undoCursor": h.undo_cursor(),
-            "canUndo": h.can_undo(),
-            "canRedo": h.can_redo(),
-            "refs": public_refs,
-            "beats": h.beats(),
-            "blobCount": h.blob_count(),
-            "treeCount": h.tree_count(),
-        }))
+        Ok(crate::projection::SessionProjection::new(s, reader).history_beats_json())
     }
 
     /// Read a historical asset directly from `beat_id`'s immutable `TreeView` (zero live bleed).
@@ -141,8 +136,23 @@ impl SessionStore {
         beat_id: &str,
         key: &str,
     ) -> Result<Option<Vec<u8>>, String> {
+        let reader = self.public_reader_context(session_id)?;
+        self.history_asset_at_beat_for_reader(session_id, beat_id, key, &reader)
+    }
+
+    pub fn history_asset_at_beat_for_reader(
+        &self,
+        session_id: &str,
+        beat_id: &str,
+        key: &str,
+        reader: &dotwork_workspace_core::ReaderContext,
+    ) -> Result<Option<Vec<u8>>, String> {
         let guard = self.read_session(session_id)?;
         let s = &*guard;
+        let proj = crate::projection::SessionProjection::new(s, reader);
+        if proj.project_beat(beat_id).is_none() {
+            return Err(format!("Unknown beat `{beat_id}`."));
+        }
         let h = s.workspace.history();
         let view = h
             .project_beat(beat_id)
@@ -165,14 +175,22 @@ impl SessionStore {
         target: crate::code_bundler::BundleTarget,
     ) -> Result<crate::code_bundler::BundleOutput, String> {
         let clean = crate::code_bundler::normalize_code_path(rel_path)?;
+        let reader = self.public_reader_context(session_id)?;
         let code_files = {
             let guard = self.read_session(session_id)?;
             let s = &*guard;
             let h = s.workspace.history();
             let view = match beat_id.map(str::trim).filter(|b| !b.is_empty()) {
-                Some(bid) => h
-                    .project_beat(bid)
-                    .ok_or_else(|| format!("Unknown beat `{bid}`."))?,
+                Some(bid) => {
+                    if crate::projection::SessionProjection::new(s, &reader)
+                        .project_beat(bid)
+                        .is_none()
+                    {
+                        return Err(format!("Unknown beat `{bid}`."));
+                    }
+                    h.project_beat(bid)
+                        .ok_or_else(|| format!("Unknown beat `{bid}`."))?
+                }
                 None => h.live_view(),
             };
             view.text_map_under("code/")
@@ -188,14 +206,22 @@ impl SessionStore {
         rel_path: &str,
     ) -> Result<crate::code_bundler::BundleOutput, String> {
         let clean = crate::code_bundler::normalize_code_path(rel_path)?;
+        let reader = self.public_reader_context(session_id)?;
         let engine_files = {
             let guard = self.read_session(session_id)?;
             let s = &*guard;
             let h = s.workspace.history();
             let view = match beat_id.map(str::trim).filter(|b| !b.is_empty()) {
-                Some(bid) => h
-                    .project_beat(bid)
-                    .ok_or_else(|| format!("Unknown beat `{bid}`."))?,
+                Some(bid) => {
+                    if crate::projection::SessionProjection::new(s, &reader)
+                        .project_beat(bid)
+                        .is_none()
+                    {
+                        return Err(format!("Unknown beat `{bid}`."));
+                    }
+                    h.project_beat(bid)
+                        .ok_or_else(|| format!("Unknown beat `{bid}`."))?
+                }
                 None => h.live_view(),
             };
             view.text_map_under("engines/")
@@ -207,11 +233,26 @@ impl SessionStore {
         ))
     }
 
-    /// Content-addressed blob lookup across ALL historical beats and Takes (zero 404s on deleted assets!).
+    /// Content-addressed blob lookup across reader-authorized beats and Takes (Surface #19).
+    /// Blobs reachable ONLY from private or hidden (`explore/*`) beats fail closed as `Ok(None)`.
     pub fn history_blob(&self, session_id: &str, sha256: &str) -> Result<Option<(Vec<u8>, String)>, String> {
+        let reader = self.public_reader_context(session_id)?;
+        self.history_blob_for_reader(session_id, sha256, &reader)
+    }
+
+    pub fn history_blob_for_reader(
+        &self,
+        session_id: &str,
+        sha256: &str,
+        reader: &dotwork_workspace_core::ReaderContext,
+    ) -> Result<Option<(Vec<u8>, String)>, String> {
         self.ensure_persisted_drafts_hydrated_for_ref(session_id, None)?;
         let guard = self.read_session(session_id)?;
         let s = &*guard;
+        let proj = crate::projection::SessionProjection::new(s, reader);
+        if !proj.is_blob_authorized(sha256) {
+            return Ok(None);
+        }
         let h = s.workspace.history();
         let Some(bytes) = h.blob_store().get(sha256) else {
             return Ok(None);
@@ -226,13 +267,24 @@ impl SessionStore {
         Ok(Some((bytes.to_vec(), media_type)))
     }
 
-    /// Build a client-local bidirectional [`crate::history_engine::PatchTapeWindow`] (with derived
-    /// `changed_virt_ids` spotlights, immutable asset blob URLs, script hashes & `visual_magnitude` timelapse pacing).
+    /// Build a client-local bidirectional [`crate::history_engine::PatchTapeWindow`] strictly over
+    /// reader-authorized beats (Surface #18).
     pub fn history_patch_tape(
         &self,
         session_id: &str,
         canvas_path: &str,
         beat_ids: Option<Vec<String>>,
+    ) -> Result<Value, String> {
+        let reader = self.public_reader_context(session_id)?;
+        self.history_patch_tape_for_reader(session_id, canvas_path, beat_ids, &reader)
+    }
+
+    pub fn history_patch_tape_for_reader(
+        &self,
+        session_id: &str,
+        canvas_path: &str,
+        beat_ids: Option<Vec<String>>,
+        reader: &dotwork_workspace_core::ReaderContext,
     ) -> Result<Value, String> {
         self.ensure_persisted_drafts_hydrated_for_ref(session_id, None)?;
         // Snapshot the Arc-backed history DAG under the read lock, then drop the lock before
@@ -240,8 +292,15 @@ impl SessionStore {
         let (history_snapshot, ids) = {
             let guard = self.read_session(session_id)?;
             let s = &*guard;
+            let proj = crate::projection::SessionProjection::new(s, reader);
             let h = s.workspace.history();
-            let ids = beat_ids.unwrap_or_else(|| h.beats().iter().map(|b| b.id.clone()).collect());
+            let ids: Vec<String> = match beat_ids {
+                Some(requested) => requested
+                    .into_iter()
+                    .filter(|bid| proj.project_beat(bid).is_some())
+                    .collect(),
+                None => proj.authorized_beats().into_iter().map(|b| b.id).collect(),
+            };
             (h.clone(), ids)
         };
         let blob_base = match self.http_base() {
@@ -611,8 +670,13 @@ impl SessionStore {
                     return Err(format!("Failed to persist take creation to disk: {err}"));
                 }
             };
-            let refs = s.workspace.history().refs().clone();
-            let active_takes = summarize_active_takes(s.workspace.history());
+            s.bump_manifest_version();
+            let pub_reader = dotwork_workspace_core::ReaderContext::public(
+                self.authority_instance_id().to_string(),
+                s.incarnation,
+            );
+            let (active_takes, refs) =
+                crate::projection::SessionProjection::new(s, &pub_reader).active_takes_and_refs();
             let out = json!({
                 "refName": ref_key,
                 "beatId": base_beat,
@@ -672,8 +736,13 @@ impl SessionStore {
                     return Err(format!("Failed to persist take deletion to disk: {err}"));
                 }
             };
-            let refs = s.workspace.history().refs().clone();
-            let active_takes = summarize_active_takes(s.workspace.history());
+            s.bump_manifest_version();
+            let pub_reader = dotwork_workspace_core::ReaderContext::public(
+                self.authority_instance_id().to_string(),
+                s.incarnation,
+            );
+            let (active_takes, refs) =
+                crate::projection::SessionProjection::new(s, &pub_reader).active_takes_and_refs();
             let out = json!({
                 "refName": ref_key,
                 "deleted": deleted,
@@ -873,8 +942,13 @@ impl SessionStore {
                 }
             };
             s.maybe_auto_compact_and_prune();
-            let refs = s.workspace.history().refs().clone();
-            let active_takes = summarize_active_takes(s.workspace.history());
+            s.bump_manifest_version();
+            let pub_reader = dotwork_workspace_core::ReaderContext::public(
+                self.authority_instance_id().to_string(),
+                s.incarnation,
+            );
+            let (active_takes, refs) =
+                crate::projection::SessionProjection::new(s, &pub_reader).active_takes_and_refs();
             let effective_tree_sha =
                 super::live_draft::effective_ref_revision_hash(s, ref_key, &outcome.tree_sha256);
             let out = json!({
@@ -1082,8 +1156,13 @@ impl SessionStore {
                 }
             };
             s.maybe_auto_compact_and_prune();
-            let refs = s.workspace.history().refs().clone();
-            let active_takes = summarize_active_takes(s.workspace.history());
+            s.bump_manifest_version();
+            let pub_reader = dotwork_workspace_core::ReaderContext::public(
+                self.authority_instance_id().to_string(),
+                s.incarnation,
+            );
+            let (active_takes, refs) =
+                crate::projection::SessionProjection::new(s, &pub_reader).active_takes_and_refs();
             let next_effective_sha =
                 super::live_draft::effective_ref_revision_hash(s, ref_key, &outcome.tree_sha256);
             let resolved_vec: Vec<String> = target_paths.into_iter().collect();
@@ -2439,12 +2518,18 @@ impl SessionStore {
                 s.workspace.history_mut(),
                 opts,
             )?;
+            s.bump_manifest_version();
+            let pub_reader = dotwork_workspace_core::ReaderContext::public(
+                self.authority_instance_id().to_string(),
+                s.incarnation,
+            );
+            let proj = crate::projection::SessionProjection::new(s, &pub_reader);
             let h = s.workspace.history();
             let dag_val = json!({
                 "rev": s.rev,
                 "liveBeatId": h.live_beat_id(),
-                "beatCount": h.beats().len(),
-                "refs": h.refs(),
+                "beatCount": proj.authorized_beats().len(),
+                "refs": proj.authorized_refs(),
             });
             (s.rev, report, dag_val)
         };
@@ -2452,10 +2537,16 @@ impl SessionStore {
             if !rep.branches_imported.is_empty() {
                 if let Some(guard) = self.try_read_session(session_id) {
                     let s = &*guard;
-                    let h = s.workspace.history();
+                    let pub_reader = dotwork_workspace_core::ReaderContext::public(
+                        self.authority_instance_id().to_string(),
+                        s.incarnation,
+                    );
+                    let (active_takes, refs) =
+                        crate::projection::SessionProjection::new(s, &pub_reader)
+                            .active_takes_and_refs();
                     let ev = json!({
-                        "refs": h.refs(),
-                        "activeTakes": summarize_active_takes(h),
+                        "refs": refs,
+                        "activeTakes": active_takes,
                     });
                     drop(guard);
                     self.emit(session_id, "takes_updated", rev, ev);
@@ -2474,10 +2565,14 @@ impl SessionStore {
     pub fn history_brief_summary(&self, session_id: &str) -> Option<Value> {
         let _ = self.ensure_persisted_drafts_hydrated_for_ref(session_id, None);
         let s = self.try_read_session(session_id)?;
-        let h = s.workspace.history();
-        let active_takes = summarize_active_takes(h);
-        let annotated_beats: Vec<Value> = h
-            .beats()
+        let pub_reader = dotwork_workspace_core::ReaderContext::public(
+            self.authority_instance_id().to_string(),
+            s.incarnation,
+        );
+        let proj = crate::projection::SessionProjection::new(&s, &pub_reader);
+        let (active_takes, _) = proj.active_takes_and_refs();
+        let authorized_beats = proj.authorized_beats();
+        let annotated_beats: Vec<Value> = authorized_beats
             .iter()
             .filter(|b| b.bookmarked || !b.notes.is_empty())
             .map(|b| {
@@ -2492,8 +2587,8 @@ impl SessionStore {
             })
             .collect();
         Some(json!({
-            "liveBeatId": h.live_beat_id(),
-            "beatCount": h.beats().len(),
+            "liveBeatId": s.workspace.history().live_beat_id(),
+            "beatCount": authorized_beats.len(),
             "activeTakes": active_takes,
             "annotatedBeats": annotated_beats,
         }))
@@ -2652,18 +2747,4 @@ fn effective_hash_pending_and_refs_for_pick(
     Ok((hash, pending, matching_refs))
 }
 
-fn summarize_active_takes(h: &crate::history_engine::GraphHistoryStore) -> Vec<Value> {
-    h.refs()
-        .iter()
-        .filter(|(name, _)| name.as_str() != MAIN_REF)
-        .map(|(name, bid)| {
-            let beat = h.get_beat(bid);
-            json!({
-                "refName": name,
-                "beatId": bid,
-                "label": beat.map(|b| b.label.as_str()).unwrap_or(""),
-                "author": beat.map(|b| b.author.as_str()).unwrap_or(""),
-            })
-        })
-        .collect()
-}
+// (`summarize_active_takes` retired in Phase 6 — all active-take summaries route through `crate::projection::SessionProjection::active_takes_and_refs`.)

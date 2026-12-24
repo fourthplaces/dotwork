@@ -2228,6 +2228,87 @@ for (const pcFile of studioPcFiles) {
   }
 }
 
+// Wall 30 (Phase 6 — 27-Surface Privacy Projection Boundary):
+// Enforces that production adapters (`session_routes/`, `mcp/`, `live_views.rs`, `channel_routes.rs`,
+// `sessions/presence.rs`, `sessions/history.rs`, `sessions/live_draft_read.rs`) never bypass
+// `crate::projection::{ReaderAuthorizedGraphView, SessionProjection}` with raw `.refs().clone()`,
+// raw `&obs.staging.proposals`, raw `staging: s.staging.clone()`, retired `summarize_active_takes`,
+// or public-cache headers on private exploration artifacts.
+{
+  for (const f of all) {
+    if (!f.rel.startsWith('libs/rust/dotwork-server/src/') || !f.rel.endsWith('.rs')) continue;
+    if (f.rel.endsWith('/tests.rs') || f.rel.includes('/tests/')) continue;
+    if (
+      f.rel.startsWith('libs/rust/dotwork-server/src/projection/') ||
+      f.rel.startsWith('libs/rust/dotwork-server/src/mutation/') ||
+      f.rel.startsWith('libs/rust/dotwork-server/src/history_engine/')
+    ) {
+      continue;
+    }
+    const stripped = stripCommentsPreservingStrings(f.text);
+    const prodCode = stripped.split(/#\[\s*cfg\s*\(\s*test\s*\)\s*\]/)[0];
+    if (/&obs\.staging\.proposals\b/.test(prodCode)) {
+      fail(
+        30,
+        f,
+        'raw `&obs.staging.proposals` access is forbidden under Wall 30 (project through SessionProjection / public_only_projection)',
+      );
+    }
+    if (/\bsummarize_active_takes\s*\(/.test(prodCode)) {
+      fail(
+        30,
+        f,
+        'retired unprojected `summarize_active_takes(...)` is forbidden under Wall 30 (use SessionProjection::active_takes_and_refs)',
+      );
+    }
+    if (f.rel === 'libs/rust/dotwork-server/src/sessions/presence.rs' && /\bstaging\s*:\s*s\.staging\.clone\s*\(\s*\)/.test(prodCode)) {
+      fail(
+        30,
+        f,
+        'raw `staging: s.staging.clone()` in observe_for_window leaks private proposals (use SessionProjection::staging)',
+      );
+    }
+    const isRouteOrMcpAdapter =
+      f.rel.startsWith('libs/rust/dotwork-server/src/session_routes/') ||
+      f.rel.startsWith('libs/rust/dotwork-server/src/mcp/') ||
+      f.rel === 'libs/rust/dotwork-server/src/live_views.rs' ||
+      f.rel === 'libs/rust/dotwork-server/src/channel_routes.rs';
+    if (isRouteOrMcpAdapter) {
+      if (/\.refs\s*\(\s*\)\s*\.clone\s*\(\s*\)/.test(prodCode)) {
+        fail(
+          30,
+          f,
+          'raw `.refs().clone()` in route/MCP adapter bypasses ReaderAuthorizedGraphView (Wall 30)',
+        );
+      }
+      if (/\bh\.beats\s*\(\s*\)/.test(prodCode) || /\.history\s*\(\s*\)\s*\.beats\s*\(\s*\)/.test(prodCode)) {
+        fail(
+          30,
+          f,
+          'raw unprojected `.beats()` access in route/MCP adapter bypasses ReaderAuthorizedGraphView (Wall 30)',
+        );
+      }
+      if (
+        f.rel === 'libs/rust/dotwork-server/src/session_routes/sources_and_pc.rs' &&
+        /fn\s+get_exploration_artifact[\s\S]{0,900}max-age=/.test(prodCode)
+      ) {
+        fail(
+          30,
+          f,
+          'get_exploration_artifact must emit `Cache-Control: private, no-store` via cache_control_for_artifact(false) (Wall 30)',
+        );
+      }
+    }
+    if (f.rel === 'libs/rust/dotwork-server/src/sessions/history.rs' && /\.refs\s*\(\s*\)\s*\.clone\s*\(\s*\)/.test(prodCode)) {
+      fail(
+        30,
+        f,
+        'raw `.refs().clone()` in sessions/history.rs leaks private/hidden refs (use SessionProjection::active_takes_and_refs)',
+      );
+    }
+  }
+}
+
 if (broken.length > 0) {
   console.error(
     `The walls are broken in ${broken.length} place${broken.length === 1 ? '' : 's'}:\n` +
@@ -2236,4 +2317,4 @@ if (broken.length > 0) {
   process.exit(1);
 }
 
-console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–27, 29).`);
+console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–27, 29–30).`);

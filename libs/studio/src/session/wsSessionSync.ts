@@ -37,6 +37,7 @@ import {
   selectHtmlCanvasCommand,
   selectMountedArtifactsCommand,
 } from './pcHtmlUpdate.ts';
+import { createLosslessStagingProjector, type StagingProjectionAction } from './stagingProjector.ts';
 import type { LiveCssEnvelope, LiveCssOverlayController } from './pcSelfHostHmr.ts';
 import {
   filterDoodleStrokesForDoc,
@@ -202,6 +203,7 @@ async function compositeDoodlesOntoPngAsync(
 export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
   const { sessionClient } = deps;
   const hydrator = deps.payloadHydrator ?? createCompiledPayloadHydrator();
+  const stagingProjector = createLosslessStagingProjector();
   let disposed = false;
   let engineReloadGen = 0;
 
@@ -248,6 +250,56 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
       patch: null,
       apply: false,
     });
+  };
+
+  const applyStagingProjection = (action: StagingProjectionAction) => {
+    const projectId = deps.getProject().id;
+    if (action.kind === 'noop') return;
+    if (action.kind === 'replace') {
+      if (action.restoreBaseline) {
+        restoreBaseline();
+      } else if (action.previewPatch) {
+        deps.studio.actions.requestVariationPreview({
+          projectId,
+          patch: action.previewPatch,
+          apply: false,
+        });
+      }
+      deps.studio.contexts.session.in.stagingUpdated({ staging: action.staging });
+      return;
+    }
+    if (action.kind === 'preview') {
+      if (action.restoreBaseline) {
+        restoreBaseline();
+      } else if (action.previewPatch) {
+        deps.studio.actions.requestVariationPreview({
+          projectId,
+          patch: action.previewPatch,
+          apply: false,
+        });
+      }
+      deps.studio.contexts.session.in.stagingPreviewChanged({
+        previewingId: action.previewingId,
+      });
+      return;
+    }
+    if (action.kind === 'apply') {
+      if (action.target) {
+        deps.studio.actions.requestVariationPreview({
+          projectId,
+          patch: action.target.patch,
+          apply: true,
+        });
+      } else if (action.restoreBaseline) {
+        restoreBaseline();
+      }
+      deps.studio.contexts.session.in.stagingCleared();
+      return;
+    }
+    if (action.kind === 'clear') {
+      restoreBaseline();
+      deps.studio.contexts.session.in.stagingCleared();
+    }
   };
 
   const handleCaptureRequest = async ({
@@ -1129,6 +1181,27 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         return;
       }
 
+      if (
+        ev.eventType === 'staging_updated' ||
+        ev.eventType === 'staging.updated' ||
+        ev.eventType === 'staging.proposed' ||
+        ev.eventType === 'staging.previewed' ||
+        ev.eventType === 'staging.applied' ||
+        ev.eventType === 'staging.discarded'
+      ) {
+        const action = stagingProjector.project(
+          {
+            seq: ev.seq,
+            rev: ev.rev,
+            eventType: ev.eventType,
+            payload,
+          },
+          deps.getState().session.staging,
+        );
+        applyStagingProjection(action);
+        return;
+      }
+
       if (ev.eventType !== 'command_applied') return;
       const cmd = typeof payload.command === 'string' ? payload.command : '';
       const origin = typeof payload.origin === 'string' ? payload.origin : '';
@@ -1198,49 +1271,22 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         host?.authoring?.undo?.();
       } else if (cmd === 'redo') {
         host?.authoring?.redo?.();
-      } else if (cmd === 'variations.propose') {
-        const raw = Array.isArray(p.variations) ? (p.variations as VariationProposal[]) : [];
-        const normalized = raw.map((v, idx) => ({
-          ...v,
-          id: v.id || `var-${idx + 1}`,
-        }));
-        restoreBaseline();
-        deps.studio.contexts.session.in.stagingUpdated({
-          staging: { proposals: normalized, previewingId: null },
-        });
-      } else if (cmd === 'variations.preview') {
-        const vid = typeof p.variationId === 'string' && p.variationId ? p.variationId : null;
-        const cur = deps.getState().session.staging;
-        if (!vid) {
-          restoreBaseline();
-        } else {
-          const target = cur.proposals.find((item) => item.id === vid);
-          if (target) {
-            deps.studio.actions.requestVariationPreview({
-              projectId,
-              patch: target.patch,
-              apply: false,
-            });
-          }
-        }
-        deps.studio.contexts.session.in.stagingPreviewChanged({ previewingId: vid });
-      } else if (cmd === 'variations.apply') {
-        const vid = typeof p.variationId === 'string' ? p.variationId : '';
-        const cur = deps.getState().session.staging;
-        const target = cur.proposals.find((item) => item.id === vid);
-        if (target) {
-          deps.studio.actions.requestVariationPreview({
-            projectId,
-            patch: target.patch,
-            apply: true,
-          });
-        } else {
-          restoreBaseline();
-        }
-        deps.studio.contexts.session.in.stagingCleared();
-      } else if (cmd === 'variations.discard') {
-        restoreBaseline();
-        deps.studio.contexts.session.in.stagingCleared();
+      } else if (
+        cmd === 'variations.propose' ||
+        cmd === 'variations.preview' ||
+        cmd === 'variations.apply' ||
+        cmd === 'variations.discard'
+      ) {
+        const action = stagingProjector.project(
+          {
+            seq: ev.seq,
+            rev: ev.rev,
+            eventType: ev.eventType,
+            payload,
+          },
+          deps.getState().session.staging,
+        );
+        applyStagingProjection(action);
       }
     },
   });

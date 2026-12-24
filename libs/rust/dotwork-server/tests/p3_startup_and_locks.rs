@@ -194,7 +194,20 @@ fn p3_gate_a1_and_f1b_stage_only_exact_resume_and_offline_private_graft() {
         ),
     }
 
-    let beats = store3.history_beats(&sid3).unwrap();
+    // Phase 6: public `history_beats` hides the grafted ActorPrivate beat; trusted-local reader sees full metadata.
+    let public_beats = store3.history_beats(&sid3).unwrap();
+    assert!(
+        !public_beats["beats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["label"].as_str() == Some("alice-stage-only")),
+        "public history_beats must hide grafted ActorPrivate beat"
+    );
+    let local_reader = store3.trusted_local_reader_context(&sid3).unwrap();
+    let beats = store3
+        .history_beats_for_reader(&sid3, &local_reader)
+        .unwrap();
     let grafted = beats["beats"]
         .as_array()
         .unwrap()
