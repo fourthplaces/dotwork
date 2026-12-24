@@ -535,15 +535,20 @@ for (const f of all) {
         'wgpu',
         'naga',
       ]) {
-        if (new RegExp(`^\\s*(?:${bad}(?:\\.workspace)?\\s*=|\\[(?:dev-|build-)?dependencies\\.${bad}\\])`, 'm').test(f.text)) {
+        if (
+          new RegExp(
+            `(?:^\\s*(?:${bad}(?:\\.workspace)?\\s*=|\\[(?:dev-|build-)?dependencies\\.${bad}\\])|\\bpackage\\s*=\\s*["']${bad}["'])`,
+            'm',
+          ).test(f.text)
+        ) {
           fail(15, f, `dotwork-workspace-core Cargo.toml depends on ${bad} (must stay pure zero-I/O)`);
         }
       }
     } else if (f.rel.startsWith('libs/rust/dotwork-workspace-core/src/') && f.rel.endsWith('.rs')) {
       for (const [label, re] of [
-        ['std::fs', /\bstd::(?:fs\b|\{[^}]*\bfs\b)/],
-        ['std::net', /\bstd::(?:net\b|\{[^}]*\bnet\b)/],
-        ['std::process', /\bstd::(?:process\b|\{[^}]*\bprocess\b)/],
+        ['std::fs', /(?:::)?\bstd::(?:fs\b|\{[^}]*\bfs\b)/],
+        ['std::net', /(?:::)?\bstd::(?:net\b|\{[^}]*\bnet\b)/],
+        ['std::process', /(?:::)?\bstd::(?:process\b|\{[^}]*\bprocess\b)/],
         ['std::time::SystemTime', /\bSystemTime\b/],
         ['tokio', /\btokio(?:::|\b\s*;)/],
         ['rusqlite', /\brusqlite(?:::|\b\s*;)/],
@@ -552,8 +557,8 @@ for (const f of all) {
       }
     }
   }
-  // Wall 15g (Workspace Store Isolation): libs/rust/dotwork-workspace-store owns single-owner OS lock,
-  // SQLite WAL ledger, durable host-disk publisher, and WorkspaceCommitKernel — zero HTTP/axum/server/GPU deps.
+  // Wall 15g (Workspace Store Isolation): libs/rust/dotwork-workspace-store owns OS-boundary
+  // project-root locking and symlink-free host path containment — zero HTTP/axum/server/GPU deps.
   if (f.rel.startsWith('libs/rust/dotwork-workspace-store/')) {
     if (f.rel.endsWith('Cargo.toml')) {
       for (const bad of [
@@ -568,7 +573,12 @@ for (const f of all) {
         'paperclip-html',
         'paperclip-native',
       ]) {
-        if (new RegExp(`^\\s*(?:${bad}(?:\\.workspace)?\\s*=|\\[(?:dev-|build-)?dependencies\\.${bad}\\])`, 'm').test(f.text)) {
+        if (
+          new RegExp(
+            `(?:^\\s*(?:${bad}(?:\\.workspace)?\\s*=|\\[(?:dev-|build-)?dependencies\\.${bad}\\])|\\bpackage\\s*=\\s*["']${bad}["'])`,
+            'm',
+          ).test(f.text)
+        ) {
           fail(15, f, `dotwork-workspace-store Cargo.toml depends on ${bad} (must stay HTTP/server/GPU-free)`);
         }
       }

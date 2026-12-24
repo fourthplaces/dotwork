@@ -70,7 +70,110 @@ pub(in crate::sessions) fn build_live_staged_proposal_basis(
 
 /// Lower a [`VariationProposal`] into canonical, algebraically invertible [`StateOp`]s
 /// after strictly validating every path and `BlobStore` reference upfront (zero partial mutation!).
-fn lower_variation_to_state_ops(
+/// Canonical staged-proposal installation shared by `/channel` upsert, legacy `variations.upsert`,
+/// bulk `variations.propose`, and `synthesize_from_sources` (`C7 P1-08`):
+/// validates `base_rev`, canonicalizes `.pc` paths ONCE, captures target existence + `IncarnationId`,
+/// stamps a monotonic `staged_seq`, and mints an `attest` receipt so every proposal in `s.staging`
+/// carries a non-null server-owned identity fence.
+pub(crate) fn install_staged_proposal_into_session(
+    workspace_id: &str,
+    s: &mut super::Session,
+    mut proposal: VariationProposal,
+) -> Result<VariationProposal, String> {
+    if let Some(br) = proposal.base_rev {
+        dotwork_workspace_core::validate_base_rev(Some(br), s.rev)?;
+    }
+    if proposal.base_rev.is_none() {
+        proposal.base_rev = Some(s.rev);
+    }
+    let mut normalized_pc_ops = Vec::with_capacity(proposal.pc_ops.len());
+    let mut target_existed: BTreeMap<String, bool> = BTreeMap::new();
+    let mut target_incarnations: BTreeMap<String, Option<u64>> = BTreeMap::new();
+    for sop in &proposal.pc_ops {
+        match sop {
+            StateOp::Pc { path, op } => {
+                let rel = if proposal.pc_paths_normalized {
+                    path.clone()
+                } else {
+                    s.normalize_pc_rel(path)
+                };
+                if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+                    return Err(format!("Invalid .pc path \"{path}\"."));
+                }
+                target_existed
+                    .entry(rel.clone())
+                    .or_insert_with(|| s.workspace.read_text(&format!("pc/{rel}")).is_some());
+                target_incarnations
+                    .entry(rel.clone())
+                    .or_insert_with(|| s.pc_current_incarnation(&rel).map(|id| id.0));
+                normalized_pc_ops.push(StateOp::Pc {
+                    path: rel,
+                    op: op.clone(),
+                });
+            }
+            StateOp::PcReplace { path, content } => {
+                let rel = if proposal.pc_paths_normalized {
+                    path.clone()
+                } else {
+                    s.normalize_pc_rel(path)
+                };
+                if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+                    return Err(format!("Invalid .pc path \"{path}\"."));
+                }
+                target_existed
+                    .entry(rel.clone())
+                    .or_insert_with(|| s.workspace.read_text(&format!("pc/{rel}")).is_some());
+                target_incarnations
+                    .entry(rel.clone())
+                    .or_insert_with(|| s.pc_current_incarnation(&rel).map(|id| id.0));
+                normalized_pc_ops.push(StateOp::PcReplace {
+                    path: rel,
+                    content: content.clone(),
+                });
+            }
+            StateOp::PcRemove { path } => {
+                let rel = if proposal.pc_paths_normalized {
+                    path.clone()
+                } else {
+                    s.normalize_pc_rel(path)
+                };
+                if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+                    return Err(format!("Invalid .pc path \"{path}\"."));
+                }
+                target_existed
+                    .entry(rel.clone())
+                    .or_insert_with(|| s.workspace.read_text(&format!("pc/{rel}")).is_some());
+                target_incarnations
+                    .entry(rel.clone())
+                    .or_insert_with(|| s.pc_current_incarnation(&rel).map(|id| id.0));
+                normalized_pc_ops.push(StateOp::PcRemove { path: rel });
+            }
+            other => normalized_pc_ops.push(other.clone()),
+        }
+    }
+    proposal.pc_ops = normalized_pc_ops;
+    proposal.pc_paths_normalized = true;
+    proposal.staged_pc_target_existed = target_existed;
+    proposal.staged_pc_target_incarnations = target_incarnations;
+
+    s.staging.next_staged_seq = s.staging.next_staged_seq.saturating_add(1);
+    let seq = s.staging.next_staged_seq;
+    s.staging.staged_seqs.insert(proposal.id.clone(), seq);
+    if let Some(receipt) = build_staged_proposal_attest_receipt(workspace_id, &proposal) {
+        s.staging.staged_receipts.insert(proposal.id.clone(), receipt);
+    } else {
+        s.staging.staged_receipts.remove(&proposal.id);
+    }
+
+    if let Some(existing) = s.staging.proposals.iter_mut().find(|p| p.id == proposal.id) {
+        *existing = proposal.clone();
+    } else {
+        s.staging.proposals.push(proposal.clone());
+    }
+    Ok(proposal)
+}
+
+pub(crate) fn lower_variation_to_state_ops(
     store: &SessionStore,
     workspace_id: &str,
     s: &Session,
@@ -390,14 +493,14 @@ impl SessionStore {
         mut proposal: VariationProposal,
     ) -> Result<(u64, VariationProposal), String> {
         let now_ms = now_epoch_ms();
-        let (principal_id, policy) = {
+        let (principal_id, policy, expected_incarnation) = {
             let guard = self.read_session(workspace_id)?;
             let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             authorize_command(sess.principal.policy, WorkspaceCommandKind::DocMutate)?;
-            (sess.principal.id.clone(), sess.principal.policy)
+            (sess.principal.id.clone(), sess.principal.policy, s.incarnation)
         };
         self.rate_limiter
             .lock()
@@ -412,8 +515,18 @@ impl SessionStore {
         }
 
         let (rev, stored, emit_public) = {
-            let mut guard = self.write_session(workspace_id)?;
+            let mut guard =
+                self.write_session_for_incarnation(workspace_id, Some(expected_incarnation))?;
             let s = &mut *guard;
+            let live_sess = s
+                .roster_session(session_id)
+                .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
+            authorize_command(live_sess.principal.policy, WorkspaceCommandKind::DocMutate)?;
+            if live_sess.principal.id != principal_id || live_sess.principal.policy != policy {
+                return Err(format!(
+                    "Channel session \"{session_id}\" identity changed before staging upsert."
+                ));
+            }
             if proposal.id.trim().is_empty() {
                 proposal.id = format!("draft-{now_ms}-{}", s.staging.proposals.len() + 1);
             }
@@ -431,112 +544,13 @@ impl SessionStore {
                     proposal.base_rev = existing.base_rev;
                 }
             }
-            if let Some(br) = proposal.base_rev {
-                dotwork_workspace_core::validate_base_rev(Some(br), s.rev)?;
-            }
-            if proposal.base_rev.is_none() {
-                proposal.base_rev = Some(s.rev);
-            }
             proposal.origin = principal_id;
             proposal.status = "pending".to_string();
             let (filtered, _) = enforce_locks(&proposal.patch, &s.focus.locked_params);
             proposal.patch = filtered;
-
-            // M35 (`P0-02`): Bind every Paperclip target path to its typed canonical relative path
-            // and capture target existence ONCE at staging admission so verify and apply NEVER
-            // re-normalize a raw path onto a different file after concurrent deletions!
-            let mut normalized_pc_ops = Vec::with_capacity(proposal.pc_ops.len());
-            let mut target_existed: BTreeMap<String, bool> = BTreeMap::new();
-            let mut target_incarnations: BTreeMap<String, Option<u64>> = BTreeMap::new();
-            for sop in &proposal.pc_ops {
-                match sop {
-                    StateOp::Pc { path, op } => {
-                        let rel = if proposal.pc_paths_normalized {
-                            path.clone()
-                        } else {
-                            s.normalize_pc_rel(path)
-                        };
-                        if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
-                            return Err(format!("Invalid .pc path \"{path}\"."));
-                        }
-                        target_existed
-                            .entry(rel.clone())
-                            .or_insert_with(|| s.workspace.read_text(&format!("pc/{rel}")).is_some());
-                        target_incarnations
-                            .entry(rel.clone())
-                            .or_insert_with(|| s.pc_current_incarnation(&rel).map(|id| id.0));
-                        normalized_pc_ops.push(StateOp::Pc {
-                            path: rel,
-                            op: op.clone(),
-                        });
-                    }
-                    StateOp::PcReplace { path, content } => {
-                        let rel = if proposal.pc_paths_normalized {
-                            path.clone()
-                        } else {
-                            s.normalize_pc_rel(path)
-                        };
-                        if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
-                            return Err(format!("Invalid .pc path \"{path}\"."));
-                        }
-                        target_existed
-                            .entry(rel.clone())
-                            .or_insert_with(|| s.workspace.read_text(&format!("pc/{rel}")).is_some());
-                        target_incarnations
-                            .entry(rel.clone())
-                            .or_insert_with(|| s.pc_current_incarnation(&rel).map(|id| id.0));
-                        normalized_pc_ops.push(StateOp::PcReplace {
-                            path: rel,
-                            content: content.clone(),
-                        });
-                    }
-                    StateOp::PcRemove { path } => {
-                        let rel = if proposal.pc_paths_normalized {
-                            path.clone()
-                        } else {
-                            s.normalize_pc_rel(path)
-                        };
-                        if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
-                            return Err(format!("Invalid .pc path \"{path}\"."));
-                        }
-                        target_existed
-                            .entry(rel.clone())
-                            .or_insert_with(|| s.workspace.read_text(&format!("pc/{rel}")).is_some());
-                        target_incarnations
-                            .entry(rel.clone())
-                            .or_insert_with(|| s.pc_current_incarnation(&rel).map(|id| id.0));
-                        normalized_pc_ops.push(StateOp::PcRemove { path: rel });
-                    }
-                    other => normalized_pc_ops.push(other.clone()),
-                }
-            }
-            proposal.pc_ops = normalized_pc_ops;
-            proposal.pc_paths_normalized = true;
-            proposal.staged_pc_target_existed = target_existed;
-            proposal.staged_pc_target_incarnations = target_incarnations;
-
-            // C6 (`P0-02` + `P1-01`): Stamp a server-owned monotonic `staged_seq` AND issue an
-            // unforgeable `dotwork-workspace-core` (`attest`) receipt bound to `(workspace_id,
-            // proposal.id, base_rev, touched_paths, pc_incarnations)` so concurrent replacement
-            // (`V1 -> V2`), discard, or delete+recreate drift can NEVER be clobbered by an in-flight apply!
-            s.staging.next_staged_seq = s.staging.next_staged_seq.saturating_add(1);
-            let seq = s.staging.next_staged_seq;
-            s.staging.staged_seqs.insert(proposal.id.clone(), seq);
-            if let Some(receipt) =
-                build_staged_proposal_attest_receipt(workspace_id, &proposal)
-            {
-                s.staging.staged_receipts.insert(proposal.id.clone(), receipt);
-            } else {
-                s.staging.staged_receipts.remove(&proposal.id);
-            }
-
-            if let Some(existing) = s.staging.proposals.iter_mut().find(|p| p.id == proposal.id) {
-                *existing = proposal.clone();
-            } else {
-                s.staging.proposals.push(proposal.clone());
-            }
-            let emit_public = !proposal.private;
-            (s.rev, proposal, emit_public)
+            let stored = install_staged_proposal_into_session(workspace_id, s, proposal)?;
+            let emit_public = !stored.private;
+            (s.rev, stored, emit_public)
         };
 
         if emit_public {
@@ -560,13 +574,13 @@ impl SessionStore {
         pc_path: &str,
         pc_content: &str,
     ) -> Result<Value, String> {
-        let clean = pc_path.trim().trim_start_matches('/').trim_start_matches("pc/");
-        if clean.is_empty() {
+        let trimmed = pc_path.trim();
+        if trimmed.is_empty() {
             return Err("pc_path must not be empty.".to_string());
         }
         self.dry_run_verify_pc_batch(
             workspace_id,
-            &[(clean.to_string(), pc_content.to_string())],
+            &[(trimmed.to_string(), pc_content.to_string())],
         )
     }
 
@@ -593,11 +607,10 @@ impl SessionStore {
         let mut parsed_paths: Vec<String> = Vec::new();
 
         for (raw_path, pc_content) in staged_files {
-            let clean = raw_path
-                .trim()
-                .trim_start_matches('/')
-                .trim_start_matches("pc/");
-            if clean.is_empty() {
+            // C7 (`P2-05`): Preserve nested `pc/` prefixes via session canonical normalization!
+            let clean = s.normalize_pc_rel(raw_path);
+            let clean = clean.as_str();
+            if clean.is_empty() || clean.contains("..") || clean.contains('\\') {
                 return Err("pc_path must not be empty.".to_string());
             }
             let existing_target = pc_sources
@@ -1014,18 +1027,28 @@ impl SessionStore {
         session_id: &str,
         variation_id: Option<&str>,
     ) -> Result<(u64, usize), String> {
-        let (principal_id, policy) = {
+        let (principal_id, policy, expected_incarnation) = {
             let guard = self.read_session(workspace_id)?;
             let s = &*guard;
             let sess = s
                 .roster_session(session_id)
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             authorize_command(sess.principal.policy, WorkspaceCommandKind::DocMutate)?;
-            (sess.principal.id.clone(), sess.principal.policy)
+            (sess.principal.id.clone(), sess.principal.policy, s.incarnation)
         };
         let (rev, removed) = {
-            let mut guard = self.write_session(workspace_id)?;
+            let mut guard =
+                self.write_session_for_incarnation(workspace_id, Some(expected_incarnation))?;
             let s = &mut *guard;
+            let live_sess = s
+                .roster_session(session_id)
+                .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
+            authorize_command(live_sess.principal.policy, WorkspaceCommandKind::DocMutate)?;
+            if live_sess.principal.id != principal_id || live_sess.principal.policy != policy {
+                return Err(format!(
+                    "Channel session \"{session_id}\" identity changed before staging discard."
+                ));
+            }
             let before = s.staging.proposals.len();
             if let Some(vid) = variation_id {
                 if let Some(existing) = s.staging.proposals.iter().find(|p| p.id == vid) {

@@ -1996,20 +1996,33 @@ export function mountLiveDesignBarApp(
     es.onmessage = (ev: MessageEvent<string>) => {
       try {
         const frame = JSON.parse(ev.data) as {
-          kind?: string;
+          type?: string;
           cursor?: string;
         };
-        if (frame.kind === 'revoke') {
+        // C7 (`P1-01`, `P2-03`): Rust `live-view` serializes frames with `#[serde(tag = "type")]`.
+        // Advance `liveManifestCursor` ONLY AFTER `refreshConfig()` succeeds (or on `unchanged`).
+        if (frame.type === 'revoke') {
           es.close();
           if (liveManifestSource === es) liveManifestSource = null;
           return;
         }
-        if (typeof frame.cursor === 'string' && frame.cursor.length > 0) {
-          liveManifestCursor = frame.cursor;
+        const incomingCursor =
+          typeof frame.cursor === 'string' && frame.cursor.length > 0 ? frame.cursor : '';
+        if (frame.type === 'unchanged') {
+          if (incomingCursor) liveManifestCursor = incomingCursor;
+          return;
         }
-        if (frame.kind === 'replace') {
+        if (frame.type === 'replace') {
           dropFlightCss();
-          void refreshConfig();
+          void refreshConfig()
+            .then(() => {
+              if (incomingCursor && liveManifestSource === es && !destroyed) {
+                liveManifestCursor = incomingCursor;
+              }
+            })
+            .catch(() => {
+              // Do not advance cursor when refresh failed so reconnect re-fetches!
+            });
         }
       } catch {
         // ignore malformed frame

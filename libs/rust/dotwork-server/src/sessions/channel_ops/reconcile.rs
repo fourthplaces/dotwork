@@ -30,7 +30,7 @@ pub(in crate::sessions) fn sanitize_workspace_write_path(raw: &str, allow_code: 
 /// `reconcile_channel_batch_with_epoch_inner` so staged proposal identity, replacement/discard
 /// races, `attest` incarnation receipts, and post-commit staging cleanup ALL execute inside ONE
 /// session write lock (kills C4 audit P0-02 + wires `dotwork-workspace-core` receipts live!).
-pub(super) struct StagedProposalApplyGuard<'a> {
+pub(in crate::sessions) struct StagedProposalApplyGuard<'a> {
     pub variation_id: &'a str,
     pub expected_seq: Option<u64>,
     pub is_private: bool,
@@ -118,7 +118,7 @@ impl SessionStore {
             return Err("reconcile_channel_batch requires at least one StateOp.".to_string());
         }
         let now_ms = now_epoch_ms();
-        let (sess_snapshot, actor) = {
+        let (sess_snapshot, actor, expected_incarnation) = {
             let guard = self.read_session(workspace_id)?;
             let s = &*guard;
             let sess = s
@@ -127,12 +127,57 @@ impl SessionStore {
                 .clone();
             authorize_command(sess.principal.policy, WorkspaceCommandKind::DocMutate)?;
             let actor = actor_from_session(&sess);
-            (sess, actor)
+            (sess, actor, s.incarnation)
         };
         self.rate_limiter
             .lock()
             .check_and_record(&sess_snapshot.principal.id, RateBucketKind::DocMutate, now_ms)?;
 
+        self.reconcile_actor_batch_with_epoch_inner(
+            workspace_id,
+            Some(session_id),
+            Some(expected_incarnation),
+            sess_snapshot.principal.is_delegated(),
+            &actor,
+            label,
+            base_epoch,
+            base_rev,
+            ops,
+            tx_group_id,
+            thread_id,
+            pc_paths_normalized,
+            staged_guard,
+        )
+    }
+
+    /// Canonical actor-level reconciled commit kernel shared by BOTH `/channel` batch mutations
+    /// AND legacy `variations.apply` (`C7 P0-05`, `P1-10`):
+    /// - Fences read->write handoff on `expected_incarnation` AND re-verifies live channel session
+    ///   membership & policy under the write lock
+    /// - Enforces non-null monotonic `staged_seq` + `attest` receipt + incarnation drift guard
+    /// - Runs `resolve_stale_pc_replace`, `prepare_batch_for_session_with_extra_paths`,
+    ///   `commit_validated_state_ops`, and `record_committed_with_meta` uniformly!
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::sessions) fn reconcile_actor_batch_with_epoch_inner(
+        &self,
+        workspace_id: &str,
+        channel_session_id: Option<&str>,
+        expected_incarnation: Option<u64>,
+        delegated_origin: bool,
+        actor: &Actor,
+        label: &str,
+        base_epoch: Option<u64>,
+        base_rev: Option<u64>,
+        ops: Vec<StateOp>,
+        tx_group_id: Option<String>,
+        thread_id: Option<String>,
+        pc_paths_normalized: bool,
+        staged_guard: Option<StagedProposalApplyGuard<'_>>,
+    ) -> Result<ChannelBatchOutcome, String> {
+        if ops.is_empty() {
+            return Err("reconcile_channel_batch requires at least one StateOp.".to_string());
+        }
+        let now_ms = now_epoch_ms();
         let (doc_hint, source_ids_hint) = extract_source_ids_from_ops(&ops);
 
         let (
@@ -141,9 +186,21 @@ impl SessionStore {
             minted_entries,
             reactor_events,
         ) = {
-            let mut guard = self.write_session(workspace_id)?;
+            let mut guard =
+                self.write_session_for_incarnation(workspace_id, expected_incarnation)?;
             let s = &mut *guard;
-            s.roster.get_mut().touch(session_id, now_ms);
+            if let Some(sid) = channel_session_id {
+                let live_sess = s
+                    .roster_session(sid)
+                    .ok_or_else(|| format!("Unknown channel session \"{sid}\"."))?;
+                authorize_command(live_sess.principal.policy, WorkspaceCommandKind::DocMutate)?;
+                if live_sess.principal.id != actor.id {
+                    return Err(format!(
+                        "Channel session \"{sid}\" identity changed before mutation."
+                    ));
+                }
+                s.roster.get_mut().touch(sid, now_ms);
+            }
 
             if let Some(exp_epoch) = base_epoch {
                 if exp_epoch != s.epoch {
@@ -161,15 +218,15 @@ impl SessionStore {
                 }
             }
 
-            // C6 (`P0-02` + `P1-01`): Validate staged proposal identity (rejecting any concurrent
-            // replacement `V1 -> V2` or discard between locks!), target existence, per-file
-            // `IncarnationId`, AND `dotwork-workspace-core` (`attest`) receipt ATOMICALLY under
-            // the write lock immediately before staging/publication!
+            // C6 (`P0-02` + `P1-01`) + C7 (`P1-08`): Validate staged proposal identity requiring
+            // a real non-null monotonic `staged_seq` (NEVER matching `None == None`!), target
+            // existence, per-file `IncarnationId`, AND `dotwork-workspace-core` (`attest`) receipt!
             if let Some(ref sg) = staged_guard {
                 let current_prop = s.staging.find(sg.variation_id);
                 let live_seq = s.staging.staged_seqs.get(sg.variation_id).copied();
                 let identity_matches = current_prop
                     .is_some_and(|p| p.private == sg.is_private)
+                    && live_seq.is_some()
                     && live_seq == sg.expected_seq;
                 if !identity_matches {
                     return Ok(ChannelBatchOutcome::Rejected {
@@ -257,8 +314,8 @@ impl SessionStore {
 
             let induced_meta_paths = s.compute_induced_meta_field_paths(&ops, true);
             match s.reconciler.prepare_batch_for_session_with_extra_paths(
-                &actor,
-                Some(session_id),
+                actor,
+                channel_session_id,
                 label,
                 effective_base_rev,
                 s.rev,
@@ -292,8 +349,8 @@ impl SessionStore {
                         &self.blobs,
                         &self.reactors,
                         &allowed,
-                        &actor,
-                        Some(session_id),
+                        actor,
+                        channel_session_id,
                         label,
                         validated_ops,
                         now_ms,
@@ -317,7 +374,7 @@ impl SessionStore {
                         rev,
                         now_ms,
                         actor.clone(),
-                        Some(session_id.to_string()),
+                        channel_session_id.map(str::to_string),
                         tx_group_id.clone(),
                         label,
                         committed.forward_applied,
@@ -335,16 +392,18 @@ impl SessionStore {
                         .cloned()
                         .or(doc_hint)
                         .unwrap_or_else(|| "workspace".to_string());
-                    let implicit_frame = s.roster.get_mut().record_implicit_edit_presence(
-                        session_id,
-                        epoch,
-                        rev,
-                        &implicit_doc,
-                        source_ids_hint,
-                        label.to_string(),
-                        thread_id.as_deref(),
-                        now_ms,
-                    );
+                    let implicit_frame = channel_session_id.and_then(|sid| {
+                        s.roster.get_mut().record_implicit_edit_presence(
+                            sid,
+                            epoch,
+                            rev,
+                            &implicit_doc,
+                            source_ids_hint,
+                            label.to_string(),
+                            thread_id.as_deref(),
+                            now_ms,
+                        )
+                    });
 
                     // Deterministic server-minted Step + Revision entries when `thread_id` is explicit.
                     let mut minted = Vec::new();
@@ -380,7 +439,7 @@ impl SessionStore {
                                 })
                                 .collect(),
                             mentions: Vec::new(),
-                            delegated_origin: sess_snapshot.principal.is_delegated(),
+                            delegated_origin,
                             source_ids: Vec::new(),
                             pc_files_touched: changed_files.clone(),
                             quick_replies: Vec::new(),
@@ -388,7 +447,7 @@ impl SessionStore {
                             to: Vec::new(),
                             attachments: Vec::new(),
                             blocks: Vec::new(),
-                            author_session_id: Some(session_id.to_string()),
+                            author_session_id: channel_session_id.map(str::to_string),
                             reactions: BTreeMap::new(),
                         };
                         let (stored_step, ins_s) = s.room.append_message(step_msg, now_ms);
@@ -414,7 +473,7 @@ impl SessionStore {
                                 value: entry.id.clone(),
                             }],
                             mentions: Vec::new(),
-                            delegated_origin: sess_snapshot.principal.is_delegated(),
+                            delegated_origin,
                             source_ids: Vec::new(),
                             pc_files_touched: changed_files.clone(),
                             quick_replies: Vec::new(),
@@ -422,7 +481,7 @@ impl SessionStore {
                             to: Vec::new(),
                             attachments: Vec::new(),
                             blocks: Vec::new(),
-                            author_session_id: Some(session_id.to_string()),
+                            author_session_id: channel_session_id.map(str::to_string),
                             reactions: BTreeMap::new(),
                         };
                         let (stored_rev, ins_r) = s.room.append_message(rev_msg, now_ms);
@@ -446,19 +505,19 @@ impl SessionStore {
                             s.staging.staged_seqs.remove(sg.variation_id);
                             s.staging.staged_receipts.remove(sg.variation_id);
                         } else {
-                            // C6 audit (`P0-05`): Remove ONLY public proposals whose exact
-                            // `(id, staged_seq)` matches the pre-apply snapshot so a sibling
-                            // public proposal replaced (`B1 -> B2`) between locks is NEVER deleted!
+                            // C6 audit (`P0-05`) + C7 (`P1-08`): Remove ONLY public proposals whose
+                            // exact non-null `(id, staged_seq)` matches the pre-apply snapshot!
                             let mut removed_ids = Vec::new();
                             s.staging.proposals.retain(|p| {
                                 if p.private {
                                     return true;
                                 }
                                 let live_seq = s.staging.staged_seqs.get(&p.id).copied();
-                                let matches_snap = sg
-                                    .public_snapshot_seqs
-                                    .get(&p.id)
-                                    .is_some_and(|exp_seq| *exp_seq == live_seq);
+                                let matches_snap = live_seq.is_some()
+                                    && sg
+                                        .public_snapshot_seqs
+                                        .get(&p.id)
+                                        .is_some_and(|exp_seq| *exp_seq == live_seq);
                                 if matches_snap {
                                     removed_ids.push(p.id.clone());
                                     false
@@ -515,7 +574,7 @@ impl SessionStore {
                     "rev": rev,
                     "txId": tx_id,
                     "txGroupId": tx_group_id,
-                    "sessionId": session_id,
+                    "sessionId": channel_session_id,
                     "changedFiles": changed_files,
                     "affectedFiles": affected_files,
                     "idRemap": id_remap,

@@ -1050,3 +1050,373 @@ async fn c6_server_audit_p0_and_p1_regression_gates() {
         std::env::remove_var("DOTWORK_HISTORY_DIR");
     }
 }
+
+/// C8 live-server release gates proving real production server behavior for:
+/// - `P0-05`: Legacy `variations.apply` rejects intervening peer edits on the same `.pc` file
+/// - `P1-01`: Real Rust HTTP `/draft/live-manifest` SSE emits `type: "replace"` and `type: "revoke"`
+/// - `P1-02`: Direct `undo()` after restart hydrates persisted history WITHOUT calling `live_draft_manifest` first
+/// - `P1-03`: Restart resumption establishes a reconciler floor so pre-restart stale `baseRev` fails closed
+/// - `P1-09`: Per-actor `undo_actor` carries its concurrency revision basis and rejects overwriting a peer's edit
+/// - `P1-15`: Direct `pc.selectEntry` commits cleanly into workspace metadata (no silent divergence)
+#[tokio::test]
+async fn c8_single_authority_and_live_server_gates() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev_hist = std::env::var("DOTWORK_HISTORY_DIR").ok();
+    let prev_locks = std::env::var("DOTWORK_DEST_LOCKS_DIR").ok();
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().to_path_buf();
+    std::env::set_var("DOTWORK_HISTORY_DIR", base.join("hist-c8"));
+    std::env::set_var("DOTWORK_DEST_LOCKS_DIR", base.join("locks-c8"));
+
+    // 1. P0-05 + P1-09 + P1-15
+    {
+        let proj = base.join("c8-legacy-and-undo");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        fs::write(
+            proj.join("project.json"),
+            r##"{"format":"dotwork.project","version":1,"id":"c8-p0","title":"C8P0","engine":"html","activeDesignId":"d1","designs":[],"pcDir":"pc","pcEntries":[{"id":"card","path":"card.pc","target":"html","label":"Card","active":true},{"id":"other","path":"other.pc","target":"html","label":"Other","active":false}]}"##,
+        )
+        .unwrap();
+        fs::write(
+            proj.join("pc/card.pc"),
+            "public component Card {\n  render div { text \"v1\" }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            proj.join("pc/other.pc"),
+            "public component Other {\n  render div { text \"other\" }\n}\n",
+        )
+        .unwrap();
+
+        let store = make_store(vec![proj.clone()]);
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+
+        // Stage a legacy `variations.propose` replacing `card.pc` at rev 1
+        let (rev_staged, _) = store
+            .dispatch_command(
+                &sid,
+                "variations.propose",
+                &serde_json::json!({
+                    "variations": [{
+                        "id": "v-legacy-p0-05",
+                        "label": "Alice legacy replace",
+                        "baseRev": 1,
+                        "pcOps": [StateOp::PcReplace {
+                            path: "card.pc".into(),
+                            content: "public component Card {\n  render div { text \"alice-stale\" }\n}\n".into(),
+                        }]
+                    }]
+                }),
+                "human:alice",
+                None,
+            )
+            .unwrap();
+        assert!(rev_staged >= 1);
+
+        // Bob makes a conflicting edit to `card.pc` on main
+        let bob_outcome = store
+            .reconcile_batch(
+                &sid,
+                Actor::from_origin("human:bob"),
+                "Bob edit",
+                None,
+                vec![StateOp::PcReplace {
+                    path: "card.pc".into(),
+                    content: "public component Card {\n  render div { text \"bob-live\" }\n}\n"
+                        .into(),
+                }],
+                ConflictPolicy::RejectOnConflict,
+            )
+            .unwrap();
+        assert!(matches!(bob_outcome.status, ReconcileStatus::Committed { .. }));
+
+        // Legacy `variations.apply` MUST reject Alice's stale full replacement instead of clobbering Bob!
+        let apply_res = store.dispatch_command(
+            &sid,
+            "variations.apply",
+            &serde_json::json!({ "variationId": "v-legacy-p0-05" }),
+            "human:alice",
+            None,
+        );
+        assert!(
+            apply_res.is_err(),
+            "C8 P0-05: legacy variations.apply MUST reject stale replacement over Bob's edit, got: {apply_res:?}"
+        );
+        let live_after = fs::read_to_string(proj.join("pc/card.pc")).unwrap();
+        assert!(
+            live_after.contains("bob-live"),
+            "C8 P0-05: Bob's live card.pc MUST survive rejected legacy variations.apply, got: {live_after}"
+        );
+
+        // P1-09: Alice edits `other.pc` -> Bob overwrites `other.pc` -> Alice's `undo_actor`
+        // MUST reject overwriting Bob's later edit (NOT silently reset it)!
+        let alice_other = store
+            .reconcile_batch(
+                &sid,
+                Actor::from_origin("human:alice"),
+                "Alice other edit",
+                None,
+                vec![StateOp::PcReplace {
+                    path: "other.pc".into(),
+                    content: "public component Other {\n  render div { text \"alice-v2\" }\n}\n"
+                        .into(),
+                }],
+                ConflictPolicy::RejectOnConflict,
+            )
+            .unwrap();
+        assert!(matches!(alice_other.status, ReconcileStatus::Committed { .. }));
+
+        let bob_other = store
+            .reconcile_batch(
+                &sid,
+                Actor::from_origin("human:bob"),
+                "Bob other edit",
+                None,
+                vec![StateOp::PcReplace {
+                    path: "other.pc".into(),
+                    content: "public component Other {\n  render div { text \"bob-v3\" }\n}\n"
+                        .into(),
+                }],
+                ConflictPolicy::RejectOnConflict,
+            )
+            .unwrap();
+        assert!(matches!(bob_other.status, ReconcileStatus::Committed { .. }));
+
+        let undo_res = store
+            .undo_actor(&sid, Actor::from_origin("human:alice"))
+            .unwrap()
+            .expect("alice has a prior entry");
+        assert!(
+            matches!(undo_res.status, ReconcileStatus::Blocked { .. }),
+            "C8 P1-09: per-actor undo_actor MUST block overwriting Bob's intervening edit: {:?}",
+            undo_res.status
+        );
+        let other_after_undo = fs::read_to_string(proj.join("pc/other.pc")).unwrap();
+        assert!(
+            other_after_undo.contains("bob-v3"),
+            "C8 P1-09: Bob's intervening other.pc edit MUST survive blocked undo_actor, got: {other_after_undo}"
+        );
+
+        // P1-15: Direct `pc.selectEntry` commits its metadata checkpoint directly into workspace history
+        let (rev_before_sel, _) = store.snapshot(&sid).unwrap();
+        let (rev_after_sel, snap_after_sel) = store
+            .dispatch_command(
+                &sid,
+                "pc.selectEntry",
+                &serde_json::json!({ "path": "other.pc" }),
+                "human:alice",
+                None,
+            )
+            .unwrap();
+        assert!(rev_after_sel > rev_before_sel);
+        let active_entry = snap_after_sel["pcEntries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["active"].as_bool() == Some(true))
+            .and_then(|e| e["path"].as_str())
+            .unwrap_or("");
+        assert_eq!(active_entry, "other.pc");
+        let (_, snap_undone) = store.undo(&sid).unwrap();
+        let active_after_undo = snap_undone["pcEntries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["active"].as_bool() == Some(true))
+            .and_then(|e| e["path"].as_str())
+            .unwrap_or("");
+        assert_eq!(
+            active_after_undo, "card.pc",
+            "C8 P1-15: direct pc.selectEntry MUST commit cleanly into workspace history so Undo reverts it directly!"
+        );
+    }
+
+    // 2. P1-02 + P1-03: Direct `undo()` right after reopen WITHOUT calling `live_draft_manifest`,
+    //    AND resumed reconciler floor blocks pre-restart stale `baseRev`!
+    {
+        let proj = base.join("c8-direct-restart-undo");
+        fs::create_dir_all(proj.join("pc")).unwrap();
+        fs::create_dir_all(proj.join("code")).unwrap();
+        fs::write(
+            proj.join("project.json"),
+            r#"{"format":"dotwork.project","version":1,"id":"c8-r","title":"C8R","engine":"html","activeDesignId":"d1","designs":[],"pcDir":"pc","codeDir":"code","pcEntries":[{"id":"card","path":"card.pc","target":"html","label":"Card","active":true}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            proj.join("pc/card.pc"),
+            "public component Card {\n  render div { text \"v1\" }\n}\n",
+        )
+        .unwrap();
+        fs::write(proj.join("code/app.ts"), "export const v = 1;\n").unwrap();
+
+        let store = make_store(vec![proj.clone()]);
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                session_id: Some("c8-restart-direct".into()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+        store
+            .live_draft_stage_files(
+                &sid,
+                Some("take/direct"),
+                vec![("code/app.ts".into(), "export const v = 2;\n".into())],
+                vec![],
+                "studio",
+                "edit code v2",
+                None,
+            )
+            .unwrap();
+        store
+            .live_draft_save(
+                &sid,
+                Some("take/direct"),
+                None,
+                true,
+                true,
+                "studio",
+                "keep code v2",
+            )
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(proj.join("code/app.ts")).unwrap(),
+            "export const v = 2;\n"
+        );
+        let _ = store.close_session(&sid);
+
+        // Reopen fresh SessionStore and IMMEDIATELY invoke `undo()` WITHOUT calling `live_draft_manifest`!
+        let store2 = make_store(vec![proj.clone()]);
+        let (sid2, _, _) = store2
+            .open_session(OpenSessionInput {
+                source_path: Some(proj.clone()),
+                session_id: Some("c8-restart-direct".into()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+        store2.undo(&sid2).unwrap();
+        assert_eq!(
+            fs::read_to_string(proj.join("code/app.ts")).unwrap(),
+            "export const v = 1;\n",
+            "C8 P1-02: direct undo() after restart WITHOUT calling live_draft_manifest MUST restore prior host bytes!"
+        );
+
+        // P1-03: Stale pre-restart batch claiming `base_rev: Some(1)` MUST be rejected by resumed reconciler floor!
+        let stale_after_restart = store2
+            .reconcile_batch(
+                &sid2,
+                Actor::from_origin("human:stale"),
+                "Stale pre-restart edit",
+                Some(1),
+                vec![StateOp::PcReplace {
+                    path: "card.pc".into(),
+                    content: "public component Card {\n  render div { text \"stale\" }\n}\n"
+                        .into(),
+                }],
+                ConflictPolicy::RejectOnConflict,
+            )
+            .unwrap();
+        assert!(
+            matches!(stale_after_restart.status, ReconcileStatus::Blocked { .. }),
+            "C8 P1-03: stale pre-restart baseRev=1 MUST be blocked by resumed reconciler floor: {:?}",
+            stale_after_restart.status
+        );
+    }
+
+    // 3. P1-01: Real Rust HTTP `/draft/live-manifest` SSE emits wire-tagged `type: "replace"`
+    //    and `type: "revoke"` frames (NOT `kind`)!
+    {
+        let store = make_store(vec![base.clone()]);
+        let app = dotwork_server::session_routes::standalone_session_router(store.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                session_id: Some("c8-sse-wire".into()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+
+        let client = reqwest::Client::new();
+        let mut resp = client
+            .get(format!(
+                "http://{addr}/api/dotwork/sessions/{sid}/draft/live-manifest"
+            ))
+            .header("accept", "text/event-stream")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        async fn read_next_sse_json(resp: &mut reqwest::Response) -> serde_json::Value {
+            let mut buf = String::new();
+            loop {
+                let chunk = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    resp.chunk(),
+                )
+                .await
+                .expect("timed out waiting for SSE frame")
+                .expect("SSE stream error")
+                .expect("SSE stream ended prematurely");
+                buf.push_str(&String::from_utf8_lossy(&chunk));
+                for line in buf.lines() {
+                    if let Some(data) = line.strip_prefix("data:") {
+                        let trimmed = data.trim();
+                        if !trimmed.is_empty() {
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                                return v;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let first_frame = read_next_sse_json(&mut resp).await;
+        assert_eq!(
+            first_frame["type"].as_str(),
+            Some("replace"),
+            "C8 P1-01: initial LiveView SSE frame MUST use serde tag `type: \"replace\"`: {first_frame}"
+        );
+        assert!(
+            first_frame.get("kind").is_none(),
+            "C8 P1-01: LiveView SSE frame must NOT emit `kind`: {first_frame}"
+        );
+
+        let _ = store.close_session(&sid);
+        let _ = store
+            .open_session(OpenSessionInput {
+                session_id: Some("c8-sse-wire".into()),
+                ..OpenSessionInput::default()
+            })
+            .unwrap();
+
+        let second_frame = read_next_sse_json(&mut resp).await;
+        assert_eq!(
+            second_frame["type"].as_str(),
+            Some("revoke"),
+            "C8 P1-01: closing + reopening same session ID MUST emit `type: \"revoke\"` on live SSE stream: {second_frame}"
+        );
+    }
+
+    if let Some(prev) = prev_locks {
+        std::env::set_var("DOTWORK_DEST_LOCKS_DIR", prev);
+    } else {
+        std::env::remove_var("DOTWORK_DEST_LOCKS_DIR");
+    }
+    if let Some(prev) = prev_hist {
+        std::env::set_var("DOTWORK_HISTORY_DIR", prev);
+    } else {
+        std::env::remove_var("DOTWORK_HISTORY_DIR");
+    }
+}

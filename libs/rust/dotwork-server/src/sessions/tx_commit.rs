@@ -205,16 +205,23 @@ pub(super) fn commit_validated_state_ops(
             }
             StateOp::Design { design_id, op: dop } => {
                 let designs = staged_designs.get_or_insert_with(|| s.designs.clone());
-                let target_id = if design_id.trim().is_empty() {
-                    s.active_design_id.clone()
-                } else {
+                let explicit_design_id = !design_id.trim().is_empty();
+                let target_id = if explicit_design_id {
                     design_id
+                } else {
+                    s.active_design_id.clone()
                 };
-                let idx = designs
-                    .iter()
-                    .position(|d| d.id == target_id)
-                    .or((!designs.is_empty()).then_some(0))
-                    .ok_or_else(|| format!("Design \"{target_id}\" not found in session."))?;
+                // C7 (`P2-06`): Only fall back to index 0 when no explicit `design_id` was
+                // supplied; an explicit removed/unknown `design_id` MUST fail closed!
+                let idx = if explicit_design_id {
+                    designs.iter().position(|d| d.id == target_id)
+                } else {
+                    designs
+                        .iter()
+                        .position(|d| d.id == target_id)
+                        .or((!designs.is_empty()).then_some(0))
+                }
+                .ok_or_else(|| format!("Design \"{target_id}\" not found in session."))?;
                 let d = &mut designs[idx];
                 let actual_id = d.id.clone();
                 let inv_d = apply_design_op_with_inverse(d, &dop);
@@ -655,22 +662,24 @@ pub(super) fn commit_validated_state_ops(
     let epoch = s.epoch;
 
     // Shared authoritative commit pipeline: run reactors and authorize ALL reactor-induced
-    // metadata BEFORE writing ANY file to host disk, remapping IDs, or recording incarnations!
-    let mut reactor_report = match s.run_candidate_reactors_and_authorize(
-        reactors,
-        &changed_full_paths,
-        WorkspaceChangeReason::Commit,
-        &pre_commit_meta,
-        Some(&actor.id),
-        caller_session_id,
-        !is_external_fs,
-    ) {
-        Ok(r) => r,
-        Err(err) => {
-            s.restore_rollback_snapshot(rollback_snap);
-            return Err(err);
-        }
-    };
+    // metadata AND derived workspace documents (e.g. `assets/book.json`) BEFORE writing ANY file
+    // to host disk, remapping IDs, or recording incarnations (`C7 P1-05`)!
+    let (mut reactor_report, derived_doc_paths) =
+        match s.run_candidate_reactors_and_authorize_with_derived(
+            reactors,
+            &changed_full_paths,
+            WorkspaceChangeReason::Commit,
+            &pre_commit_meta,
+            Some(&actor.id),
+            caller_session_id,
+            !is_external_fs,
+        ) {
+            Ok(pair) => pair,
+            Err(err) => {
+                s.restore_rollback_snapshot(rollback_snap);
+                return Err(err);
+            }
+        };
 
     // Flush committed `.pc` edits back to disk ONLY AFTER authorization + reactors pass; a failed
     // disk write rolls back the entire commit cleanly instead of reporting false success.
@@ -734,7 +743,7 @@ pub(super) fn commit_validated_state_ops(
         }
     }
 
-    let induced_meta_paths: Vec<crate::reconciler::FieldPath> =
+    let mut induced_meta_paths: Vec<crate::reconciler::FieldPath> =
         crate::history_engine::compose::collect_meta_changed_field_paths(
             &pre_commit_meta,
             s.workspace.meta(),
@@ -742,6 +751,12 @@ pub(super) fn commit_validated_state_ops(
         .into_iter()
         .map(|p| crate::reconciler::FieldPath::parse(&p))
         .collect();
+    for dp in derived_doc_paths {
+        let fp = crate::reconciler::FieldPath::from_workspace_path(&dp);
+        if !induced_meta_paths.contains(&fp) {
+            induced_meta_paths.push(fp);
+        }
+    }
 
     Ok(CommittedStateOps {
         rev,

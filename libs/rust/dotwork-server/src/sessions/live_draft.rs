@@ -2936,6 +2936,16 @@ impl SessionStore {
             s.apply_meta(&resumed_meta);
             s.beat_host_disk_images = tmp_beat_host_disk_images;
             s.last_disk_flushed_non_pc = tmp_last_disk_flushed_non_pc;
+            // C7 (`P1-03`): Set conservative reconciler retained floor to `s.rev` AND snapshot
+            // current `.pc` files at `s.rev` so pre-restart stale `baseRev < s.rev` operations
+            // never bypass concurrency reconciliation against missing pre-restart entries!
+            s.reconciler.invalidate_undo_entries_after_global_restore(s.rev);
+            let live_pc_rels: Vec<String> = s
+                .workspace
+                .text_map_under("pc/")
+                .into_keys()
+                .collect();
+            s.snapshot_pc_files_at_current_rev(&live_pc_rels);
         }
         s.draft_disk_baselines = tmp_baselines;
         s.beat_disk_baselines = tmp_beat_baselines;
@@ -4543,6 +4553,9 @@ impl SessionStore {
                 s.designs = rollback_snap.prev_designs;
                 s.pc_entries = rollback_snap.prev_pc_entries;
                 s.html_cache = rollback_snap.prev_html_cache;
+                s.live_html_cache = rollback_snap.prev_live_html_cache;
+                s.mount_index = rollback_snap.prev_mount_index;
+                s.pc_ast_cache.get_mut().clear();
                 s.engine = rollback_snap.prev_engine;
                 s.render_module_id = rollback_snap.prev_render_module_id;
                 s.active_design_id = rollback_snap.prev_active_design_id;

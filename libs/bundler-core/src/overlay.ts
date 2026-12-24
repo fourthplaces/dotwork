@@ -1176,6 +1176,10 @@ export class DraftOverlayController {
 
                   if (evRef !== this.refName) {
                     const stNow = this.stateMachine.views.state();
+                    // C7 (`P2-04`): Capture override subscription generation BEFORE any `await`
+                    // so a retire+resubscribe during an intervening main refresh cannot hijack
+                    // the new subscription's generation!
+                    const initialOverrideSubGen = stNow.overrideSubs[evRef]?.gen ?? 0;
                     if (evType === 'live_draft_saved' && stNow.watchingExplicitMain) {
                       this.compileCache.clear();
                       await this.refreshManifest().catch(() => {});
@@ -1199,6 +1203,12 @@ export class DraftOverlayController {
                     if (!(evRef in stNow.overrideSubs) && !(evRef in stNow.overrideCache)) {
                       continue;
                     }
+                    if (
+                      initialOverrideSubGen > 0 &&
+                      this.currentOverrideSubGen(evRef) !== initialOverrideSubGen
+                    ) {
+                      continue;
+                    }
                     const prevOverrideEntry = stNow.overrideCache[evRef];
                     const prevOverrideSub = stNow.overrideSubs[evRef];
                     const prevOverridePaths = prevOverrideEntry?.changedPaths ?? [];
@@ -1214,7 +1224,7 @@ export class DraftOverlayController {
                     let refreshedOverridePcPaths: string[] = [];
                     let refreshedStillHasDraft: boolean | null = null;
                     const sseFallbackSeq = stNow.overrideReqSeq[evRef] ?? 0;
-                    const sseSubGen = this.currentOverrideSubGen(evRef);
+                    const sseSubGen = initialOverrideSubGen || this.currentOverrideSubGen(evRef);
 
                     try {
                       const refreshed = await this.refreshManifestForRef(evRef, {
@@ -1283,10 +1293,15 @@ export class DraftOverlayController {
                       refName: evRef,
                       sessionId: this.daemon.sessionId,
                     });
-                    // C6 (`P1-11`): A delayed `live_draft_discarded` event MUST NOT retire an
-                    // override subscription if the authoritative refresh just proved the Take was
-                    // already recreated (`refreshedStillHasDraft === true`)!
-                    if (evType === 'live_draft_discarded' && refreshedStillHasDraft !== true) {
+                    // C6 (`P1-11`) + C7 (`P2-04`): Retire an override subscription on
+                    // `live_draft_discarded` ONLY when the authoritative refresh positively proved
+                    // `hasDraft === false` (never on transient refresh failure or recreated draft)
+                    // AND the subscription generation is still unchanged!
+                    if (
+                      evType === 'live_draft_discarded' &&
+                      refreshedStillHasDraft === false &&
+                      this.currentOverrideSubGen(evRef) === sseSubGen
+                    ) {
                       this.unsubscribeOverrideRef(evRef);
                     }
                     continue;
@@ -1399,30 +1414,33 @@ export class DraftOverlayController {
               const jsonStr = line.slice(5).trim();
               if (!jsonStr) continue;
               let frame: {
-                kind?: string;
+                type?: string;
                 cursor?: string;
                 value?: LiveDraftManifest;
               };
               try {
                 frame = JSON.parse(jsonStr) as {
-                  kind?: string;
+                  type?: string;
                   cursor?: string;
                   value?: LiveDraftManifest;
                 };
               } catch {
                 continue;
               }
-              if (frame.kind === 'revoke') {
+              // C7 (`P1-01`, `P2-03`): Rust `live-view` serializes `Frame` with `#[serde(tag = "type")]`.
+              // Handle `revoke`, `unchanged`, and `replace`, advancing `cursor` ONLY AFTER a
+              // `replace` frame is successfully applied or refreshed!
+              if (frame.type === 'revoke') {
                 revoked = true;
                 break;
               }
-              if (typeof frame.cursor === 'string' && frame.cursor.length > 0) {
-                cursor = frame.cursor;
+              const incomingCursor =
+                typeof frame.cursor === 'string' && frame.cursor.length > 0 ? frame.cursor : '';
+              if (frame.type === 'unchanged') {
+                if (incomingCursor) cursor = incomingCursor;
+                continue;
               }
-              if (frame.kind === 'replace' && frame.value && typeof frame.value === 'object') {
-                // C6 audit (`P1-13`): Never blindly stamp a delayed SSE `replace` frame with a
-                // fresh local sequence over a newer accepted HTTP manifest — reconcile through the
-                // serialized `refreshManifest()` gate against live server HEAD!
+              if (frame.type === 'replace' && frame.value && typeof frame.value === 'object') {
                 const prevTree = this.effectiveTreeSha();
                 const prevPaths = (this.getManifest()?.changedPaths ?? []).map((c) => c.path);
                 const prevMainPcPaths = this.toWorkspacePcPaths(this.getManifest()?.pcFiles);
@@ -1430,34 +1448,44 @@ export class DraftOverlayController {
                   this.getMode() === 'disk' || !frame.value.hasDraft
                     ? frame.value.mainTreeSha256
                     : frame.value.draftTreeSha256;
+                let appliedOk = true;
                 if (!this.getManifest()) {
                   this.stateMachine.in.beginMainFetch();
                   const seq = this.stateMachine.views.state().manifestReqSeq;
                   this.stateMachine.in.commitMainManifest({ seq, manifest: frame.value });
                 } else if (frameTree && frameTree !== prevTree) {
-                  await this.refreshManifest().catch(() => {});
+                  try {
+                    await this.refreshManifest();
+                  } catch {
+                    appliedOk = false;
+                  }
                 }
-                const nextManifest = this.getManifest();
-                const nextTree = this.effectiveTreeSha();
-                const nextPaths = (nextManifest?.changedPaths ?? []).map((c) => c.path);
-                const nextMainPcPaths = this.toWorkspacePcPaths(nextManifest?.pcFiles);
-                if (nextTree !== prevTree) {
-                  this.compileCache.clear();
-                  const mergedPaths = Array.from(
-                    new Set(
-                      [...prevPaths, ...nextPaths, ...prevMainPcPaths, ...nextMainPcPaths].filter(
-                        Boolean,
+                if (appliedOk && incomingCursor) {
+                  cursor = incomingCursor;
+                }
+                if (appliedOk) {
+                  const nextManifest = this.getManifest();
+                  const nextTree = this.effectiveTreeSha();
+                  const nextPaths = (nextManifest?.changedPaths ?? []).map((c) => c.path);
+                  const nextMainPcPaths = this.toWorkspacePcPaths(nextManifest?.pcFiles);
+                  if (nextTree !== prevTree) {
+                    this.compileCache.clear();
+                    const mergedPaths = Array.from(
+                      new Set(
+                        [...prevPaths, ...nextPaths, ...prevMainPcPaths, ...nextMainPcPaths].filter(
+                          Boolean,
+                        ),
                       ),
-                    ),
-                  );
-                  this.notify({
-                    kind: 'draft_updated',
-                    treeSha256: nextTree,
-                    mode: this.getMode(),
-                    changedPaths: mergedPaths,
-                    refName: this.refName,
-                    sessionId: this.daemon.sessionId,
-                  });
+                    );
+                    this.notify({
+                      kind: 'draft_updated',
+                      treeSha256: nextTree,
+                      mode: this.getMode(),
+                      changedPaths: mergedPaths,
+                      refName: this.refName,
+                      sessionId: this.daemon.sessionId,
+                    });
+                  }
                 }
               }
             }

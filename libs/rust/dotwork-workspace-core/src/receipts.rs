@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::paths::{IncarnationId, PcRelPath, WorkspacePath};
-use crate::provenance::sha256_hex;
+use crate::sha256_hex;
 
 const CRATE: CrateName = crate_name!();
 

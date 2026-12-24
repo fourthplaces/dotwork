@@ -744,8 +744,9 @@ impl SessionReconciler {
         if id_remap.is_empty() {
             return;
         }
-        let trimmed = rel_file.trim_start_matches('/');
-        let clean = trimmed.strip_prefix("pc/").unwrap_or(trimmed);
+        // C7 (`P2-05`): Callers pass canonical `.pc` relative paths (e.g. `pc/card.pc` for nested
+        // files); never strip a leading `pc/` prefix a second time!
+        let clean = rel_file.trim_start_matches('/');
         let remap_fp = |fp: &mut FieldPath| {
             if fp.0.len() >= 4 && fp.0[0] == "pc" && fp.0[1] == clean && fp.0[2] == "el" {
                 if let Some(next) = id_remap.get(&fp.0[3]) {

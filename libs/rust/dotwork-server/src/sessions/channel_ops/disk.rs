@@ -795,15 +795,25 @@ impl SessionStore {
                 );
             }
 
-            // Recompile HTML cache & compute live HMR patches for connected Studio tabs.
+            // Recompile HTML cache & compute live HMR patches for connected Studio tabs,
+            // capturing any reactor-induced metadata changes for concurrency accounting (`C7 P1-07`)!
+            let pre_reactor_meta = s.workspace.meta().clone();
             let reactor_report = s.run_reactors(
                 &self.reactors,
                 &[full],
                 WorkspaceChangeReason::Commit,
             );
+            let induced_meta_fps: Vec<FieldPath> =
+                crate::history_engine::compose::collect_meta_changed_field_paths(
+                    &pre_reactor_meta,
+                    s.workspace.meta(),
+                )
+                .into_iter()
+                .map(|p| FieldPath::parse(&p))
+                .collect();
 
             if !is_gross_rewrite {
-                s.reconciler.record_committed_with_meta(
+                let entry = s.reconciler.record_committed_with_meta(
                     rev,
                     now_ms,
                     disk_actor,
@@ -814,6 +824,10 @@ impl SessionStore {
                     Vec::new(),
                     None,
                 );
+                if !induced_meta_fps.is_empty() {
+                    s.reconciler
+                        .extend_entry_touched_paths(&entry.id, induced_meta_fps);
+                }
             }
 
             let affected_files = compute_affected_pc_files(s, &[clean.to_string()]);

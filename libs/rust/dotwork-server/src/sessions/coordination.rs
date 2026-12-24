@@ -494,11 +494,13 @@ impl SessionStore {
             return Ok(None);
         };
         let label = format!("Undo: {}", entry.label);
+        // C7 (`P1-09`): Supply `Some(entry.rev)` as concurrency base so `RejectOnConflict`
+        // detects any intervening peer edit to the same field instead of overwriting it!
         let outcome = self.reconcile_batch_core_inner(
             session_id,
             actor,
             &label,
-            None,
+            Some(entry.rev),
             entry.inverse_ops,
             ConflictPolicy::RejectOnConflict,
             Some(entry.id.clone()),
@@ -525,11 +527,12 @@ impl SessionStore {
             return Ok(None);
         };
         let label = format!("Redo: {}", entry.label);
+        // C7 (`P1-09`): Supply `Some(entry.rev)` as concurrency base!
         let outcome = self.reconcile_batch_core_inner(
             session_id,
             actor,
             &label,
-            None,
+            Some(entry.rev),
             entry.forward_ops,
             ConflictPolicy::RejectOnConflict,
             None,
@@ -561,11 +564,12 @@ impl SessionStore {
             return Err(format!("Transaction \"{tx_id}\" has no revertible operations."));
         }
         let label = format!("Revert: {}", entry.label);
+        // C7 (`P1-09`): Supply `Some(entry.rev)` so selective Revert detects intervening edits!
         self.reconcile_batch_core_inner(
             session_id,
             by_actor,
             &label,
-            None,
+            Some(entry.rev),
             entry.inverse_ops,
             ConflictPolicy::RejectOnConflict,
             Some(entry.id.clone()),

@@ -704,7 +704,10 @@ fn check_direct_metadata_locks(
                         &cmd_actor.id,
                         &["design/meta/activeDesignId".to_string()],
                     )?;
-                    s.active_design_id = id.to_string();
+                    if s.active_design_id != id {
+                        s.active_design_id = id.to_string();
+                        post_checkpoint = Some((format!("Selected design {id}"), "user"));
+                    }
                 }
                 "design.remove" => {
                     let id = params
@@ -719,9 +722,13 @@ fn check_direct_metadata_locks(
                             format!("design/{id}"),
                         ],
                     )?;
+                    let before_len = s.designs.len();
                     s.designs.retain(|d| d.id != id);
                     if s.active_design_id == id {
                         s.active_design_id = s.designs.first().map(|d| d.id.clone()).unwrap_or_default();
+                    }
+                    if s.designs.len() != before_len {
+                        post_checkpoint = Some((format!("Removed design {id}"), "user"));
                     }
                 }
                 "params.set" => {
@@ -875,7 +882,10 @@ fn check_direct_metadata_locks(
                             &[format!("design/{design_id}/trigger")],
                         )?;
                         let d = s.active_design_mut()?;
-                        d.active_trigger = Some(id.to_string());
+                        if d.active_trigger.as_deref() != Some(id) {
+                            d.active_trigger = Some(id.to_string());
+                            post_checkpoint = Some((format!("Triggered cue {id}"), "user"));
+                        }
                     }
                 }
                 "params.reset" => {
@@ -1058,21 +1068,18 @@ fn check_direct_metadata_locks(
                     let is_owner = collab_guard::is_local_owner_id(&cmd_actor.id)
                         || cmd_actor.id == "p:local-owner"
                         || cmd_actor.id == "human:designer";
-                    let preserved_private: Vec<VariationProposal> = s
-                        .staging
-                        .proposals
-                        .iter()
-                        .filter(|v| v.private && v.origin != cmd_actor.id)
-                        .cloned()
-                        .collect();
-                    let mut proposals = preserved_private;
+                    // C7 (`P1-08`): Preserve other participants' private drafts AND their
+                    // monotonic `staged_seqs` + `staged_receipts`, then install every new proposal
+                    // through `install_staged_proposal_into_session` so zero proposals lack a seq/receipt!
+                    let mut parsed_new: Vec<VariationProposal> = Vec::with_capacity(raw.len());
                     for (idx, item) in raw.iter().enumerate() {
                         let mut p: VariationProposal = serde_json::from_value(item.clone())
                             .map_err(|e| format!("invalid variation[{idx}]: {e}"))?;
                         if p.id.trim().is_empty() {
                             p.id = format!("var-{}", idx + 1);
                         }
-                        if proposals
+                        if s.staging
+                            .proposals
                             .iter()
                             .any(|v| v.id == p.id && v.private && v.origin != cmd_actor.id)
                             && !is_owner
@@ -1086,19 +1093,27 @@ fn check_direct_metadata_locks(
                         p.status = "pending".to_string();
                         let (filtered, _) = enforce_locks(&p.patch, &locked);
                         p.patch = filtered;
-                        if let Some(existing) = proposals.iter_mut().find(|v| v.id == p.id) {
-                            *existing = p;
-                        } else {
-                            proposals.push(p);
+                        parsed_new.push(p);
+                    }
+                    let prev_staging = s.staging.clone();
+                    s.staging
+                        .proposals
+                        .retain(|v| v.private && v.origin != cmd_actor.id);
+                    let kept_ids: std::collections::BTreeSet<String> =
+                        s.staging.proposals.iter().map(|v| v.id.clone()).collect();
+                    s.staging.staged_seqs.retain(|k, _| kept_ids.contains(k));
+                    s.staging.staged_receipts.retain(|k, _| kept_ids.contains(k));
+                    s.staging.previewing_id = None;
+                    for p in parsed_new {
+                        if let Err(err) =
+                            super::channel_ops::staging::install_staged_proposal_into_session(
+                                session_id, s, p,
+                            )
+                        {
+                            s.staging = prev_staging;
+                            return Err(err);
                         }
                     }
-                    let next_seq = s.staging.next_staged_seq.saturating_add(1);
-                    s.staging = StagingSet {
-                        proposals,
-                        previewing_id: None,
-                        next_staged_seq: next_seq,
-                        ..Default::default()
-                    };
                 }
                 "variations.upsert" => {
                     let raw = params
@@ -1121,96 +1136,17 @@ fn check_direct_metadata_locks(
                                 p.id
                             ));
                         }
+                        if p.base_rev.is_none() {
+                            p.base_rev = existing.base_rev;
+                        }
                     }
                     p.origin = cmd_actor.id.clone();
                     p.status = "pending".to_string();
-                    if p.base_rev.is_none() {
-                        p.base_rev = Some(s.rev);
-                    }
                     let (filtered, _) = enforce_locks(&p.patch, &s.focus.locked_params);
                     p.patch = filtered;
-                    // C6 audit (`P0-06`): Normalize `pc_ops`, capture target existence +
-                    // `IncarnationId`, bump monotonic `staged_seq`, and mint an `attest` receipt
-                    // identically to `upsert_channel_draft` so legacy upserts can NEVER defeat the
-                    // staging identity fence!
-                    let mut normalized_pc_ops = Vec::with_capacity(p.pc_ops.len());
-                    let mut target_existed: BTreeMap<String, bool> = BTreeMap::new();
-                    let mut target_incarnations: BTreeMap<String, Option<u64>> = BTreeMap::new();
-                    for sop in &p.pc_ops {
-                        match sop {
-                            StateOp::Pc { path, op } => {
-                                let rel = if p.pc_paths_normalized {
-                                    path.clone()
-                                } else {
-                                    s.normalize_pc_rel(path)
-                                };
-                                target_existed.entry(rel.clone()).or_insert_with(|| {
-                                    s.workspace.read_text(&format!("pc/{rel}")).is_some()
-                                });
-                                target_incarnations.entry(rel.clone()).or_insert_with(|| {
-                                    s.pc_current_incarnation(&rel).map(|id| id.0)
-                                });
-                                normalized_pc_ops.push(StateOp::Pc {
-                                    path: rel,
-                                    op: op.clone(),
-                                });
-                            }
-                            StateOp::PcReplace { path, content } => {
-                                let rel = if p.pc_paths_normalized {
-                                    path.clone()
-                                } else {
-                                    s.normalize_pc_rel(path)
-                                };
-                                target_existed.entry(rel.clone()).or_insert_with(|| {
-                                    s.workspace.read_text(&format!("pc/{rel}")).is_some()
-                                });
-                                target_incarnations.entry(rel.clone()).or_insert_with(|| {
-                                    s.pc_current_incarnation(&rel).map(|id| id.0)
-                                });
-                                normalized_pc_ops.push(StateOp::PcReplace {
-                                    path: rel,
-                                    content: content.clone(),
-                                });
-                            }
-                            StateOp::PcRemove { path } => {
-                                let rel = if p.pc_paths_normalized {
-                                    path.clone()
-                                } else {
-                                    s.normalize_pc_rel(path)
-                                };
-                                target_existed.entry(rel.clone()).or_insert_with(|| {
-                                    s.workspace.read_text(&format!("pc/{rel}")).is_some()
-                                });
-                                target_incarnations.entry(rel.clone()).or_insert_with(|| {
-                                    s.pc_current_incarnation(&rel).map(|id| id.0)
-                                });
-                                normalized_pc_ops.push(StateOp::PcRemove { path: rel });
-                            }
-                            other => normalized_pc_ops.push(other.clone()),
-                        }
-                    }
-                    p.pc_ops = normalized_pc_ops;
-                    p.pc_paths_normalized = true;
-                    p.staged_pc_target_existed = target_existed;
-                    p.staged_pc_target_incarnations = target_incarnations;
-                    s.staging.next_staged_seq = s.staging.next_staged_seq.saturating_add(1);
-                    let seq = s.staging.next_staged_seq;
-                    s.staging.staged_seqs.insert(p.id.clone(), seq);
-                    if let Some(receipt) =
-                        super::channel_ops::staging::build_staged_proposal_attest_receipt(
-                            session_id,
-                            &p,
-                        )
-                    {
-                        s.staging.staged_receipts.insert(p.id.clone(), receipt);
-                    } else {
-                        s.staging.staged_receipts.remove(&p.id);
-                    }
-                    if let Some(existing) = s.staging.proposals.iter_mut().find(|v| v.id == p.id) {
-                        *existing = p;
-                    } else {
-                        s.staging.proposals.push(p);
-                    }
+                    let _ = super::channel_ops::staging::install_staged_proposal_into_session(
+                        session_id, s, p,
+                    )?;
                 }
                 "variations.preview" => {
                     let vid = params
@@ -1234,13 +1170,19 @@ fn check_direct_metadata_locks(
                     s.staging.previewing_id = vid;
                 }
                 "variations.apply" => {
+                    // C7 (`P0-05`): Delegate legacy `variations.apply` directly through the ONE
+                    // canonical actor reconciler kernel (`reconcile_actor_batch_with_epoch_inner`),
+                    // guaranteeing identical stale-replace merging, intervening-write conflict
+                    // detection, lock/lease enforcement, `attest` receipt + incarnation checks,
+                    // `commit_pipeline` reactor validation, and `record_committed_with_meta`!
                     let vid = params
                         .get("variationId")
                         .and_then(Value::as_str)
-                        .ok_or_else(|| "variations.apply requires \"variationId\"".to_string())?;
+                        .ok_or_else(|| "variations.apply requires \"variationId\"".to_string())?
+                        .to_string();
                     let proposal = s
                         .staging
-                        .find(vid)
+                        .find(&vid)
                         .cloned()
                         .ok_or_else(|| format!("Unknown staged variation \"{vid}\"."))?;
                     let is_owner = collab_guard::is_local_owner_id(&cmd_actor.id)
@@ -1251,441 +1193,97 @@ fn check_direct_metadata_locks(
                             "Permission denied: private draft \"{vid}\" belongs to another participant."
                         ));
                     }
-                    // C6 audit (`P0-04`): Enforce staged target existence, `IncarnationId`,
-                    // `attest` receipt, and stale-base incarnation checks on legacy
-                    // `variations.apply` matching `apply_channel_draft`!
-                    let target_drift =
-                        super::channel_ops::staging::detect_staged_target_existence_drift(
-                            s, &proposal,
-                        );
-                    if !target_drift.is_empty() {
+                    let (ops, _) = super::channel_ops::staging::lower_variation_to_state_ops(
+                        self,
+                        session_id,
+                        s,
+                        &proposal,
+                    )?;
+                    if ops.is_empty() {
                         return Err(format!(
-                            "Staged variation \"{vid}\" rejected due to target incarnation drift."
+                            "Staged variation \"{vid}\" contains no applicable operations."
                         ));
                     }
-                    if let Some(receipt) = s.staging.staged_receipts.get(vid).cloned() {
-                        if let Some(live_basis) =
-                            super::channel_ops::staging::build_live_staged_proposal_basis(
-                                session_id,
-                                s,
-                                &proposal,
-                                proposal.base_rev.unwrap_or(0),
-                            )
-                        {
-                            if let Err(err) = dotwork_workspace_core::verify_staged_draft_receipt(
-                                &receipt,
-                                &live_basis,
-                            ) {
-                                return Err(format!(
-                                    "Staged variation \"{vid}\" failed attest receipt verification: {err}"
-                                ));
-                            }
-                        }
-                    }
-                    if let Some(br) = proposal.base_rev {
-                        if br > s.rev {
-                            return Err(format!(
-                                "Staged variation \"{vid}\" has future baseRev {br} > current rev {}.",
-                                s.rev
-                            ));
-                        }
-                        if br > 0 && br < s.rev {
-                            for sop in &proposal.pc_ops {
-                                let raw_p = match sop {
-                                    StateOp::Pc { path, .. }
-                                    | StateOp::PcReplace { path, .. }
-                                    | StateOp::PcRemove { path } => path,
-                                    _ => continue,
-                                };
-                                let clean = if proposal.pc_paths_normalized {
-                                    raw_p.clone()
-                                } else {
-                                    s.normalize_pc_rel(raw_p)
-                                };
-                                if s.pc_had_absence_between(&clean, br, s.rev) {
-                                    return Err(format!(
-                                        "Staged variation \"{vid}\" rejected: `pc/{clean}` was deleted or recreated since rev {br}."
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    let (patch, _) = enforce_locks(&proposal.patch, &s.focus.locked_params);
+                    let expected_incarnation = s.incarnation;
+                    let expected_seq = s.staging.staged_seqs.get(&vid).copied();
+                    let is_private = proposal.private;
+                    let public_snapshot_seqs: BTreeMap<String, Option<u64>> = if is_private {
+                        BTreeMap::new()
+                    } else {
+                        s.staging
+                            .proposals
+                            .iter()
+                            .filter(|p| !p.private)
+                            .map(|p| (p.id.clone(), s.staging.staged_seqs.get(&p.id).copied()))
+                            .collect()
+                    };
+                    let attest_receipt = s.staging.staged_receipts.get(&vid).cloned();
                     let lbl = if proposal.label.trim().is_empty() {
                         "Applied variation".to_string()
                     } else {
                         format!("Variation: {}", proposal.label.trim())
                     };
+                    let effective_base_rev = proposal.base_rev;
+                    let effective_thread = proposal.thread_id.clone();
+                    let effective_tx_group = proposal.tx_group_id.clone();
+                    drop(guard);
 
-                    // P1-9: Stage ALL candidate doc/code/asset ops AND collect ALL touched design
-                    // & document FieldPaths BEFORE mutating `s.designs`, `s.staging`, history, or
-                    // disk, enforcing active foreign FieldLocks + disk freshness + atomic `.pc`
-                    // disk publication with rollback!
-                    let active_design_id = s.active_design_id.clone();
-                    let mut candidate_lock_paths: Vec<String> = Vec::new();
-                    for k in patch.set_params.keys() {
-                        candidate_lock_paths.push(
-                            FieldPath::design_param(&active_design_id, k).display(),
-                        );
-                    }
-                    for k in patch.set_roles.keys() {
-                        candidate_lock_paths
-                            .push(FieldPath::design_role(&active_design_id, k).display());
-                    }
-                    if patch.set_scene.is_some() {
-                        candidate_lock_paths
-                            .push(FieldPath::design_scene(&active_design_id).display());
-                        candidate_lock_paths
-                            .push(FieldPath::design_trigger(&active_design_id).display());
-                    } else if patch.fire_cue.is_some() {
-                        candidate_lock_paths
-                            .push(FieldPath::design_trigger(&active_design_id).display());
-                    }
-
-                    let has_doc_writes = !proposal.pc_ops.is_empty()
-                        || !proposal.code_writes.is_empty()
-                        || !proposal.asset_writes.is_empty();
-                    let mut staged_ops: Vec<DocOp> = Vec::new();
-                    if has_doc_writes {
-                        let mut pc_docs: BTreeMap<String, paperclip::Document> = BTreeMap::new();
-                        for sop in &proposal.pc_ops {
-                            match sop {
-                                StateOp::Pc { path, op } => {
-                                    let rel = s.normalize_pc_rel(path);
-                                    if rel.is_empty() || rel.contains("..") {
-                                        return Err(format!("Invalid .pc path \"{path}\"."));
-                                    }
-                                    candidate_lock_paths.push(FieldPath::pc_field(&rel, op).display());
-                                    let full = format!("pc/{rel}");
-                                    let doc = if let Some(existing) = pc_docs.get_mut(&rel) {
-                                        existing
-                                    } else {
-                                        let src = s
-                                            .workspace
-                                            .read_text(&full)
-                                            .ok_or_else(|| format!("Paperclip file \"{rel}\" not found."))?;
-                                        let parsed = paperclip::parse_document(&src, &rel)
-                                            .map_err(|e| format!("Parse error in {rel}: {e}"))?;
-                                        pc_docs.insert(rel.clone(), parsed);
-                                        pc_docs.get_mut(&rel).unwrap()
-                                    };
-                                    if !paperclip::apply_mutation(doc, op) {
-                                        return Err(format!(
-                                            "Variation AST mutation failed on \"{rel}\"."
-                                        ));
-                                    }
-                                }
-                                StateOp::PcReplace { path, content } => {
-                                    let rel = if proposal.pc_paths_normalized {
-                                        path.clone()
-                                    } else {
-                                        s.normalize_pc_rel(path)
-                                    };
-                                    if rel.is_empty() || rel.contains("..") {
-                                        return Err(format!("Invalid .pc path \"{path}\"."));
-                                    }
-                                    candidate_lock_paths.push(format!("pc/{rel}"));
-                                    let parsed = paperclip::parse_document(content, &rel)
-                                        .map_err(|e| format!("Parse error in {rel}: {e}"))?;
-                                    pc_docs.insert(rel, parsed);
-                                }
-                                StateOp::PcRemove { path } => {
-                                    let rel = if proposal.pc_paths_normalized {
-                                        path.clone()
-                                    } else {
-                                        s.normalize_pc_rel(path)
-                                    };
-                                    if !rel.is_empty() && !rel.contains("..") {
-                                        candidate_lock_paths.push(format!("pc/{rel}"));
-                                        pc_docs.remove(&rel);
-                                        staged_ops.push(DocOp::Delete {
-                                            path: format!("pc/{rel}"),
-                                        });
-                                    }
-                                }
-                                StateOp::Design { .. }
-                                | StateOp::WorkspaceText { .. }
-                                | StateOp::WorkspaceBlob { .. }
-                                | StateOp::WorkspaceRemove { .. } => {}
-                            }
-                        }
-                        for (rel, doc) in pc_docs {
-                            let full = format!("pc/{rel}");
-                            if !candidate_lock_paths.contains(&full) {
-                                candidate_lock_paths.push(full.clone());
-                            }
-                            staged_ops.push(DocOp::PutText {
-                                path: full,
-                                content: paperclip::serialize_document(&doc),
-                                media_type: Some("text/plain".to_string()),
-                                retention: Some(RetentionPolicy::Versioned),
-                            });
-                        }
-                        for (raw_code_path, content) in &proposal.code_writes {
-                            let rel = crate::code_bundler::normalize_code_path(raw_code_path)?;
-                            let full = format!("code/{rel}");
-                            candidate_lock_paths.push(full.clone());
-                            staged_ops.push(DocOp::PutText {
-                                path: full,
-                                content: content.clone(),
-                                media_type: Some("text/javascript".to_string()),
-                                retention: Some(RetentionPolicy::Versioned),
-                            });
-                        }
-                        for (raw_asset_path, sha256) in &proposal.asset_writes {
-                            let clean = raw_asset_path.trim().trim_start_matches('/');
-                            if clean.is_empty()
-                                || clean.contains("..")
-                                || clean.contains('\\')
-                                || clean.starts_with("room/")
-                                || clean.starts_with("blobs/")
-                            {
-                                return Err(format!("Invalid draft asset path \"{raw_asset_path}\"."));
-                            }
-                            let (mime, bytes) = self
-                                .blobs
-                                .get_with_dir(session_id, sha256, s.source_path.as_deref())
-                                .ok_or_else(|| {
-                                    format!(
-                                        "Draft asset blob \"{sha256}\" for \"{clean}\" not found in workspace."
-                                    )
-                                })?;
-                            candidate_lock_paths.push(clean.to_string());
-                            staged_ops.push(DocOp::PutBlob {
-                                path: clean.to_string(),
-                                bytes,
-                                media_type: Some(mime),
-                                retention: Some(RetentionPolicy::Versioned),
-                            });
-                        }
-                    }
-
-                    // M30 (`P1-04`): Enforce BOTH active foreign FieldLocks AND active foreign
-                    // FieldLeases uniformly BEFORE any state mutation!
-                    let blocking_paths = s
-                        .reconciler
-                        .blocking_paths_for_actor(Some(cmd_actor.id.as_str()), now_epoch_ms());
-                    let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
-                        &candidate_lock_paths,
-                        &blocking_paths,
-                    );
-                    if !lock_hits.is_empty() {
-                        return Err(format!(
-                            "Variation apply blocked by active FieldLock/FieldLease(s): {}",
-                            lock_hits.join(", ")
-                        ));
-                    }
-
-                    // Snapshot designs & staging so ANY commit or disk-flush failure rolls back cleanly!
-                    let prev_designs = s.designs.clone();
-                    let prev_staging = s.staging.clone();
-                    let apply_design_patch = |designs: &mut [SessionDesign], active_id: &str| {
-                        if let Some(d) = designs.iter_mut().find(|d| d.id == active_id) {
-                            for (k, v) in &patch.set_params {
-                                d.params.insert(k.clone(), v.clone());
-                            }
-                            for (k, hex) in &patch.set_roles {
-                                d.roles.insert(k.clone(), hex.clone());
-                            }
-                            if let Some(ref sc) = patch.set_scene {
-                                d.scene = Some(sc.clone());
-                                d.active_trigger = Some(sc.clone());
-                            }
-                            if let Some(ref cue) = patch.fire_cue {
-                                d.active_trigger = Some(cue.clone());
-                            }
-                        }
+                    let apply_guard = super::channel_ops::reconcile::StagedProposalApplyGuard {
+                        variation_id: &vid,
+                        expected_seq,
+                        is_private,
+                        public_snapshot_seqs,
+                        force: false,
+                        expected_pc_existed: &proposal.staged_pc_target_existed,
+                        expected_pc_incarnations: &proposal.staged_pc_target_incarnations,
+                        attest_receipt,
+                        proposal_base_rev: effective_base_rev.unwrap_or(0),
+                        proposal_for_basis: &proposal,
                     };
-
-                    if has_doc_writes {
-                        // M28 (`P0-01`): Acquire ONE persist lock covering both disk freshness
-                        // verification and checked publication (eliminating the M27 double-lock
-                        // self-deadlock on the same thread!).
-                        let held_persist_lock = if !s.is_archive_session() {
-                            if let Some(root) = s.draft_persist_anchor().map(Path::to_path_buf) {
-                                let dir = super::live_draft::live_draft_persist_dir(&root);
-                                Some(crate::history_engine::persist::acquire_persist_lock(&dir)?)
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        };
-                        let pc_tx_paths: Vec<String> = staged_ops
-                            .iter()
-                            .filter_map(|op| match op {
-                                DocOp::PutText { path, .. }
-                                | DocOp::PutBlob { path, .. }
-                                | DocOp::PatchText { path, .. }
-                                | DocOp::Delete { path } => {
-                                    crate::workspace_store::normalize_doc_path(path)
-                                        .ok()
-                                        .filter(|p| p.starts_with("pc/"))
-                                }
-                                DocOp::Move { to, .. } => {
-                                    crate::workspace_store::normalize_doc_path(to)
-                                        .ok()
-                                        .filter(|p| p.starts_with("pc/"))
-                                }
-                            })
-                            .collect();
-                        let verified_prior_fps = if !s.is_archive_session() && !pc_tx_paths.is_empty()
-                        {
-                            let pre_fps: BTreeMap<String, String> = pc_tx_paths
-                                .iter()
-                                .filter_map(|p| s.observed_pc_disk_fp(p).map(|fp| (p.clone(), fp)))
-                                .collect();
-                            Some(super::live_draft::verify_disk_matches_snapshot_fps(
-                                s,
-                                &pc_tx_paths,
-                                &pre_fps,
-                            )?)
-                        } else {
-                            None
-                        };
-                        let prev_meta = s.workspace.meta().clone();
-                        let prev_html_cache = s.html_cache.clone();
-                        let prev_pc_entries = s.pc_entries.clone();
-                        let prev_engine = s.engine.clone();
-                        apply_design_patch(&mut s.designs, &active_design_id);
-                        let mut tx = WorkspaceTransaction::new(cmd_actor.id.clone(), "ai", lbl);
-                        tx.ops = staged_ops;
-                        tx.next_meta = Some(s.capture_meta());
-                        let prev_rev = s.workspace.history().rev();
-                        let prev_undo = s.workspace.history().undo_snapshot();
-                        let pre_mutation_tree_sha =
-                            s.workspace.history().live_tree_sha256().to_string();
-                        s.workspace.history_mut().begin_deferred_compaction();
-                        let commit = match s.workspace.commit(tx) {
-                            Ok(c) => c,
-                            Err(err) => {
-                                s.designs = prev_designs;
-                                s.staging = prev_staging;
-                                s.maybe_auto_compact_and_prune();
-                                return Err(err);
-                            }
-                        };
-                        s.rev = s.workspace.rev();
-                        let report = match s.run_candidate_reactors_and_authorize(
-                            &self.reactors,
-                            &commit.changed_paths,
-                            WorkspaceChangeReason::Commit,
-                            &prev_meta,
-                            Some(&cmd_actor.id),
-                            None,
-                            true,
-                        ) {
-                            Ok(r) => r,
-                            Err(err) => {
-                                let _ = s
-                                    .workspace
-                                    .history_mut()
-                                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                                s.designs = prev_designs;
-                                s.pc_entries = prev_pc_entries;
-                                s.html_cache = prev_html_cache;
-                                s.engine = prev_engine;
-                                s.staging = prev_staging;
-                                s.rev = prev_rev;
-                                let restored_meta = s.workspace.meta().clone();
-                                s.apply_meta(&restored_meta);
-                                s.maybe_auto_compact_and_prune();
-                                return Err(err);
-                            }
-                        };
-                        let allowed_roots = self.allowed_roots();
-                        let durability_warning = match s.persist_changed_workspace_pc_to_disk_checked(
-                            &commit.changed_paths,
-                            &allowed_roots,
-                            verified_prior_fps.as_ref(),
-                            &pre_mutation_tree_sha,
-                            Some(&prev_meta),
-                            held_persist_lock.as_ref(),
-                        ) {
-                            Ok((_, warn)) => warn,
-                            Err(err) => {
-                                let _ = s
-                                    .workspace
-                                    .history_mut()
-                                    .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                                s.designs = prev_designs;
-                                s.pc_entries = prev_pc_entries;
-                                s.html_cache = prev_html_cache;
-                                s.engine = prev_engine;
-                                s.staging = prev_staging;
-                                s.rev = prev_rev;
-                                let restored_meta = s.workspace.meta().clone();
-                                s.apply_meta(&restored_meta);
-                                s.maybe_auto_compact_and_prune();
-                                return Err(format!("Variation apply failed to persist `.pc` files: {err}"));
-                            }
-                        };
-                        let final_meta = s.workspace.meta().clone();
-                        s.apply_meta(&final_meta);
-                        s.maybe_auto_compact_and_prune();
-                        // M29 (`P1-03`): Preserve other collaborators' private drafts when applying.
-                        s.staging
-                            .proposals
-                            .retain(|v| v.id != vid && v.private && v.origin != cmd_actor.id);
-                        if !s
-                            .staging
-                            .proposals
-                            .iter()
-                            .any(|v| Some(v.id.as_str()) == s.staging.previewing_id.as_deref())
-                        {
-                            s.staging.previewing_id = None;
-                        }
-                        s.rev = s.workspace.rev();
-                        let rev = s.rev;
-                        let mut snap = s.snapshot_json();
-                        if let (Some(warn), Some(obj)) =
-                            (durability_warning.as_ref(), snap.as_object_mut())
-                        {
-                            obj.insert("durabilityWarning".to_string(), json!(warn));
-                        }
-                        let reactor_events = report.events;
-                        // M29 (`P0-04`): ALWAYS release `held_persist_lock` BEFORE releasing
-                        // `guard` and BEFORE calling `self.emit(...)` (which reacquires the
-                        // session lock) so concurrent `undo`/`redo`/`live_draft` can NEVER deadlock!
-                        drop(held_persist_lock);
-                        drop(guard);
-                        if let Some(ref warn) = durability_warning {
+                    let outcome = self.reconcile_actor_batch_with_epoch_inner(
+                        session_id,
+                        None,
+                        Some(expected_incarnation),
+                        false,
+                        &cmd_actor,
+                        &lbl,
+                        None,
+                        effective_base_rev,
+                        ops,
+                        effective_tx_group,
+                        effective_thread,
+                        true,
+                        Some(apply_guard),
+                    )?;
+                    match outcome {
+                        super::ChannelBatchOutcome::Committed { rev, .. } => {
+                            let snap = {
+                                let g = self.read_session(session_id)?;
+                                g.snapshot_json()
+                            };
                             self.emit(
                                 session_id,
-                                "durability_warning",
+                                "session_updated",
                                 rev,
-                                json!({ "warning": warn, "command": command }),
+                                json!({
+                                    "origin": origin,
+                                    "command": command,
+                                    "snapshot": snap,
+                                }),
                             );
+                            return Ok((rev, snap));
                         }
-                        for ev in reactor_events {
-                            self.emit(session_id, &ev.event_type, rev, ev.payload);
+                        super::ChannelBatchOutcome::Rejected { conflicts, .. } => {
+                            let summary: Vec<String> = conflicts
+                                .iter()
+                                .map(|c| format!("{} ({:?})", c.path, c.detail))
+                                .collect();
+                            return Err(format!(
+                                "Staged variation \"{vid}\" rejected by concurrency/lock check: {}",
+                                summary.join(", ")
+                            ));
                         }
-                        self.emit(
-                            session_id,
-                            "session_updated",
-                            rev,
-                            json!({
-                                "origin": origin,
-                                "command": command,
-                                "snapshot": snap,
-                                "durabilityWarning": durability_warning,
-                            }),
-                        );
-                        return Ok((rev, snap));
                     }
-                    apply_design_patch(&mut s.designs, &active_design_id);
-                    s.staging
-                        .proposals
-                        .retain(|v| v.id != vid && v.private && v.origin != cmd_actor.id);
-                    if !s
-                        .staging
-                        .proposals
-                        .iter()
-                        .any(|v| Some(v.id.as_str()) == s.staging.previewing_id.as_deref())
-                    {
-                        s.staging.previewing_id = None;
-                    }
-                    post_checkpoint = Some((lbl, "ai"));
                 }
                 "variations.discard" => {
                     let is_owner = collab_guard::is_local_owner_id(&cmd_actor.id)
@@ -1788,7 +1386,10 @@ fn check_direct_metadata_locks(
                             &candidate_meta,
                         );
                     check_direct_metadata_locks(s, &cmd_actor.id, &touched_meta_paths)?;
-                    s.pc_entries = candidate_entries;
+                    if !touched_meta_paths.is_empty() {
+                        s.pc_entries = candidate_entries;
+                        post_checkpoint = Some((format!("Selected {clean}"), "user"));
+                    }
                 }
                 "pc.mutate" => {
                     let path = params
@@ -2027,12 +1628,26 @@ fn check_direct_metadata_locks(
                 }
             }
             if let Some((label, by)) = post_checkpoint {
-                let mut tx = WorkspaceTransaction::new(cmd_actor.id.clone(), by, label);
+                // C7 (`P1-15`): Commit direct metadata mutations into workspace history,
+                // record them in the reconciler concurrency ledger, and persist disk-backed
+                // history so `s` and `s.workspace.meta()` never silently diverge!
+                let pre_meta = s.workspace.meta().clone();
+                let next_meta = s.capture_meta();
+                let touched_meta =
+                    crate::history_engine::compose::collect_meta_changed_field_paths(
+                        &pre_meta,
+                        &next_meta,
+                    );
+                let mut tx = WorkspaceTransaction::new(cmd_actor.id.clone(), by, label.clone());
                 tx.actor_id = Some(cmd_actor.id.clone());
                 tx.style_id = s.last_style_id.clone();
-                tx.next_meta = Some(s.capture_meta());
+                tx.next_meta = Some(next_meta);
                 let commit = s.commit_workspace_preserving_provenance(tx)?;
                 s.rev = commit.rev;
+                if !touched_meta.is_empty() {
+                    s.record_workspace_publication(s.rev, &cmd_actor.id, &label, &[], &touched_meta);
+                }
+                let _ = self.persist_live_draft_store_if_disk_backed(s);
             } else if restored_cp.is_none() {
                 s.rev = s.workspace.bump_rev();
             }
@@ -2182,6 +1797,9 @@ fn check_direct_metadata_locks(
         let (rev, cp, payload, events, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
+            // C7 (`P1-02`): Hydrate any persisted local history DAG on direct navigation (Undo /
+            // Redo / Restore) without requiring callers to hit `/draft/manifest` first!
+            self.hydrate_persisted_live_draft_if_present(s, crate::history_engine::MAIN_REF)?;
             if let Some(exp) = expected_rev {
                 if exp == 0 {
                     return Err("Revision conflict: expectedRev must be >= 1.".to_string());

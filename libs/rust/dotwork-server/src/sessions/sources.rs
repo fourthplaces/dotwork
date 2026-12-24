@@ -171,27 +171,32 @@ impl SessionStore {
                         all_tx_paths.push(removed.clone());
                     }
                 }
-                let active_foreign_locks: Vec<_> = s
-                    .reconciler
-                    .active_locks()
-                    .into_iter()
-                    .filter(|l| l.owner.as_deref() != Some(author))
-                    .map(|l| l.path)
+                // C7 (`P1-06`): Enforce BOTH foreign FieldLocks AND active FieldLeases across all
+                // document paths AND induced metadata paths BEFORE mutating history or disk!
+                let mut auth_fps: Vec<FieldPath> = all_tx_paths
+                    .iter()
+                    .map(|p| FieldPath::from_workspace_path(p))
                     .collect();
-                let lock_hits = crate::history_engine::compose::find_locked_path_conflicts(
-                    &all_tx_paths,
-                    &active_foreign_locks,
-                );
-                if !lock_hits.is_empty() {
+                if let Some(ref next_meta) = tx.next_meta {
+                    for mp in crate::history_engine::compose::collect_meta_changed_field_paths(
+                        &prev_meta, next_meta,
+                    ) {
+                        let fp = FieldPath::parse(&mp);
+                        if !auth_fps.contains(&fp) {
+                            auth_fps.push(fp);
+                        }
+                    }
+                }
+                if let Err(err) = s
+                    .reconciler
+                    .check_paths_authorized(author, None, &auth_fps, now_epoch_ms())
+                {
                     if let Some(orig_hist) = prev_history_for_replace {
                         *s.workspace.history_mut() = orig_hist;
                     }
                     s.sources = prev_sources;
                     s.pc_entries = prev_pc_entries;
-                    return Err(format!(
-                        "Attachment ingest blocked by active FieldLock(s): {}",
-                        lock_hits.join(", ")
-                    ));
+                    return Err(format!("Attachment ingest blocked by lock or lease: {err}"));
                 }
             }
             // P0-4: Verify prior disk freshness of ALL `.pc` files targeted by attachment ingest
@@ -232,6 +237,11 @@ impl SessionStore {
             };
             let prev_rev = s.workspace.history().rev();
             let prev_undo = s.workspace.history().undo_snapshot();
+            let prev_html_cache = s.html_cache.clone();
+            let prev_live_html_cache = s.live_html_cache.clone();
+            let prev_mount_index = s.mount_index.clone();
+            let prev_engine = s.engine.clone();
+            let prev_designs = s.designs.clone();
             let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
             s.workspace.history_mut().begin_deferred_compaction();
             let commit = match s.workspace.commit(tx) {
@@ -247,6 +257,44 @@ impl SessionStore {
                     return Err(err);
                 }
             };
+            s.rev = s.workspace.rev();
+            // C7 (`P1-06`): Run candidate reactors + authorize induced metadata/derived docs
+            // BEFORE host disk write, rolling back cleanly on conflict!
+            let (_attach_report, derived_doc_paths) =
+                match s.run_candidate_reactors_and_authorize_with_derived(
+                    &self.reactors,
+                    &commit.changed_paths,
+                    WorkspaceChangeReason::Commit,
+                    &prev_meta,
+                    Some(author),
+                    None,
+                    true,
+                ) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        if let Some(orig_hist) = prev_history_for_replace {
+                            *s.workspace.history_mut() = orig_hist;
+                        } else {
+                            let _ = s
+                                .workspace
+                                .history_mut()
+                                .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                        }
+                        s.sources = prev_sources;
+                        s.pc_entries = prev_pc_entries;
+                        s.html_cache = prev_html_cache;
+                        s.live_html_cache = prev_live_html_cache;
+                        s.mount_index = prev_mount_index;
+                        s.pc_ast_cache.get_mut().clear();
+                        s.engine = prev_engine;
+                        s.designs = prev_designs;
+                        s.rev = prev_rev;
+                        let next_meta = s.workspace.meta().clone();
+                        s.apply_meta(&next_meta);
+                        s.maybe_auto_compact_and_prune();
+                        return Err(err);
+                    }
+                };
             let durability_warning = match s.persist_changed_workspace_pc_to_disk_checked(
                 &commit.changed_paths,
                 &allowed_roots,
@@ -269,12 +317,37 @@ impl SessionStore {
                     s.apply_meta(&next_meta);
                     s.sources = prev_sources;
                     s.pc_entries = prev_pc_entries;
+                    s.html_cache = prev_html_cache;
+                    s.live_html_cache = prev_live_html_cache;
+                    s.mount_index = prev_mount_index;
+                    s.pc_ast_cache.get_mut().clear();
+                    s.engine = prev_engine;
+                    s.designs = prev_designs;
                     s.rev = prev_rev;
                     return Err(format!("Attachment ingest failed to persist `.pc` files: {err}"));
                 }
             };
             s.maybe_auto_compact_and_prune();
             s.rev = s.workspace.rev();
+            if commit.mutated {
+                let mut all_pub_paths = commit.changed_paths.clone();
+                for dp in derived_doc_paths {
+                    if !all_pub_paths.contains(&dp) {
+                        all_pub_paths.push(dp);
+                    }
+                }
+                let meta_paths = crate::history_engine::compose::collect_meta_changed_field_paths(
+                    &prev_meta,
+                    s.workspace.meta(),
+                );
+                s.record_workspace_publication(
+                    s.rev,
+                    author,
+                    "Attached sources",
+                    &all_pub_paths,
+                    &meta_paths,
+                );
+            }
 
             let suggestions = ingest::suggest_styles_for_sources(&s.sources);
 
@@ -672,21 +745,22 @@ impl SessionStore {
                 s.apply_meta(&committed_meta);
                 s.rev = s.workspace.rev();
             }
-            let mut report = match s.run_candidate_reactors_and_authorize(
-                &self.reactors,
-                &commit.changed_paths,
-                WorkspaceChangeReason::Commit,
-                &pre_meta,
-                Some(&lock_actor_owned),
-                None,
-                commit.mutated,
-            ) {
-                Ok(r) => r,
-                Err(err) => {
-                    s.restore_rollback_snapshot(rollback_snap);
-                    return Err(err);
-                }
-            };
+            let (mut report, derived_doc_paths) =
+                match s.run_candidate_reactors_and_authorize_with_derived(
+                    &self.reactors,
+                    &commit.changed_paths,
+                    WorkspaceChangeReason::Commit,
+                    &pre_meta,
+                    Some(&lock_actor_owned),
+                    None,
+                    commit.mutated,
+                ) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        s.restore_rollback_snapshot(rollback_snap);
+                        return Err(err);
+                    }
+                };
             // M27 (`P0-1`, `P0-2`, `P0-3`) + C6 (`P1-03`): Flush BOTH changed `.pc` files AND the
             // finalized post-reactor `project.json` metadata delta inside ONE SINGLE atomic,
             // lock-guarded disk batch (zero post-commit error-swallowing follow-up writes!).
@@ -745,6 +819,12 @@ impl SessionStore {
                     .iter()
                     .map(|p| FieldPath::from_workspace_path(p))
                     .collect();
+                for dp in &derived_doc_paths {
+                    let fp = FieldPath::from_workspace_path(dp);
+                    if !touched_fps.contains(&fp) {
+                        touched_fps.push(fp);
+                    }
+                }
                 for mp in crate::history_engine::compose::collect_meta_changed_field_paths(
                     &pre_meta,
                     s.workspace.meta(),
@@ -1204,35 +1284,36 @@ impl SessionStore {
                 }
             };
             s.rev = s.workspace.rev();
-            let mut report = match s.run_candidate_reactors_and_authorize(
-                &self.reactors,
-                &commit.changed_paths,
-                WorkspaceChangeReason::Commit,
-                &prev_meta,
-                Some(author),
-                None,
-                true,
-            ) {
-                Ok(r) => r,
-                Err(err) => {
-                    let _ = s
-                        .workspace
-                        .history_mut()
-                        .rollback_failed_commit_with_undo(prev_rev, prev_undo);
-                    let next_meta = s.workspace.meta().clone();
-                    s.apply_meta(&next_meta);
-                    s.sources = prev_sources;
-                    s.pc_entries = prev_pc_entries;
-                    s.html_cache = prev_html_cache;
-                    s.engine = prev_engine;
-                    s.render_module_id = prev_render_module_id;
-                    s.last_style_id = prev_last_style_id;
-                    s.designs = prev_designs;
-                    s.rev = prev_rev;
-                    s.maybe_auto_compact_and_prune();
-                    return Err(err);
-                }
-            };
+            let (mut report, synth_derived_docs) =
+                match s.run_candidate_reactors_and_authorize_with_derived(
+                    &self.reactors,
+                    &commit.changed_paths,
+                    WorkspaceChangeReason::Commit,
+                    &prev_meta,
+                    Some(author),
+                    None,
+                    true,
+                ) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        let _ = s
+                            .workspace
+                            .history_mut()
+                            .rollback_failed_commit_with_undo(prev_rev, prev_undo);
+                        let next_meta = s.workspace.meta().clone();
+                        s.apply_meta(&next_meta);
+                        s.sources = prev_sources;
+                        s.pc_entries = prev_pc_entries;
+                        s.html_cache = prev_html_cache;
+                        s.engine = prev_engine;
+                        s.render_module_id = prev_render_module_id;
+                        s.last_style_id = prev_last_style_id;
+                        s.designs = prev_designs;
+                        s.rev = prev_rev;
+                        s.maybe_auto_compact_and_prune();
+                        return Err(err);
+                    }
+                };
             let durability_warning = match s.persist_changed_workspace_pc_to_disk_checked(
                 &commit.changed_paths,
                 &self.allowed_roots(),
@@ -1265,6 +1346,27 @@ impl SessionStore {
             s.apply_meta(&final_meta);
             s.maybe_auto_compact_and_prune();
             s.rev = s.workspace.rev();
+            // C7 (`P1-06`): Record synthesis publication (docs + derived docs + metadata) in
+            // reconciler concurrency history + `pc_incarnations`!
+            if commit.mutated {
+                let mut all_pub_paths = commit.changed_paths.clone();
+                for dp in synth_derived_docs {
+                    if !all_pub_paths.contains(&dp) {
+                        all_pub_paths.push(dp);
+                    }
+                }
+                let meta_paths = crate::history_engine::compose::collect_meta_changed_field_paths(
+                    &prev_meta,
+                    s.workspace.meta(),
+                );
+                s.record_workspace_publication(
+                    s.rev,
+                    author,
+                    format!("Synthesized {}", synth.style_id),
+                    &all_pub_paths,
+                    &meta_paths,
+                );
+            }
             if let Some(warn) = durability_warning {
                 report.events.push(crate::workspace_reactors::ReactorEvent {
                     event_type: "durability_warning".to_string(),
@@ -1288,17 +1390,28 @@ impl SessionStore {
             };
             s.record_room_legacy_message(MAIN_THREAD_ID, msg);
 
-            if !synth.staged_variations.is_empty() {
-                let next_seq = s.staging.next_staged_seq.saturating_add(1);
-                s.staging = StagingSet {
-                    proposals: synth.staged_variations.clone(),
-                    previewing_id: None,
-                    next_staged_seq: next_seq,
-                    ..Default::default()
-                };
-            } else {
-                s.staging.proposals.clear();
-                s.staging.previewing_id = None;
+            // C7 (`P1-08`): Install synthesized variations through the canonical staging path
+            // (preserving other collaborators' private drafts/seqs/receipts AND minting monotonic
+            // `staged_seqs` + `attest` receipts for every newly installed proposal!).
+            let prev_staging = s.staging.clone();
+            s.staging
+                .proposals
+                .retain(|v| v.private && v.origin != author);
+            let kept_ids: std::collections::BTreeSet<String> =
+                s.staging.proposals.iter().map(|v| v.id.clone()).collect();
+            s.staging.staged_seqs.retain(|k, _| kept_ids.contains(k));
+            s.staging.staged_receipts.retain(|k, _| kept_ids.contains(k));
+            s.staging.previewing_id = None;
+            for v in &synth.staged_variations {
+                let mut prop = v.clone();
+                prop.origin = author.to_string();
+                prop.status = "pending".to_string();
+                if let Err(err) = super::channel_ops::staging::install_staged_proposal_into_session(
+                    session_id, s, prop,
+                ) {
+                    s.staging = prev_staging;
+                    return Err(err);
+                }
             }
 
             (s.rev, s.snapshot_json(), cp_id, report.events)

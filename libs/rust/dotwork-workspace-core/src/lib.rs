@@ -1,5 +1,5 @@
-//! Pure, zero-I/O workspace state, DAG history, beat-owned provenance, concurrency reconciler,
-//! `attest` receipts, and Tinkertank Rust state machines for Dotwork.
+//! Pure, zero-I/O canonical workspace paths, `.pc` incarnation history, `attest` receipts,
+//! and revision validation shared by `dotwork-server` and `dotwork-workspace-store`.
 //!
 //! Enforced by Wall 15f (`scripts/check-walls.mjs`):
 //! - `#![forbid(unsafe_code)]`
@@ -7,37 +7,46 @@
 
 #![forbid(unsafe_code)]
 
-pub mod commit;
-pub mod history;
-pub mod machines;
 pub mod paths;
-pub mod provenance;
 pub mod receipts;
-pub mod reconciler;
 
-pub use commit::{
-    compute_tree_and_meta_sha256, resolve_stale_pc_replace, three_way_merge_project_meta,
-    CommitError, CommitIntent, EffectiveTakeIntent, FileMutation, NavigateAction,
-    StalePcReplaceOutcome, WorkspaceEffect,
-};
-pub use history::{
-    collect_meta_changed_field_paths, BeatKind, CommitOutcome, DesignMetaState, DocKind, DocOp,
-    DocRef, HistoryBeat, HistoryError, HistoryGraph, HistoryOp, MainAbortSnapshot, MemoryBlobStore,
-    NavOutcome, PcEntrypoint, ProjectMetaState, RetentionPolicy, TakeAbortSnapshot, TreeSnapshot,
-    WorkspaceTx, AUTO_COMPACT_KEEP_UNPROTECTED, AUTO_COMPACT_TRIGGER_BEATS, MAIN_REF,
-};
-pub use machines::{StagedDraftRules, TakeLifecycleRules};
+use sha2::{Digest, Sha256};
+
 pub use paths::{
     IncarnationId, PathError, PcIncarnationHistory, PcPathConfig, PcRelPath, WorkspacePath,
     MAX_PC_REV_HISTORY,
 };
-pub use provenance::{sha256_hex, BeatProvenance, ConflictProvenance, HostDiskState, MetaConflict};
 pub use receipts::{
     issue_confirm_metadata_receipt, issue_prepared_keep_receipt, issue_staged_draft_receipt,
     verify_confirm_metadata_receipt, verify_prepared_keep_receipt, verify_staged_draft_receipt,
     ConfirmMetadataBasis, PreparedKeepBasis, ReceiptError, SerializedReceipt, StagedDraftBasis,
 };
-pub use reconciler::{
-    validate_base_rev, Actor, ConcurrencyEntry, ConflictPolicy, ConflictReason, FieldConflict,
-    FieldLease, FieldLock, FieldPath, Reconciler, MAX_RETAINED_RECONCILE_ENTRIES,
-};
+
+/// Compute lowercase hex SHA-256 of arbitrary bytes.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    let digest = h.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Canonical `baseRev` validation shared across all entry points:
+/// - `None` -> no base revision constraint
+/// - `Some(0)` -> invalid (`baseRev` must be >= 1)
+/// - `Some(r)` when `r > current_rev` -> invalid (future revision ahead of workspace)
+/// - `Some(r)` when `1 <= r <= current_rev` -> valid
+pub fn validate_base_rev(base_rev: Option<u64>, current_rev: u64) -> Result<Option<u64>, String> {
+    match base_rev {
+        None => Ok(None),
+        Some(0) => Err("Invalid baseRev: must be >= 1.".to_string()),
+        Some(r) if r > current_rev => Err(format!(
+            "Invalid baseRev {r}: exceeds current workspace rev {current_rev}."
+        )),
+        Some(r) => Ok(Some(r)),
+    }
+}

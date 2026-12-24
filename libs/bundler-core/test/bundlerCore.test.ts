@@ -2438,7 +2438,7 @@ test('C6 P1-10 + P1-11 + P1-13 + P2-01 + P2-02: live-manifest SSE cursor resumpt
           start(controller) {
             if (liveManifestCalls === 1) {
               const frame = JSON.stringify({
-                kind: 'replace',
+                type: 'replace',
                 cursor: 'hmac-cur-1',
                 value: {
                   sessionId: 'sess-c6',
@@ -2460,7 +2460,7 @@ test('C6 P1-10 + P1-11 + P1-13 + P2-01 + P2-02: live-manifest SSE cursor resumpt
               // Close stream to force cursor-resumed reconnect with `?since=hmac-cur-1`!
               controller.close();
             } else {
-              controller.enqueue(enc.encode(`data: ${JSON.stringify({ kind: 'revoke' })}\n\n`));
+              controller.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'revoke' })}\n\n`));
               controller.close();
             }
           },
@@ -2580,19 +2580,27 @@ test('C6 P1-10 + P1-11 + P1-13 + P2-01 + P2-02: live-manifest SSE cursor resumpt
       seenLiveManifestSince.includes('hmac-cur-1'),
       `P1-10: expected cursor-resumed /draft/live-manifest reconnect with since=hmac-cur-1, saw ${JSON.stringify(seenLiveManifestSince)}`,
     );
+    assert.equal(
+      liveManifestCalls,
+      2,
+      `C7 P1-01: real Rust type:'revoke' frame MUST halt reconnect loop (expected 2 calls, got ${liveManifestCalls})`,
+    );
     assert.ok(
       ctrl.getStateSnapshot().subscribedRefs.includes('take/reborn'),
       'P1-11: delayed live_draft_discarded MUST NOT unsubscribe a recreated Take whose fresh manifest has hasDraft=true!',
     );
 
-    // 5. C6 P2-02: Subscription bookkeeping stays bounded (<= 512) across 540 distinct override refs!
-    for (let i = 0; i < 540; i++) {
-      ctrl.recordSubscribedOverrideRef(`take/bound-${i}`);
+    // 5. C7 P2-01: Subscription bookkeeping stays bounded (<= 512) even under 520 CONCURRENT
+    //    in-flight `refreshManifestForRef` calls!
+    const concurrentBatch: Promise<unknown>[] = [];
+    for (let i = 0; i < 520; i++) {
+      concurrentBatch.push(ctrl.refreshManifestForRef(`take/concurrent-bound-${i}`));
     }
+    await Promise.all(concurrentBatch);
     const subCount = ctrl.getStateSnapshot().subscribedCount;
     assert.ok(
       subCount <= 512,
-      `C6 P2-02: overrideSubs must stay bounded <= 512 across hundreds of overrides, got ${subCount}`,
+      `C7 P2-01: overrideSubs must stay bounded <= 512 after concurrent bursts settle, got ${subCount}`,
     );
   } finally {
     globalThis.fetch = origFetch;

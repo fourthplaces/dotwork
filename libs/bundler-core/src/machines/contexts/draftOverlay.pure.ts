@@ -46,6 +46,41 @@ function releaseIdleRetired(data: DraftOverlayFlowData, refName: string): void {
   }
 }
 
+function evictIdleOverrideSubsOverLimit(
+  data: DraftOverlayFlowData,
+  keepRef?: string,
+): void {
+  const keys = Object.keys(data.overrideSubs);
+  if (keys.length <= MAX_OVERRIDE_SUBS_SIZE) return;
+  const nextSubs = copyRecord(data.overrideSubs);
+  let count = keys.length;
+  const evictedIdle: string[] = [];
+  for (const k of keys) {
+    if (count <= MAX_OVERRIDE_SUBS_SIZE) break;
+    if (keepRef && k === keepRef) continue;
+    if ((data.overrideInFlight[k] ?? 0) > 0) continue;
+    delete nextSubs[k];
+    evictedIdle.push(k);
+    count -= 1;
+  }
+  if (evictedIdle.length === 0) return;
+  data.overrideSubs = nextSubs;
+  for (const evicted of evictedIdle) {
+    if (evicted in data.overrideCache) {
+      const nextCache = copyRecord(data.overrideCache);
+      delete nextCache[evicted];
+      data.overrideCache = nextCache;
+      data.overrideCacheOrder = data.overrideCacheOrder.filter((k) => k !== evicted);
+    }
+    if (evicted in data.overrideLastAccepted) {
+      const nextAcc = copyRecord(data.overrideLastAccepted);
+      delete nextAcc[evicted];
+      data.overrideLastAccepted = nextAcc;
+    }
+    releaseIdleRetired(data, evicted);
+  }
+}
+
 function setCacheEntry(
   data: DraftOverlayFlowData,
   refName: string,
@@ -150,31 +185,10 @@ export const draftOverlayPure = defineDraftOverlayPure({
           nextOrder.push(refName);
           data.overrideCacheOrder = nextOrder;
         }
-        // C6 (`P2-02`): Bound historical `overrideSubs` bookkeeping to `MAX_OVERRIDE_SUBS_SIZE`
-        // by evicting the oldest idle (non-in-flight) override subscription.
-        const evictedIdle: string[] = [];
-        for (const k of Object.keys(nextSubs)) {
-          if (Object.keys(nextSubs).length <= MAX_OVERRIDE_SUBS_SIZE) break;
-          if (k === refName) continue;
-          if ((data.overrideInFlight[k] ?? 0) > 0) continue;
-          delete nextSubs[k];
-          evictedIdle.push(k);
-        }
+        // C6 (`P2-02`) + C7 (`P2-01`): Bound historical `overrideSubs` bookkeeping to
+        // `MAX_OVERRIDE_SUBS_SIZE` across BOTH sequential and concurrent bursts!
         data.overrideSubs = nextSubs;
-        for (const evicted of evictedIdle) {
-          if (evicted in data.overrideCache) {
-            const nextCache = copyRecord(data.overrideCache);
-            delete nextCache[evicted];
-            data.overrideCache = nextCache;
-            data.overrideCacheOrder = data.overrideCacheOrder.filter((k) => k !== evicted);
-          }
-          if (evicted in data.overrideLastAccepted) {
-            const nextAcc = copyRecord(data.overrideLastAccepted);
-            delete nextAcc[evicted];
-            data.overrideLastAccepted = nextAcc;
-          }
-          releaseIdleRetired(data, evicted);
-        }
+        evictIdleOverrideSubsOverLimit(data, refName);
       },
 
       beginOverrideOp(_st, ev, data) {
@@ -204,6 +218,8 @@ export const draftOverlayPure = defineDraftOverlayPure({
         data.overrideInFlight = nextInFlight;
         if (remaining === 0) {
           releaseIdleRetired(data, refName);
+          // C7 (`P2-01`): Retry idle subscription eviction after concurrent in-flight bursts settle!
+          evictIdleOverrideSubsOverLimit(data);
         }
       },
 

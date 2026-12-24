@@ -8,7 +8,7 @@
 mod disk;
 mod doodle;
 mod presence;
-mod reconcile;
+pub(super) mod reconcile;
 mod room;
 pub(super) mod staging;
 
