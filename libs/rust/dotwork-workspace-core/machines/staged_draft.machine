@@ -1,0 +1,51 @@
+context stagedDraft (layer: domain) {
+  in verifyPass(baseRev: u64, incarnationDigest: string)
+  in verifyDrift
+  in beginApply
+  in applyCommitted
+  in applyFailed
+  in invalidateOnExternalChange
+  in reject
+
+  machine draft {
+    data {
+      baseRev: u64 = 0
+      incarnationDigest: string = ""
+      verified: bool = false
+      committed: bool = false
+    }
+
+    states initial staged {
+      staged {
+        on verifyPass -> verified
+        on verifyDrift -> invalidated
+        on invalidateOnExternalChange -> invalidated
+        on reject -> rejected
+      }
+
+      verified {
+        on beginApply -> applying
+        on verifyDrift -> invalidated
+        on invalidateOnExternalChange -> invalidated
+        on reject -> rejected
+      }
+
+      applying {
+        on applyCommitted -> committed
+        on applyFailed -> invalidated
+      }
+
+      committed {}
+
+      rejected {}
+
+      invalidated {}
+    }
+
+    property "committed draft was verified"
+    property "invalidated draft cannot transition to committed"
+    property "rejected draft cannot transition to applying"
+  }
+
+  pub view status: string reads draft
+}

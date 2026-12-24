@@ -518,6 +518,40 @@ for (const f of all) {
       }
     }
   }
+  // Wall 15f (Pure Workspace Core): libs/rust/dotwork-workspace-core stays 100% pure & zero-I/O
+  // (zero std::fs/net/process/SystemTime, zero tokio/axum/reqwest/rusqlite/durable/dotwork-server).
+  if (f.rel.startsWith('libs/rust/dotwork-workspace-core/')) {
+    if (f.rel.endsWith('Cargo.toml')) {
+      for (const bad of [
+        'dotwork-server',
+        'dotwork-workspace-store',
+        'dotwork-headless-render',
+        'dotwork-player-ffi',
+        'tokio',
+        'axum',
+        'reqwest',
+        'rusqlite',
+        'durable',
+        'wgpu',
+        'naga',
+      ]) {
+        if (new RegExp(`^\\s*(?:${bad}(?:\\.workspace)?\\s*=|\\[(?:dev-|build-)?dependencies\\.${bad}\\])`, 'm').test(f.text)) {
+          fail(15, f, `dotwork-workspace-core Cargo.toml depends on ${bad} (must stay pure zero-I/O)`);
+        }
+      }
+    } else if (f.rel.startsWith('libs/rust/dotwork-workspace-core/src/') && f.rel.endsWith('.rs')) {
+      for (const [label, re] of [
+        ['std::fs', /\bstd::(?:fs\b|\{[^}]*\bfs\b)/],
+        ['std::net', /\bstd::(?:net\b|\{[^}]*\bnet\b)/],
+        ['std::process', /\bstd::(?:process\b|\{[^}]*\bprocess\b)/],
+        ['std::time::SystemTime', /\bSystemTime\b/],
+        ['tokio', /\btokio(?:::|\b\s*;)/],
+        ['rusqlite', /\brusqlite(?:::|\b\s*;)/],
+      ]) {
+        if (re.test(f.code)) fail(15, f, `dotwork-workspace-core/src uses ${label} (must stay pure zero-I/O)`);
+      }
+    }
+  }
   // Wall 15d: Swift `DotworkDesigner` & `DotworkNativeDesigner` stay 100% pure SwiftUI + Metal (zero WebKit;
   // WebKit lives in isolated DotworkDesignerWebSurface), and `DotworkDesignerView.swift` stays pure `UI = f(state)`.
   if (
@@ -1272,11 +1306,16 @@ const nonGenTsCorpus = all
   .filter((f) => /\.(ts|tsx)$/.test(f.rel) && !f.rel.endsWith('.gen.ts') && !f.rel.includes('/test/'))
   .map((f) => f.code.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, '""'))
   .join('\n');
+const nonGenRustCorpus = walkFiles(join(root, 'libs', 'rust'))
+  .filter((f) => f.endsWith('.rs') && !f.endsWith('_gen.rs'))
+  .map((f) => readFileSync(f, 'utf8'))
+  .join('\n');
 
 for (const dir of ['libs', 'designers']) {
   for (const mFile of walkFiles(join(root, dir))) {
     if (!mFile.endsWith('.machine')) continue;
     const rel = relative(root, mFile);
+    const isRustMachine = rel.startsWith('libs/rust/');
     const code = stripCommentsPreservingStrings(readFileSync(mFile, 'utf8'));
     if (/\bin\s+command\b/.test(code)) {
       fail(2, { rel }, '`.machine` uses forbidden `in command` pass-through escape hatch (declare typed input facts instead)');
@@ -1311,16 +1350,27 @@ for (const dir of ['libs', 'designers']) {
         }
       }
     }
-    const checkCallers = existsSync(pkgSrcDir) && nonGenTsCorpus.length > 0;
+    const checkCallers = isRustMachine
+      ? existsSync(pkgSrcDir) && nonGenRustCorpus.length > 0
+      : existsSync(pkgSrcDir) && nonGenTsCorpus.length > 0;
     for (const m of code.matchAll(/^\s*in\s+(\w+)/gm)) {
       const inName = m[1];
       if (!new RegExp(`\\bon\\b[^\\n]*\\b${inName}\\b`).test(code)) {
         fail(2, { rel }, `dead input '${inName}' declared in .machine but never handled by any \`on\` transition or effect`);
       }
-      const calledInTs = new RegExp(`\\.in\\.${inName}\\b`).test(nonGenTsCorpus);
-      const calledInBinding = bindingCorpus.length > 0 && new RegExp(`->\\s*(?:[\\w]+\\.)?${inName}\\b`).test(bindingCorpus);
-      if (checkCallers && !calledInTs && !calledInBinding) {
-        fail(2, { rel }, `dead input '${inName}' declared in .machine has zero callers (\`.in.${inName}\` in TS/TSX or \`-> ${inName}\` in .pcm/.rail)`);
+      if (isRustMachine) {
+        const pascal = inName.charAt(0).toUpperCase() + inName.slice(1);
+        const calledInRust = new RegExp(`Event::${pascal}\\b`).test(nonGenRustCorpus);
+        const calledInBinding = bindingCorpus.length > 0 && new RegExp(`->\\s*(?:[\\w]+\\.)?${inName}\\b`).test(bindingCorpus);
+        if (checkCallers && !calledInRust && !calledInBinding) {
+          fail(2, { rel }, `dead input '${inName}' declared in Rust .machine has zero callers (\`Event::${pascal}\` in Rust or \`-> ${inName}\` in .rail)`);
+        }
+      } else {
+        const calledInTs = new RegExp(`\\.in\\.${inName}\\b`).test(nonGenTsCorpus);
+        const calledInBinding = bindingCorpus.length > 0 && new RegExp(`->\\s*(?:[\\w]+\\.)?${inName}\\b`).test(bindingCorpus);
+        if (checkCallers && !calledInTs && !calledInBinding) {
+          fail(2, { rel }, `dead input '${inName}' declared in .machine has zero callers (\`.in.${inName}\` in TS/TSX or \`-> ${inName}\` in .pcm/.rail)`);
+        }
       }
     }
   }

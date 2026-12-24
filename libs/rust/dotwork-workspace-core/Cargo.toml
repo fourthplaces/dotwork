@@ -1,0 +1,20 @@
+[package]
+name = "dotwork-workspace-core"
+description = "Pure, zero-I/O Dotwork workspace history DAG, beat-owned provenance, reconciler, attest receipts, and Tinkertank-verified lifecycle state machines."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.89"
+publish.workspace = true
+
+[dependencies]
+paperclip.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror = "2"
+attest = { git = "https://github.com/fourthplaces/shared.git", rev = "df9d5a2d5566fec202a7bf689568d4d3abf7de98" }
+clock = { git = "https://github.com/fourthplaces/shared.git", rev = "df9d5a2d5566fec202a7bf689568d4d3abf7de98" }
+
+[lints.rust]
+unsafe_code = "forbid"

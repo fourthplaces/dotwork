@@ -671,3 +671,18 @@ public component GoodBar {
   });
   assert.equal(good.status, 0, good.output);
 });
+
+test('wall 15f keeps dotwork-workspace-core strictly pure zero-I/O', () => {
+  const bad = check({
+    'libs/rust/dotwork-workspace-core/Cargo.toml':
+      '[dependencies]\ntokio = "1"\nrusqlite = "0.32"\ndotwork-server.workspace = true\n',
+    'libs/rust/dotwork-workspace-core/src/bad.rs':
+      'use std::fs;\nuse std::time::SystemTime;\npub fn f() { let _ = fs::read("x"); let _ = SystemTime::now(); }\n',
+  });
+  assert.equal(bad.status, 1, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/Cargo\.toml.*tokio/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/Cargo\.toml.*rusqlite/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/Cargo\.toml.*dotwork-server/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/src\/bad\.rs.*std::fs/, bad.output);
+  assert.match(bad.output, /wall 15 .*dotwork-workspace-core\/src\/bad\.rs.*SystemTime/, bad.output);
+});

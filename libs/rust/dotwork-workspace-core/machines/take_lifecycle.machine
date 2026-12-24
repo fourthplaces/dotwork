@@ -1,0 +1,64 @@
+context takeLifecycle (layer: domain) {
+  in prepareReady(beatId: string, reviewSha: string)
+  in prepareConflicted(beatId: string, reviewSha: string, unresolvedConflicts: u64)
+  in beginConfirm
+  in confirmCommitted(newBeatId: string, newReviewSha: string)
+  in confirmFailed
+  in beginKeep
+  in keepCommitted
+  in keepFailed
+  in invalidateOnEdit
+  in discard
+
+  machine take {
+    data {
+      preparedBeatId: string = ""
+      preparedReviewSha: string = ""
+      unresolvedConflicts: u64 = 0
+      kept: bool = false
+      discarded: bool = false
+    }
+
+    states initial active {
+      active {
+        on prepareReady -> prepared
+        on prepareConflicted -> conflicted
+        on discard -> discarded
+      }
+
+      prepared {
+        on beginKeep -> keeping
+        on invalidateOnEdit -> active
+        on discard -> discarded
+      }
+
+      conflicted {
+        on beginConfirm -> confirming
+        on invalidateOnEdit -> active
+        on discard -> discarded
+      }
+
+      confirming {
+        on confirmCommitted -> active
+        on confirmFailed -> conflicted
+        on invalidateOnEdit -> active
+        on discard -> discarded
+      }
+
+      keeping {
+        on keepCommitted -> retired
+        on keepFailed -> active
+      }
+
+      retired {}
+
+      discarded {}
+    }
+
+    property "retired take is never also discarded"
+    property "conflicted take never transitions directly to keeping"
+    property "terminal states retired and discarded never transition out"
+  }
+
+  pub view status: string reads take
+}

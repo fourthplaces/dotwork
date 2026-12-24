@@ -25,6 +25,9 @@ members = [
     "dotwork-mcp-schema",
     # Pure, zero-I/O portable designer interaction core (selection, scopes, gestures, cancellation).
     "dotwork-designer-core",
+    # Pure, zero-I/O workspace history DAG, beat-owned provenance, reconciler, attest receipts,
+    # and Tinkertank-verified lifecycle state machines (zero std::fs, tokio, axum, rusqlite).
+    "dotwork-workspace-core",
     # Lean WASM bindings over dotwork-designer-core (kept strictly separate from `dotwork-wasm` / `pkg-player`).
     "dotwork-designer-wasm",
     # Lean C-ABI bindings over dotwork-designer-core for Apple XCFramework (`DotworkDesignerFFI`).
@@ -64,6 +67,7 @@ bytemuck = { version = "1.21", features = ["derive"] }
 dotwork-runtime = { path = "dotwork-runtime", default-features = false }
 dotwork-brushwork = { path = "dotwork-brushwork" }
 dotwork-designer-core = { path = "dotwork-designer-core" }
+dotwork-workspace-core = { path = "dotwork-workspace-core" }
 dotwork-compiler = { path = "dotwork-compiler" }
 dotwork-headless-render = { path = "dotwork-headless-render", default-features = false }
 dotwork-player-ffi = { path = "dotwork-player-ffi" }
