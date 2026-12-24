@@ -919,7 +919,9 @@ impl HistoryGraph {
             .map(|b| b.provenance.disk_baselines.clone())
             .unwrap_or_default();
         let meta_conflicts = if remaining.is_empty() {
-            ConflictProvenance::ResolvedTombstone
+            ConflictProvenance::ResolvedTombstone {
+                acknowledged_main_meta: Some(self.live_tree().meta.clone()),
+            }
         } else {
             ConflictProvenance::Unresolved {
                 conflicts: remaining,
@@ -1203,7 +1205,9 @@ impl HistoryGraph {
     pub fn resolve_effective_conflicts(&self, beat_id: &str) -> Vec<MetaConflict> {
         match self.resolve_conflict_provenance(beat_id) {
             ConflictProvenance::Unresolved { conflicts } => conflicts,
-            ConflictProvenance::Inherited | ConflictProvenance::ResolvedTombstone => Vec::new(),
+            ConflictProvenance::Inherited | ConflictProvenance::ResolvedTombstone { .. } => {
+                Vec::new()
+            }
         }
     }
 
@@ -1305,9 +1309,7 @@ impl HistoryGraph {
             }
             for op in &b.ops {
                 for p in op.touched_paths() {
-                    if !p.is_pc() {
-                        tracked_host_paths.insert(p.clone());
-                    }
+                    tracked_host_paths.insert(p.clone());
                 }
             }
         }
@@ -1425,6 +1427,36 @@ impl HistoryGraph {
                             .and_then(|pb| self.trees.get(&pb.tree_sha256))
                         {
                             b.meta_before = parent_tree.meta.clone();
+                            // Rebuild `b.ops` against `parent_tree` so replaying `b.ops` on
+                            // `b.parent_id` ALWAYS reproduces `b.tree_sha256` bit-for-bit!
+                            if let Some(beat_tree) = self.trees.get(&b.tree_sha256) {
+                                let mut rebuilt_ops = Vec::new();
+                                for (p, after_ref) in &beat_tree.docs {
+                                    match parent_tree.docs.get(p) {
+                                        None => rebuilt_ops.push(HistoryOp::Add {
+                                            path: p.clone(),
+                                            after: after_ref.clone(),
+                                        }),
+                                        Some(before_ref) if before_ref != after_ref => {
+                                            rebuilt_ops.push(HistoryOp::Edit {
+                                                path: p.clone(),
+                                                before: before_ref.clone(),
+                                                after: after_ref.clone(),
+                                            });
+                                        }
+                                        Some(_) => {}
+                                    }
+                                }
+                                for (p, before_ref) in &parent_tree.docs {
+                                    if !beat_tree.docs.contains_key(p) {
+                                        rebuilt_ops.push(HistoryOp::Delete {
+                                            path: p.clone(),
+                                            before: before_ref.clone(),
+                                        });
+                                    }
+                                }
+                                b.ops = rebuilt_ops;
+                            }
                         }
                     }
                 }

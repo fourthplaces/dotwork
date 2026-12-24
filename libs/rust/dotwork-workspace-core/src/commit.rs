@@ -383,31 +383,54 @@ impl EffectiveTakeIntent {
         }
 
         // 2. Compute effective metadata AND unresolved conflicts using beat-owned ConflictProvenance.
-        let (merged_meta, live_conflicts) = three_way_merge_project_meta(
-            &lca_tree.meta,
-            &main_tree.meta,
-            &draft_tree.meta,
-            &draft_beat_id,
-            &lca_beat_id,
-            true,
-        );
-
+        //    When a `ResolvedTombstone` records the `acknowledged_main_meta` snapshot that the
+        //    reviewer explicitly confirmed against, re-anchor the 3-way comparison on that
+        //    acknowledged snapshot so re-preparing Keep NEVER recreates the resolved conflict
+        //    unless `main` advances further!
         let provenance = graph.resolve_conflict_provenance(&draft_beat_id);
-        let unresolved_meta_conflicts = match provenance {
-            ConflictProvenance::ResolvedTombstone => {
-                // Previous conflicts on this branch were explicitly confirmed at or before this
-                // beat. Only brand-new live 3-way collisions (if main moved since confirmation)
-                // remain unresolved.
-                live_conflicts
-            }
+        let (merged_meta, unresolved_meta_conflicts) = match provenance {
+            ConflictProvenance::ResolvedTombstone {
+                acknowledged_main_meta: Some(ack_main),
+            } => three_way_merge_project_meta(
+                &ack_main,
+                &main_tree.meta,
+                &draft_tree.meta,
+                &draft_beat_id,
+                &lca_beat_id,
+                true,
+            ),
+            ConflictProvenance::ResolvedTombstone {
+                acknowledged_main_meta: None,
+            } => three_way_merge_project_meta(
+                &lca_tree.meta,
+                &main_tree.meta,
+                &draft_tree.meta,
+                &draft_beat_id,
+                &lca_beat_id,
+                true,
+            ),
             ConflictProvenance::Unresolved { mut conflicts } => {
-                // Preserve inherited/recorded hydrated conflicts AND any live 3-way collisions!
+                let (merged, live_conflicts) = three_way_merge_project_meta(
+                    &lca_tree.meta,
+                    &main_tree.meta,
+                    &draft_tree.meta,
+                    &draft_beat_id,
+                    &lca_beat_id,
+                    true,
+                );
                 conflicts.extend(live_conflicts);
                 conflicts.sort();
                 conflicts.dedup();
-                conflicts
+                (merged, conflicts)
             }
-            ConflictProvenance::Inherited => live_conflicts,
+            ConflictProvenance::Inherited => three_way_merge_project_meta(
+                &lca_tree.meta,
+                &main_tree.meta,
+                &draft_tree.meta,
+                &draft_beat_id,
+                &lca_beat_id,
+                true,
+            ),
         };
 
         let changed_meta_paths = collect_meta_changed_field_paths(&main_tree.meta, &merged_meta);

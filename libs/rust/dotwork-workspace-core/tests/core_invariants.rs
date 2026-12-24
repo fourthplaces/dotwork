@@ -644,16 +644,71 @@ fn compaction_preserves_unresolved_conflicts_and_resolved_tombstones() {
         .beat_id
         .unwrap();
 
-    assert_eq!(
+    assert!(matches!(
         g.resolve_conflict_provenance(&ta6),
-        ConflictProvenance::ResolvedTombstone
-    );
+        ConflictProvenance::ResolvedTombstone { .. }
+    ));
     let _ = g.compact(0);
     assert!(g.get_beat(&ta4).is_none());
-    assert_eq!(
-        g.resolve_conflict_provenance(&ta6),
-        ConflictProvenance::ResolvedTombstone,
+    assert!(
+        matches!(
+            g.resolve_conflict_provenance(&ta6),
+            ConflictProvenance::ResolvedTombstone { .. }
+        ),
         "compaction MUST preserve ResolvedTombstone on surviving Take head!"
+    );
+
+    // C5 P1-15: Compaction MUST rebuild reparented beat `ops` so replaying `ops` on `parent_id`
+    // reproduces the exact retained tree (including dropped intermediate additions)!
+    let mut g_ops = HistoryGraph::new(ProjectMetaState::default(), 100);
+    let _b1 = g_ops
+        .commit_on(
+            MAIN_REF,
+            put_text_tx("studio", "add A", "code/a.ts", "A", "text/typescript"),
+            BeatProvenance::default(),
+            BeatKind::Edit,
+            200,
+        )
+        .unwrap()
+        .beat_id
+        .unwrap();
+    let b2 = g_ops
+        .commit_on(
+            MAIN_REF,
+            put_text_tx("studio", "add B", "code/b.ts", "B", "text/typescript"),
+            BeatProvenance::default(),
+            BeatKind::Edit,
+            300,
+        )
+        .unwrap()
+        .beat_id
+        .unwrap();
+    let pruned_ops = g_ops.compact(0);
+    assert_eq!(pruned_ops, 1);
+    let b2_after = g_ops.get_beat(&b2).unwrap();
+    let parent_tree = g_ops
+        .tree_for_beat(b2_after.parent_id.as_deref().unwrap())
+        .unwrap();
+    let mut replayed = parent_tree.docs.clone();
+    for op in &b2_after.ops {
+        match op {
+            dotwork_workspace_core::HistoryOp::Add { path, after }
+            | dotwork_workspace_core::HistoryOp::Edit { path, after, .. } => {
+                replayed.insert(path.clone(), after.clone());
+            }
+            dotwork_workspace_core::HistoryOp::Delete { path, .. } => {
+                replayed.remove(path);
+            }
+            dotwork_workspace_core::HistoryOp::Move { from, to, doc } => {
+                replayed.remove(from);
+                replayed.insert(to.clone(), doc.clone());
+            }
+        }
+    }
+    assert_eq!(
+        replayed,
+        g_ops.tree_for_beat(&b2).unwrap().docs,
+        "replaying compacted beat ops against new parent MUST equal retained tree!"
     );
 }
 

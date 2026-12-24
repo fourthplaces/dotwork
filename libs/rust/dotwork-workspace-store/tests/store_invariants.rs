@@ -230,9 +230,20 @@ async fn sqlite_wal_roundtrip_preserves_provenance_memory_only_and_tombstones_ac
             b"export const v = 1;".as_slice()
         ))
     );
-    assert_eq!(
+    assert!(matches!(
         k2.graph().resolve_conflict_provenance(&take_confirm_beat),
-        ConflictProvenance::ResolvedTombstone
+        ConflictProvenance::ResolvedTombstone {
+            acknowledged_main_meta: Some(_)
+        }
+    ));
+
+    // C5 P1-14: Re-preparing Keep after confirmation MUST succeed cleanly (`ready_to_keep == true`)
+    // without recreating the already-acknowledged M0/M1/M2 conflict!
+    let prep2 = k2.prepare_keep("take/t1").unwrap();
+    assert!(
+        prep2.ready_to_keep && prep2.intent.unresolved_meta_conflicts.is_empty(),
+        "re-preparing Keep after confirmation MUST NOT recreate acknowledged conflict, got {:?}",
+        prep2.intent.unresolved_meta_conflicts
     );
 
     // Navigate back to `b_mem` (MemoryOnly): MUST NOT clobber host disk `code/app.ts`!
@@ -357,11 +368,14 @@ async fn staged_draft_attest_receipt_rejects_delete_recreate_and_keep_updates_re
     .await
     .unwrap();
 
-    // 4. Applying `prop-1` MUST FAIL CLOSED because its attest receipt expects IncarnationId(1)!
+    // 4. Applying `prop-1` MUST FAIL CLOSED (invalidated on external delete OR attest receipt mismatch)!
     let err = k.apply_staged_draft("prop-1", None).await.unwrap_err();
     assert!(
-        matches!(err, StoreError::Receipt(_)),
-        "staged draft across delete+recreate MUST fail closed at attest receipt check, got {err:?}"
+        matches!(
+            err,
+            StoreError::Receipt(_) | StoreError::InvalidTransition(_)
+        ),
+        "staged draft across delete+recreate MUST fail closed, got {err:?}"
     );
 
     // 5. Now test Keep -> Reconciler single finalizer blocks stale write on kept `.pc` file (kills M35 P0-02!)
@@ -427,5 +441,132 @@ async fn staged_draft_attest_receipt_rejects_delete_recreate_and_keep_updates_re
     assert!(
         matches!(stale_err, StoreError::Conflict { .. }),
         "stale write after Keep MUST be rejected by single reconciler finalizer, got {stale_err:?}"
+    );
+}
+
+#[tokio::test]
+async fn c5_store_hardening_lock_root_scoping_pc_memory_only_undo_and_outbox_recovery() {
+    use dotwork_workspace_core::sha256_hex;
+    use dotwork_workspace_store::{HostPublishOp, SqliteLedger};
+
+    let dir = TempDir::new().unwrap();
+    let root_a = dir.path().join("proj_a");
+    let root_b = dir.path().join("proj_b");
+    let state_1 = dir.path().join("state_1");
+    let state_2 = dir.path().join("state_2");
+    fs::create_dir_all(&root_a).unwrap();
+    fs::create_dir_all(&root_b).unwrap();
+
+    // 1. C5 P0-08a: Same canonical project_root with TWO DIFFERENT state_dirs MUST collide on OS lock!
+    let lock_a1 = ProjectRootLock::acquire(&root_a, &state_1, 1000).unwrap();
+    let lock_a2_err = ProjectRootLock::acquire(&root_a, &state_2, 1001).unwrap_err();
+    assert!(
+        matches!(lock_a2_err, StoreError::AlreadyLocked { .. }),
+        "different state_dir for same canonical root MUST fail with AlreadyLocked, got {lock_a2_err:?}"
+    );
+    drop(lock_a1);
+
+    // 2. C5 P0-07: Existing host `.pc` file absent from graph + memory-only add + Undo MUST NOT delete host file!
+    fs::create_dir_all(root_a.join("pc")).unwrap();
+    fs::write(root_a.join("pc/existing.pc"), "/* host original */").unwrap();
+    {
+        let mut k = WorkspaceCommitKernel::open(
+            &root_a,
+            &state_1,
+            "ws-c5",
+            ProjectMetaState::default(),
+            Clock::real(),
+        )
+        .await
+        .unwrap();
+
+        k.execute(CommitIntent::MutateBatch {
+            target_ref: MAIN_REF.into(),
+            actor: Actor::from_origin("studio"),
+            session_id: None,
+            base_rev: None,
+            policy: ConflictPolicy::RejectOnConflict,
+            label: "mem-only pc add".into(),
+            files: vec![FileMutation::PutText {
+                path: ws("pc/existing.pc"),
+                content: "/* memory only */".into(),
+                media_type: "text/x-paperclip".into(),
+                publish_to_host: false,
+            }],
+            meta: None,
+            extra_touched_paths: vec![],
+        })
+        .await
+        .unwrap();
+
+        // Undo the memory-only `.pc` add -> host disk MUST STILL have `/* host original */`!
+        k.execute(CommitIntent::Navigate {
+            target_ref: MAIN_REF.into(),
+            actor: Actor::from_origin("studio"),
+            action: NavigateAction::Undo,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(root_a.join("pc/existing.pc")).unwrap(),
+            "/* host original */",
+            "Undo of a memory-only .pc addition MUST NEVER delete an existing host .pc file!"
+        );
+    }
+
+    // 3. C5 P0-08b: Reusing `state_1` (bound to `root_a`) with `root_b` MUST fail closed BEFORE starting publisher!
+    let mismatch = WorkspaceCommitKernel::open(
+        &root_b,
+        &state_1,
+        "ws-c5",
+        ProjectMetaState::default(),
+        Clock::real(),
+    )
+    .await;
+    assert!(
+        matches!(mismatch, Err(StoreError::CorruptState(_))),
+        "opening state_dir bound to root_a against root_b MUST fail closed with CorruptState"
+    );
+
+    // 4. C5 P0-06: Simulate a crash AFTER SQLite outbox commit and BEFORE host disk write ->
+    //    reopening `WorkspaceCommitKernel` MUST replay the committed outbox batch and converge host disk!
+    {
+        let mut ledger = SqliteLedger::open(state_1.join("workspace.db")).unwrap();
+        let loaded = ledger.load_all().unwrap().unwrap();
+        let payload = b"export const recovered = true;".to_vec();
+        let ops = vec![HostPublishOp::Write {
+            workspace_path: ws("code/recovered.ts"),
+            rel_host_path: "code/recovered.ts".into(),
+            sha256: sha256_hex(&payload),
+            bytes: payload,
+        }];
+        ledger
+            .save_all_with_outbox(
+                &loaded.workspace_id,
+                &loaded.canonical_root,
+                &loaded.graph,
+                &loaded.reconciler,
+                &loaded.staged_drafts,
+                &loaded.prepared_keeps,
+                Some(("crash-batch-1", &ops, 9999)),
+            )
+            .unwrap();
+    }
+    assert!(!root_a.join("code/recovered.ts").exists());
+
+    // Reopen kernel -> crash recovery MUST replay `crash-batch-1` and clear outbox!
+    let _k_recovered = WorkspaceCommitKernel::open(
+        &root_a,
+        &state_1,
+        "ws-c5",
+        ProjectMetaState::default(),
+        Clock::real(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(root_a.join("code/recovered.ts")).unwrap(),
+        "export const recovered = true;",
+        "startup outbox recovery MUST replay uncommitted host disk publish batch cleanly!"
     );
 }

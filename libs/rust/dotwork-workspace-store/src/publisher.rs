@@ -126,6 +126,10 @@ fn atomic_write_file(dst: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
     }
+    #[cfg(unix)]
+    if let Ok(dir_f) = fs::File::open(parent) {
+        let _ = dir_f.sync_all();
+    }
     Ok(())
 }
 
@@ -168,11 +172,12 @@ async fn apply_host_publish_batch(
     Ok(())
 }
 
-/// Snapshot of pre-publish and post-publish [`HostDiskState`] for beat provenance recording.
+/// Snapshot of pre-publish and post-publish [`HostDiskState`] for beat provenance recording
+/// (covering BOTH `.pc` and non-`.pc` files uniformly!).
 #[derive(Debug, Clone)]
 pub struct HostPublishReport {
     pub prev_disk_images: BTreeMap<WorkspacePath, HostDiskState>,
-    pub written_non_pc: BTreeMap<WorkspacePath, HostDiskState>,
+    pub written_images: BTreeMap<WorkspacePath, HostDiskState>,
 }
 
 /// Crash-recoverable durable host-disk publisher owning a `durable::Engine` on SQLite WAL.
@@ -209,25 +214,30 @@ impl HostDiskPublisher {
         })
     }
 
-    /// Snapshot pre-mutation host images, validate ALL paths before admitting, emit an idempotent
-    /// durable batch, and wait for settled completion.
-    pub async fn publish_batch(
-        &self,
-        batch_id: &str,
-        ops: Vec<HostPublishOp>,
-    ) -> Result<HostPublishReport, StoreError> {
+    /// Pre-validate EVERY path and payload hash and capture exact pre-mutation and post-mutation
+    /// host disk images for ALL paths (both `.pc` and non-`.pc`) BEFORE committing the SQLite
+    /// ledger + transactional outbox!
+    pub fn prepare_batch(&self, ops: &[HostPublishOp]) -> Result<HostPublishReport, StoreError> {
         let mut prev_disk_images = BTreeMap::new();
-        let mut written_non_pc = BTreeMap::new();
+        let mut written_images = BTreeMap::new();
 
-        // Pre-validate EVERY path and capture exact pre-mutation host disk images BEFORE emitting!
-        for op in &ops {
+        for op in ops {
             let (ws_path, rel_host) = match op {
                 HostPublishOp::Write {
                     workspace_path,
                     rel_host_path,
-                    ..
+                    bytes,
+                    sha256,
+                } => {
+                    let actual = sha256_hex(bytes);
+                    if &actual != sha256 {
+                        return Err(StoreError::CorruptState(format!(
+                            "publish payload hash mismatch for {rel_host_path}"
+                        )));
+                    }
+                    (workspace_path, rel_host_path)
                 }
-                | HostPublishOp::Delete {
+                HostPublishOp::Delete {
                     workspace_path,
                     rel_host_path,
                 } => (workspace_path, rel_host_path),
@@ -235,45 +245,53 @@ impl HostDiskPublisher {
             let dst = resolve_safe_host_path(&self.canonical_root, rel_host)?;
             let canonical_dst = dst.to_string_lossy().into_owned();
 
-            if !ws_path.is_pc() {
-                match fs::read(&dst) {
-                    Ok(existing) => {
-                        prev_disk_images.insert(
-                            ws_path.clone(),
-                            HostDiskState::published(&canonical_dst, existing),
-                        );
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        prev_disk_images.insert(
-                            ws_path.clone(),
-                            HostDiskState::published_deleted(&canonical_dst),
-                        );
-                    }
-                    Err(e) => return Err(StoreError::Io(e)),
+            match fs::read(&dst) {
+                Ok(existing) => {
+                    prev_disk_images.insert(
+                        ws_path.clone(),
+                        HostDiskState::published(&canonical_dst, existing),
+                    );
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    prev_disk_images.insert(
+                        ws_path.clone(),
+                        HostDiskState::published_deleted(&canonical_dst),
+                    );
+                }
+                Err(e) => return Err(StoreError::Io(e)),
+            }
 
-                match op {
-                    HostPublishOp::Write { bytes, .. } => {
-                        written_non_pc.insert(
-                            ws_path.clone(),
-                            HostDiskState::published(&canonical_dst, bytes.clone()),
-                        );
-                    }
-                    HostPublishOp::Delete { .. } => {
-                        written_non_pc.insert(
-                            ws_path.clone(),
-                            HostDiskState::published_deleted(&canonical_dst),
-                        );
-                    }
+            match op {
+                HostPublishOp::Write { bytes, .. } => {
+                    written_images.insert(
+                        ws_path.clone(),
+                        HostDiskState::published(&canonical_dst, bytes.clone()),
+                    );
+                }
+                HostPublishOp::Delete { .. } => {
+                    written_images.insert(
+                        ws_path.clone(),
+                        HostDiskState::published_deleted(&canonical_dst),
+                    );
                 }
             }
         }
 
+        Ok(HostPublishReport {
+            prev_disk_images,
+            written_images,
+        })
+    }
+
+    /// Deliver an ALREADY-COMMITTED outbox batch idempotently via `durable::Engine` using a
+    /// deterministic UUIDv5 key derived from `batch_id`, waiting until settled completion.
+    pub async fn deliver_committed_batch(
+        &self,
+        batch_id: &str,
+        ops: Vec<HostPublishOp>,
+    ) -> Result<(), StoreError> {
         if ops.is_empty() {
-            return Ok(HostPublishReport {
-                prev_disk_images,
-                written_non_pc,
-            });
+            return Ok(());
         }
 
         let key = Key::from_uuid(Uuid::new_v5(&PUBLISH_KEY_NS, batch_id.as_bytes()));
@@ -292,10 +310,7 @@ impl HostDiskPublisher {
         for _ in 0..200 {
             match self.engine.status(receipt.key).await? {
                 Status::Settled(Outcome::Succeeded) => {
-                    return Ok(HostPublishReport {
-                        prev_disk_images,
-                        written_non_pc,
-                    });
+                    return Ok(());
                 }
                 Status::Settled(Outcome::Failed) => {
                     return Err(StoreError::Io(std::io::Error::other(format!(
@@ -311,5 +326,16 @@ impl HostDiskPublisher {
             std::io::ErrorKind::TimedOut,
             format!("timed out waiting for durable host publish batch `{batch_id}`"),
         )))
+    }
+
+    /// Convenience helper combining pre-validation + delivery for callers without a SQLite outbox.
+    pub async fn publish_batch(
+        &self,
+        batch_id: &str,
+        ops: Vec<HostPublishOp>,
+    ) -> Result<HostPublishReport, StoreError> {
+        let report = self.prepare_batch(&ops)?;
+        self.deliver_committed_batch(batch_id, ops).await?;
+        Ok(report)
     }
 }

@@ -15,7 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use clock::Clock;
-use dotwork_workspace_core::machines::staged_draft_gen::{StagedDraftEvent, StagedDraftMachine};
+use dotwork_workspace_core::machines::staged_draft_gen::{
+    StagedDraftEvent, StagedDraftMachine, StagedDraftState,
+};
 use dotwork_workspace_core::machines::take_lifecycle_gen::{
     TakeLifecycleEvent, TakeLifecycleMachine, TakeLifecycleState,
 };
@@ -69,6 +71,7 @@ pub struct StagedDraftPayload {
 /// and durable host-disk publisher.
 pub struct WorkspaceCommitKernel {
     workspace_id: String,
+    canonical_root: String,
     _root_lock: ProjectRootLock,
     ledger: SqliteLedger,
     publisher: HostDiskPublisher,
@@ -92,22 +95,31 @@ impl WorkspaceCommitKernel {
         clock: Clock,
     ) -> Result<Self, StoreError> {
         let now_ms = clock.now().timestamp_millis().max(0) as u64;
+        // 1. Acquire OS lock keyed strictly to canonical `project_root` (independent of `state_dir`).
         let root_lock = ProjectRootLock::acquire(project_root.as_ref(), state_dir.as_ref(), now_ms)?;
-        let canonical_root: PathBuf = root_lock.canonical_root().to_path_buf();
+        let canonical_root_path: PathBuf = root_lock.canonical_root().to_path_buf();
+        let canonical_root = canonical_root_path.to_string_lossy().into_owned();
 
+        // 2. Open SQLite WAL ledger and verify canonical root identity BEFORE starting publisher!
         let db_path = state_dir.as_ref().join("workspace.db");
         let durable_db_path = state_dir.as_ref().join("durable.db");
         let mut ledger = SqliteLedger::open(&db_path)?;
-        let publisher = HostDiskPublisher::start(canonical_root, &durable_db_path, clock.clone()).await?;
 
-        let (workspace_id, graph, reconciler, staged_drafts, prepared_keeps) =
+        let (workspace_id, graph, reconciler, staged_drafts, prepared_keeps, pending_batches) =
             if let Some(loaded) = ledger.load_all()? {
+                if loaded.canonical_root != canonical_root {
+                    return Err(StoreError::CorruptState(format!(
+                        "state_dir belongs to canonical root `{}`, refusing to open for `{canonical_root}`",
+                        loaded.canonical_root
+                    )));
+                }
                 (
                     loaded.workspace_id,
                     loaded.graph,
                     loaded.reconciler,
                     loaded.staged_drafts,
                     loaded.prepared_keeps,
+                    loaded.pending_publish_batches,
                 )
             } else {
                 let ws_id = workspace_id.into();
@@ -115,9 +127,34 @@ impl WorkspaceCommitKernel {
                 let reconciler = Reconciler::new();
                 let staged_drafts = BTreeMap::new();
                 let prepared_keeps = BTreeMap::new();
-                ledger.save_all(&ws_id, &graph, &reconciler, &staged_drafts, &prepared_keeps)?;
-                (ws_id, graph, reconciler, staged_drafts, prepared_keeps)
+                ledger.save_all(
+                    &ws_id,
+                    &canonical_root,
+                    &graph,
+                    &reconciler,
+                    &staged_drafts,
+                    &prepared_keeps,
+                )?;
+                (
+                    ws_id,
+                    graph,
+                    reconciler,
+                    staged_drafts,
+                    prepared_keeps,
+                    Vec::new(),
+                )
             };
+
+        // 3. Start durable publisher ONLY after root lock + identity verification pass, then
+        //    replay any committed transactional outbox batches left over from a prior crash!
+        let publisher =
+            HostDiskPublisher::start(canonical_root_path, &durable_db_path, clock.clone()).await?;
+        for batch in pending_batches {
+            publisher
+                .deliver_committed_batch(&batch.batch_id, batch.ops)
+                .await?;
+            ledger.mark_publish_batch_complete(&batch.batch_id)?;
+        }
 
         let mut take_machines = BTreeMap::new();
         for ref_name in graph.refs().keys() {
@@ -141,7 +178,8 @@ impl WorkspaceCommitKernel {
                                         as u64,
                                 }
                             };
-                            let _ = m.step_checked(ev, &TakeLifecycleRules);
+                            m.step_checked(ev, &TakeLifecycleRules)
+                                .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
                         }
                     }
                 }
@@ -153,15 +191,32 @@ impl WorkspaceCommitKernel {
         for (pid, draft) in &staged_drafts {
             let (mut dm, _) = StagedDraftMachine::new_with_pure(&StagedDraftRules);
             if draft.status == "rejected" {
-                let _ = dm.step_checked(StagedDraftEvent::Reject, &StagedDraftRules);
+                dm.step_checked(StagedDraftEvent::Reject, &StagedDraftRules)
+                    .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
             } else if draft.status == "invalidated" {
-                let _ = dm.step_checked(StagedDraftEvent::VerifyDrift, &StagedDraftRules);
+                dm.step_checked(StagedDraftEvent::VerifyDrift, &StagedDraftRules)
+                    .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
+            } else if draft.status == "committed" {
+                let payload: StagedDraftPayload = serde_json::from_str(&draft.payload_json)?;
+                dm.step_checked(
+                    StagedDraftEvent::VerifyPass {
+                        base_rev: payload.base_rev,
+                        incarnation_digest: draft.receipt.digest.clone(),
+                    },
+                    &StagedDraftRules,
+                )
+                .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
+                dm.step_checked(StagedDraftEvent::BeginApply, &StagedDraftRules)
+                    .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
+                dm.step_checked(StagedDraftEvent::ApplyCommitted, &StagedDraftRules)
+                    .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
             }
             draft_machines.insert(pid.clone(), dm);
         }
 
         Ok(Self {
             workspace_id,
+            canonical_root,
             _root_lock: root_lock,
             ledger,
             publisher,
@@ -198,11 +253,97 @@ impl WorkspaceCommitKernel {
     pub fn persist_now(&mut self) -> Result<(), StoreError> {
         self.ledger.save_all(
             &self.workspace_id,
+            &self.canonical_root,
             &self.graph,
             &self.reconciler,
             &self.staged_drafts,
             &self.prepared_keeps,
         )
+    }
+
+    /// Persist full workspace state AND enqueue a host-disk publish outbox batch inside ONE
+    /// atomic SQLite WAL transaction, then deliver the batch idempotently and clear the outbox row.
+    async fn persist_and_deliver_outbox(
+        &mut self,
+        batch_id: &str,
+        publish_ops: Vec<HostPublishOp>,
+        now_ms: u64,
+    ) -> Result<(), StoreError> {
+        let outbox = if publish_ops.is_empty() {
+            None
+        } else {
+            Some((batch_id, publish_ops.as_slice(), now_ms))
+        };
+        self.ledger.save_all_with_outbox(
+            &self.workspace_id,
+            &self.canonical_root,
+            &self.graph,
+            &self.reconciler,
+            &self.staged_drafts,
+            &self.prepared_keeps,
+            outbox,
+        )?;
+        if !publish_ops.is_empty() {
+            self.publisher
+                .deliver_committed_batch(batch_id, publish_ops)
+                .await?;
+            self.ledger.mark_publish_batch_complete(batch_id)?;
+        }
+        Ok(())
+    }
+
+    /// When a `main` mutation deletes or changes the incarnation of a `.pc` path targeted by a
+    /// pending staged draft, step its `StagedDraftMachine` through `InvalidateOnExternalChange`!
+    fn invalidate_staged_drafts_on_external_pc_change(
+        &mut self,
+        changed_pc_snapshots: &[(PcRelPath, Option<String>)],
+        exclude_proposal_id: Option<&str>,
+    ) {
+        if changed_pc_snapshots.is_empty() {
+            return;
+        }
+        let changed_paths: BTreeSet<PcRelPath> = changed_pc_snapshots
+            .iter()
+            .filter(|(_, src)| src.is_none())
+            .map(|(p, _)| p.clone())
+            .collect();
+        if changed_paths.is_empty() {
+            return;
+        }
+        let candidate_ids: Vec<String> = self
+            .staged_drafts
+            .iter()
+            .filter(|(pid, d)| {
+                d.status == "staged" && exclude_proposal_id != Some(pid.as_str())
+            })
+            .map(|(pid, _)| pid.clone())
+            .collect();
+        for pid in candidate_ids {
+            let touches = self
+                .staged_drafts
+                .get(&pid)
+                .and_then(|d| serde_json::from_str::<StagedDraftPayload>(&d.payload_json).ok())
+                .is_some_and(|payload| {
+                    payload
+                        .target_pc_paths
+                        .iter()
+                        .any(|p| changed_paths.contains(p))
+                });
+            if !touches {
+                continue;
+            }
+            if let Some(dm) = self.draft_machines.get_mut(&pid) {
+                if matches!(dm.state, StagedDraftState::Staged | StagedDraftState::Verified)
+                    && dm
+                        .step_checked(StagedDraftEvent::InvalidateOnExternalChange, &StagedDraftRules)
+                        .is_ok()
+                {
+                    if let Some(d) = self.staged_drafts.get_mut(&pid) {
+                        d.status = "invalidated".to_string();
+                    }
+                }
+            }
+        }
     }
 
     /// Create a new Take branch (forked from `from_beat_id` or `main` head) and persist atomically.
@@ -221,7 +362,14 @@ impl WorkspaceCommitKernel {
     /// Discard an active Take branch and persist atomically.
     pub fn discard_take(&mut self, ref_name: &str) -> Result<(), StoreError> {
         if let Some(m) = self.take_machines.get_mut(ref_name) {
-            let _ = m.step_checked(TakeLifecycleEvent::Discard, &TakeLifecycleRules);
+            m.step_checked(TakeLifecycleEvent::Discard, &TakeLifecycleRules)
+                .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
+            if m.state != TakeLifecycleState::Discarded {
+                return Err(StoreError::InvalidTransition(format!(
+                    "take `{ref_name}` cannot be discarded from state `{}`",
+                    m.state.path()
+                )));
+            }
         }
         self.graph.delete_take(ref_name)?;
         self.prepared_keeps.remove(ref_name);
@@ -395,7 +543,8 @@ impl WorkspaceCommitKernel {
             .or_insert_with(|| StagedDraftMachine::new_with_pure(&StagedDraftRules).0);
 
         if let Err(err) = verify_staged_draft_receipt(&persisted.receipt, &live_basis) {
-            let _ = dm.step_checked(StagedDraftEvent::VerifyDrift, &StagedDraftRules);
+            dm.step_checked(StagedDraftEvent::VerifyDrift, &StagedDraftRules)
+                .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
             if let Some(d) = self.staged_drafts.get_mut(proposal_id) {
                 d.status = "invalidated".to_string();
             }
@@ -403,38 +552,47 @@ impl WorkspaceCommitKernel {
             return Err(StoreError::Receipt(err));
         }
 
-        let _ = dm.step_checked(
+        dm.step_checked(
             StagedDraftEvent::VerifyPass {
                 base_rev: payload.base_rev,
                 incarnation_digest: persisted.receipt.digest.clone(),
             },
             &StagedDraftRules,
-        );
-        let _ = dm.step_checked(StagedDraftEvent::BeginApply, &StagedDraftRules);
+        )
+        .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
+        if dm.state != StagedDraftState::Verified {
+            return Err(StoreError::InvalidTransition(format!(
+                "staged draft `{proposal_id}` failed to reach verified state (state `{}`)",
+                dm.state.path()
+            )));
+        }
+        dm.step_checked(StagedDraftEvent::BeginApply, &StagedDraftRules)
+            .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
+        if dm.state != StagedDraftState::Applying {
+            return Err(StoreError::InvalidTransition(format!(
+                "staged draft `{proposal_id}` failed to enter applying state (state `{}`)",
+                dm.state.path()
+            )));
+        }
 
-        let intent = CommitIntent::MutateBatch {
-            target_ref: MAIN_REF.to_string(),
-            actor: payload.actor,
-            session_id,
-            base_rev: Some(payload.base_rev),
-            policy: ConflictPolicy::RejectOnConflict,
-            label: payload.label,
-            files: payload.files,
-            meta: payload.meta,
-            extra_touched_paths: Vec::new(),
-        };
-
-        match self.execute(intent).await {
-            Ok(outcome) => {
-                if let Some(dm2) = self.draft_machines.get_mut(proposal_id) {
-                    let _ = dm2.step_checked(StagedDraftEvent::ApplyCommitted, &StagedDraftRules);
-                }
-                if let Some(d) = self.staged_drafts.get_mut(proposal_id) {
-                    d.status = "committed".to_string();
-                }
-                self.persist_now()?;
-                Ok(outcome)
-            }
+        // Execute the mutation and mark staged draft `committed` INSIDE THE SAME SQLite WAL
+        // transaction so a crash can NEVER leave a committed mutation alongside a `staged` draft!
+        match self
+            .execute_mutate_batch_inner(
+                MAIN_REF,
+                payload.actor,
+                session_id,
+                Some(payload.base_rev),
+                ConflictPolicy::RejectOnConflict,
+                payload.label,
+                payload.files,
+                payload.meta,
+                Vec::new(),
+                Some(proposal_id),
+            )
+            .await
+        {
+            Ok(outcome) => Ok(outcome),
             Err(err) => {
                 if let Some(dm2) = self.draft_machines.get_mut(proposal_id) {
                     let _ = dm2.step_checked(StagedDraftEvent::ApplyFailed, &StagedDraftRules);
@@ -545,6 +703,35 @@ impl WorkspaceCommitKernel {
         meta: Option<ProjectMetaState>,
         extra_touched_paths: Vec<String>,
     ) -> Result<KernelOutcome, StoreError> {
+        self.execute_mutate_batch_inner(
+            target_ref,
+            actor,
+            session_id,
+            base_rev,
+            policy,
+            label,
+            files,
+            meta,
+            extra_touched_paths,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_mutate_batch_inner(
+        &mut self,
+        target_ref: &str,
+        actor: Actor,
+        session_id: Option<String>,
+        base_rev: Option<u64>,
+        policy: ConflictPolicy,
+        label: String,
+        files: Vec<FileMutation>,
+        meta: Option<ProjectMetaState>,
+        extra_touched_paths: Vec<String>,
+        committing_staged_draft_id: Option<&str>,
+    ) -> Result<KernelOutcome, StoreError> {
         let is_main = target_ref == MAIN_REF;
         let now_ms = self.now_ms();
 
@@ -602,7 +789,9 @@ impl WorkspaceCommitKernel {
                 } => {
                     if let Some(pc_rel) = path.to_pc_rel() {
                         pc_snapshots.push((pc_rel, Some(content.clone())));
-                    } else if !publish_to_host {
+                    }
+                    // Track `MemoryOnly` uniformly for BOTH `.pc` and non-`.pc` paths (kills P0-07!)
+                    if !publish_to_host {
                         prov.host_disk.insert(path.clone(), HostDiskState::MemoryOnly);
                     }
                     if is_main && publish_to_host {
@@ -628,7 +817,7 @@ impl WorkspaceCommitKernel {
                     media_type,
                     publish_to_host,
                 } => {
-                    if !path.is_pc() && !publish_to_host {
+                    if !publish_to_host {
                         prov.host_disk.insert(path.clone(), HostDiskState::MemoryOnly);
                     }
                     if is_main && publish_to_host {
@@ -653,7 +842,8 @@ impl WorkspaceCommitKernel {
                 } => {
                     if let Some(pc_rel) = path.to_pc_rel() {
                         pc_snapshots.push((pc_rel, None));
-                    } else if !delete_from_host {
+                    }
+                    if !delete_from_host {
                         prov.host_disk.insert(path.clone(), HostDiskState::MemoryOnly);
                     }
                     if is_main && delete_from_host {
@@ -666,6 +856,14 @@ impl WorkspaceCommitKernel {
                 }
             }
         }
+
+        // 2b. Pre-validate EVERY host-publish path & hash and snapshot prior host images BEFORE
+        //     mutating graph or committing SQLite (kills P0-06 & P0-07!).
+        let prepared_host_report = if is_main && !publish_ops.is_empty() {
+            Some(self.publisher.prepare_batch(&publish_ops)?)
+        } else {
+            None
+        };
 
         // 3. Commit onto HistoryGraph with atomic abort snapshot!
         let prev_main_beat_id = self.graph.live_beat_id().to_string();
@@ -697,41 +895,38 @@ impl WorkspaceCommitKernel {
             }
         };
 
-        // 4. Execute durable host-disk publication BEFORE final commit!
-        if is_main && !publish_ops.is_empty() {
-            let batch_id = format!(
-                "{}:beat:{}",
-                self.workspace_id,
-                outcome.beat_id.as_deref().unwrap_or("noop")
+        // 4. Record pre-publish and post-publish host images directly onto beats BEFORE SQLite commit.
+        if let (Some(report), Some(ref new_bid)) = (&prepared_host_report, &outcome.beat_id) {
+            self.graph.record_published_host_disk_batch(
+                &prev_main_beat_id,
+                new_bid,
+                &report.prev_disk_images,
+                &report.written_images,
             );
-            match self.publisher.publish_batch(&batch_id, publish_ops).await {
-                Ok(report) => {
-                    if let Some(ref new_bid) = outcome.beat_id {
-                        self.graph.record_published_host_disk_batch(
-                            &prev_main_beat_id,
-                            new_bid,
-                            &report.prev_disk_images,
-                            &report.written_non_pc,
-                        );
-                    }
-                }
-                Err(e) => {
-                    if let Some(s) = main_snap {
-                        self.graph.rollback_main(s);
-                    }
-                    return Err(e);
-                }
-            }
         }
 
-        // 5. Run deferred compaction if needed, invalidate prepared Keep if editing a Take,
-        //    and invoke THE SINGLE `reconciler.record_publication` finalizer!
+        // 5. Run deferred compaction, invalidate prepared Keep if editing a Take, mark any
+        //    applying staged draft committed in the SAME transaction, and invoke THE SINGLE
+        //    `reconciler.record_publication` finalizer!
         let _ = self.graph.maybe_auto_compact();
 
         if !is_main && outcome.mutated {
             self.prepared_keeps.remove(target_ref);
             if let Some(tm) = self.take_machines.get_mut(target_ref) {
-                let _ = tm.step_checked(TakeLifecycleEvent::InvalidateOnEdit, &TakeLifecycleRules);
+                if tm.state != TakeLifecycleState::Active {
+                    tm.step_checked(TakeLifecycleEvent::InvalidateOnEdit, &TakeLifecycleRules)
+                        .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
+                }
+            }
+        }
+
+        if let Some(pid) = committing_staged_draft_id {
+            if let Some(dm2) = self.draft_machines.get_mut(pid) {
+                dm2.step_checked(StagedDraftEvent::ApplyCommitted, &StagedDraftRules)
+                    .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
+            }
+            if let Some(d) = self.staged_drafts.get_mut(pid) {
+                d.status = "committed".to_string();
             }
         }
 
@@ -748,18 +943,22 @@ impl WorkspaceCommitKernel {
                 touched,
                 &pc_snapshots,
             );
+            self.invalidate_staged_drafts_on_external_pc_change(
+                &pc_snapshots,
+                committing_staged_draft_id,
+            );
         }
 
-        // 6. Persist atomically in ONE SQLite WAL transaction!
-        if let Err(e) = self.persist_now() {
-            if let Some(s) = main_snap {
-                self.graph.rollback_main(s);
-            }
-            if let Some(s) = take_snap {
-                self.graph.rollback_take(s);
-            }
-            return Err(e);
-        }
+        // 6. SINGLE ACID COMMIT POINT: persist graph + reconciler + staged draft status + pending
+        //    host-publish outbox in ONE SQLite WAL transaction, then deliver host files idempotently!
+        let batch_id = format!(
+            "{}:beat:{}",
+            self.workspace_id,
+            outcome.beat_id.as_deref().unwrap_or("noop")
+        );
+        let outbox_ops = if is_main { publish_ops } else { Vec::new() };
+        self.persist_and_deliver_outbox(&batch_id, outbox_ops, now_ms)
+            .await?;
 
         Ok(KernelOutcome {
             rev: outcome.rev,
@@ -801,19 +1000,24 @@ impl WorkspaceCommitKernel {
 
         if let Some(tm) = self.take_machines.get_mut(ref_name) {
             if tm.state == TakeLifecycleState::Conflicted {
-                let _ = tm.step_checked(TakeLifecycleEvent::BeginConfirm, &TakeLifecycleRules);
+                tm.step_checked(TakeLifecycleEvent::BeginConfirm, &TakeLifecycleRules)
+                    .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
             }
         }
 
-        // Commit resolved metadata + explicit ResolvedTombstone (or remaining Unresolved conflicts)
-        // on the Take branch (NEVER bumping `main`'s rev!).
+        // Commit resolved metadata + explicit ResolvedTombstone pinned to `main`'s current
+        // metadata snapshot (kills P1-14 so re-preparing Keep never recreates the resolved
+        // conflict unless `main` advances further!) on the Take branch (NEVER bumping `main`'s rev!).
+        let acknowledged_main_meta = self.graph.live_tree().meta.clone();
         let mut tx = WorkspaceTx::new(actor.id, "Confirm Take metadata resolution");
         tx.next_meta = Some(resolved_meta);
         let prov = BeatProvenance {
             host_disk: BTreeMap::new(),
             disk_baselines: BTreeMap::new(),
             meta_conflicts: if remaining.is_empty() {
-                ConflictProvenance::ResolvedTombstone
+                ConflictProvenance::ResolvedTombstone {
+                    acknowledged_main_meta: Some(acknowledged_main_meta),
+                }
             } else {
                 ConflictProvenance::Unresolved {
                     conflicts: remaining,
@@ -831,8 +1035,10 @@ impl WorkspaceCommitKernel {
             Err(e) => {
                 self.graph.rollback_take(snap);
                 if let Some(tm) = self.take_machines.get_mut(ref_name) {
-                    let _ =
-                        tm.step_checked(TakeLifecycleEvent::ConfirmFailed, &TakeLifecycleRules);
+                    if tm.state == TakeLifecycleState::Confirming {
+                        let _ =
+                            tm.step_checked(TakeLifecycleEvent::ConfirmFailed, &TakeLifecycleRules);
+                    }
                 }
                 return Err(StoreError::History(e));
             }
@@ -840,13 +1046,16 @@ impl WorkspaceCommitKernel {
 
         let next_intent = EffectiveTakeIntent::compute(&self.graph, ref_name)?;
         if let Some(tm) = self.take_machines.get_mut(ref_name) {
-            let _ = tm.step_checked(
-                TakeLifecycleEvent::ConfirmCommitted {
-                    new_beat_id: next_intent.draft_beat_id,
-                    new_review_sha: next_intent.effective_review_sha256,
-                },
-                &TakeLifecycleRules,
-            );
+            if tm.state == TakeLifecycleState::Confirming {
+                tm.step_checked(
+                    TakeLifecycleEvent::ConfirmCommitted {
+                        new_beat_id: next_intent.draft_beat_id,
+                        new_review_sha: next_intent.effective_review_sha256,
+                    },
+                    &TakeLifecycleRules,
+                )
+                .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
+            }
         }
         self.prepared_keeps.remove(ref_name);
         if let Err(e) = self.persist_now() {
@@ -1004,6 +1213,20 @@ impl WorkspaceCommitKernel {
             tx.ops.push(DocOp::Delete { path: p.clone() });
         }
 
+        let prepared_host_report = if !publish_ops.is_empty() {
+            match self.publisher.prepare_batch(&publish_ops) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    if let Some(tm) = self.take_machines.get_mut(ref_name) {
+                        let _ = tm.step_checked(TakeLifecycleEvent::KeepFailed, &TakeLifecycleRules);
+                    }
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
+
         let main_snap = self.graph.main_abort_snapshot();
         self.graph.begin_deferred_compaction();
         let outcome = match self.graph.commit_on(
@@ -1023,30 +1246,13 @@ impl WorkspaceCommitKernel {
             }
         };
 
-        let batch_id = format!(
-            "{}:keep:{}:{}",
-            self.workspace_id,
-            ref_name,
-            outcome.beat_id.as_deref().unwrap_or("noop")
-        );
-        match self.publisher.publish_batch(&batch_id, publish_ops).await {
-            Ok(report) => {
-                if let Some(ref new_bid) = outcome.beat_id {
-                    self.graph.record_published_host_disk_batch(
-                        &prev_main_beat_id,
-                        new_bid,
-                        &report.prev_disk_images,
-                        &report.written_non_pc,
-                    );
-                }
-            }
-            Err(e) => {
-                self.graph.rollback_main(main_snap);
-                if let Some(tm) = self.take_machines.get_mut(ref_name) {
-                    let _ = tm.step_checked(TakeLifecycleEvent::KeepFailed, &TakeLifecycleRules);
-                }
-                return Err(e);
-            }
+        if let (Some(report), Some(ref new_bid)) = (&prepared_host_report, &outcome.beat_id) {
+            self.graph.record_published_host_disk_batch(
+                &prev_main_beat_id,
+                new_bid,
+                &report.prev_disk_images,
+                &report.written_images,
+            );
         }
 
         // Single finalizer: record concurrency touches + `.pc` incarnations/tombstones (kills M35 P0-02!)
@@ -1060,19 +1266,26 @@ impl WorkspaceCommitKernel {
             all_paths,
             &pc_snapshots,
         );
+        self.invalidate_staged_drafts_on_external_pc_change(&pc_snapshots, None);
 
         let _ = self.graph.delete_take(ref_name);
         let _ = self.graph.maybe_auto_compact();
         self.prepared_keeps.remove(ref_name);
         if let Some(tm) = self.take_machines.get_mut(ref_name) {
-            let _ = tm.step_checked(TakeLifecycleEvent::KeepCommitted, &TakeLifecycleRules);
+            tm.step_checked(TakeLifecycleEvent::KeepCommitted, &TakeLifecycleRules)
+                .map_err(|e| StoreError::InvalidTransition(e.to_string()))?;
         }
         self.take_machines.remove(ref_name);
 
-        if let Err(e) = self.persist_now() {
-            self.graph.rollback_main(main_snap);
-            return Err(e);
-        }
+        // Single ACID commit point: persist graph + reconciler + outbox batch, then deliver!
+        let batch_id = format!(
+            "{}:keep:{}:{}",
+            self.workspace_id,
+            ref_name,
+            outcome.beat_id.as_deref().unwrap_or("noop")
+        );
+        self.persist_and_deliver_outbox(&batch_id, publish_ops, now_ms)
+            .await?;
 
         Ok(KernelOutcome {
             rev: outcome.rev,
@@ -1112,7 +1325,9 @@ impl WorkspaceCommitKernel {
             });
         };
 
-        // Reconcile host disk for changed paths, strictly respecting `HostDiskState::MemoryOnly`!
+        // Reconcile host disk for ALL changed paths (both `.pc` and non-`.pc`), strictly
+        // consulting beat-owned `HostDiskState` so Undo/Restore NEVER overwrites or deletes a
+        // host file that the kernel never published (`MemoryOnly | None`) — kills P0-07!
         let mut publish_ops = Vec::new();
         let mut pc_snapshots = Vec::new();
         let live_tree = self.graph.live_tree().clone();
@@ -1124,54 +1339,40 @@ impl WorkspaceCommitKernel {
                         if let Ok(bytes) = self.graph.blobs().get_verified(&dr.sha256) {
                             let text = String::from_utf8_lossy(&bytes).into_owned();
                             pc_snapshots.push((pc_rel, Some(text)));
-                            let vec_b = bytes.to_vec();
-                            let sha256 = sha256_hex(&vec_b);
-                            publish_ops.push(HostPublishOp::Write {
-                                rel_host_path: p.as_str().to_string(),
-                                workspace_path: p.clone(),
-                                bytes: vec_b,
-                                sha256,
-                            });
                         }
                     }
                     None => {
                         pc_snapshots.push((pc_rel, None));
-                        publish_ops.push(HostPublishOp::Delete {
-                            rel_host_path: p.as_str().to_string(),
-                            workspace_path: p.clone(),
-                        });
                     }
                 }
-            } else {
-                // Non-`.pc` path: consult beat-owned `HostDiskState`!
-                match self.graph.resolve_host_disk_state(&nav.to_beat_id, p) {
-                    Some(HostDiskState::Published { bytes, bytes_sha256, .. }) => {
-                        publish_ops.push(HostPublishOp::Write {
-                            rel_host_path: p.as_str().to_string(),
-                            workspace_path: p.clone(),
-                            bytes: bytes.to_vec(),
-                            sha256: bytes_sha256,
-                        });
-                    }
-                    Some(HostDiskState::PublishedDeleted { .. }) => {
-                        publish_ops.push(HostPublishOp::Delete {
-                            rel_host_path: p.as_str().to_string(),
-                            workspace_path: p.clone(),
-                        });
-                    }
-                    Some(HostDiskState::MemoryOnly) | None => {
-                        // NEVER overwrite or delete host disk for a memory-only checkpoint!
-                    }
+            }
+            match self.graph.resolve_host_disk_state(&nav.to_beat_id, p) {
+                Some(HostDiskState::Published {
+                    bytes,
+                    bytes_sha256,
+                    ..
+                }) => {
+                    publish_ops.push(HostPublishOp::Write {
+                        rel_host_path: p.as_str().to_string(),
+                        workspace_path: p.clone(),
+                        bytes: bytes.to_vec(),
+                        sha256: bytes_sha256,
+                    });
+                }
+                Some(HostDiskState::PublishedDeleted { .. }) => {
+                    publish_ops.push(HostPublishOp::Delete {
+                        rel_host_path: p.as_str().to_string(),
+                        workspace_path: p.clone(),
+                    });
+                }
+                Some(HostDiskState::MemoryOnly) | None => {
+                    // NEVER overwrite or delete host disk for a memory-only/unpublished checkpoint!
                 }
             }
         }
 
         if !publish_ops.is_empty() {
-            let batch_id = format!(
-                "{}:nav:{}:rev{}",
-                self.workspace_id, nav.to_beat_id, nav.rev
-            );
-            if let Err(e) = self.publisher.publish_batch(&batch_id, publish_ops).await {
+            if let Err(e) = self.publisher.prepare_batch(&publish_ops) {
                 self.graph.rollback_main(main_snap);
                 return Err(e);
             }
@@ -1193,11 +1394,14 @@ impl WorkspaceCommitKernel {
             touched,
             &pc_snapshots,
         );
+        self.invalidate_staged_drafts_on_external_pc_change(&pc_snapshots, None);
 
-        if let Err(e) = self.persist_now() {
-            self.graph.rollback_main(main_snap);
-            return Err(e);
-        }
+        let batch_id = format!(
+            "{}:nav:{}:rev{}",
+            self.workspace_id, nav.to_beat_id, nav.rev
+        );
+        self.persist_and_deliver_outbox(&batch_id, publish_ops, now_ms)
+            .await?;
 
         Ok(KernelOutcome {
             rev: nav.rev,

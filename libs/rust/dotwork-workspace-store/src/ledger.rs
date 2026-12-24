@@ -18,6 +18,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::error::StoreError;
+use crate::publisher::HostPublishOp;
 
 const LEDGER_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS workspace_meta (
@@ -84,6 +85,13 @@ CREATE TABLE IF NOT EXISTS prepared_keeps (
     effective_review_sha256 TEXT NOT NULL,
     updated_at_ms INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS pending_publish_batches (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id TEXT UNIQUE NOT NULL,
+    ops_json TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
 "#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,13 +127,23 @@ pub struct PersistedPreparedKeep {
     pub updated_at_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingPublishBatch {
+    pub batch_id: String,
+    pub ops: Vec<HostPublishOp>,
+    pub created_at_ms: u64,
+}
+
 #[derive(Debug)]
 pub struct LoadedLedgerState {
     pub workspace_id: String,
+    pub canonical_root: String,
     pub graph: HistoryGraph,
     pub reconciler: Reconciler,
     pub staged_drafts: BTreeMap<String, PersistedStagedDraft>,
     pub prepared_keeps: BTreeMap<String, PersistedPreparedKeep>,
+    pub pending_publish_batches: Vec<PendingPublishBatch>,
 }
 
 /// Single SQLite WAL connection owning the workspace ledger.
@@ -174,15 +192,40 @@ impl SqliteLedger {
     }
 
     /// Atomically persist the complete workspace state (blobs, trees, beats + beat-owned
-    /// provenance, refs, reconciler, staged drafts, prepared keeps) inside ONE SQLite WAL
-    /// `IMMEDIATE` transaction.
+    /// provenance, refs, reconciler, staged drafts, prepared keeps) AND an optional transactional
+    /// host-disk publish outbox batch inside ONE SQLite WAL `IMMEDIATE` transaction.
     pub fn save_all(
         &mut self,
         workspace_id: &str,
+        canonical_root: &str,
         graph: &HistoryGraph,
         reconciler: &Reconciler,
         staged_drafts: &BTreeMap<String, PersistedStagedDraft>,
         prepared_keeps: &BTreeMap<String, PersistedPreparedKeep>,
+    ) -> Result<(), StoreError> {
+        self.save_all_with_outbox(
+            workspace_id,
+            canonical_root,
+            graph,
+            reconciler,
+            staged_drafts,
+            prepared_keeps,
+            None,
+        )
+    }
+
+    /// Single ACID commit point writing BOTH workspace state AND a pending host-disk publish
+    /// outbox entry in ONE SQLite WAL `IMMEDIATE` transaction (`PRAGMA synchronous = FULL`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_all_with_outbox(
+        &mut self,
+        workspace_id: &str,
+        canonical_root: &str,
+        graph: &HistoryGraph,
+        reconciler: &Reconciler,
+        staged_drafts: &BTreeMap<String, PersistedStagedDraft>,
+        prepared_keeps: &BTreeMap<String, PersistedPreparedKeep>,
+        outbox_batch: Option<(&str, &[HostPublishOp], u64)>,
     ) -> Result<(), StoreError> {
         let tx = self
             .conn
@@ -337,8 +380,9 @@ impl SqliteLedger {
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             )?;
             let meta_pairs = [
-                ("schema_version", "1".to_string()),
+                ("schema_version", "2".to_string()),
                 ("workspace_id", workspace_id.to_string()),
+                ("canonical_root", canonical_root.to_string()),
                 ("rev", graph.rev().to_string()),
                 ("next_seq", graph.next_seq().to_string()),
                 ("live_beat_id", graph.live_beat_id().to_string()),
@@ -354,6 +398,30 @@ impl SqliteLedger {
             }
         }
 
+        if let Some((batch_id, ops, created_at_ms)) = outbox_batch {
+            if !ops.is_empty() {
+                tx.execute(
+                    "INSERT OR REPLACE INTO pending_publish_batches (batch_id, ops_json, created_at_ms)
+                     VALUES (?1, ?2, ?3)",
+                    params![batch_id, serde_json::to_string(ops)?, created_at_ms as i64],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Delete a committed host-publish outbox batch ONLY after `HostDiskPublisher` has settled
+    /// every operation on disk.
+    pub fn mark_publish_batch_complete(&mut self, batch_id: &str) -> Result<(), StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM pending_publish_batches WHERE batch_id = ?1",
+            params![batch_id],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -384,6 +452,7 @@ impl SqliteLedger {
         };
 
         let workspace_id = req_meta("workspace_id")?;
+        let canonical_root = req_meta("canonical_root")?;
         let rev: u64 = req_meta("rev")?
             .parse()
             .map_err(|_| StoreError::CorruptState("invalid rev".into()))?;
@@ -645,6 +714,30 @@ impl SqliteLedger {
             }
         }
 
+        // Load pending transactional publish outbox batches in exact commit order.
+        let mut pending_publish_batches = Vec::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT batch_id, ops_json, created_at_ms FROM pending_publish_batches ORDER BY seq ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?;
+            for r in rows {
+                let (batch_id, ops_json, created_at_ms) = r?;
+                let ops: Vec<HostPublishOp> = serde_json::from_str(&ops_json)?;
+                pending_publish_batches.push(PendingPublishBatch {
+                    batch_id,
+                    ops,
+                    created_at_ms: created_at_ms as u64,
+                });
+            }
+        }
+
         let graph = HistoryGraph::from_persisted_parts(
             blobs_vec,
             trees_vec,
@@ -660,10 +753,12 @@ impl SqliteLedger {
 
         Ok(Some(LoadedLedgerState {
             workspace_id,
+            canonical_root,
             graph,
             reconciler,
             staged_drafts,
             prepared_keeps,
+            pending_publish_batches,
         }))
     }
 }

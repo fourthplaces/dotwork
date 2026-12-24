@@ -8,6 +8,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use dotwork_workspace_core::sha256_hex;
 use serde::{Deserialize, Serialize};
 
 use crate::error::StoreError;
@@ -29,17 +30,22 @@ pub struct ProjectRootLock {
 }
 
 impl ProjectRootLock {
-    /// Acquire the exclusive single-owner lock for `project_root` (lock file placed at
-    /// `state_dir/daemon.lock`). Fails immediately with [`StoreError::AlreadyLocked`] if another
-    /// live daemon or handle already holds the lock.
+    /// Acquire the exclusive single-owner lock scoped strictly to the canonical `project_root`
+    /// (keyed by `sha256(canonical_root)` in a deterministic host lock directory, independent of
+    /// `state_dir`, so two processes opening the same project root with different `state_dir`s
+    /// ALWAYS collide on the exact same OS lock!). Fails immediately with
+    /// [`StoreError::AlreadyLocked`] if another live daemon or handle already holds the lock.
     pub fn acquire(
         project_root: impl AsRef<Path>,
-        state_dir: impl AsRef<Path>,
+        _state_dir: impl AsRef<Path>,
         now_ms: u64,
     ) -> Result<Self, StoreError> {
         let canonical_root = fs::canonicalize(project_root.as_ref())?;
-        fs::create_dir_all(state_dir.as_ref())?;
-        let lock_path = state_dir.as_ref().join("daemon.lock");
+        let root_str = canonical_root.to_string_lossy().into_owned();
+        let root_hash = sha256_hex(root_str.as_bytes());
+        let lock_dir = std::env::temp_dir().join("dotwork-project-locks");
+        fs::create_dir_all(&lock_dir)?;
+        let lock_path = lock_dir.join(format!("{root_hash}.lock"));
 
         let mut lock_file = OpenOptions::new()
             .read(true)
@@ -53,7 +59,7 @@ impl ProjectRootLock {
                 // Lock acquired: write our PID + canonical root metadata cleanly.
                 let meta = LockMetadata {
                     pid: std::process::id(),
-                    project_root: canonical_root.to_string_lossy().into_owned(),
+                    project_root: root_str,
                     acquired_at_ms: now_ms,
                 };
                 let bytes = serde_json::to_vec_pretty(&meta)?;

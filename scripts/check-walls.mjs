@@ -1328,9 +1328,17 @@ const nonGenTsCorpus = all
   .filter((f) => /\.(ts|tsx)$/.test(f.rel) && !f.rel.endsWith('.gen.ts') && !f.rel.includes('/test/'))
   .map((f) => f.code.replace(/'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*"|`(?:\\.|[^`\\])*`/g, '""'))
   .join('\n');
+// Wall 2c Rust corpus: strictly production `src/` files only (NEVER `tests/`, `*_gen.rs`, or `#[cfg(test)]` blocks!)
 const nonGenRustCorpus = walkFiles(join(root, 'libs', 'rust'))
-  .filter((f) => f.endsWith('.rs') && !f.endsWith('_gen.rs'))
-  .map((f) => readFileSync(f, 'utf8'))
+  .filter((f) => {
+    const r = relative(root, f).replace(/\\/g, '/');
+    return r.endsWith('.rs') && !r.endsWith('_gen.rs') && r.includes('/src/') && !r.includes('/tests/');
+  })
+  .map((f) => {
+    const raw = readFileSync(f, 'utf8');
+    const cfgTestIdx = raw.indexOf('#[cfg(test)]');
+    return cfgTestIdx >= 0 ? raw.slice(0, cfgTestIdx) : raw;
+  })
   .join('\n');
 
 for (const dir of ['libs', 'designers']) {
@@ -1381,11 +1389,15 @@ for (const dir of ['libs', 'designers']) {
         fail(2, { rel }, `dead input '${inName}' declared in .machine but never handled by any \`on\` transition or effect`);
       }
       if (isRustMachine) {
+        const ctxMatch = code.match(/\bcontext\s+(\w+)/);
+        const ctxName = ctxMatch ? ctxMatch[1] : '';
+        const ctxPascal = ctxName ? ctxName.charAt(0).toUpperCase() + ctxName.slice(1) : '';
         const pascal = inName.charAt(0).toUpperCase() + inName.slice(1);
-        const calledInRust = new RegExp(`Event::${pascal}\\b`).test(nonGenRustCorpus);
+        const eventPrefix = ctxPascal ? `${ctxPascal}Event` : 'Event';
+        const calledInRust = new RegExp(`\\b${eventPrefix}::${pascal}\\b`).test(nonGenRustCorpus);
         const calledInBinding = bindingCorpus.length > 0 && new RegExp(`->\\s*(?:[\\w]+\\.)?${inName}\\b`).test(bindingCorpus);
         if (checkCallers && !calledInRust && !calledInBinding) {
-          fail(2, { rel }, `dead input '${inName}' declared in Rust .machine has zero callers (\`Event::${pascal}\` in Rust or \`-> ${inName}\` in .rail)`);
+          fail(2, { rel }, `dead input '${inName}' declared in Rust .machine has zero production callers (\`${eventPrefix}::${pascal}\` in production Rust \`src/\` or \`-> ${inName}\` in .rail)`);
         }
       } else {
         const calledInTs = new RegExp(`\\.in\\.${inName}\\b`).test(nonGenTsCorpus);

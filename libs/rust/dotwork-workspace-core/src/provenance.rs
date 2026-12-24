@@ -77,9 +77,15 @@ pub enum ConflictProvenance {
     Inherited,
     /// Explicit set of unresolved conflicts attached at this beat (non-empty).
     Unresolved { conflicts: Vec<MetaConflict> },
-    /// Explicit resolution tombstone: all prior conflicts on this branch were confirmed/resolved.
-    /// Stops ancestor inheritance permanently (including across compaction and restarts).
-    ResolvedTombstone,
+    /// Explicit resolution tombstone: all prior conflicts on this branch were confirmed/resolved
+    /// against `acknowledged_main_meta`. Stops ancestor inheritance permanently (including across
+    /// compaction and restarts) and re-anchors future 3-way conflict checks onto the acknowledged
+    /// `main` snapshot so re-preparing Keep never recreates an already-resolved conflict unless
+    /// `main` advances again!
+    ResolvedTombstone {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acknowledged_main_meta: Option<crate::history::ProjectMetaState>,
+    },
 }
 
 /// Immutable provenance bundle owned directly by [`crate::history::HistoryBeat`].
