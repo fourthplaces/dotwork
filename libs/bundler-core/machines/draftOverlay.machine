@@ -33,6 +33,7 @@ context draftOverlay (layer: domain) {
     manifestReqSeq: u64,
     appliedManifestReqSeq: u64,
     watchingExplicitMain: bool,
+    explicitMainGen: u64,
     nextSubGen: u64,
     subscribedCount: u64,
     cachedCount: u64,
@@ -85,6 +86,7 @@ context draftOverlay (layer: domain) {
       manifestReqSeq: u64 = 0
       appliedManifestReqSeq: u64 = 0
       watchingExplicitMain: bool = false
+      explicitMainGen: u64 = 0
       nextSubGen: u64 = 1
       overrideSubs: Record<string, OverrideSubEntry> = {}
       overrideCache: Record<string, OverrideCacheEntry> = {}

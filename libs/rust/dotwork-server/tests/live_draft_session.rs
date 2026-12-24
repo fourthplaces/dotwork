@@ -19012,6 +19012,7 @@ async fn m34_release_gate_ship_invariants() {
             preview_data_url: None,
             pc_paths_normalized: false,
             staged_pc_target_existed: BTreeMap::new(),
+            staged_pc_target_incarnations: BTreeMap::new(),
         };
         store.upsert_channel_draft(&sid, &wb.session_id, prop).unwrap();
         let ver = store.verify_channel_draft(&sid, &wb.session_id, "var-nested").unwrap();
@@ -19599,6 +19600,7 @@ async fn m35_release_gate_ship_invariants() {
             preview_data_url: None,
             pc_paths_normalized: false,
             staged_pc_target_existed: BTreeMap::new(),
+            staged_pc_target_incarnations: BTreeMap::new(),
         };
         store.upsert_channel_draft(&sid, &wb.session_id, prop).unwrap();
         let ver1 = store.verify_channel_draft(&sid, &wb.session_id, "var-drift").unwrap();

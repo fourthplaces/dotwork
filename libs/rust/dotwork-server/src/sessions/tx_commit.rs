@@ -582,10 +582,11 @@ pub(super) fn commit_validated_state_ops(
         staged_designs.as_deref(),
         staged_pc_entries.as_deref(),
     );
-    // M35 (`P1-04`): Authorize the ACTUAL staged metadata delta against active locks & leases
-    // right before committing so no reconciled operation can bypass `design/meta/*` locks!
+    // M35 (`P1-04`, `P1-05`): Authorize BOTH the staged metadata delta AND any reactor-inferred
+    // engine change (e.g. Brushwork `.dwpt` write inferring `engine = "particle"`) against active
+    // locks & leases BEFORE committing so no reconciled operation can bypass `design/meta/*` locks!
     if !is_external_fs {
-        let actual_meta_fps: Vec<crate::reconciler::FieldPath> =
+        let mut actual_meta_fps: Vec<crate::reconciler::FieldPath> =
             crate::history_engine::compose::collect_meta_changed_field_paths(
                 &pre_commit_meta,
                 &candidate_meta,
@@ -593,6 +594,15 @@ pub(super) fn commit_validated_state_ops(
             .into_iter()
             .map(|p| crate::reconciler::FieldPath::parse(&p))
             .collect();
+        let touches_brushwork = changed_full_paths
+            .iter()
+            .any(|p| p.starts_with("brushwork/") || p.ends_with(".dwpt"));
+        if touches_brushwork && candidate_meta.engine.as_deref() != Some("particle") {
+            let eng_fp = crate::reconciler::FieldPath::parse("design/meta/engine");
+            if !actual_meta_fps.contains(&eng_fp) {
+                actual_meta_fps.push(eng_fp);
+            }
+        }
         if !actual_meta_fps.is_empty() {
             if let Err(conflicts) = s.reconciler.check_locks_and_leases_for_paths(
                 actor,

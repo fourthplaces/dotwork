@@ -397,6 +397,11 @@ pub struct VariationProposal {
     /// staging admission so concurrent deletion/creation of the verified target fails closed!
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub staged_pc_target_existed: BTreeMap<String, bool>,
+    /// Clean-break (`P1-02`): Per-file `IncarnationId` snapshot captured at staging admission and
+    /// validated atomically inside the write-locked reconciler kernel so delete+recreate drift
+    /// fails closed!
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub staged_pc_target_incarnations: BTreeMap<String, Option<u64>>,
 }
 
 fn default_status_pending() -> String {

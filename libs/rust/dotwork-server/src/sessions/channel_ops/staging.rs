@@ -145,15 +145,16 @@ fn lower_variation_to_state_ops(
     Ok((ops, touched))
 }
 
-/// M35 (`P0-02`): Detect whether any canonical `.pc` target bound at staging admission was
-/// concurrently deleted or created before verify/apply so a verified proposal NEVER silently
-/// recreates a deleted target or overwrites an unrelated file.
-fn detect_staged_target_existence_drift(
+/// M35 (`P0-02`, `P1-02`): Detect whether any canonical `.pc` target bound at staging admission
+/// was concurrently deleted, created, OR deleted-and-recreated (`IncarnationId` changed!) before
+/// verify/apply so a verified proposal NEVER silently recreates or overwrites across incarnations.
+pub(super) fn detect_staged_target_existence_drift_maps(
     s: &Session,
-    proposal: &VariationProposal,
+    expected_existed: &BTreeMap<String, bool>,
+    expected_incarnations: &BTreeMap<String, Option<u64>>,
 ) -> Vec<crate::reconciler::FieldConflict> {
     let mut conflicts = Vec::new();
-    for (rel, existed_at_staging) in &proposal.staged_pc_target_existed {
+    for (rel, existed_at_staging) in expected_existed {
         let full = format!("pc/{rel}");
         let exists_now = s.workspace.read_text(&full).is_some();
         if exists_now != *existed_at_staging {
@@ -172,9 +173,37 @@ fn detect_staged_target_existence_drift(
                     ),
                 },
             });
+            continue;
+        }
+        if let Some(expected_inc) = expected_incarnations.get(rel) {
+            let live_inc = s.pc_current_incarnation(rel).map(|id| id.0);
+            if *expected_inc != live_inc {
+                conflicts.push(crate::reconciler::FieldConflict {
+                    path: full.clone(),
+                    detail: crate::reconciler::ConflictReason::ConcurrentWrite {
+                        conflicting_rev: s.rev,
+                        by_actor: "workspace".to_string(),
+                        conflicting_path: format!(
+                            "{full} (target incarnation changed from {:?} to {:?} after staging)",
+                            expected_inc, live_inc
+                        ),
+                    },
+                });
+            }
         }
     }
     conflicts
+}
+
+fn detect_staged_target_existence_drift(
+    s: &Session,
+    proposal: &VariationProposal,
+) -> Vec<crate::reconciler::FieldConflict> {
+    detect_staged_target_existence_drift_maps(
+        s,
+        &proposal.staged_pc_target_existed,
+        &proposal.staged_pc_target_incarnations,
+    )
 }
 
 /// Collect compiler + lint diagnostics from a `ValidationReport` for AI off-screen verification.
@@ -337,6 +366,7 @@ impl SessionStore {
             // re-normalize a raw path onto a different file after concurrent deletions!
             let mut normalized_pc_ops = Vec::with_capacity(proposal.pc_ops.len());
             let mut target_existed: BTreeMap<String, bool> = BTreeMap::new();
+            let mut target_incarnations: BTreeMap<String, Option<u64>> = BTreeMap::new();
             for sop in &proposal.pc_ops {
                 match sop {
                     StateOp::Pc { path, op } => {
@@ -351,6 +381,9 @@ impl SessionStore {
                         target_existed
                             .entry(rel.clone())
                             .or_insert_with(|| s.workspace.read_text(&format!("pc/{rel}")).is_some());
+                        target_incarnations
+                            .entry(rel.clone())
+                            .or_insert_with(|| s.pc_current_incarnation(&rel).map(|id| id.0));
                         normalized_pc_ops.push(StateOp::Pc {
                             path: rel,
                             op: op.clone(),
@@ -368,6 +401,9 @@ impl SessionStore {
                         target_existed
                             .entry(rel.clone())
                             .or_insert_with(|| s.workspace.read_text(&format!("pc/{rel}")).is_some());
+                        target_incarnations
+                            .entry(rel.clone())
+                            .or_insert_with(|| s.pc_current_incarnation(&rel).map(|id| id.0));
                         normalized_pc_ops.push(StateOp::PcReplace {
                             path: rel,
                             content: content.clone(),
@@ -385,6 +421,9 @@ impl SessionStore {
                         target_existed
                             .entry(rel.clone())
                             .or_insert_with(|| s.workspace.read_text(&format!("pc/{rel}")).is_some());
+                        target_incarnations
+                            .entry(rel.clone())
+                            .or_insert_with(|| s.pc_current_incarnation(&rel).map(|id| id.0));
                         normalized_pc_ops.push(StateOp::PcRemove { path: rel });
                     }
                     other => normalized_pc_ops.push(other.clone()),
@@ -393,6 +432,7 @@ impl SessionStore {
             proposal.pc_ops = normalized_pc_ops;
             proposal.pc_paths_normalized = true;
             proposal.staged_pc_target_existed = target_existed;
+            proposal.staged_pc_target_incarnations = target_incarnations;
 
             if let Some(existing) = s.staging.proposals.iter_mut().find(|p| p.id == proposal.id) {
                 *existing = proposal.clone();
@@ -795,7 +835,16 @@ impl SessionStore {
             format!("Apply: {}", proposal.label.trim())
         };
 
-        // Route through the ONE canonical reconciler kernel (preserving already-canonical paths)!
+        // Route through the ONE canonical reconciler kernel (preserving already-canonical paths
+        // AND passing staged target existence + incarnation maps into the write lock — M35 P1-02!).
+        let expected_targets = if force {
+            None
+        } else {
+            Some((
+                &proposal.staged_pc_target_existed,
+                &proposal.staged_pc_target_incarnations,
+            ))
+        };
         let outcome = self.reconcile_channel_batch_with_epoch_inner(
             workspace_id,
             session_id,
@@ -806,6 +855,7 @@ impl SessionStore {
             Some(effective_tx_group),
             effective_thread,
             true,
+            expected_targets,
         )?;
 
         // ONLY remove from staging on Committed — preserve other participants' concurrent private drafts!

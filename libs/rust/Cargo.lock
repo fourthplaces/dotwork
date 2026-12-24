@@ -876,6 +876,8 @@ dependencies = [
  "dotwork-paperclip",
  "dotwork-player-ffi",
  "dotwork-runtime",
+ "dotwork-workspace-core",
+ "dotwork-workspace-store",
  "flate2",
  "futures-util",
  "image",

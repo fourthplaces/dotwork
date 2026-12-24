@@ -343,39 +343,18 @@ pub(super) async fn post_history_commit_take(
         .and_then(Value::as_array)
         .is_some_and(|a| !a.is_empty());
     if confirm_metadata && !has_ops {
-        let label = val.get("label").and_then(Value::as_str);
-        let expected_beat_id = val.get("expectedBeatId").and_then(Value::as_str);
-        let expected_tree_sha256 = val.get("expectedTreeSha256").and_then(Value::as_str);
-        let resolve_paths: Option<Vec<String>> = match val.get("resolvePaths") {
-            None | Some(Value::Null) => None,
-            Some(Value::Array(arr)) => {
-                let mut out = Vec::with_capacity(arr.len());
-                for item in arr {
-                    let Some(s) = item.as_str() else {
-                        return err_json(
-                            StatusCode::BAD_REQUEST,
-                            "`resolvePaths` entries must be strings.",
-                        );
-                    };
-                    out.push(s.to_string());
-                }
-                Some(out)
-            }
-            Some(_) => {
-                return err_json(
-                    StatusCode::BAD_REQUEST,
-                    "`resolvePaths` must be an array of strings.",
-                );
-            }
+        let parsed = match parse_confirm_metadata_preconditions(&val) {
+            Ok(p) => p,
+            Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
         };
         return match store.history_confirm_take_metadata(
             &id,
             ref_name,
             &author,
-            label,
-            expected_beat_id,
-            expected_tree_sha256,
-            resolve_paths.as_deref(),
+            parsed.label,
+            parsed.expected_beat_id,
+            parsed.expected_tree_sha256,
+            parsed.resolve_paths.as_deref(),
         ) {
             Ok(res) => ok_json(json!({ "ok": true, "commit": res })),
             Err(e) => err_json(StatusCode::BAD_REQUEST, e),
@@ -399,6 +378,68 @@ pub(super) async fn post_history_commit_take(
     }
 }
 
+/// Shared typed precondition parser for Take metadata confirmation across HTTP `/commit`,
+/// HTTP `/confirm-metadata`, and MCP (`M35 P1-07`): rejects non-string or blank supplied
+/// `expectedBeatId` / `expectedTreeSha256` and malformed `resolvePaths` fail-closed!
+pub(crate) struct ParsedConfirmMetaPreconditions<'a> {
+    pub label: Option<&'a str>,
+    pub expected_beat_id: Option<&'a str>,
+    pub expected_tree_sha256: Option<&'a str>,
+    pub resolve_paths: Option<Vec<String>>,
+}
+
+pub(crate) fn parse_confirm_metadata_preconditions(
+    val: &Value,
+) -> Result<ParsedConfirmMetaPreconditions<'_>, String> {
+    let label = match val.get("label") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => return Err("`label` must be a string.".to_string()),
+    };
+    let expected_beat_id = match val.get("expectedBeatId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err("`expectedBeatId` must not be blank when supplied.".to_string());
+            }
+            Some(trimmed)
+        }
+        Some(_) => return Err("`expectedBeatId` must be a non-empty string.".to_string()),
+    };
+    let expected_tree_sha256 = match val.get("expectedTreeSha256") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err("`expectedTreeSha256` must not be blank when supplied.".to_string());
+            }
+            Some(trimmed)
+        }
+        Some(_) => return Err("`expectedTreeSha256` must be a non-empty string.".to_string()),
+    };
+    let resolve_paths = match val.get("resolvePaths") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(arr)) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(s) = item.as_str() else {
+                    return Err("`resolvePaths` entries must be strings.".to_string());
+                };
+                out.push(s.to_string());
+            }
+            Some(out)
+        }
+        Some(_) => return Err("`resolvePaths` must be an array of strings.".to_string()),
+    };
+    Ok(ParsedConfirmMetaPreconditions {
+        label,
+        expected_beat_id,
+        expected_tree_sha256,
+        resolve_paths,
+    })
+}
+
 pub(super) async fn post_history_confirm_take_metadata(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
@@ -420,39 +461,18 @@ pub(super) async fn post_history_confirm_take_metadata(
     let Some(ref_name) = val.get("refName").and_then(Value::as_str) else {
         return err_json(StatusCode::BAD_REQUEST, "Missing `refName`.");
     };
-    let label = val.get("label").and_then(Value::as_str);
-    let expected_beat_id = val.get("expectedBeatId").and_then(Value::as_str);
-    let expected_tree_sha256 = val.get("expectedTreeSha256").and_then(Value::as_str);
-    let resolve_paths: Option<Vec<String>> = match val.get("resolvePaths") {
-        None | Some(Value::Null) => None,
-        Some(Value::Array(arr)) => {
-            let mut out = Vec::with_capacity(arr.len());
-            for item in arr {
-                let Some(s) = item.as_str() else {
-                    return err_json(
-                        StatusCode::BAD_REQUEST,
-                        "`resolvePaths` entries must be strings.",
-                    );
-                };
-                out.push(s.to_string());
-            }
-            Some(out)
-        }
-        Some(_) => {
-            return err_json(
-                StatusCode::BAD_REQUEST,
-                "`resolvePaths` must be an array of strings.",
-            );
-        }
+    let parsed = match parse_confirm_metadata_preconditions(&val) {
+        Ok(p) => p,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
     };
     match store.history_confirm_take_metadata(
         &id,
         ref_name,
         &author,
-        label,
-        expected_beat_id,
-        expected_tree_sha256,
-        resolve_paths.as_deref(),
+        parsed.label,
+        parsed.expected_beat_id,
+        parsed.expected_tree_sha256,
+        parsed.resolve_paths.as_deref(),
     ) {
         Ok(res) => ok_json(json!({ "ok": true, "commit": res })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),

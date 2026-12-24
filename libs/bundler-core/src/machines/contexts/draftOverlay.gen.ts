@@ -29,6 +29,7 @@ export interface OverlayStateView {
   readonly manifestReqSeq: number;
   readonly appliedManifestReqSeq: number;
   readonly watchingExplicitMain: boolean;
+  readonly explicitMainGen: number;
   readonly nextSubGen: number;
   readonly subscribedCount: number;
   readonly cachedCount: number;
@@ -81,6 +82,7 @@ export interface DraftOverlayFlowData {
   manifestReqSeq: number;
   appliedManifestReqSeq: number;
   watchingExplicitMain: boolean;
+  explicitMainGen: number;
   nextSubGen: number;
   overrideSubs: Readonly<Record<string, OverrideSubEntry>>;
   overrideCache: Readonly<Record<string, OverrideCacheEntry>>;
@@ -131,6 +133,7 @@ export const DraftOverlaySpec: RuntimeSpec = {
         manifestReqSeq: 0,
         appliedManifestReqSeq: 0,
         watchingExplicitMain: false,
+        explicitMainGen: 0,
         nextSubGen: 1,
         overrideSubs: {},
         overrideCache: {},
@@ -200,7 +203,7 @@ export const DraftOverlaySpec: RuntimeSpec = {
     resources: {
     },
     data: {
-      'flow': { mode: { kind: 'union', parts: [{ kind: 'literal', value: "draft" }, { kind: 'literal', value: "disk" }] }, manifest: { kind: 'optional', inner: { kind: 'opaque', name: "LiveDraftManifestVal" } }, manifestReqSeq: { kind: 'number' }, appliedManifestReqSeq: { kind: 'number' }, watchingExplicitMain: { kind: 'bool' }, nextSubGen: { kind: 'number' }, overrideSubs: { kind: 'map', key: { kind: 'string' }, value: { kind: 'struct', name: "OverrideSubEntry", fields: { gen: { kind: 'number' }, knownPaths: { kind: 'list', inner: { kind: 'string' } }, lastTreeSha: { kind: 'string' } } } }, overrideCache: { kind: 'map', key: { kind: 'string' }, value: { kind: 'struct', name: "OverrideCacheEntry", fields: { manifest: { kind: 'optional', inner: { kind: 'opaque', name: "LiveDraftManifestVal" } }, treeSha256: { kind: 'string' }, changedPaths: { kind: 'list', inner: { kind: 'string' } }, hasDraft: { kind: 'bool' } } } }, overrideCacheOrder: { kind: 'list', inner: { kind: 'string' } }, overrideLastAccepted: { kind: 'map', key: { kind: 'string' }, value: { kind: 'struct', name: "OverrideAcceptedEntry", fields: { manifest: { kind: 'opaque', name: "LiveDraftManifestVal" }, treeSha256: { kind: 'string' }, changedPaths: { kind: 'list', inner: { kind: 'string' } } } } }, overrideReqSeq: { kind: 'map', key: { kind: 'string' }, value: { kind: 'number' } }, overrideAppliedSeq: { kind: 'map', key: { kind: 'string' }, value: { kind: 'number' } }, overrideInFlight: { kind: 'map', key: { kind: 'string' }, value: { kind: 'number' } } },
+      'flow': { mode: { kind: 'union', parts: [{ kind: 'literal', value: "draft" }, { kind: 'literal', value: "disk" }] }, manifest: { kind: 'optional', inner: { kind: 'opaque', name: "LiveDraftManifestVal" } }, manifestReqSeq: { kind: 'number' }, appliedManifestReqSeq: { kind: 'number' }, watchingExplicitMain: { kind: 'bool' }, explicitMainGen: { kind: 'number' }, nextSubGen: { kind: 'number' }, overrideSubs: { kind: 'map', key: { kind: 'string' }, value: { kind: 'struct', name: "OverrideSubEntry", fields: { gen: { kind: 'number' }, knownPaths: { kind: 'list', inner: { kind: 'string' } }, lastTreeSha: { kind: 'string' } } } }, overrideCache: { kind: 'map', key: { kind: 'string' }, value: { kind: 'struct', name: "OverrideCacheEntry", fields: { manifest: { kind: 'optional', inner: { kind: 'opaque', name: "LiveDraftManifestVal" } }, treeSha256: { kind: 'string' }, changedPaths: { kind: 'list', inner: { kind: 'string' } }, hasDraft: { kind: 'bool' } } } }, overrideCacheOrder: { kind: 'list', inner: { kind: 'string' } }, overrideLastAccepted: { kind: 'map', key: { kind: 'string' }, value: { kind: 'struct', name: "OverrideAcceptedEntry", fields: { manifest: { kind: 'opaque', name: "LiveDraftManifestVal" }, treeSha256: { kind: 'string' }, changedPaths: { kind: 'list', inner: { kind: 'string' } } } } }, overrideReqSeq: { kind: 'map', key: { kind: 'string' }, value: { kind: 'number' } }, overrideAppliedSeq: { kind: 'map', key: { kind: 'string' }, value: { kind: 'number' } }, overrideInFlight: { kind: 'map', key: { kind: 'string' }, value: { kind: 'number' } } },
     },
     states: {
       'flow': {

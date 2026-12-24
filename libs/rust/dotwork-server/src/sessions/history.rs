@@ -955,15 +955,27 @@ impl SessionStore {
                 .ok_or_else(|| format!("Failed to project Take `{ref_key}`."))?;
             let effective_tree_sha =
                 super::live_draft::effective_ref_revision_hash(s, ref_key, &raw_tree_sha);
-            if let Some(exp_bid) = expected_beat_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(raw_exp_bid) = expected_beat_id {
+                let exp_bid = raw_exp_bid.trim();
+                if exp_bid.is_empty() {
+                    return Err("`expectedBeatId` must not be blank when supplied.".to_string());
+                }
                 if exp_bid != draft_beat {
                     return Err(format!(
                         "Take `{ref_key}` moved to beat `{draft_beat}` (expected `{exp_bid}`)."
                     ));
                 }
             }
-            if let Some(exp_tree) = expected_tree_sha256.map(str::trim).filter(|s| !s.is_empty()) {
-                if exp_tree != effective_tree_sha && exp_tree != raw_tree_sha {
+            if let Some(raw_exp_tree) = expected_tree_sha256 {
+                let exp_tree = raw_exp_tree.trim();
+                if exp_tree.is_empty() {
+                    return Err(
+                        "`expectedTreeSha256` must not be blank when supplied.".to_string()
+                    );
+                }
+                // M35 (`P1-07`): Match EXCLUSIVELY against the effective review hash (matching
+                // Manifest + Prepare + Keep) so raw tree hashes cannot bypass pending-delete checks!
+                if exp_tree != effective_tree_sha {
                     return Err(format!(
                         "Take `{ref_key}` tree changed to `{effective_tree_sha}` (expected `{exp_tree}`)."
                     ));
@@ -1975,6 +1987,21 @@ impl SessionStore {
                     &self.reactors,
                     &res.changed_paths,
                     WorkspaceChangeReason::Restore,
+                );
+                // M35 (`P0-02`): Record history composition publication through the single session
+                // finalizer so reconciler concurrency history + `pc_incarnations` cover ALL applied files!
+                let post_apply_meta = s.workspace.meta().clone();
+                let apply_meta_paths =
+                    crate::history_engine::compose::collect_meta_changed_field_paths(
+                        &pre_apply_meta,
+                        &post_apply_meta,
+                    );
+                s.record_workspace_publication(
+                    s.rev,
+                    author,
+                    label,
+                    &res.changed_paths,
+                    &apply_meta_paths,
                 );
                 events = report.events;
                 restored_payload = Some(json!({

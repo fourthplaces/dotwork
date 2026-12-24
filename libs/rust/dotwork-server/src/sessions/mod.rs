@@ -460,13 +460,11 @@ pub struct Session {
     /// used to suppress both self-echoes and stale-disk ABA reverts when disk flushes lag behind
     /// rapid Studio commits (A -> B in memory while flush A arrives on disk).
     pub recent_studio_pc_hashes: BTreeMap<String, std::collections::VecDeque<String>>,
-    /// Bounded per-file `.pc` revision snapshot ring buffer `(rev, source)` (up to 32 revisions per
-    /// file), enabling zero-I/O algebraic 3-way AST merges (`paperclip::merge_pc_documents`) when a
-    /// stale `base_rev` `StateOp::PcReplace` arrives concurrently with live Studio edits.
-    /// Bounded ring buffer of recent committed `.pc` source snapshots (`clean_rel -> [(rev, Option<source>)]`)
-    /// where `Some(src)` records file contents at `rev` and `None` records explicit absence/deletion (`M35 P1-05`),
-    /// enabling algebraic 3-way AST merges on stale `base_rev` writes without merging across intervening deletes.
-    pub pc_rev_history: BTreeMap<String, std::collections::VecDeque<(u64, Option<String>)>>,
+    /// Clean-break per-file `.pc` incarnation & revision history (`dotwork-workspace-core`),
+    /// tracking monotonically increasing `IncarnationId`s and explicit deletion tombstones (`None`)
+    /// so EVERY ancestor consumer (stale `PcReplace`, cooperating disk merge, HTML lens merge,
+    /// staged draft validation) stops immediately at the newest deletion boundary (`P1-02`, `P1-06`).
+    pub pc_incarnations: dotwork_workspace_core::PcIncarnationHistory,
     /// Pinned per-file Studio flush record (never evicted by the 32-rev `pc_rev_history` ring buffer).
     pub last_flushed_disk_pc: BTreeMap<String, DiskFlushedSnapshot>,
     /// Last observed `.git/HEAD` content for Litmus L7 branch-switch detection.
@@ -605,38 +603,48 @@ pub enum HostDiskProvenance {
 }
 
 impl Session {
-    /// Record a committed `.pc` source snapshot at `rev` (bounded to the 32 most recent revisions
-    /// per file) so stale `base_rev` writes can algebraically 3-way merge against their ancestor.
+    /// Record a committed `.pc` source snapshot at `rev` via `dotwork_workspace_core::PcIncarnationHistory`.
     pub fn record_pc_rev_snapshot(&mut self, clean_rel_path: &str, rev: u64, content: String) {
-        self.record_pc_rev_entry(clean_rel_path, rev, Some(content));
+        if let Ok(rel) = dotwork_workspace_core::PcRelPath::from_canonical(clean_rel_path) {
+            let _ = self.pc_incarnations.record_present(&rel, rev, content);
+        }
     }
 
-    /// M35 (`P1-05`): Record an explicit `.pc` absence/deletion tombstone at `rev` so stale
-    /// `base_rev` replacements NEVER resolve to a pre-deletion incarnation of the file!
+    /// Record an explicit `.pc` absence/deletion tombstone at `rev` via `dotwork_workspace_core::PcIncarnationHistory`
+    /// and clear any stale pinned `last_flushed_disk_pc` entry so no ancestor consumer crosses the deletion boundary!
     pub fn record_pc_rev_absence(&mut self, clean_rel_path: &str, rev: u64) {
-        self.record_pc_rev_entry(clean_rel_path, rev, None);
+        if let Ok(rel) = dotwork_workspace_core::PcRelPath::from_canonical(clean_rel_path) {
+            self.pc_incarnations.record_deleted(&rel, rev);
+        }
+        self.last_flushed_disk_pc.remove(clean_rel_path);
     }
 
-    fn record_pc_rev_entry(&mut self, clean_rel_path: &str, rev: u64, entry: Option<String>) {
-        let hist = self
-            .pc_rev_history
-            .entry(clean_rel_path.to_string())
-            .or_default();
-        if let Some(last) = hist.back_mut() {
-            if last.0 == rev {
-                last.1 = entry;
-                return;
-            }
-        }
-        hist.push_back((rev, entry));
-        while hist.len() > 32 {
-            hist.pop_front();
-        }
+    /// Return the current live `IncarnationId` for `clean_rel_path` (`None` if absent/deleted).
+    pub fn pc_current_incarnation(
+        &self,
+        clean_rel_path: &str,
+    ) -> Option<dotwork_workspace_core::IncarnationId> {
+        let rel = dotwork_workspace_core::PcRelPath::from_canonical(clean_rel_path).ok()?;
+        self.pc_incarnations.current_incarnation(&rel)
+    }
+
+    /// Search ONLY within the current active incarnation of `clean_rel_path`, stopping immediately
+    /// at the newest deletion tombstone (`None`) so disk merges and HTML lens merges NEVER cross a
+    /// delete-and-recreate boundary (`M35 P1-06`).
+    pub fn find_pc_in_current_incarnation(
+        &self,
+        clean_rel_path: &str,
+        predicate: impl Fn(u64, &str) -> bool,
+    ) -> Option<String> {
+        let rel = dotwork_workspace_core::PcRelPath::from_canonical(clean_rel_path).ok()?;
+        self.pc_incarnations
+            .find_in_current_incarnation(&rel, predicate)
+            .map(str::to_string)
     }
 
     /// Snapshot all changed `.pc` files (relative paths without `pc/` prefix) at the authoritative
     /// post-commit workspace revision (`self.workspace.rev()`), recording `None` tombstones for
-    /// deleted files so ancestor lookup never crosses a deletion boundary (`M34 P0-03`, `M35 P1-05`).
+    /// deleted files so ancestor lookup never crosses a deletion boundary.
     pub fn snapshot_pc_files_at_current_rev(&mut self, rel_paths: &[String]) {
         let rev = self.workspace.rev();
         for clean in rel_paths {
@@ -649,24 +657,73 @@ impl Session {
         }
     }
 
+    /// Single session-level publication finalizer shared by Keep, history composition, generic `/tx`,
+    /// and disk deletions (`M35 P0-02`): atomically records concurrency touches AND `.pc` incarnation
+    /// snapshots/tombstones at the final committed revision so stale `StateOp::Pc` / `PcReplace`
+    /// mutations can NEVER silently overwrite a published Take or composition!
+    pub fn record_workspace_publication(
+        &mut self,
+        rev: u64,
+        actor_id: &str,
+        label: impl Into<String>,
+        changed_ws_paths: &[String],
+        extra_meta_paths: &[String],
+    ) {
+        let mut pc_rels: Vec<String> = Vec::new();
+        let mut touched_fps: Vec<FieldPath> = Vec::new();
+        for ws_path in changed_ws_paths {
+            let fp = FieldPath::from_workspace_path(ws_path);
+            if !touched_fps.contains(&fp) {
+                touched_fps.push(fp);
+            }
+            if let Some(rel) = ws_path.strip_prefix("pc/") {
+                if !pc_rels.iter().any(|r| r == rel) {
+                    pc_rels.push(rel.to_string());
+                }
+            }
+        }
+        for mp in extra_meta_paths {
+            let fp = FieldPath::parse(mp);
+            if !touched_fps.contains(&fp) {
+                touched_fps.push(fp);
+            }
+        }
+        for clean in &pc_rels {
+            let full = format!("pc/{clean}");
+            if let Some(src) = self.workspace.read_text(&full) {
+                self.record_pc_rev_snapshot(clean, rev, src);
+            } else {
+                self.record_pc_rev_absence(clean, rev);
+            }
+        }
+        if !touched_fps.is_empty() {
+            self.reconciler.record_concurrency_touch(
+                rev,
+                now_epoch_ms(),
+                crate::reconciler::Actor::from_origin(actor_id),
+                label.into(),
+                touched_fps,
+            );
+        }
+    }
+
     /// Look up the latest recorded `.pc` source for `clean_rel_path` at or before `target_rev`.
     /// Returns `None` if the latest entry at or before `target_rev` was an explicit deletion tombstone!
     pub fn pc_source_at_rev(&self, clean_rel_path: &str, target_rev: u64) -> Option<&str> {
-        let hist = self.pc_rev_history.get(clean_rel_path)?;
-        hist.iter()
-            .rev()
-            .find(|(r, _)| *r <= target_rev)
-            .and_then(|(_, opt)| opt.as_deref())
+        let rel = dotwork_workspace_core::PcRelPath::from_canonical(clean_rel_path).ok()?;
+        self.pc_incarnations
+            .source_at_rev(&rel, target_rev)
+            .map(|(_, src)| src)
     }
 
-    /// M35 (`P1-05`): True if `clean_rel_path` recorded an explicit deletion tombstone strictly
-    /// after `after_rev` and at or before `up_to_rev` (forbidding ancestor-based 3-way merge across
-    /// a delete-and-recreate boundary!).
+    /// True if `clean_rel_path` recorded an explicit deletion tombstone strictly after `after_rev`
+    /// and at or before `up_to_rev` (forbidding ancestor-based 3-way merge across delete+recreate!).
     pub fn pc_had_absence_between(&self, clean_rel_path: &str, after_rev: u64, up_to_rev: u64) -> bool {
-        self.pc_rev_history.get(clean_rel_path).is_some_and(|hist| {
-            hist.iter()
-                .any(|(r, opt)| *r > after_rev && *r <= up_to_rev && opt.is_none())
-        })
+        let Ok(rel) = dotwork_workspace_core::PcRelPath::from_canonical(clean_rel_path) else {
+            return false;
+        };
+        self.pc_incarnations
+            .had_absence_between(&rel, after_rev, up_to_rev)
     }
 
     /// M35 (`P1-04`): Compute metadata [`FieldPath`]s induced by a batch of `StateOp`s (e.g.,
@@ -2827,7 +2884,7 @@ impl SessionStore {
             staging: StagingSet::default(),
             reconciler: SessionReconciler::new(),
             recent_studio_pc_hashes: BTreeMap::new(),
-            pc_rev_history: BTreeMap::new(),
+            pc_incarnations: dotwork_workspace_core::PcIncarnationHistory::new(),
             last_flushed_disk_pc: BTreeMap::new(),
             last_git_head: None,
             next_durable_seq: CloneableMutex::new(0),
@@ -3901,18 +3958,7 @@ impl Session {
                     prev.prev_source.clone()
                 }
                 Some(prev) if prev.source != *content => Some(prev.source.clone()),
-                _ => self
-                    .pc_rev_history
-                    .get(clean)
-                    .and_then(|h| {
-                        h.iter()
-                            .rev()
-                            .find_map(|(r, opt)| {
-                                opt.as_ref()
-                                    .filter(|s| *r < self.rev && *s != content)
-                                    .cloned()
-                            })
-                    }),
+                _ => self.find_pc_in_current_incarnation(clean, |r, s| r < self.rev && s != content),
             };
             self.last_flushed_disk_pc.insert(
                 clean.clone(),
@@ -4064,26 +4110,19 @@ impl Session {
         let removed = prev_beat_count.saturating_sub(self.workspace.history().beats().len());
         let compacted = removed > 0;
         if compacted && !pre_compact_effective.is_empty() {
-            let h = self.workspace.history();
+            // M35 (`P1-04`): Compare EVERY surviving beat's post-compaction resolution against its
+            // pre-compaction captured HostDiskProvenance and materialize ANY difference (covering
+            // beats sitting behind a surviving bookmarked `MemoryOnly` checkpoint too!).
             for (beat_id, ws_path, prov) in pre_compact_effective {
-                if let Some(beat) = h.get_beat(&beat_id) {
-                    // Preserve provenance on any surviving beat whose recomputed `ops` now touch
-                    // `ws_path` (or whose ancestor was compacted away), or when pinning `MemoryOnly`.
-                    let touched = beat
-                        .ops
-                        .iter()
-                        .any(|op| op.touched_paths().iter().any(|p| p == &ws_path));
-                    if touched
-                        || !beat.compacted_ancestors.is_empty()
-                        || beat.compacted_parent_hops > 0
-                        || matches!(prov, HostDiskProvenance::MemoryOnly)
-                    {
-                        self.beat_host_disk_images
-                            .entry(beat_id)
-                            .or_default()
-                            .entry(ws_path)
-                            .or_insert(prov);
-                    }
+                if self.workspace.history().get_beat(&beat_id).is_none() {
+                    continue;
+                }
+                let post_prov = self.resolve_host_disk_provenance(&beat_id, &ws_path);
+                if post_prov.as_ref() != Some(&prov) {
+                    self.beat_host_disk_images
+                        .entry(beat_id)
+                        .or_default()
+                        .insert(ws_path, prov);
                 }
             }
         }
@@ -4234,28 +4273,36 @@ impl Session {
             expected_prior_fps,
             pre_mutation_tree_sha,
             pre_meta,
+            None,
             held_persist_lock,
             false,
         )
     }
 
-    /// M33 (`P0-03`): Navigation-aware disk persistence wrapper for global Undo / Redo / Restore
-    /// so disjoint `project.json` merges preserve `undo_stack` redo topology!
+    /// M33 (`P0-03`) + Clean-break (`P0-01`): Navigation-aware disk persistence wrapper for global
+    /// Undo / Redo / Restore using exact DAG authored metadata transitions (`from_beat_id -> target`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn persist_changed_workspace_pc_to_disk_for_navigation(
         &mut self,
         changed_paths: &[String],
         allowed_roots: &[PathBuf],
         expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
         pre_mutation_tree_sha: &str,
-        pre_meta: Option<&crate::workspace_store::ProjectMetaState>,
+        from_beat_id: &str,
         held_persist_lock: Option<&crate::history_engine::persist::PersistDirLock>,
     ) -> Result<(Vec<String>, Option<String>), String> {
+        let target_beat_id = self.workspace.history().live_beat_id().to_string();
+        let (nav_pre, nav_post) = self
+            .workspace
+            .history()
+            .navigation_meta_transition(from_beat_id, &target_beat_id);
         self.persist_changed_workspace_pc_to_disk_inner(
             changed_paths,
             allowed_roots,
             expected_prior_fps,
             pre_mutation_tree_sha,
-            pre_meta,
+            Some(&nav_pre),
+            Some(&nav_post),
             held_persist_lock,
             true,
         )
@@ -4269,6 +4316,7 @@ impl Session {
         expected_prior_fps: Option<&BTreeMap<PathBuf, String>>,
         pre_mutation_tree_sha: &str,
         pre_meta: Option<&crate::workspace_store::ProjectMetaState>,
+        explicit_post_meta: Option<&crate::workspace_store::ProjectMetaState>,
         held_persist_lock: Option<&crate::history_engine::persist::PersistDirLock>,
         preserve_redo_stack: bool,
     ) -> Result<(Vec<String>, Option<String>), String> {
@@ -4345,7 +4393,9 @@ impl Session {
         // For navigation (`preserve_redo_stack == true`), use the target checkpoint's original
         // authored metadata (`historical_meta_for_navigation`) so repeated Undo/Redo never treats
         // previously synced peer fields as authored reversals!
-        let post_meta = if preserve_redo_stack {
+        let post_meta = if let Some(explicit) = explicit_post_meta {
+            explicit.clone()
+        } else if preserve_redo_stack {
             self.workspace
                 .history()
                 .historical_meta_for_navigation(&target_beat_id)
@@ -5086,6 +5136,7 @@ impl Session {
         changed_paths: &[String],
         reason: WorkspaceChangeReason,
     ) -> ReactorReport {
+        let prev_pc_entries = self.pc_entries.clone();
         let mut report = {
             let mut ctx = ReactorContext {
                 workspace: &mut self.workspace,
@@ -5101,7 +5152,7 @@ impl Session {
             reactors.react(&mut ctx, changed_paths)
         };
         self.reconcile_live_html_after_commit(&mut report);
-        let mut meta_dirty = false;
+        let mut meta_dirty = self.pc_entries != prev_pc_entries;
         if let Some(ref eng) = report.inferred_engine {
             if self.engine.as_deref() != Some(eng.as_str()) {
                 self.engine = Some(eng.clone());

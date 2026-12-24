@@ -216,6 +216,9 @@ impl WorkspaceReactor for PaperclipSyncReactor {
             let full = format!("pc/{rel}");
             let Some(content) = ctx.workspace.read_text(&full) else {
                 ctx.pc_entries.retain(|e| e.path != *rel);
+                if !ctx.pc_entries.is_empty() && !ctx.pc_entries.iter().any(|e| e.active) {
+                    ctx.pc_entries[0].active = true;
+                }
                 ctx.html_cache.remove(rel);
                 ctx.mount_index.artifacts.retain(|_, v| v.artifact_key.source_file != *rel);
                 continue;
@@ -231,12 +234,13 @@ impl WorkspaceReactor for PaperclipSyncReactor {
                     if let Some(existing) = ctx.pc_entries.iter_mut().find(|e| e.path == *rel) {
                         existing.target = target;
                     } else {
+                        let should_be_active = !ctx.pc_entries.iter().any(|e| e.active);
                         ctx.pc_entries.push(PcEntrypoint {
                             id: stem.clone(),
                             path: rel.clone(),
                             target,
                             label: stem,
-                            active: false,
+                            active: should_be_active,
                         });
                     }
                     if let Ok(graph) = paperclip::PcGraph::load_cached(rel, &mem, ctx.pc_ast_cache) {

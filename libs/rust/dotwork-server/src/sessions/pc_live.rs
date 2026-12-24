@@ -742,13 +742,29 @@ impl SessionStore {
                     ));
                 }
             }
-            // M31 (`P1-04`): Enforce BOTH hard FieldLocks AND active channel leases uniformly!
-            let target_fp = crate::reconciler::FieldPath::from_workspace_path(&full_key);
+            // M31 (`P1-04`) + M35 (`P1-05`): Enforce BOTH hard FieldLocks AND active channel leases
+            // across the deleted `.pc` file AND any induced `pc_entries` / `activePcEntry` metadata!
+            let mut target_fps = vec![crate::reconciler::FieldPath::from_workspace_path(&full_key)];
+            let mut next_entries = s.pc_entries.clone();
+            next_entries.retain(|e| e.path != clean);
+            if !next_entries.is_empty() && !next_entries.iter().any(|e| e.active) {
+                next_entries[0].active = true;
+            }
+            let pre_meta = s.capture_meta();
+            let next_meta = s.capture_meta_with(None, Some(&next_entries));
+            let induced_meta_paths =
+                crate::history_engine::compose::collect_meta_changed_field_paths(
+                    &pre_meta,
+                    &next_meta,
+                );
+            for mp in &induced_meta_paths {
+                target_fps.push(crate::reconciler::FieldPath::parse(mp));
+            }
             let blockers: Vec<String> = s
                 .reconciler
                 .blocking_paths_for_actor(Some("p:filesystem"), now_epoch_ms())
                 .into_iter()
-                .filter(|bp| bp.conflicts_with(&target_fp))
+                .filter(|bp| target_fps.iter().any(|tfp| bp.conflicts_with(tfp)))
                 .map(|bp| bp.display())
                 .collect();
             if !blockers.is_empty() {
@@ -757,10 +773,7 @@ impl SessionStore {
                     blockers.join(", ")
                 ));
             }
-            s.pc_entries.retain(|e| e.path != clean);
-            if !s.pc_entries.is_empty() && !s.pc_entries.iter().any(|e| e.active) {
-                s.pc_entries[0].active = true;
-            }
+            s.pc_entries = next_entries;
             let mut tx = WorkspaceTransaction::new(
                 "p:filesystem",
                 "user",
@@ -770,11 +783,19 @@ impl SessionStore {
             tx.ops.push(DocOp::Delete {
                 path: full_key.clone(),
             });
-            tx.next_meta = Some(s.capture_meta());
+            tx.next_meta = Some(next_meta);
             let commit = s.commit_workspace_preserving_provenance(tx)?;
             s.rev = commit.rev;
             s.watched_disk_pc_rels.remove(&clean);
             s.last_flushed_disk_pc.remove(&clean);
+            // M35 (`P1-06` + `P0-02`): Record deletion tombstone + concurrency touch atomically!
+            s.record_workspace_publication(
+                commit.rev,
+                "p:filesystem",
+                format!("Disk delete: {full_key}"),
+                &commit.changed_paths,
+                &induced_meta_paths,
+            );
             let report = s.run_reactors(
                 &self.reactors,
                 &commit.changed_paths,
@@ -2362,14 +2383,12 @@ public component {comp_name} {{\n\
         let guard = self.read_session(session_id)?;
         let s = &*guard;
         let clean = s.normalize_pc_rel(rel_path);
-        if let Some(hist) = s.pc_rev_history.get(&clean) {
-            for (_, opt) in hist.iter().rev() {
-                if let Some(src) = opt.as_deref() {
-                    if paperclip_html::lens::compute_lens_base_hash(src) == lens_base_hash {
-                        return Ok(Some(src.to_string()));
-                    }
-                }
-            }
+        // M35 (`P1-06`): Search ONLY within the current file incarnation (stopping at the newest
+        // deletion tombstone!) so HTML-lens merges NEVER cross a delete-and-recreate boundary.
+        if let Some(src) = s.find_pc_in_current_incarnation(&clean, |_, candidate| {
+            paperclip_html::lens::compute_lens_base_hash(candidate) == lens_base_hash
+        }) {
+            return Ok(Some(src));
         }
         if let Some(pinned) = s.last_flushed_disk_pc.get(&clean) {
             if paperclip_html::lens::compute_lens_base_hash(&pinned.source) == lens_base_hash {

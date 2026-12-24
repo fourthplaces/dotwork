@@ -468,6 +468,7 @@ mod ws_routes;
 mod tests;
 
 use handlers::*;
+pub(crate) use history_routes::parse_confirm_metadata_preconditions;
 use history_routes::*;
 use security::*;
 use sources_and_pc::*;

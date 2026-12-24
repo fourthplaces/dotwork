@@ -82,15 +82,24 @@ fn actor_from_session(sess: &ParticipantSession) -> Actor {
 }
 
 /// Compute transitive importing `.pc` files affected when `changed_files` are mutated (PT-09).
+/// M35 (`P2-03`): Strip at most ONE workspace `"pc/"` namespace prefix ONLY if `f` is not already
+/// a canonical `.pc`-relative path (preserving nested `"pc/card.pc"` for physical `pc/pc/card.pc`!).
 fn compute_affected_pc_files(s: &Session, changed_files: &[String]) -> Vec<String> {
+    let pc_files = s.workspace.text_map_under("pc/");
     let changed_set: BTreeSet<String> = changed_files
         .iter()
         .map(|f| {
-            paperclip::semantic::normalize_path(f.trim_start_matches('/').trim_start_matches("pc/"))
+            let trimmed = f.trim_start_matches('/');
+            // Preserve canonical relative paths (`pc/card.pc` when `pc/pc/card.pc` exists in workspace!).
+            if pc_files.contains_key(trimmed) {
+                paperclip::semantic::normalize_path(trimmed)
+            } else {
+                let stripped = trimmed.strip_prefix("pc/").unwrap_or(trimmed);
+                paperclip::semantic::normalize_path(stripped)
+            }
         })
         .collect();
     let mut affected = changed_set.clone();
-    let pc_files = s.workspace.text_map_under("pc/");
     // Parse imports across workspace files and transitively include importers of changed files.
     let mut reverse_deps: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (rel, src) in &pc_files {

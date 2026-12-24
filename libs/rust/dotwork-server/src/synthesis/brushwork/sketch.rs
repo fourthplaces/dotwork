@@ -315,6 +315,7 @@ pub(super) fn build_sketch_variation_proposals(
             preview_data_url: None,
             pc_paths_normalized: false,
             staged_pc_target_existed: std::collections::BTreeMap::new(),
+            staged_pc_target_incarnations: std::collections::BTreeMap::new(),
         },
         VariationProposal {
             id: "take-watercolour".to_string(),
@@ -334,6 +335,7 @@ pub(super) fn build_sketch_variation_proposals(
             preview_data_url: None,
             pc_paths_normalized: false,
             staged_pc_target_existed: std::collections::BTreeMap::new(),
+            staged_pc_target_incarnations: std::collections::BTreeMap::new(),
         },
         VariationProposal {
             id: "take-atmosphere".to_string(),
@@ -353,6 +355,7 @@ pub(super) fn build_sketch_variation_proposals(
             preview_data_url: None,
             pc_paths_normalized: false,
             staged_pc_target_existed: std::collections::BTreeMap::new(),
+            staged_pc_target_incarnations: std::collections::BTreeMap::new(),
         },
     ]
 }

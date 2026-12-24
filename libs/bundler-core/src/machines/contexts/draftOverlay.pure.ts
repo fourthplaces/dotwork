@@ -94,7 +94,11 @@ export const draftOverlayPure = defineDraftOverlayPure({
       },
 
       markWatchingExplicitMain(_st, _ev, data) {
-        data.watchingExplicitMain = true;
+        if (!data.watchingExplicitMain || data.explicitMainGen === 0) {
+          data.watchingExplicitMain = true;
+          data.explicitMainGen = data.nextSubGen;
+          data.nextSubGen += 1;
+        }
       },
 
       beginMainFetch(_st, _ev, data) {
@@ -245,6 +249,8 @@ export const draftOverlayPure = defineDraftOverlayPure({
       },
 
       clearOverrideSubscriptions(_st, _ev, data) {
+        data.watchingExplicitMain = false;
+        data.explicitMainGen = 0;
         data.overrideSubs = {};
         data.overrideCache = {};
         data.overrideCacheOrder = [];
@@ -307,6 +313,7 @@ export const draftOverlayPure = defineDraftOverlayPure({
         manifestReqSeq: data.manifestReqSeq,
         appliedManifestReqSeq: data.appliedManifestReqSeq,
         watchingExplicitMain: data.watchingExplicitMain,
+        explicitMainGen: data.explicitMainGen,
         nextSubGen: data.nextSubGen,
         subscribedCount: subscribedRefs.length,
         cachedCount: cachedRefs.length,

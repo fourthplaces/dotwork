@@ -2034,24 +2034,6 @@ test('M35 P1-07 + P2-01: deterministic barrier tests for compilePc/SSE/gap retir
     });
     const encoder = new TextEncoder();
 
-    type Barrier = { started: Promise<void>; release: () => void };
-    const makeBarrier = (): Barrier => {
-      let release!: () => void;
-      let markStarted!: () => void;
-      const started = new Promise<void>((r) => {
-        markStarted = r;
-      });
-      const gate = new Promise<void>((r) => {
-        release = r;
-      });
-      return {
-        started,
-        release,
-        // internal helper attached via closure map below
-        ...({ _markStarted: markStarted, _gate: gate } as unknown as Record<string, never>),
-      };
-    };
-
     const barriers = new Map<string, { markStarted: () => void; gate: Promise<void>; started: Promise<void>; release: () => void }>();
     const armBarrier = (key: string) => {
       let markStarted!: () => void;
@@ -2066,7 +2048,6 @@ test('M35 P1-07 + P2-01: deterministic barrier tests for compilePc/SSE/gap retir
       barriers.set(key, b);
       return b;
     };
-    void makeBarrier;
 
     let compileTree = 'tree-B-T2';
     let failNextManifestForRef: string | null = null;
@@ -2272,8 +2253,7 @@ test('Tinkertank autoVerifyContext chaos fuzzing proves all 4 DraftOverlaySpec p
     designerModel: 'none',
   };
   const report = await autoVerifyContext(DraftOverlaySpec, draftOverlayPure, {
-    runs: 80,
-    stepsPerRun: 40,
+    steps: 1000,
     seed: 20261224,
     requiredStates: ['flow.ready'],
     valueSamples: {
@@ -2284,5 +2264,158 @@ test('Tinkertank autoVerifyContext chaos fuzzing proves all 4 DraftOverlaySpec p
   assert.ok(report.visitedStates.includes('flow.ready'));
   for (const [prop, catches] of Object.entries(report.propertyMutationCatches)) {
     assert.ok(catches > 0, `expected non-vacuous mutation catches for "${prop}"`);
+  }
+});
+
+test('C4 P2-01 + P2-02: same-name re-subscribe generation distinctness, cache-evicted override revision check, and explicit-main teardown', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dotwork-c4-overlay-'));
+  const origFetch = globalThis.fetch;
+  try {
+    let takeBTree = 'tree-B-T1';
+    let compileCall = 0;
+    let releaseFirstCompile!: () => void;
+    let markFirstCompileStarted!: () => void;
+    const firstCompileStarted = new Promise<void>((r) => {
+      markFirstCompileStarted = r;
+    });
+    const firstCompileGate = new Promise<void>((r) => {
+      releaseFirstCompile = r;
+    });
+
+    let releaseMainCompile!: () => void;
+    let markMainCompileStarted!: () => void;
+    const mainCompileStarted = new Promise<void>((r) => {
+      markMainCompileStarted = r;
+    });
+    const mainCompileGate = new Promise<void>((r) => {
+      releaseMainCompile = r;
+    });
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/draft/manifest')) {
+        const ref = new URL(url).searchParams.get('ref') ?? 'take/live-bar/default';
+        const tree = ref === 'take/B' ? takeBTree : `tree-${ref}`;
+        return new Response(
+          JSON.stringify({
+            sessionId: 'sess-c4',
+            refName: ref,
+            hasDraft: ref !== 'main',
+            unsavedBeats: 1,
+            mainBeatId: 'b-main',
+            mainTreeSha256: 'tree-main-1',
+            draftBeatId: `b-${ref}`,
+            draftTreeSha256: tree,
+            changedPaths: [{ path: 'pc/card.pc', changeKind: 'modified', sha256: tree }],
+            pcFiles: ['card.pc'],
+            designerReady: true,
+            designerProvider: 'local',
+            designerModel: 'none',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/draft/compile-pc')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { refName: string };
+        if (body.refName === 'main') {
+          markMainCompileStarted();
+          await mainCompileGate;
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              pcPath: 'card.pc',
+              refName: 'main',
+              treeSha256: 'tree-main-1',
+              js: 'export const Main = () => null;',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        compileCall += 1;
+        if (compileCall === 1) {
+          markFirstCompileStarted();
+          await firstCompileGate;
+          // Return stale T1 while live ref has moved to T2 and been evicted from the 32-entry cache!
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              pcPath: 'card.pc',
+              refName: 'take/B',
+              treeSha256: 'tree-B-T1',
+              js: 'export const Card = () => "stale-T1";',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            pcPath: 'card.pc',
+            refName: body.refName,
+            treeSha256: takeBTree,
+            js: `export const Card = () => "${takeBTree}";`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const ctrl = new DraftOverlayController({
+      daemon: {
+        endpoint: 'http://127.0.0.1:41996',
+        sessionId: 'sess-c4',
+        projectRoot: work,
+        repoRoot: work,
+        token: 'tok-c4',
+        spawned: false,
+        close: async () => {},
+      },
+    });
+    await ctrl.refreshManifest();
+
+    // 1. Same-name unsubscribe + immediate re-subscribe MUST allocate strictly higher generation!
+    await ctrl.refreshManifestForRef('take/same');
+    const gen1 = ctrl.getStateSnapshot().overrideSubs['take/same']?.gen ?? 0;
+    ctrl.unsubscribeOverrideRef('take/same');
+    await ctrl.refreshManifestForRef('take/same');
+    const gen2 = ctrl.getStateSnapshot().overrideSubs['take/same']?.gen ?? 0;
+    assert.ok(gen2 > gen1, `expected strictly higher generation after re-subscribe (${gen1} -> ${gen2})`);
+    ctrl.unsubscribeOverrideRef('take/same');
+
+    // 2. P2-01: Compile take/B at T1; advance take/B to T2 and evict it from 32-entry cache while
+    //    T1 compile is suspended -> compile MUST reject stale T1 and retry to T2!
+    await ctrl.refreshManifestForRef('take/B');
+    const compPromise = ctrl.compilePc('card.pc', undefined, true, 'take/B');
+    await firstCompileStarted;
+    takeBTree = 'tree-B-T2';
+    await ctrl.refreshManifestForRef('take/B');
+    // Evict take/B from the 32-entry overrideCache by populating 35 other refs!
+    for (let i = 0; i < 35; i++) {
+      await ctrl.refreshManifestForRef(`take/evict-${i}`);
+    }
+    assert.equal(ctrl.getStateSnapshot().cachedRefs.includes('take/B'), false, 'take/B must be evicted from 32-entry cache');
+    releaseFirstCompile();
+    const res = await compPromise;
+    assert.equal(res.ok, true);
+    assert.equal(
+      res.treeSha256,
+      'tree-B-T2',
+      'P2-01: cache eviction must NEVER allow stale T1 to pass live revision check!',
+    );
+
+    // 3. P2-02: Explicit ?take=main compile retired by clearOverrideRefSubscriptions() MUST fail closed
+    //    and clear watchingExplicitMain!
+    const mainCompPromise = ctrl.compilePc('card.pc', undefined, true, 'main');
+    await mainCompileStarted;
+    assert.equal(ctrl.getStateSnapshot().watchingExplicitMain, true);
+    ctrl.clearOverrideRefSubscriptions();
+    assert.equal(ctrl.getStateSnapshot().watchingExplicitMain, false);
+    releaseMainCompile();
+    const mainRes = await mainCompPromise;
+    assert.equal(mainRes.ok, false, 'P2-02: retired explicit-main compile must fail closed!');
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(work, { recursive: true, force: true });
   }
 });

@@ -1163,6 +1163,34 @@ pub(super) fn commit_post_publish_disk_images(
     let stack: Vec<String> = s.workspace.history().undo_stack().to_vec();
     let prev_pos = stack.iter().rposition(|id| id == prev_main_beat_id);
 
+    // M35 (`P1-03`): Step 1 — Materialize `prev_main_beat_id`'s direct memory-only non-`.pc`
+    // edits as `MemoryOnly` BEFORE seeding inherited `carried` images or `prev_disk_images`, so
+    // an adjacent Keep NEVER overwrites a memory-only checkpoint's nonpublication status!
+    let prev_direct_non_pc: Vec<String> = s
+        .workspace
+        .history()
+        .get_beat(prev_main_beat_id)
+        .map(|beat| {
+            beat.ops
+                .iter()
+                .flat_map(|op| op.touched_paths())
+                .filter(|p| !p.starts_with("pc/"))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !prev_direct_non_pc.is_empty() {
+        let prev_entry = s
+            .beat_host_disk_images
+            .entry(prev_main_beat_id.to_string())
+            .or_default();
+        for ws_path in prev_direct_non_pc {
+            prev_entry
+                .entry(ws_path)
+                .or_insert(super::HostDiskProvenance::MemoryOnly);
+        }
+    }
+
     // Seed `prev_main_beat_id` with any already-published non-`.pc` entries from the nearest
     // earlier beat on the undo stack (in case an intervening `.pc`-only beat sat between Keeps).
     if let Some(p_pos) = prev_pos {
@@ -1199,10 +1227,17 @@ pub(super) fn commit_post_publish_disk_images(
         let orig_arc: Option<std::sync::Arc<[u8]>> =
             orig_opt.as_ref().map(|v| std::sync::Arc::from(v.as_slice()));
         let orig_prov = make_prov(dst, orig_arc);
-        s.beat_host_disk_images
-            .entry(prev_main_beat_id.to_string())
-            .or_default()
-            .insert(ws_path.clone(), orig_prov.clone());
+        let prev_is_mem_only = s
+            .beat_host_disk_images
+            .get(prev_main_beat_id)
+            .and_then(|m| m.get(ws_path))
+            .is_some_and(|p| matches!(p, super::HostDiskProvenance::MemoryOnly));
+        if !prev_is_mem_only {
+            s.beat_host_disk_images
+                .entry(prev_main_beat_id.to_string())
+                .or_default()
+                .insert(ws_path.clone(), orig_prov.clone());
+        }
         if let Some(p_pos) = prev_pos {
             for earlier_id in &stack[..p_pos] {
                 let already = s
@@ -1842,7 +1877,41 @@ pub(super) fn prepare_project_json_meta_disk_op_with_mode(
                                 disk_proj.last_style_id = None;
                                 let mut live_proj = s.workspace.meta().clone();
                                 live_proj.last_style_id = None;
-                                if disk_proj != live_proj {
+                                // M35 (`P1-01`): 3-way merge `(lca = obs_proj, head = pre_proj, take = disk_proj)`
+                                // so BOTH (a) already-synced peer changes on `pre_proj` carry across
+                                // doc-only navigation AND (b) locally induced metadata absent from
+                                // `project.json` is NEVER overwritten by an older manifest!
+                                if let Some((ref obs_manifest, _)) = s.observed_project_manifest {
+                                    let mut obs_proj = manifest_to_meta_projection(obs_manifest);
+                                    obs_proj.last_style_id = None;
+                                    let (merged_live, _) =
+                                        crate::history_engine::compose::three_way_merge_project_meta(
+                                            &obs_proj,
+                                            &pre_proj,
+                                            &disk_proj,
+                                            "disk-meta",
+                                            "observed-manifest",
+                                        );
+                                    if merged_live != live_proj {
+                                        let mut merged_manifest = existing_manifest.clone();
+                                        merged_manifest.engine = merged_live.engine;
+                                        merged_manifest.render_module_id =
+                                            merged_live.render_module_id;
+                                        merged_manifest.active_design_id =
+                                            if merged_live.active_design_id.is_empty() {
+                                                None
+                                            } else {
+                                                Some(merged_live.active_design_id)
+                                            };
+                                        merged_manifest.pc_entries = merged_live.pc_entries;
+                                        merged_manifest.design_states = merged_live.design_states;
+                                        return Ok(Some(PlannedProjectManifestMeta {
+                                            disk_op: None,
+                                            next_manifest: merged_manifest,
+                                            next_fp: existing_fp,
+                                        }));
+                                    }
+                                } else if disk_proj != live_proj {
                                     return Ok(Some(PlannedProjectManifestMeta {
                                         disk_op: None,
                                         next_manifest: existing_manifest,
@@ -4656,6 +4725,21 @@ impl SessionStore {
                     &self.reactors,
                     &res.changed_paths,
                     WorkspaceChangeReason::Restore,
+                );
+                // M35 (`P0-02`): Route Keep through the single session publication finalizer so
+                // reconciler concurrency history + `pc_incarnations` snapshots/tombstones ALWAYS
+                // record kept files and metadata at `final_rev`!
+                let post_keep_meta = s.workspace.meta().clone();
+                let keep_meta_paths = crate::history_engine::compose::collect_meta_changed_field_paths(
+                    &pre_keep_main_meta,
+                    &post_keep_meta,
+                );
+                s.record_workspace_publication(
+                    final_rev,
+                    author,
+                    format!("Keep {ref_key}"),
+                    &res.changed_paths,
+                    &keep_meta_paths,
                 );
                 let events = report.events;
                 let restored_payload = Some(json!({

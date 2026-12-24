@@ -502,8 +502,11 @@ export class DraftOverlayController {
     refNameOverride?: string,
   ): Promise<CompiledPcModule> {
     const trimmedOverride = refNameOverride?.trim() || undefined;
-    if (trimmedOverride === 'main') {
+    const isExplicitMain = trimmedOverride === 'main';
+    let explicitMainGen = 0;
+    if (isExplicitMain) {
       this.stateMachine.in.markWatchingExplicitMain();
+      explicitMainGen = this.stateMachine.views.state().explicitMainGen;
     }
     const isExplicitForeignOverride = Boolean(
       trimmedOverride && trimmedOverride !== this.refName && trimmedOverride !== 'main',
@@ -512,14 +515,19 @@ export class DraftOverlayController {
       isExplicitForeignOverride && trimmedOverride
         ? this.recordSubscribedOverrideRef(trimmedOverride)
         : 0;
-    const isOverrideRetired = (): boolean =>
-      Boolean(
+    const isOverrideRetired = (): boolean => {
+      if (isExplicitMain) {
+        const st = this.stateMachine.views.state();
+        return !st.watchingExplicitMain || st.explicitMainGen !== explicitMainGen;
+      }
+      return Boolean(
         isExplicitForeignOverride &&
           trimmedOverride &&
           (compileSubGen === 0 ||
             this.currentOverrideSubGen(trimmedOverride) !== compileSubGen ||
             !this.isSubscribedOverride(trimmedOverride)),
       );
+    };
     const retiredCompileResult = (): CompiledPcModule => ({
       ok: false,
       pcPath: pcRel,
@@ -625,7 +633,13 @@ export class DraftOverlayController {
         if (!trimmedOverride) return '';
         if (trimmedOverride === 'main') return this.getManifest()?.mainTreeSha256 ?? '';
         if (trimmedOverride === this.refName) return this.effectiveTreeSha();
-        return this.stateMachine.views.state().overrideCache[trimmedOverride]?.treeSha256 ?? '';
+        const stNow = this.stateMachine.views.state();
+        return (
+          stNow.overrideCache[trimmedOverride]?.treeSha256 ||
+          stNow.overrideLastAccepted[trimmedOverride]?.treeSha256 ||
+          stNow.overrideSubs[trimmedOverride]?.lastTreeSha ||
+          ''
+        );
       };
       const treeSha = trimmedOverride ? expectedOverrideTree() : this.effectiveTreeSha();
       const cacheKey = `${pcRel}|${refName}|${treeSha || `override:${refName}`}|${cssImportPath ?? ''}|${emitDevProvenance ? '1' : '0'}`;

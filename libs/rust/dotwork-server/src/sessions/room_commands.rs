@@ -1964,12 +1964,6 @@ fn check_direct_metadata_locks(
                 } else {
                     None
                 };
-                let nav_pre_meta = s
-                    .workspace
-                    .history()
-                    .historical_meta_for_navigation(&prev_live_beat_id)
-                    .cloned()
-                    .unwrap_or_else(|| prev_meta.clone());
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
                 match s.persist_changed_workspace_pc_to_disk_for_navigation(
@@ -1977,7 +1971,7 @@ fn check_direct_metadata_locks(
                     &allowed_roots,
                     verified_fps.as_ref(),
                     &pre_mutation_tree_sha,
-                    Some(&nav_pre_meta),
+                    &prev_live_beat_id,
                     held_persist_lock.as_ref(),
                 ) {
                     Ok((_, warn)) => {
@@ -2141,12 +2135,6 @@ fn check_direct_metadata_locks(
                 } else {
                     None
                 };
-                let nav_pre_meta = s
-                    .workspace
-                    .history()
-                    .historical_meta_for_navigation(&prev_live_beat_id)
-                    .cloned()
-                    .unwrap_or_else(|| prev_meta.clone());
                 s.apply_meta(&res.meta);
                 s.rev = res.rev;
                 match s.persist_changed_workspace_pc_to_disk_for_navigation(
@@ -2154,7 +2142,7 @@ fn check_direct_metadata_locks(
                     &allowed_roots,
                     verified_fps.as_ref(),
                     &pre_mutation_tree_sha,
-                    Some(&nav_pre_meta),
+                    &prev_live_beat_id,
                     held_persist_lock.as_ref(),
                 ) {
                     Ok((_, warn)) => {
@@ -2336,12 +2324,6 @@ fn check_direct_metadata_locks(
             } else {
                 None
             };
-            let nav_pre_meta = s
-                .workspace
-                .history()
-                .historical_meta_for_navigation(&prev_live_beat_id)
-                .cloned()
-                .unwrap_or_else(|| prev_meta.clone());
             s.apply_meta(&res.meta);
             s.rev = res.rev;
             let mut durability_warnings: Vec<String> = Vec::new();
@@ -2350,7 +2332,7 @@ fn check_direct_metadata_locks(
                 &allowed_roots,
                 verified_fps.as_ref(),
                 &pre_mutation_tree_sha,
-                Some(&nav_pre_meta),
+                &prev_live_beat_id,
                 held_persist_lock.as_ref(),
             ) {
                 Ok((_, warn)) => {

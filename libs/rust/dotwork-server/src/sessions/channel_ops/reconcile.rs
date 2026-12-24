@@ -79,6 +79,7 @@ impl SessionStore {
             tx_group_id,
             thread_id,
             false,
+            None,
         )
     }
 
@@ -94,6 +95,10 @@ impl SessionStore {
         tx_group_id: Option<String>,
         thread_id: Option<String>,
         pc_paths_normalized: bool,
+        expected_pc_targets: Option<(
+            &std::collections::BTreeMap<String, bool>,
+            &std::collections::BTreeMap<String, Option<u64>>,
+        )>,
     ) -> Result<ChannelBatchOutcome, String> {
         if ops.is_empty() {
             return Err("reconcile_channel_batch requires at least one StateOp.".to_string());
@@ -138,6 +143,23 @@ impl SessionStore {
                                 current_epoch: s.epoch,
                             },
                         }],
+                    });
+                }
+            }
+
+            // M35 (`P1-02`): Validate staged `.pc` target existence AND per-file `IncarnationId`
+            // ATOMICALLY under the write lock immediately before staging/publication!
+            if let Some((expected_existed, expected_incarnations)) = expected_pc_targets {
+                let target_drift = super::staging::detect_staged_target_existence_drift_maps(
+                    s,
+                    expected_existed,
+                    expected_incarnations,
+                );
+                if !target_drift.is_empty() {
+                    return Ok(ChannelBatchOutcome::Rejected {
+                        epoch: s.epoch,
+                        rev: s.rev,
+                        conflicts: target_drift,
                     });
                 }
             }

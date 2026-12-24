@@ -226,10 +226,14 @@ pub struct HistoryBeat {
     /// absorbing disjoint concurrent `project.json` changes onto a protected/navigated checkpoint.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_meta_sync: bool,
-    /// M35 (`P0-01`, `P1-01`): Immutable authored checkpoint metadata separated cleanly from
-    /// effective projected `meta_after` and compaction-rewritten replay `meta_before`. Populated
-    /// whenever a beat absorbs peer-synced `project.json` metadata (in-place OR via minted sync
-    /// beat) or descends from a peer-synced checkpoint, and NEVER overwritten by compaction!
+    /// M35 (`P0-01`, `P1-01`): Immutable authored checkpoint metadata transition separated cleanly
+    /// from effective projected `meta_after` and compaction-rewritten replay `meta_before`:
+    /// - `authored_meta_before`: effective pre-edit metadata BEFORE this beat's authored change
+    ///   (preserved across coalescing and composed across compaction).
+    /// - `authored_meta`: authored post-edit metadata AFTER this beat's authored change (NEVER
+    ///   overwritten by in-place peer syncs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authored_meta_before: Option<ProjectMetaState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authored_meta: Option<ProjectMetaState>,
 }
@@ -759,6 +763,7 @@ impl GraphHistoryStore {
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
             is_meta_sync: false,
+            authored_meta_before: None,
             authored_meta: None,
         };
         let mut beat_index = HashMap::new();
@@ -953,6 +958,15 @@ impl GraphHistoryStore {
         self.live_tree_sha256 = sha.clone();
         if let Some(&idx) = self.beat_index.get(&self.live_beat_id) {
             if let Some(beat) = self.beats.get_mut(idx) {
+                if !beat.is_meta_sync {
+                    if let Some(ref prev_authored) = beat.authored_meta {
+                        beat.authored_meta = Some(super::compose::project_authored_meta_delta(
+                            prev_authored,
+                            &beat.meta_after,
+                            &next_meta,
+                        ));
+                    }
+                }
                 beat.meta_after = next_meta;
                 beat.tree_sha256 = sha;
             }
@@ -1051,6 +1065,9 @@ impl GraphHistoryStore {
                             beat.meta_after.clone()
                         });
                     }
+                    if beat.authored_meta_before.is_none() {
+                        beat.authored_meta_before = Some(beat.meta_before.clone());
+                    }
                     beat.tree_sha256 = new_sha;
                     beat.meta_after = merged;
                 }
@@ -1082,6 +1099,7 @@ impl GraphHistoryStore {
                     if let Some(&idx) = self.beat_index.get(&new_beat_id) {
                         if let Some(beat) = self.beats.get_mut(idx) {
                             beat.is_meta_sync = true;
+                            beat.authored_meta_before = Some(orig_historical_meta.clone());
                             beat.authored_meta = Some(orig_historical_meta.clone());
                             beat.meta_before = orig_historical_meta;
                         }
@@ -1115,6 +1133,87 @@ impl GraphHistoryStore {
         } else {
             Some(&beat.meta_after)
         }
+    }
+
+    /// Clean-break (`P0-01`): Compute the exact authored `(pre_meta, post_meta)` navigation
+    /// transition between `from_beat_id` and `to_beat_id` along the DAG path through their LCA.
+    ///
+    /// Reverses ONLY fields genuinely authored on `from -> lca` (using each beat's immutable
+    /// `(authored_meta_before, authored_meta)` pair!) and reapplies ONLY fields genuinely authored
+    /// on `lca -> to`, preserving peer-synced fields AND restoring exact effective pre-edit values
+    /// even when a local beat modified a peer-synced field (`M1 -> M2` OR `M1 -> M0`)!
+    pub fn navigation_meta_transition(
+        &self,
+        from_beat_id: &str,
+        to_beat_id: &str,
+    ) -> (ProjectMetaState, ProjectMetaState) {
+        let base_eff = self
+            .get_beat(from_beat_id)
+            .map(|b| b.meta_after.clone())
+            .unwrap_or_else(|| self.live_meta.clone());
+        if from_beat_id == to_beat_id {
+            return (base_eff.clone(), base_eff);
+        }
+        let Some(lca_id) = self.lca_beat(from_beat_id, to_beat_id) else {
+            let pre = self
+                .historical_meta_for_navigation(from_beat_id)
+                .cloned()
+                .unwrap_or_else(|| base_eff.clone());
+            let post = self
+                .historical_meta_for_navigation(to_beat_id)
+                .cloned()
+                .unwrap_or_else(|| self.live_meta.clone());
+            return (pre, post);
+        };
+
+        let collect_chain_to_lca = |start: &str| -> Vec<&HistoryBeat> {
+            let mut out = Vec::new();
+            let mut seen = BTreeSet::new();
+            let mut cur = Some(start);
+            while let Some(id) = cur {
+                if id == lca_id || !seen.insert(id) {
+                    break;
+                }
+                let Some(b) = self.get_beat(id) else {
+                    break;
+                };
+                out.push(b);
+                cur = b.parent_id.as_deref();
+            }
+            out
+        };
+
+        let rev_chain = collect_chain_to_lca(from_beat_id);
+        let mut fwd_chain = collect_chain_to_lca(to_beat_id);
+        fwd_chain.reverse();
+
+        fn beat_transition(b: &HistoryBeat) -> (&ProjectMetaState, &ProjectMetaState) {
+            let bef = b.authored_meta_before.as_ref().unwrap_or(&b.meta_before);
+            let aft = b.authored_meta.as_ref().unwrap_or(&b.meta_after);
+            (bef, aft)
+        }
+
+        let pre = base_eff.clone();
+        let mut post = base_eff;
+        for b in rev_chain {
+            if b.is_meta_sync {
+                continue;
+            }
+            let (bef, aft) = beat_transition(b);
+            if bef != aft {
+                post = super::compose::project_authored_meta_delta(&post, aft, bef);
+            }
+        }
+        for b in fwd_chain {
+            if b.is_meta_sync {
+                continue;
+            }
+            let (bef, aft) = beat_transition(b);
+            if bef != aft {
+                post = super::compose::project_authored_meta_delta(&post, bef, aft);
+            }
+        }
+        (pre, post)
     }
 
     /// M32/M33 (`P1-02`): Record a durable zero-diff metadata-resolution beat on Take `ref_name`
@@ -1168,6 +1267,7 @@ impl GraphHistoryStore {
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
             is_meta_sync: false,
+            authored_meta_before: tip_beat.authored_meta_before.clone(),
             authored_meta: tip_beat.authored_meta.clone(),
         };
         let idx = self.beats.len();
@@ -1351,6 +1451,7 @@ impl GraphHistoryStore {
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
             is_meta_sync: false,
+            authored_meta_before: None,
             authored_meta: None,
         };
         let idx = self.beats.len();
@@ -1875,16 +1976,6 @@ impl GraphHistoryStore {
                 // while preserving the Take's LCA intact.
                 let mut final_ops = self.carried_forward_immutable_ops(&base_beat_id, &changed_paths_set);
                 final_ops.extend(recorded_ops);
-                let inherited_authored = self
-                    .get_beat(&base_beat_id)
-                    .and_then(|parent| parent.authored_meta.as_ref())
-                    .map(|parent_authored| {
-                        super::compose::project_authored_meta_delta(
-                            parent_authored,
-                            &meta_before,
-                            &meta_after,
-                        )
-                    });
                 self.next_seq += 1;
                 let beat_id = format!("b-{}", self.next_seq);
                 let beat = HistoryBeat {
@@ -1904,14 +1995,15 @@ impl GraphHistoryStore {
                     notes: Vec::new(),
                     render_ok,
                     ops: final_ops,
-                    meta_before,
-                    meta_after,
+                    meta_before: meta_before.clone(),
+                    meta_after: meta_after.clone(),
                     tree_sha256: next_tree_sha.clone(),
                     surface_snaps: Vec::new(),
                     compacted_parent_hops: 0,
                     compacted_ancestors: BTreeSet::new(),
                     is_meta_sync: false,
-                    authored_meta: inherited_authored,
+                    authored_meta_before: Some(meta_before),
+                    authored_meta: Some(meta_after),
                 };
                 let idx = self.beats.len();
                 self.beats.push(beat);
@@ -1946,13 +2038,18 @@ impl GraphHistoryStore {
                     && self.can_mutate_beat_in_place(&self.live_beat_id);
                 if can_coalesce {
                     if let Some(last) = self.beats.last_mut() {
-                        if let Some(ref prev_authored) = last.authored_meta {
-                            last.authored_meta = Some(super::compose::project_authored_meta_delta(
+                        if last.authored_meta_before.is_none() {
+                            last.authored_meta_before = Some(last.meta_before.clone());
+                        }
+                        last.authored_meta = Some(if let Some(ref prev_authored) = last.authored_meta {
+                            super::compose::project_authored_meta_delta(
                                 prev_authored,
                                 &last.meta_after,
                                 &meta_after,
-                            ));
-                        }
+                            )
+                        } else {
+                            meta_after.clone()
+                        });
                         last.rev = self.rev;
                         last.at_ms = now;
                         last.ops.extend(recorded_ops);
@@ -1986,21 +2083,6 @@ impl GraphHistoryStore {
         };
         final_ops.extend(recorded_ops);
 
-        // M35 (`P0-01`): If the parent beat had absorbed peer metadata (so `authored_meta` differs
-        // from effective `meta_after`), project ONLY this commit's authored delta (`meta_before ->
-        // meta_after`) onto `parent.authored_meta` so subsequent Undo/Redo/Restore never conflates
-        // inherited peer metadata with fields authored by this beat!
-        let inherited_authored_meta = self
-            .get_beat(&base_beat_id)
-            .and_then(|parent| parent.authored_meta.as_ref())
-            .map(|parent_authored| {
-                super::compose::project_authored_meta_delta(
-                    parent_authored,
-                    &meta_before,
-                    &meta_after,
-                )
-            });
-
         self.next_seq += 1;
         let beat_id = format!("b-{}", self.next_seq);
         let parent_id = Some(base_beat_id);
@@ -2021,14 +2103,15 @@ impl GraphHistoryStore {
             notes: Vec::new(),
             render_ok,
             ops: final_ops,
-            meta_before,
-            meta_after,
+            meta_before: meta_before.clone(),
+            meta_after: meta_after.clone(),
             tree_sha256: next_tree_sha.clone(),
             surface_snaps: Vec::new(),
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
             is_meta_sync: false,
-            authored_meta: inherited_authored_meta,
+            authored_meta_before: Some(meta_before),
+            authored_meta: Some(meta_after),
         };
 
         let idx = self.beats.len();
@@ -2232,6 +2315,7 @@ impl GraphHistoryStore {
             compacted_parent_hops: 0,
             compacted_ancestors: BTreeSet::new(),
             is_meta_sync: false,
+            authored_meta_before: None,
             authored_meta: parent_authored,
         };
         let idx = self.beats.len();
@@ -2713,6 +2797,9 @@ impl GraphHistoryStore {
             compacted_parent_hops: usize,
             compacted_ancestors: BTreeSet<String>,
             ops: Vec<HistoryOp>,
+            is_meta_sync: bool,
+            authored_before: ProjectMetaState,
+            authored_after: ProjectMetaState,
         }
         let pre_nodes: HashMap<String, PreCompactNode> = self
             .beats
@@ -2726,6 +2813,15 @@ impl GraphHistoryStore {
                         compacted_parent_hops: b.compacted_parent_hops,
                         compacted_ancestors: b.compacted_ancestors.clone(),
                         ops: b.ops.clone(),
+                        is_meta_sync: b.is_meta_sync,
+                        authored_before: b
+                            .authored_meta_before
+                            .clone()
+                            .unwrap_or_else(|| b.meta_before.clone()),
+                        authored_after: b
+                            .authored_meta
+                            .clone()
+                            .unwrap_or_else(|| b.meta_after.clone()),
                     },
                 )
             })
@@ -3088,6 +3184,58 @@ impl GraphHistoryStore {
                                     before: before.clone(),
                                 });
                             }
+                        }
+                        // Clean-break (`P0-01`): Compose the authored metadata transitions of all
+                        // dropped intermediate primary-parent beats BEFORE `b`'s authored transition
+                        // so compaction never loses an authored `M1 -> M2` or `M1 -> M0` preimage!
+                        let mut dropped_chain: Vec<&PreCompactNode> = Vec::new();
+                        {
+                            let mut seen = BTreeSet::new();
+                            let stop_id = new_parent.as_deref().unwrap_or("");
+                            let mut cur = pid.as_str();
+                            while cur != stop_id && seen.insert(cur) {
+                                let Some(db) = pre_nodes.get(cur) else {
+                                    break;
+                                };
+                                dropped_chain.push(db);
+                                match db.parent_id.as_deref() {
+                                    Some(p) => cur = p,
+                                    None => break,
+                                }
+                            }
+                        }
+                        if !dropped_chain.is_empty() {
+                            let mut cb = b
+                                .authored_meta_before
+                                .clone()
+                                .unwrap_or_else(|| b.meta_before.clone());
+                            let mut ca = b
+                                .authored_meta
+                                .clone()
+                                .unwrap_or_else(|| b.meta_after.clone());
+                            if b.is_meta_sync {
+                                cb = ca.clone();
+                            }
+                            for db in dropped_chain {
+                                if db.is_meta_sync {
+                                    continue;
+                                }
+                                let xb = &db.authored_before;
+                                let xa = &db.authored_after;
+                                if xb != xa {
+                                    let next_cb =
+                                        super::compose::project_authored_meta_delta(&cb, xa, xb);
+                                    let mid =
+                                        super::compose::project_authored_meta_delta(&cb, xb, xa);
+                                    let next_ca =
+                                        super::compose::project_authored_meta_delta(&mid, &cb, &ca);
+                                    cb = next_cb;
+                                    ca = next_ca;
+                                    b.is_meta_sync = false;
+                                }
+                            }
+                            b.authored_meta_before = Some(cb);
+                            b.authored_meta = Some(ca);
                         }
                         b.ops = recomputed;
                         b.meta_before = parent_tree.meta.clone();
