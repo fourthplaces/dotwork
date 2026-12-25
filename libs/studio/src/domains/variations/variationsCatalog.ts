@@ -36,6 +36,7 @@ export interface VariationTileModel {
   readonly candidateId: string;
   readonly candidateRevision: number;
   readonly draftTakeRef: string;
+  readonly activePcPath: string | null;
   readonly checkpointA?: VariationTileCheckpoint;
   readonly checkpointB?: VariationTileCheckpoint;
 }
@@ -277,6 +278,7 @@ export function buildVariationTilesFromExploration(
       candidateId: candidate?.id ?? '',
       candidateRevision: candidate?.revision ?? 0,
       draftTakeRef: candidate?.draftTakeRef ?? '',
+      activePcPath: candidate?.activePcPath ?? null,
       checkpointA: cp0 ? { ref: cp0.ref, label: cp0.label } : undefined,
       checkpointB: cp1 ? { ref: cp1.ref, label: cp1.label } : undefined,
     });
@@ -308,6 +310,7 @@ export function buildVariationTilesFromStaging(staging: StagingSet): VariationTi
       candidateId: prop.id,
       candidateRevision: 1,
       draftTakeRef: '',
+      activePcPath: null,
     };
   });
 }

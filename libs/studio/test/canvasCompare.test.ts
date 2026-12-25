@@ -491,7 +491,13 @@ test('P1-01: Compare restores latest live payload / recompiles when live edits o
   });
   const { host, commands } = createMockHost();
   const payloadHydrator = createCompiledPayloadHydrator();
-  const previewLease = createCanvasPreviewLease();
+  const previewLease = createCanvasPreviewLease({
+    studio,
+    payloadHydrator,
+    getSessionClient: () => mockClient,
+    getHost: () => host,
+    getActivePcPath: () => 'screen.pc',
+  });
 
   let liveRecompiles = 0;
   const mockClient = {

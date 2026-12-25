@@ -1232,19 +1232,23 @@ impl ExplorationService {
         Some((env, persisted_patch))
     }
 
-    /// Attach an isolated private `draft_take_ref` to an already recorded candidate revision.
+    /// Attach an isolated private `draft_take_ref` (and explicit `active_pc_path`) to an already recorded candidate revision.
     pub fn set_candidate_take_ref(
         &self,
         exploration_id: &str,
         candidate_id: &str,
         revision: u32,
         take_ref: String,
+        active_pc_path: Option<String>,
     ) {
         let mut guard = self.explorations.write();
         if let Some(rec) = guard.get_mut(exploration_id) {
             if let Some(revs) = rec.candidates.get_mut(candidate_id) {
                 if let Some(cand) = revs.iter_mut().find(|c| c.revision == revision) {
                     cand.draft_take_ref = Some(take_ref);
+                    if active_pc_path.is_some() {
+                        cand.active_pc_path = active_pc_path;
+                    }
                 }
             }
         }

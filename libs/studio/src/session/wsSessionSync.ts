@@ -901,7 +901,9 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         }
         const host = deps.getHost();
         if (deps.isHistoryModeActive?.()) {
-          // Shield the active Change Reel draft from live background updates; bump `Live +N` instead.
+          // Shield the active Change Reel draft from live background updates; mark hydrator stale
+          // so exiting History or later Compare never restores a pre-History cached payload (`R2-P1-05`).
+          hydrator.markLivePatched(activeEntryPath);
           if (payload.streaming !== true) {
             deps.onLiveUpdateDuringHistoryMode?.();
           }
@@ -954,12 +956,15 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             void sessionClient
               .compilePcFile(activeEntryPath)
               .then((compiled) => {
-                if (
-                  !disposed &&
-                  hydrator.isCurrent(reqGen) &&
-                  compiled &&
-                  deps.getHost() === host
-                ) {
+                if (disposed || !compiled || deps.getHost() !== host) return;
+                // Post-await preview fence (`R2-P1-02`): if Compare/Variations/History started while
+                // this compile was in flight, do NOT paint over the active preview!
+                if (deps.isHistoryModeActive?.() || deps.isCanvasPreviewActive?.()) {
+                  hydrator.markLivePatched(activeEntryPath);
+                  deps.onLiveUpdateDuringPreview?.();
+                  return;
+                }
+                if (hydrator.isCurrent(reqGen)) {
                   hydrator.apply({
                     compiled,
                     pcPath: activeEntryPath,
@@ -988,7 +993,13 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           void sessionClient
             .compilePcFile(activeEntryPath)
             .then((compiled) => {
-              if (!compiled || disposed || !hydrator.isCurrent(reqGen)) return;
+              if (!compiled || disposed) return;
+              if (deps.isHistoryModeActive?.() || deps.isCanvasPreviewActive?.()) {
+                hydrator.markLivePatched(activeEntryPath);
+                deps.onLiveUpdateDuringPreview?.();
+                return;
+              }
+              if (!hydrator.isCurrent(reqGen)) return;
               const st = deps.getState();
               hydrator.apply({
                 compiled,

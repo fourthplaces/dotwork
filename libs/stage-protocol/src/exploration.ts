@@ -124,6 +124,7 @@ export interface ExplorationCandidate {
   controls?: EngineControlSpec[];
   continuation: string;
   draftTakeRef?: string;
+  activePcPath?: string;
   parentCandidateId?: string;
   parentRevision?: number;
   lockedCheckpoint?: string;

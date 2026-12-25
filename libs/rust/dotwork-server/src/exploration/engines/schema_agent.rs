@@ -553,6 +553,7 @@ impl CreativeEngine for SchemaAgentCreativeEngine {
                         controls: self.controls.clone(),
                         continuation: format!("ckpt:schema:{}", art_ckpt_ref.digest),
                         draft_take_ref: None,
+                        active_pc_path: Some("scene.pc".to_string()),
                         parent_candidate_id: req.base.as_ref().map(|b| b.candidate_id.clone()),
                         parent_revision: req.base.as_ref().map(|b| b.revision),
                         locked_checkpoint: req.steering.lock_checkpoint.clone(),

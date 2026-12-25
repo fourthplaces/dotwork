@@ -196,6 +196,7 @@ impl CreativeEngine for DeterministicTestEngine {
                         controls: vec![],
                         continuation: format!("cont:{}:r{}", base.candidate_id, base.revision + 1),
                         draft_take_ref: None,
+active_pc_path: None,
                         parent_candidate_id: Some(base.candidate_id.clone()),
                         parent_revision: Some(base.revision),
                         locked_checkpoint: req.steering.lock_checkpoint.clone(),
@@ -303,6 +304,7 @@ impl CreativeEngine for DeterministicTestEngine {
                         controls: vec![],
                         continuation: format!("cont:{cand_id}:r1"),
                         draft_take_ref: None,
+active_pc_path: None,
                         parent_candidate_id: req.base.as_ref().map(|b| b.candidate_id.clone()),
                         parent_revision: req.base.as_ref().map(|b| b.revision),
                         locked_checkpoint: req.steering.lock_checkpoint.clone(),
@@ -1899,6 +1901,7 @@ async fn pressure2_mixed_media_multifile_wgsl_and_ts_engine_promote_and_undo() {
                         controls: vec![],
                         continuation: "liq:0".to_string(),
                         draft_take_ref: None,
+active_pc_path: None,
                         parent_candidate_id: None,
                         parent_revision: None,
                         locked_checkpoint: None,
@@ -1931,6 +1934,7 @@ async fn pressure2_mixed_media_multifile_wgsl_and_ts_engine_promote_and_undo() {
                             controls: vec![],
                             continuation: "liq:1".to_string(),
                             draft_take_ref: None,
+active_pc_path: None,
                             parent_candidate_id: None,
                             parent_revision: None,
                             locked_checkpoint: None,
@@ -2109,6 +2113,7 @@ async fn pressure3_interpretation_override_and_clarifier_answers() {
                         controls: vec![],
                         continuation: format!("sfx:{chosen}"),
                         draft_take_ref: None,
+active_pc_path: None,
                         parent_candidate_id: None,
                         parent_revision: None,
                         locked_checkpoint: None,
@@ -2273,6 +2278,7 @@ async fn pressure4_multi_parent_sibling_blending_via_host_read_candidate() {
                             controls: vec![],
                             continuation: "blend:hybrid".to_string(),
                             draft_take_ref: None,
+active_pc_path: None,
                             parent_candidate_id: None,
                             parent_revision: None,
                             locked_checkpoint: None,
@@ -2306,6 +2312,7 @@ async fn pressure4_multi_parent_sibling_blending_via_host_read_candidate() {
                             controls: vec![],
                             continuation: format!("blend:seed:{slot}"),
                             draft_take_ref: None,
+active_pc_path: None,
                             parent_candidate_id: None,
                             parent_revision: None,
                             locked_checkpoint: None,
@@ -2538,6 +2545,7 @@ async fn audit2_cross_engine_gallery_slot_retry_preserves_slot_target_and_dialog
                         controls: vec![],
                         continuation: "flaky:ok".to_string(),
                         draft_take_ref: None,
+active_pc_path: None,
                         parent_candidate_id: None,
                         parent_revision: None,
                         locked_checkpoint: None,
@@ -2590,6 +2598,96 @@ async fn audit2_cross_engine_gallery_slot_retry_preserves_slot_target_and_dialog
     let cand1 = &snap2.candidates[cid1][0];
     assert_eq!(cand1.target_id, "custom/flaky-slot");
     assert_eq!(cand1.label, "Origami crane (velvet)");
+}
+
+#[tokio::test]
+async fn exploration_candidate_exposes_active_pc_path_and_promote_respects_field_locks() {
+    let store = new_test_store();
+    let opened = store.open_session(OpenSessionInput::default()).unwrap();
+    let ws = opened.0;
+
+    // 1. Start HTML exploration -> candidate MUST expose explicit `active_pc_path: Some("screen.pc")`
+    let ack = store
+        .exploration_start(
+            &ws,
+            "human:designer",
+            StartExplorationRequest {
+                target_id: "html".to_string(),
+                count: Some(2),
+                instruction: Some("Warm editorial landing".to_string()),
+                nonce: Some("r2-lock-check".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let snap = wait_for_run_complete(&store, &ws, "human:designer", &ack.exploration_id, &ack.run_id).await;
+    let cid = snap.runs[0].slots[0].candidate_id.as_ref().expect("slot 0 ready");
+    let cand = &snap.candidates[cid][0];
+    assert_eq!(
+        cand.active_pc_path.as_deref(),
+        Some("screen.pc"),
+        "R2-P1-07: HTML candidate MUST expose explicit active_pc_path"
+    );
+
+    // 2. Place a FieldLock on `pc/screen.pc` owned by another actor -> promote MUST be rejected!
+    store
+        .set_field_lock(
+            &ws,
+            dotwork_server::reconciler::FieldPath::pc_file("screen.pc"),
+            Some("human:other".to_string()),
+            true,
+        )
+        .expect("set_field_lock succeeds");
+
+    let blocked = store.exploration_promote(
+        &ws,
+        "human:designer",
+        "human:designer",
+        PromoteCandidateRequest {
+            exploration_id: ack.exploration_id.clone(),
+            candidate_id: cand.id.clone(),
+            candidate_revision: cand.revision,
+            label: Some("Blocked Keep".to_string()),
+            expected_base_rev: None,
+            expected_tree_sha256: None,
+            force_reconcile: false,
+            idempotency_key: None,
+        },
+    );
+    assert!(
+        blocked.is_err(),
+        "R2-P1-10: promote MUST fail when target pc file is protected by another actor's FieldLock"
+    );
+    assert!(
+        blocked.unwrap_err().contains("blocked by active lock"),
+        "R2-P1-10: error must cite active lock"
+    );
+
+    // 3. Clear lock -> promote succeeds cleanly!
+    store
+        .set_field_lock(
+            &ws,
+            dotwork_server::reconciler::FieldPath::pc_file("screen.pc"),
+            Some("human:other".to_string()),
+            false,
+        )
+        .expect("clear lock succeeds");
+    let ok = store.exploration_promote(
+        &ws,
+        "human:designer",
+        "human:designer",
+        PromoteCandidateRequest {
+            exploration_id: ack.exploration_id,
+            candidate_id: cand.id.clone(),
+            candidate_revision: cand.revision,
+            label: Some("Unlocked Keep".to_string()),
+            expected_base_rev: None,
+            expected_tree_sha256: None,
+            force_reconcile: false,
+            idempotency_key: None,
+        },
+    );
+    assert!(ok.is_ok(), "promote MUST succeed once FieldLock is cleared: {ok:?}");
 }
 
 /// Interactive end-to-end live demo runner: draws an expressive coastal lighthouse & sailboat

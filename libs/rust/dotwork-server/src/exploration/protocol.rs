@@ -454,6 +454,8 @@ pub struct Candidate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_take_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_pc_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_candidate_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_revision: Option<u32>,

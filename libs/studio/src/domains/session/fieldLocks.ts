@@ -83,8 +83,10 @@ export function isFieldPathPrefixOf(prefix: string, target: string): boolean {
 
 /**
  * Canonical `FieldPath` for a Paperclip layer node, matching `MutationOp::address_segments()`:
+ * - `kind === 'component'` with `componentName` -> `pc/<rel>/component/<componentName>`
+ *   (checked BEFORE `sourceId` because `paperclip/src/tree.rs` projects components with `source_id: Some(comp.id)`,
+ *   while `MutationOp::{CreateComponent,RemoveComponent,UpsertComponentSource}` address `component/<name>`)
  * - `kind === 'text'` with `sourceId` -> `pc/<rel>/text/<sourceId>`
- * - `kind === 'component'` without `sourceId` -> `pc/<rel>/component/<componentName>`
  * - element / instance with `sourceId` -> `pc/<rel>/el/<sourceId>`
  */
 export function buildPcLayerLockPath(opts: {
@@ -92,9 +94,15 @@ export function buildPcLayerLockPath(opts: {
   readonly sourceId?: string | null;
   readonly kind?: string | null;
   readonly componentName?: string | null;
+  /** True when `filePath` is already PC-relative (e.g. `pcNode.sourceFile`), preserving nested `pc/` dirs. */
+  readonly isPcRelative?: boolean;
 }): string | null {
-  const rel = opts.filePath ? normalizeRelPcPath(opts.filePath) : '';
+  const rel = opts.filePath ? normalizeRelPcPath(opts.filePath, !opts.isPcRelative) : '';
   if (!rel) return null;
+  const comp = opts.componentName?.trim() ?? '';
+  if (opts.kind === 'component' && comp) {
+    return `pc/${rel}/component/${comp}`;
+  }
   const sid = opts.sourceId?.trim() ?? '';
   if (opts.kind === 'text' && sid) {
     return `pc/${rel}/text/${sid}`;
@@ -102,17 +110,13 @@ export function buildPcLayerLockPath(opts: {
   if (sid) {
     return `pc/${rel}/el/${sid}`;
   }
-  const comp = opts.componentName?.trim() ?? '';
-  if (opts.kind === 'component' && comp) {
-    return `pc/${rel}/component/${comp}`;
-  }
   return null;
 }
 
 /**
  * Single canonical lock-path resolver shared by Left Sidebar, Right Panel, and Canvas
  * Context Menu. Returns ONLY paths that `dotwork-server`'s `Reconciler` enforces
- * (`pc/<rel>/{el,text,component}/...`); returns `null` for non-Paperclip entities that
+ * (`pc/<rel>/{component,el,text}/...`); returns `null` for non-Paperclip entities that
  * have no enforceable reconciler `StateOp` address so UI never advertises false protection.
  */
 export function resolveCanonicalLayerLockPath(opts: {
@@ -130,11 +134,13 @@ export function resolveCanonicalLayerLockPath(opts: {
   readonly entityId?: string | null;
 }): string | null {
   if (opts.pcNode) {
+    const fromPcNodeFile = Boolean(opts.pcNode.sourceFile);
     const pcPath = buildPcLayerLockPath({
       filePath: opts.pcNode.sourceFile ?? opts.fallbackFilePath ?? null,
       sourceId: opts.pcNode.sourceId ?? opts.fallbackSourceId ?? null,
       kind: opts.pcNode.kind ?? opts.fallbackKind ?? null,
       componentName: opts.pcNode.label ?? opts.fallbackName ?? null,
+      isPcRelative: fromPcNodeFile,
     });
     if (pcPath) return pcPath;
   }

@@ -48,7 +48,9 @@ export interface CodeExportDrawerControllerDeps {
   readonly getActivePcPath: () => string | null;
   readonly exportDotwork: () => Promise<ExportDotworkResult | null>;
   readonly capturePreviewPngAsync: () => Promise<string | null>;
-  /** Dismisses any read-only canvas preview (Compare / Variations) before reading live host exports. */
+  /** Dismisses any active canvas preview (Compare / Variations / History) and awaits live restore. */
+  readonly ensureLiveCanvas?: () => Promise<void>;
+  /** Synchronous pre-open hook (kept for lightweight callers/tests). */
   readonly onBeforeOpen?: () => void;
   readonly onDownload?: (payload: CodeExportDownloadPayload) => void;
 }
@@ -138,15 +140,20 @@ export function createCodeExportDrawerController(
     try {
       // 1. Engine-declared production format (`RenderEnginePlugin.exportFormats` + `host.authoring.exportArtifact`)
       if (fmt.source === 'engine') {
+        if (deps.ensureLiveCanvas) {
+          await deps.ensureLiveCanvas();
+          if (disposed || myGen !== reqGen) return;
+        }
+        const liveHost = deps.getHost();
         const engineId = fmt.engineFormatId ?? fmt.id;
-        if (typeof host?.authoring?.exportArtifact !== 'function') {
+        if (typeof liveHost?.authoring?.exportArtifact !== 'function') {
           ctx.in.artifactFailed({
             formatId,
             error: `Active engine does not expose an artifact exporter for "${fmt.label}".`,
           });
           return;
         }
-        const res = await host.authoring.exportArtifact(engineId);
+        const res = await liveHost.authoring.exportArtifact(engineId);
         if (disposed || myGen !== reqGen) return;
         if (!res) {
           ctx.in.artifactFailed({
@@ -323,8 +330,12 @@ export function createCodeExportDrawerController(
         return;
       }
 
-      // 6. Universal PNG Snapshot (works across all engines, online or offline)
+      // 6. Universal PNG Snapshot (works across all engines, online or offline; awaits settled live canvas)
       if (fmt.source === 'pngFrame') {
+        if (deps.ensureLiveCanvas) {
+          await deps.ensureLiveCanvas();
+          if (disposed || myGen !== reqGen) return;
+        }
         const dataUrl = await deps.capturePreviewPngAsync();
         if (disposed || myGen !== reqGen) return;
         const bytes = dataUrl ? dataUrlToBytes(dataUrl) : null;

@@ -1,14 +1,11 @@
 // Universal Studio Canvas Before/After Compare controller (`Hold \` or Top Bar Compare Pill).
-// Wraps Tinkertank `canvasCompare.machine` and swaps the live StageHost cleanly between
-// Before and Live through the single `CanvasPreviewLease` without mutating history,
-// branch cursors, undo stacks, or server state.
+// Wraps Tinkertank `canvasCompare.machine` and delegates exclusive ownership, preemption,
+// live-dirty carry-over, and authoritative live restoration to `CanvasPreviewCoordinator`.
 
-import type { StageHost } from '@dotwork/stage-protocol';
+import type { RenderEngineRegistry, StageHost } from '@dotwork/stage-protocol';
 import {
   selectActiveBranch,
   selectBookAndStyleAtCursor,
-  selectProjectedBook,
-  selectRenderStyle,
 } from '../app/selectors.ts';
 import {
   createCanvasCompareContext,
@@ -44,38 +41,12 @@ export interface CanvasCompareControllerDeps {
   readonly studio: StudioRuntime;
   readonly payloadHydrator: CompiledPayloadHydrator;
   readonly previewLease?: CanvasPreviewLease;
+  readonly engineRegistry?: RenderEngineRegistry;
   readonly getSessionClient: () => DotworkSessionClient | null;
   readonly getHost: () => StageHost | null;
   readonly getActivePcPath: () => string | null;
   readonly isHistoryReelActive: () => boolean;
 }
-
-type RestoreMode =
-  | {
-      readonly kind: 'payload';
-      readonly host: StageHost;
-      readonly projectId: string;
-      readonly pcPath: string | null;
-      readonly compiled: CompiledPcPayloadResult;
-      readonly contextKey: string;
-      readonly leaseToken: number;
-    }
-  | {
-      readonly kind: 'liveRecompile';
-      readonly host: StageHost;
-      readonly projectId: string;
-      readonly pcPath: string;
-      readonly compiledCurrent: CompiledPcPayloadResult | null;
-      readonly contextKey: string;
-      readonly leaseToken: number;
-    }
-  | {
-      readonly kind: 'localBookPreview';
-      readonly host: StageHost;
-      readonly branchId: string;
-      readonly contextKey: string;
-      readonly leaseToken: number;
-    };
 
 function applyCompiledToHost(
   host: StageHost,
@@ -102,7 +73,17 @@ export function createCanvasCompareController(
   deps: CanvasCompareControllerDeps,
 ): CanvasCompareController {
   const { studio, payloadHydrator } = deps;
-  const previewLease = deps.previewLease ?? createCanvasPreviewLease();
+  const previewLease =
+    deps.previewLease ??
+    createCanvasPreviewLease({
+      studio,
+      payloadHydrator,
+      engineRegistry: deps.engineRegistry,
+      getSessionClient: deps.getSessionClient,
+      getHost: deps.getHost,
+      getActivePcPath: deps.getActivePcPath,
+      isHistoryReelActive: deps.isHistoryReelActive,
+    });
   const ctx = createCanvasCompareContext({
     pure: canvasComparePure,
     group: studio.group,
@@ -110,7 +91,6 @@ export function createCanvasCompareController(
   });
 
   const serverBeatCache = new Map<string, CompiledPcPayloadResult>();
-  let restoreMode: RestoreMode | null = null;
   let activeContextKey: string | null = null;
   let activeLeaseToken: number | null = null;
   let reqGen = 0;
@@ -182,41 +162,13 @@ export function createCanvasCompareController(
     };
   };
 
-  const recompileLiveIntoHost = (
-    host: StageHost,
-    projectId: string,
-    pcPath: string,
-    contextKey: string,
-    myGen: number,
-  ) => {
-    const client = deps.getSessionClient();
-    if (!client) return;
-    const hydratorGen = payloadHydrator.nextGen();
-    void client
-      .compilePcFile(pcPath)
-      .then((compiled) => {
-        if (
-          disposed ||
-          myGen !== reqGen ||
-          !compiled ||
-          !payloadHydrator.isCurrent(hydratorGen)
-        ) {
-          return;
-        }
-        if (deps.getHost() !== host || currentContext().contextKey !== contextKey) {
-          return;
-        }
-        payloadHydrator.apply({
-          compiled,
-          pcPath,
-          projectId,
-          host,
-          state: studio.getState(),
-          studio,
-          attachPcPathToPayload: true,
-        });
-      })
-      .catch(() => {});
+  const onPreempted = () => {
+    reqGen += 1;
+    activeLeaseToken = null;
+    activeContextKey = null;
+    if (!disposed && ctx.views.ui().comparing) {
+      ctx.in.dismissed();
+    }
   };
 
   const enterCompare = () => {
@@ -231,30 +183,39 @@ export function createCanvasCompareController(
     // 1. 0ms In-Memory Compiled Payload Cache (only when cache is clean — zero bypassed patches)
     const pair = payloadHydrator.getComparePair(pcPath, projectId);
     if (pair && host) {
-      const leaseToken = previewLease.acquire('compare');
+      const leaseToken = previewLease.acquire('compare', {
+        onPreempt: onPreempted,
+        restoreCtx: {
+          host,
+          projectId,
+          pcPath,
+          contextKey,
+          compiledFallback: pair.current,
+        },
+      });
       activeLeaseToken = leaseToken;
-      restoreMode = {
-        kind: 'payload',
-        host,
-        projectId,
-        pcPath,
-        compiled: pair.current,
-        contextKey,
-        leaseToken,
-      };
       applyCompiledToHost(host, pair.before, pcPath);
       ctx.in.compareLoaded({ beforeLabel: avail.beforeLabel });
       return;
     }
 
-    // 2. Server History DAG (read-only compile of parent beat, cached by projectId + beatId + pcPath)
+    // 2. Server History DAG (capture restoreCtx upfront BEFORE any await so early release drains dirty live updates!)
     const hasServerSessionHistory =
       st.stage.sessionHistory.length > 1 ||
       (st.stage.sessionHistory.length === 1 && st.stage.sessionHistoryCursor > 0);
     if (client && host && pcPath && hasServerSessionHistory) {
-      const leaseToken = previewLease.acquire('compare');
-      activeLeaseToken = leaseToken;
       const cachedCurrent = payloadHydrator.getCurrent(pcPath, projectId);
+      const leaseToken = previewLease.acquire('compare', {
+        onPreempt: onPreempted,
+        restoreCtx: {
+          host,
+          projectId,
+          pcPath,
+          contextKey,
+          compiledFallback: cachedCurrent,
+        },
+      });
+      activeLeaseToken = leaseToken;
       void (async () => {
         try {
           const dag = await client.getHistoryBeats();
@@ -272,8 +233,8 @@ export function createCanvasCompareController(
             (parentId ? dag.beats.find((b) => b.id === parentId) : null) ??
             (dag.beats.length >= 2 ? dag.beats[dag.beats.length - 2] : null);
           if (!beforeBeat) {
-            previewLease.release('compare', leaseToken);
             activeLeaseToken = null;
+            previewLease.release('compare', leaseToken);
             ctx.in.compareFailed({ error: 'No previous revision available to compare.' });
             return;
           }
@@ -291,8 +252,8 @@ export function createCanvasCompareController(
               return;
             }
             if (compiled.missingInBeat) {
-              previewLease.release('compare', leaseToken);
               activeLeaseToken = null;
+              previewLease.release('compare', leaseToken);
               ctx.in.compareFailed({ error: 'Previous revision does not contain this file.' });
               return;
             }
@@ -307,23 +268,14 @@ export function createCanvasCompareController(
             serverBeatCache.set(cacheKey, beforeCompiled);
           }
 
-          restoreMode = {
-            kind: 'liveRecompile',
-            host,
-            projectId,
-            pcPath,
-            compiledCurrent: cachedCurrent,
-            contextKey,
-            leaseToken,
-          };
           applyCompiledToHost(host, beforeCompiled, pcPath);
           ctx.in.compareLoaded({
             beforeLabel: beforeBeat.label?.trim() || avail.beforeLabel,
           });
         } catch (err) {
           if (disposed || myGen !== reqGen) return;
-          previewLease.release('compare', leaseToken);
           activeLeaseToken = null;
+          previewLease.release('compare', leaseToken);
           const msg = err instanceof Error ? err.message : String(err);
           ctx.in.compareFailed({ error: msg });
         }
@@ -336,15 +288,17 @@ export function createCanvasCompareController(
     if (st.stage.sessionHistory.length === 0 && activeBranch.cursor > 0 && host && st.stage.baseBook) {
       const beforeProj = selectBookAndStyleAtCursor(st, activeBranch.cursor - 1);
       if (beforeProj.document) {
-        const leaseToken = previewLease.acquire('compare');
+        const leaseToken = previewLease.acquire('compare', {
+          onPreempt: onPreempted,
+          restoreCtx: {
+            host,
+            projectId,
+            pcPath: null,
+            contextKey,
+            offlineBook: true,
+          },
+        });
         activeLeaseToken = leaseToken;
-        restoreMode = {
-          kind: 'localBookPreview',
-          host,
-          branchId: activeBranch.id,
-          contextKey,
-          leaseToken,
-        };
         host.send({
           kind: 'setDocument',
           document: beforeProj.document,
@@ -361,59 +315,12 @@ export function createCanvasCompareController(
 
   const exitCompare = () => {
     reqGen += 1;
-    const myGen = reqGen;
-    const mode = restoreMode;
-    restoreMode = null;
     const leaseToken = activeLeaseToken;
     activeLeaseToken = null;
-    const { st, contextKey } = currentContext();
     activeContextKey = null;
-
-    const releaseRes =
-      leaseToken !== null
-        ? previewLease.release('compare', leaseToken)
-        : previewLease.release('compare');
-
-    if (!mode) return;
-
-    if (mode.kind === 'payload') {
-      if (deps.getHost() !== mode.host || contextKey !== mode.contextKey) return;
-      if (releaseRes.wasLiveDirty || payloadHydrator.isCurrentStale(mode.pcPath)) {
-        if (mode.pcPath) {
-          recompileLiveIntoHost(mode.host, mode.projectId, mode.pcPath, mode.contextKey, myGen);
-          return;
-        }
-      }
-      const latestClean = payloadHydrator.getCurrent(mode.pcPath, mode.projectId);
-      applyCompiledToHost(mode.host, latestClean ?? mode.compiled, mode.pcPath);
-      return;
-    }
-
-    if (mode.kind === 'liveRecompile') {
-      if (deps.getHost() !== mode.host || contextKey !== mode.contextKey) return;
-      const latestClean =
-        !releaseRes.wasLiveDirty && !payloadHydrator.isCurrentStale(mode.pcPath)
-          ? (payloadHydrator.getCurrent(mode.pcPath, mode.projectId) ?? mode.compiledCurrent)
-          : null;
-      if (latestClean) {
-        applyCompiledToHost(mode.host, latestClean, mode.pcPath);
-        return;
-      }
-      recompileLiveIntoHost(mode.host, mode.projectId, mode.pcPath, mode.contextKey, myGen);
-      return;
-    }
-
-    if (mode.kind === 'localBookPreview') {
-      if (deps.getHost() !== mode.host || contextKey !== mode.contextKey) return;
-      const liveDoc = selectProjectedBook(st);
-      if (liveDoc) {
-        mode.host.send({
-          kind: 'setDocument',
-          document: liveDoc,
-          sceneIndex: st.stage.sceneIndex,
-          style: selectRenderStyle(st),
-        });
-      }
+    // Only the active lease owner restores; preempted tokens are silently ignored (`R2-P1-01`)
+    if (leaseToken !== null) {
+      previewLease.release('compare', leaseToken);
     }
   };
 
@@ -478,12 +385,11 @@ export function createCanvasCompareController(
     },
     dispose() {
       if (disposed) return;
-      if (ctx.views.ui().comparing || restoreMode !== null) {
+      if (ctx.views.ui().comparing || activeLeaseToken !== null) {
         exitCompare();
       }
       disposed = true;
       reqGen += 1;
-      restoreMode = null;
       serverBeatCache.clear();
       unsubBus();
       ctx.dispose();

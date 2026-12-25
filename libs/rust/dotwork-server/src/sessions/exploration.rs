@@ -244,6 +244,17 @@ impl HostCapabilities for SessionCapabilitiesHost {
         // If this candidate carried a document patch, stage it strictly into a private isolated
         // `explore/*` DAG Take (ZERO live workspace / main / undo / rev mutation!).
         if let Some((cand_id, cand_rev, patch)) = persisted_patch {
+            let effective_active_pc = patch
+                .active_pc_path
+                .clone()
+                .or_else(|| {
+                    patch
+                        .pc_files
+                        .keys()
+                        .find(|k| !k.ends_with("theme.pc") && !k.ends_with("tokens.pc"))
+                        .cloned()
+                })
+                .or_else(|| patch.pc_files.keys().next().cloned());
             if let Some(take_ref) = self.store.stage_exploration_take(
                 &self.workspace_id,
                 &self.exploration_id,
@@ -256,12 +267,16 @@ impl HostCapabilities for SessionCapabilitiesHost {
                     &cand_id,
                     cand_rev,
                     take_ref.clone(),
+                    effective_active_pc.clone(),
                 );
                 if let EngineEvent::Candidate {
                     ref mut candidate, ..
                 } = envelope.event
                 {
                     candidate.draft_take_ref = Some(take_ref);
+                    if effective_active_pc.is_some() {
+                        candidate.active_pc_path = effective_active_pc;
+                    }
                 }
             }
         }
@@ -664,6 +679,7 @@ impl SessionStore {
             .or_else(|| patch.summary.clone())
             .unwrap_or_else(|| format!("Promote {} ({})", candidate.label, candidate.target_id));
 
+        let allowed_roots = self.allowed_roots();
         let (committed_rev, committed_tree, reactor_events) = {
             let mut guard = self.write_session(workspace_id)?;
             let s = &mut *guard;
@@ -680,8 +696,15 @@ impl SessionStore {
             }
 
             let mut tx = WorkspaceTransaction::new(author, "user", label);
+            let mut written_pc_files: Vec<(String, String)> = Vec::new();
+            let mut touched_pc_paths: Vec<String> = Vec::new();
+            let mut candidate_field_paths: Vec<crate::reconciler::FieldPath> = Vec::new();
+
             for (path, content) in &patch.pc_files {
                 let clean = path.trim_start_matches('/').trim_start_matches("pc/");
+                candidate_field_paths.push(crate::reconciler::FieldPath::pc_file(clean));
+                written_pc_files.push((clean.to_string(), content.clone()));
+                touched_pc_paths.push(clean.to_string());
                 tx.ops.push(DocOp::PutText {
                     path: format!("pc/{clean}"),
                     content: content.clone(),
@@ -695,6 +718,7 @@ impl SessionStore {
                         "Refused promotion: invalid workspace file path \"{path}\"."
                     ));
                 };
+                candidate_field_paths.push(crate::reconciler::FieldPath::workspace_file(&norm));
                 tx.ops.push(DocOp::PutText {
                     path: norm,
                     content: content.clone(),
@@ -712,22 +736,23 @@ impl SessionStore {
                 });
             }
 
-            let prev_pc_entries = s.pc_entries.clone();
-            let prev_engine = s.engine.clone();
+            // Build prospective metadata delta BEFORE mutating `s` so FieldLock checks cover metadata too
+            let pre_commit_meta = s.capture_meta();
+            let mut staged_pc_entries = s.pc_entries.clone();
             if let Some(ref active_pc) = patch.active_pc_path {
                 let clean = active_pc.trim_start_matches('/').trim_start_matches("pc/");
                 let target = patch
                     .active_target
                     .clone()
                     .unwrap_or_else(|| candidate.target_id.clone());
-                for entry in &mut s.pc_entries {
+                for entry in &mut staged_pc_entries {
                     entry.active = false;
                 }
-                if let Some(existing) = s.pc_entries.iter_mut().find(|e| e.path == clean) {
+                if let Some(existing) = staged_pc_entries.iter_mut().find(|e| e.path == clean) {
                     existing.target = target;
                     existing.active = true;
                 } else {
-                    s.pc_entries.push(PcEntrypoint {
+                    staged_pc_entries.push(PcEntrypoint {
                         id: clean.trim_end_matches(".pc").to_string(),
                         path: clean.to_string(),
                         target,
@@ -736,6 +761,65 @@ impl SessionStore {
                     });
                 }
             }
+            let mut candidate_meta = s.capture_meta_with(None, Some(&staged_pc_entries));
+            if let Some(ref engine_name) = patch.engine {
+                candidate_meta.engine = Some(engine_name.clone());
+            }
+            for meta_path in crate::history_engine::compose::collect_meta_changed_field_paths(
+                &pre_commit_meta,
+                &candidate_meta,
+            ) {
+                candidate_field_paths.push(crate::reconciler::FieldPath::parse(&meta_path));
+            }
+
+            // Enforce active reconciler FieldLocks & leases (`R2-P1-10`)
+            let now_ms = crate::observe::now_epoch_ms();
+            let blocking_paths = s.reconciler.blocking_paths_for_actor(Some(author), now_ms);
+            for fp in &candidate_field_paths {
+                if let Some(blocker) = blocking_paths.iter().find(|b| b.conflicts_with(fp)) {
+                    return Err(format!(
+                        "Promotion blocked by active lock on `{}` (conflicts with `{}`).",
+                        blocker.0.join("/"),
+                        fp.0.join("/")
+                    ));
+                }
+            }
+
+            // Acquire persist lock & verify prior disk fps for disk-backed sessions before mutating
+            let will_flush_pc =
+                s.source_path.is_some() && !s.is_archive_session() && !written_pc_files.is_empty();
+            let persist_dir = if will_flush_pc {
+                s.draft_persist_anchor()
+                    .map(|root| super::live_draft::live_draft_persist_dir(root))
+            } else {
+                None
+            };
+            let held_persist_lock = if let Some(ref dir) = persist_dir {
+                Some(crate::history_engine::persist::acquire_persist_lock(dir)?)
+            } else {
+                None
+            };
+            let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
+            let verified_prior_fps = if will_flush_pc {
+                let pc_ws_paths: Vec<String> = touched_pc_paths
+                    .iter()
+                    .map(|clean| format!("pc/{clean}"))
+                    .collect();
+                let pre_fps: std::collections::BTreeMap<String, String> = pc_ws_paths
+                    .iter()
+                    .filter_map(|p| s.observed_pc_disk_fp(p).map(|fp| (p.clone(), fp)))
+                    .collect();
+                Some(super::live_draft::verify_disk_matches_snapshot_fps(
+                    s,
+                    &pc_ws_paths,
+                    &pre_fps,
+                )?)
+            } else {
+                None
+            };
+
+            let rollback_snap = s.capture_rollback_snapshot();
+            s.pc_entries = staged_pc_entries;
             if let Some(ref engine_name) = patch.engine {
                 s.engine = Some(engine_name.clone());
             }
@@ -744,8 +828,7 @@ impl SessionStore {
             let commit = match s.commit_workspace_preserving_provenance(tx) {
                 Ok(c) => c,
                 Err(err) => {
-                    s.pc_entries = prev_pc_entries;
-                    s.engine = prev_engine;
+                    s.restore_rollback_snapshot(rollback_snap);
                     return Err(err);
                 }
             };
@@ -755,6 +838,28 @@ impl SessionStore {
                 &commit.changed_paths,
                 WorkspaceChangeReason::Commit,
             );
+            if will_flush_pc {
+                if let Err(err) = s.persist_pc_changes_to_disk_checked(
+                    &written_pc_files,
+                    &[],
+                    &allowed_roots,
+                    verified_prior_fps.as_ref(),
+                    &pre_mutation_tree_sha,
+                    held_persist_lock.as_ref(),
+                ) {
+                    s.restore_rollback_snapshot(rollback_snap);
+                    return Err(format!("Failed to persist promoted .pc files to disk: {err}"));
+                }
+                if let (Some(ref dir), Some(ref lock)) = (persist_dir.as_ref(), held_persist_lock.as_ref()) {
+                    if let Err(err) = self.persist_live_draft_store_full_with_held_lock(s, dir, lock) {
+                        s.restore_rollback_snapshot(rollback_snap);
+                        return Err(format!("Failed to persist promoted history CAS: {err}"));
+                    }
+                }
+            }
+            if !touched_pc_paths.is_empty() {
+                s.snapshot_pc_files_at_current_rev(&touched_pc_paths);
+            }
             let tree = s.workspace.history().live_tree_sha256().to_string();
             (s.rev, tree, report.events)
         };

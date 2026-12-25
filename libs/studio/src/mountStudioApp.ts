@@ -532,20 +532,34 @@ export function mountDotworkStudio(
     },
   });
 
-  // Single canvas preview authority shared across Compare, Variations, and `wsSessionSync`
-  const previewLease = createCanvasPreviewLease();
+  const resolveActivePcPath = (): string | null => {
+    const st = machine.getState();
+    return st.session.activePcPath ?? selectActiveProject(st)?.pcPath ?? projectRef.current.pcPath ?? null;
+  };
+
+  // Single authoritative Canvas Preview Coordinator shared across History Reel, Compare,
+  // Variations, Export, and `wsSessionSync`
+  const previewLease = createCanvasPreviewLease({
+    studio: machine,
+    payloadHydrator,
+    engineRegistry,
+    getSessionClient: () => sessionClient,
+    getHost: () => hostRef.current,
+    getActivePcPath: resolveActivePcPath,
+    isHistoryReelActive: () => historyReel.isActive(),
+    dismissHistoryReel: () => historyReel.actions.exitHistoryMode(),
+    onRestoreError: (text) => machine.contexts.studioShell.in.noticeShown({ kind: 'error', text }),
+  });
 
   // Canvas Before/After Compare controller (`Hold \` or Top Bar Compare Pill)
   const canvasCompare = createCanvasCompareController({
     studio: machine,
     payloadHydrator,
     previewLease,
+    engineRegistry,
     getSessionClient: () => sessionClient,
     getHost: () => hostRef.current,
-    getActivePcPath: () => {
-      const st = machine.getState();
-      return st.session.activePcPath ?? selectActiveProject(st)?.pcPath ?? projectRef.current.pcPath ?? null;
-    },
+    getActivePcPath: resolveActivePcPath,
     isHistoryReelActive: () => historyReel.isActive(),
   });
 
@@ -571,12 +585,10 @@ export function mountDotworkStudio(
     studio: machine,
     payloadHydrator,
     previewLease,
+    engineRegistry,
     getSessionClient: () => sessionClient,
     getHost: () => hostRef.current,
-    getActivePcPath: () => {
-      const st = machine.getState();
-      return st.session.activePcPath ?? selectActiveProject(st)?.pcPath ?? projectRef.current.pcPath ?? null;
-    },
+    getActivePcPath: resolveActivePcPath,
     onSnapshotApplied: (snap) => syncSnapshotRef.current?.(snap),
     onRecordRecentEdit: recordRecentEdit,
     onPreviewVariation: async (id) => {
@@ -601,16 +613,10 @@ export function mountDotworkStudio(
     engineRegistry,
     getSessionClient: () => sessionClient,
     getHost: () => hostRef.current,
-    getActivePcPath: () => {
-      const st = machine.getState();
-      return st.session.activePcPath ?? selectActiveProject(st)?.pcPath ?? projectRef.current.pcPath ?? null;
-    },
+    getActivePcPath: resolveActivePcPath,
     exportDotwork: exportDotworkImpl,
     capturePreviewPngAsync: capturePreviewPngAsyncImpl,
-    onBeforeOpen: () => {
-      if (canvasCompare.isComparing()) canvasCompare.dismiss();
-      if (variationsGallery.isPreviewingCanvas()) variationsGallery.close();
-    },
+    ensureLiveCanvas: () => previewLease.ensureLive(),
   });
 
   // Flush helpers & drag coordination
@@ -1142,6 +1148,8 @@ export function mountDotworkStudio(
         getProject: () => projectRef.current,
         getHost: () => hostRef.current,
         setHost: (nextHost) => {
+          canvasCompare.dismiss();
+          previewLease.reset();
           hostRef.current = nextHost;
           for (const cb of [...hostWaiters]) cb(nextHost);
           scheduleSync(true);
@@ -1217,6 +1225,7 @@ export function mountDotworkStudio(
     endCompareBefore: () => canvasCompare.endHold(),
     toggleCodeExport: () => codeExport.toggle(),
     toggleVariationsGallery: () => variationsGallery.toggle(),
+    isModalOverlayOpen: () => variationsGallery.isOpen() || codeExport.isOpen(),
   }));
 
   // Viewport pointer presence + file drag-and-drop listeners
@@ -1609,6 +1618,7 @@ export function mountDotworkStudio(
         endCompareBefore: () => canvasCompare.endHold(),
         toggleCodeExport: () => codeExport.toggle(),
         toggleVariationsGallery: () => variationsGallery.toggle(),
+        isModalOverlayOpen: () => variationsGallery.isOpen() || codeExport.isOpen(),
       });
     },
     listCommands(): CommandListEntry[] {

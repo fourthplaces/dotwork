@@ -448,6 +448,7 @@ pub(super) async fn run_full_fidelity_slot(
             controls: BrushworkCreativeEngine::default_controls(),
             continuation: format!("ckpt:bw:{}", sliced_ckpt.digest),
             draft_take_ref: None,
+            active_pc_path: None,
             parent_candidate_id: base_ref.as_ref().map(|b| b.candidate_id.clone()),
             parent_revision: base_ref.as_ref().map(|b| b.revision),
             locked_checkpoint: None,

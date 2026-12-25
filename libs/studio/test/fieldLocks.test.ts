@@ -241,68 +241,6 @@ test('leftSidebar.machine exposes lockedLayer view state and emits toggleLockLay
   ctx.dispose();
 });
 
-test('P1-07 + P1-08 + P2-03 + P2-04: unenforceable non-PC entities return null, nested pc/pc/ preserves identity, inherited unlock targets ancestor, and initial snapshot hydrates locks', () => {
-  // P1-07: Non-Paperclip entity without pcNode/sourceId MUST return null (never phantom design/<id>/layer/<entity>)
-  assert.equal(
-    resolveCanonicalLayerLockPath({
-      pcNode: null,
-      fallbackSourceId: null,
-      designId: 'design-1',
-      entityId: 'sun-hold',
-    }),
-    null,
-  );
-
-  // P2-04: Nested `pc/pc/card.pc` MUST NOT collide with `pc/card.pc`
-  assert.equal(
-    normalizeFieldLockPath(['pc', 'pc', 'card.pc', 'el', 'title']),
-    'pc/pc/card.pc/el/title',
-  );
-  assert.equal(
-    normalizeFieldLockPath(['pc', 'card.pc', 'el', 'title']),
-    'pc/card.pc/el/title',
-  );
-
-  // P2-03: Unlocking an inherited child targets the ancestor `matchedPath`
-  const locks = [{ path: 'pc/tokens.pc/token/palette', owner: 'human:designer' }];
-  const toggle = resolveToggleLockTarget(locks, 'pc/tokens.pc/token/palette/gold');
-  assert.deepEqual(toggle, {
-    path: 'pc/tokens.pc/token/palette',
-    nextLocked: false,
-    inherited: true,
-  });
-
-  // P1-08: Initial session snapshot hydrates fieldLocks immediately on startHostEffects + canonicalizes code/* updates
-  const snap = {
-    rev: 2,
-    history: [{ id: 'b0', label: 'Original' }],
-    reconciler: {
-      locks: [{ path: ['pc', 'screens', 'recipes.pc', 'el', 'hero'], owner: 'human:designer' }],
-    },
-  } as unknown as StudioSessionSnapshot;
-  const studio = createStudioRuntime({
-    sessionClient: { endpoint: 'http://127.0.0.1:8651/api/dotwork/sessions/s1' } as never,
-    initialSessionSnapshot: snap,
-  });
-  studio.startHostEffects();
-  assert.deepEqual(studio.getState().session.fieldLocks, [
-    { path: 'pc/screens/recipes.pc/el/hero', owner: 'human:designer' },
-  ]);
-
-  // session.pure.ts fieldLockUpdated canonicalizes `code/App.tsx` -> `file/code/App.tsx`
-  studio.contexts.session.in.fieldLockUpdated({
-    path: 'code/App.tsx',
-    owner: 'human:designer',
-    locked: true,
-  });
-  assert.ok(
-    studio.getState().session.fieldLocks.some((l) => l.path === 'file/code/App.tsx'),
-    'P1-08: session.pure.ts must canonicalize code/* to file/code/*',
-  );
-
-  studio.dispose();
-});
-
 test('pcProperties.machine emits pcpNodeLockToggled and pcpTokenLockToggled with exact lock paths', () => {
   const group = createMachineGroup();
   const emitted: Array<{ fact: string; payload: Record<string, unknown> }> = [];
@@ -411,6 +349,32 @@ test('P1-07 + P1-08 + P2-03 + P2-04: unenforceable non-PC entities return null, 
       entityId: 'sun-hold',
     }),
     null,
+  );
+
+  // R2-P1-08a: Projected Paperclip component node WITH `sourceId: 'comp42'` MUST address `component/<name>` (not `el/comp42`)
+  assert.equal(
+    resolveCanonicalLayerLockPath({
+      pcNode: {
+        sourceFile: 'card.pc',
+        sourceId: 'comp42',
+        kind: 'component',
+        label: 'Card',
+      },
+    }),
+    'pc/card.pc/component/Card',
+  );
+
+  // R2-P1-08b: PC-relative nested `pcNode.sourceFile: 'pc/card.pc'` MUST NOT collide with `'card.pc'`
+  assert.equal(
+    resolveCanonicalLayerLockPath({
+      pcNode: {
+        sourceFile: 'pc/card.pc',
+        sourceId: 'title',
+        kind: 'element',
+        label: 'Title',
+      },
+    }),
+    'pc/pc/card.pc/el/title',
   );
 
   // P2-04: Nested `pc/pc/card.pc` MUST NOT collide with `pc/card.pc`

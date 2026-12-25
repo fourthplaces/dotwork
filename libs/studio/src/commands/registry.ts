@@ -43,6 +43,8 @@ export type StudioCommandContext = {
   endCompareBefore?: () => void;
   toggleCodeExport?: () => boolean | void;
   toggleVariationsGallery?: () => boolean | void;
+  /** True when any modal overlay (Variations Gallery, Code & Export Drawer) is open above canvas. */
+  isModalOverlayOpen?: () => boolean;
 };
 
 export type StudioCommandDescriptor = {
@@ -147,12 +149,14 @@ function listPreviewSceneIndices(state: DotworkState): number[] {
   return variants.map((_v, idx) => idx);
 }
 
-function buildCommandEnv(state: DotworkState): CoreCommandEnv {
+function buildCommandEnv(state: DotworkState, extraModalOpen = false): CoreCommandEnv {
   return {
     inWorkspace: state.workspace.screen === 'workspace',
     inPreview: Boolean(state.workspace.previewMode),
     modalDoodle: Boolean(state.modals.doodle),
-    modalNewProject: Boolean(state.modals.newProject || state.modals.quickFind || state.modals.shortcuts),
+    modalNewProject: Boolean(
+      extraModalOpen || state.modals.newProject || state.modals.quickFind || state.modals.shortcuts,
+    ),
     hasSelectedEntity: Boolean(state.selection.entityId),
     rightPanelOpen: Boolean(state.workspace.rightPanelOpen),
     rightPanelTab: state.workspace.rightPanelTab,
@@ -753,7 +757,7 @@ export function bindStudioKeymap(
     const res = transitionKeymapCore(
       activeHoldIds,
       currentDescriptors(),
-      buildCommandEnv(ctx.state),
+      buildCommandEnv(ctx.state, Boolean(ctx.isModalOverlayOpen?.())),
       { type: 'keyDown', event: toCoreKeyEvent(e, typing) },
     );
     switch (res.decision.kind) {

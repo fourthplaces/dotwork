@@ -1000,6 +1000,11 @@ impl CreativeEngine for HtmlCreativeEngine {
                                                 controls: Self::default_controls(),
                                                 continuation: format!("ckpt:html:{}", art.digest),
                                                 draft_take_ref: None,
+                                                active_pc_path: pc_files
+                                                    .keys()
+                                                    .find(|k| !k.ends_with("theme.pc") && !k.ends_with("tokens.pc"))
+                                                    .or_else(|| pc_files.keys().next())
+                                                    .cloned(),
                                                 parent_candidate_id: base_ref
                                                     .as_ref()
                                                     .map(|b| b.candidate_id.clone()),
@@ -1009,10 +1014,14 @@ impl CreativeEngine for HtmlCreativeEngine {
                                                 locked_checkpoint: None,
                                             },
                                             doc_patch: Some(CandidateDocPatch {
+                                                active_pc_path: pc_files
+                                                    .keys()
+                                                    .find(|k| !k.ends_with("theme.pc") && !k.ends_with("tokens.pc"))
+                                                    .or_else(|| pc_files.keys().next())
+                                                    .cloned(),
                                                 pc_files,
                                                 extra_text_files: BTreeMap::new(),
                                                 asset_digests: BTreeMap::new(),
-                                                active_pc_path: None,
                                                 active_target: Some("html".to_string()),
                                                 engine: Some("html".to_string()),
                                                 summary: Some(format!(
@@ -1225,6 +1234,7 @@ impl CreativeEngine for HtmlCreativeEngine {
                             controls: Self::default_controls(),
                             continuation: format!("ckpt:html:{}", style_ckpt_art.digest),
                             draft_take_ref: None,
+                            active_pc_path: Some("screen.pc".to_string()),
                             parent_candidate_id: base_ref.as_ref().map(|b| b.candidate_id.clone()),
                             parent_revision: base_ref.as_ref().map(|b| b.revision),
                             locked_checkpoint: req.steering.lock_checkpoint.clone(),
