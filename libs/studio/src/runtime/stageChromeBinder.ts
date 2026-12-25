@@ -41,6 +41,7 @@ import {
   resolvePcNodeByRuntimeId,
 } from '../session/pcLayerTree.ts';
 import { filterDoodleStrokesForDoc } from '../session/types.ts';
+import { isInlineSelectionPromptEligible } from '../domains/stage/inlinePromptAnchor.ts';
 import type { StudioBinder, StudioMountEnv } from './studioBindingsTypes.ts';
 
 export function boxFromWorldPoints(a: Point, b: Point): Box {
@@ -362,13 +363,15 @@ export function createStageChromeController(
   });
 
   return {
-    sync(p: StageChromeData & StageChromeCallbacks) {
+    sync(p: StageChromeData & StageChromeCallbacks & { suppressDirectFocus?: boolean }) {
       latest = p;
       const nextNonce = p.directPromptFocusNonce ?? 0;
       if (nextNonce > lastFocusNonce) {
         lastFocusNonce = nextNonce;
-        p.onSelectDockLens?.('direct');
-        focusDirectInputSoon();
+        if (!p.suppressDirectFocus) {
+          p.onSelectDockLens?.('direct');
+          focusDirectInputSoon();
+        }
       }
       const choices = (p.timelineCapability?.choices ?? []).map((ch) => ({
         id: ch.id,
@@ -776,8 +779,9 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
       onRedo: () => studio.actions.redo(),
       onScrubHistory: (cursor) => studio.actions.scrubHistory(cursor),
       directPromptTargetLabel,
-      directPromptBusy: designerTurn !== null,
+      directPromptBusy: designerTurn.status !== 'idle',
       directPromptFocusNonce: shellUi.directPromptFocusNonce,
+      suppressDirectFocus: isInlineSelectionPromptEligible(st, historyActive),
       onSubmitDirectPrompt: project
         ? (text) => {
             studio.contexts.studioShell.in.rightTabSelected({ tab: 'chat' });

@@ -72,6 +72,7 @@ export { mountAttentionOverlayView } from './mounts/attentionOverlay/index.ts';
 export { mountStageChromeView } from './mounts/stageChrome/index.ts';
 export { mountStageTopBarView } from './mounts/stageTopBar/index.ts';
 export { mountStageContextMenuView } from './mounts/stageContextMenu/index.ts';
+export { mountInlineSelectionPromptView } from './mounts/inlineSelectionPrompt/index.ts';
 export { mountStageDockTraysView } from './mounts/stageDockTrays/index.ts';
 export { mountPcPropertiesView } from './mounts/pcProperties/index.ts';
 export { mountInspectorEngineView } from './mounts/inspectorEngine/index.ts';

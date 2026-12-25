@@ -1,0 +1,22 @@
+mount InlineSelectionPromptView to inlineSelectionPrompt.flow {
+  anchorX          <- ui.anchorX
+  anchorY          <- ui.anchorY
+  targetLabel      <- ui.targetLabel
+  draft            <- ui.draft
+  placeholder      <- ui.placeholder
+  shortcutHint     <- ui.shortcutHint
+  pillLabel        <- ui.pillLabel
+  busy             <- ui.busy
+  submitDisabled   <- ui.submitDisabled
+
+  visible          <- ui.visible
+  expanded         <- ui.expanded
+  isBusy           <- ui.busy
+  isSubmitDisabled <- ui.submitDisabled
+
+  on expandClicked -> expandClicked
+  on draftChanged  -> draftChanged
+  on submitted     -> submitted
+  on submitClicked -> submitClicked
+  on dismissed     -> dismissed
+}

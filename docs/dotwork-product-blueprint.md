@@ -45,8 +45,8 @@ Auditing Dotwork Studio against the **Direct + Dial** standard tracks 9 universa
    - Declarative `group`, `rowGroup`, `prefix`, `angle`, `segmented`, and token-reference preservation are implemented in `libs/code-runtime/src/schemaKit.ts` and verified in `libs/code-runtime/test/lottieEngine.test.ts`.
 2. **Point-at-Any-Layer Selection on Imported Assets (Virtual Sub-Layers + Lazy Promote)** — **`SHIPPED` (engine contract)**
    - Virtual sub-layer identity and promotion are implemented and tested in `libs/code-runtime/test/lottieEngine.test.ts` and `examples/paperclip/engines/lottie/engine.ts`.
-3. **Inline Selection Prompt Bar ("Cmd+K on What You Clicked")** — **`HORIZON` (Studio canvas)**
-   - Implemented in the Live Design Bar (`@dotwork/live-bar`) for live DOM apps; floating inline prompt pill directly on the Studio canvas remains a Horizon item.
+3. **Inline Selection Prompt Bar ("Cmd+J on What You Clicked")** — **`SHIPPED`**
+   - Implemented in both `@dotwork/live-bar` and the Studio canvas (`InlineSelectionPromptView`, `inlineSelectionPrompt.machine`, `inlinePromptAnchor.ts`, `inlineSelectionPromptBinder.ts`) — target-agnostic floating pill & inline composer anchored beside any selected bounding box across all engines, respecting floating sidebar safe insets and routing `Cmd+J` directly into the inline composer when a layer is selected.
 4. **Universal Direct File Drop onto Canvas** — **`SHIPPED`**
    - Top-level canvas drop forwards files to the active engine's `dropActions` (`libs/studio/src/mountStudioApp.ts`, `libs/code-runtime/src/defineWebEngine.ts`).
 

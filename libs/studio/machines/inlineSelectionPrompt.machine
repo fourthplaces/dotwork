@@ -1,0 +1,103 @@
+// Inline Studio Canvas Prompt Pill (`InlineSelectionPromptView`) `.machine`:
+// Owns hidden / compact-pill / expanded-composer lifecycle, anchor coordinates,
+// target chip label, draft input text, busy state, and prompt submission emission.
+
+context inlineSelectionPrompt (layer: ui) {
+  struct IspUiView {
+    visible: bool,
+    expanded: bool,
+    busy: bool,
+    submitDisabled: bool,
+    anchorX: f64,
+    anchorY: f64,
+    targetLabel: string,
+    draft: string,
+    placeholder: string,
+    shortcutHint: string,
+    pillLabel: string,
+  }
+
+  in synced(
+    eligible: bool,
+    targetKey: string,
+    targetLabel: string,
+    anchorX: f64,
+    anchorY: f64,
+    busy: bool,
+    shortcutHint: string,
+  )
+  in anchorUpdated(
+    visible: bool,
+    anchorX: f64,
+    anchorY: f64,
+  )
+  in draggingChanged(dragging: bool)
+  in expandClicked
+  in openRequested
+  in draftChanged(value: string)
+  in submitted
+  in submitClicked
+  in dismissed
+
+  pub fact ispOpened
+  pub fact ispPromptSubmitted(emitText: string)
+  pub fact ispDismissed
+
+  machine flow {
+    data {
+      eligible: bool = false
+      dragging: bool = false
+      anchorVisible: bool = true
+      targetKey: string = ""
+      targetLabel: string = ""
+      anchorX: f64 = 0.0
+      anchorY: f64 = 0.0
+      busy: bool = false
+      shortcutHint: string = "⌘J"
+      draft: string = ""
+      emitText: string = ""
+    }
+
+    states initial hidden {
+      hidden {
+        on synced -> hidden | pill
+        on anchorUpdated -> hidden | pill
+        on draggingChanged -> hidden | pill
+        on openRequested -> open emit pub ispOpened | stay
+      }
+
+      pill {
+        on synced -> hidden | pill
+        on anchorUpdated -> hidden | pill
+        on draggingChanged -> hidden | pill
+        on expandClicked -> open emit pub ispOpened
+        on openRequested -> open emit pub ispOpened
+      }
+
+      open {
+        initial empty
+
+        on synced -> hidden | pill | open.empty | open.ready
+        on anchorUpdated -> hidden | stay
+        on draggingChanged -> hidden | stay
+        on openRequested -> stay emit pub ispOpened
+        on dismissed -> pill emit pub ispDismissed
+
+        empty {
+          on draftChanged -> ready | empty
+        }
+
+        ready {
+          on draftChanged -> ready | empty
+          on submitted -> pill emit pub ispPromptSubmitted(emitText)
+          on submitClicked -> pill emit pub ispPromptSubmitted(emitText)
+        }
+      }
+    }
+
+    property "hidden state always hides the inline prompt"
+    property "open state always requires eligible non-dragging target"
+  }
+
+  pub view ui: IspUiView reads flow
+}

@@ -45,6 +45,7 @@ import {
   resolvePcNodeByRuntimeId,
 } from '../session/pcLayerTree.ts';
 import type { PcMutationOp } from '../session/types.ts';
+import { createInlineSelectionPromptController } from './inlineSelectionPromptBinder.ts';
 import { createStageChromeController, formatProviderBadge } from './stageChromeBinder.ts';
 import type { StudioMountEnv } from './studioBindingsTypes.ts';
 
@@ -64,6 +65,7 @@ export interface StageOverlaysSyncArgs {
 export function createStageOverlaysController(
   chromeOverlayHost: HTMLElement,
   menuOverlayHost: HTMLElement,
+  viewportHost: HTMLElement,
   env: StudioMountEnv,
 ) {
   const { studio, scheduler } = env;
@@ -78,10 +80,18 @@ export function createStageOverlaysController(
   const previewHudHost = document.createElement('div');
   const pipelineHost = document.createElement('div');
   const loaderHost = document.createElement('div');
+  const inlinePromptHost = document.createElement('div');
   chromeOverlayHost.appendChild(workshopFrameEl);
   chromeOverlayHost.appendChild(previewHudHost);
   chromeOverlayHost.appendChild(pipelineHost);
   chromeOverlayHost.appendChild(loaderHost);
+  chromeOverlayHost.appendChild(inlinePromptHost);
+
+  const inlinePromptCtrl = createInlineSelectionPromptController(
+    inlinePromptHost,
+    viewportHost,
+    env,
+  );
 
   // Preview HUD Metal controller
   let phCtx: PreviewHudContextHandle | null = null;
@@ -448,6 +458,9 @@ export function createStageOverlaysController(
     // Context menu
     renderContextMenu();
 
+    // Inline selection prompt pill ("Cmd+J on what you clicked")
+    inlinePromptCtrl.sync(st, env.historyReel.getSnapshot().state.active);
+
     // Preview HUD vs Pipeline + Loader
     if (previewMode) {
       teardownPipeline();
@@ -720,7 +733,14 @@ export function createStageOverlaysController(
 
   return {
     sync,
+    syncCamera() {
+      inlinePromptCtrl.syncCamera();
+    },
+    setDragging(dragging: boolean) {
+      inlinePromptCtrl.setDragging(dragging);
+    },
     dispose() {
+      inlinePromptCtrl.dispose();
       teardownPreviewHud();
       teardownPipeline();
       teardownLoader();

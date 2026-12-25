@@ -123,7 +123,7 @@ public component StageContextMenuView {
         shadow: { x: 0, y: 16px, blur: 40px, color: theme.shadowOverlay }
         display: flex
         flexDirection: column
-        gap: 2px
+        gap: theme.space01
       }
       slot entriesSlot
     }
@@ -147,7 +147,7 @@ public component StageDockProposalChip {
     style {
       display: inline-flex
       alignItems: center
-      gap: 2px
+      gap: theme.space01
     }
 
     button chipBtn(type: "button", title: titleText) {
@@ -530,6 +530,243 @@ public component ViewportDropOverlay {
         shadow: { x: 0, y: 16px, blur: 40px, color: theme.shadowOverlay }
       }
       text "Drop .dotwork file to import into this project"
+    }
+  }
+}
+
+public component InlineSelectionPromptView {
+  prop anchorX: number = 0
+  prop anchorY: number = 0
+  prop targetLabel: string = "Selection"
+  prop draft: string = ""
+  prop placeholder: string = "Ask AI about selection…"
+  prop shortcutHint: string = "⌘J"
+  prop pillLabel: string = "Ask AI"
+  prop busy: boolean = false
+  prop submitDisabled: boolean = true
+
+  variant visible
+  variant expanded
+  variant isBusy
+  variant isSubmitDisabled
+  variant pillHovered trigger { hover }
+
+  signal expandClicked
+  signal draftChanged(value: string)
+  signal submitted
+  signal submitClicked
+  signal dismissed
+
+  render div root(data-testid: "inline-selection-prompt-root") {
+    style {
+      display: none
+    }
+    style variant visible {
+      display: block
+      position: absolute
+      left: calc(anchorX * 1px)
+      top: calc(anchorY * 1px)
+      zIndex: 32
+      pointerEvents: auto
+    }
+
+    button triggerPill(
+      type: "button",
+      title: "Direct selected layer with AI",
+      aria-label: "Direct selected layer with AI",
+      data-testid: "inline-selection-prompt-pill"
+    ) {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: theme.space02
+        height: 30px
+        padding: { x: 10px, y: 0 }
+        radius: theme.radiusPill
+        background: theme.bgPill
+        border: { width: 1px, style: solid, color: theme.border }
+        color: theme.inkSecondary
+        font: { family: inherit, size: theme.textXs, weight: 500 }
+        shadow: { x: 0, y: 8px, blur: 24px, color: theme.shadowPanel }
+        cursor: pointer
+        whiteSpace: nowrap
+        transition: border-color 110ms ease, background 110ms ease, color 110ms ease
+      }
+      style variant pillHovered {
+        borderColor: theme.accentBorder
+        background: theme.bgPanel
+        color: theme.inkPrimary
+      }
+      style variant isBusy {
+        borderColor: theme.accentBorderStrong
+        background: theme.accentSoft
+        color: theme.inkPrimary
+      }
+      style variant expanded {
+        display: none
+      }
+      on click -> expandClicked
+
+      span sparkIcon(aria-hidden: "true") {
+        style {
+          display: inline-flex
+          alignItems: center
+          color: theme.accent
+        }
+        icons.IconSparkles(size: "xs")
+      }
+
+      span pillText {
+        text pillLabel
+      }
+
+      span kbd {
+        style {
+          display: inline-flex
+          alignItems: center
+          padding: { x: 5px, y: 1px }
+          radius: theme.radiusXs
+          background: theme.bgWell
+          border: { width: 1px, style: solid, color: theme.borderHairline }
+          font: { family: theme.fontMono, size: theme.textMicro }
+          color: theme.inkMuted
+        }
+        text shortcutHint
+      }
+    }
+
+    div composer(
+      role: "dialog",
+      aria-label: "Direct selection with AI",
+      data-testid: "inline-selection-prompt-composer"
+    ) {
+      style {
+        display: none
+      }
+      style variant expanded {
+        display: flex
+        alignItems: center
+        gap: theme.space02
+        width: 384px
+        maxWidth: calc(100vw - 32px)
+        height: 40px
+        padding: { top: 0, right: theme.space3, bottom: 0, left: theme.space03 }
+        radius: theme.radiusPill
+        background: theme.bgPanel
+        border: { width: 1px, style: solid, color: theme.accentBorder }
+        shadow: { x: 0, y: 14px, blur: 36px, color: theme.shadowOverlay }
+      }
+      style variant isBusy {
+        borderColor: theme.accentBorderStrong
+      }
+
+      span targetChip(data-testid: "inline-selection-prompt-target") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space01
+          height: 24px
+          maxWidth: 124px
+          padding: { x: theme.space03, y: 0 }
+          radius: theme.radiusPill
+          background: theme.accentSoft
+          border: { width: 1px, style: solid, color: theme.accentBorder }
+          color: theme.accent
+          font: { family: inherit, size: theme.textMicro, weight: 600 }
+          flexShrink: 0
+        }
+
+        icons.IconSparkles(size: "xs")
+
+        span targetChipLbl {
+          style {
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          text targetLabel
+        }
+      }
+
+      input promptInput(
+        type: "text",
+        value: draft,
+        placeholder: placeholder,
+        disabled: busy,
+        aria-label: "Direct selection with AI",
+        data-testid: "inline-selection-prompt-input"
+      ) {
+        style {
+          flex: 1
+          minWidth: 0
+          height: 28px
+          border: none
+          background: transparent
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textXs }
+          outline: none
+        }
+        on input -> draftChanged
+        on enter -> submitted
+        on cancel -> dismissed
+      }
+
+      button sendBtn(
+        type: "button",
+        disabled: submitDisabled,
+        title: "Send to AI Designer (Enter)",
+        aria-label: "Send to AI Designer",
+        data-testid: "inline-selection-prompt-submit"
+      ) {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 26px
+          height: 26px
+          padding: 0
+          border: none
+          radius: theme.radiusPill
+          background: theme.accent
+          color: theme.bgCanvas
+          cursor: pointer
+          flexShrink: 0
+        }
+        style variant isSubmitDisabled {
+          opacity: 0.35
+          cursor: default
+        }
+        on click -> submitClicked
+        icons.IconSend(size: "xs")
+      }
+
+      button closeBtn(
+        type: "button",
+        title: "Collapse inline prompt (Esc)",
+        aria-label: "Collapse inline prompt",
+        data-testid: "inline-selection-prompt-close"
+      ) {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 22px
+          height: 22px
+          padding: 0
+          border: none
+          radius: theme.radiusPill
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          flexShrink: 0
+        }
+        style variant hover {
+          background: theme.bgWellHover
+          color: theme.inkPrimary
+        }
+        on click -> dismissed
+        icons.IconClose(size: "xs")
+      }
     }
   }
 }

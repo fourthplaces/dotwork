@@ -71,7 +71,12 @@ export function createStageBinder(
   hostEl.replaceChildren(viewportHost, chromeOverlayHost, menuOverlayHost);
 
 
-  const overlays = createStageOverlaysController(chromeOverlayHost, menuOverlayHost, env);
+  const overlays = createStageOverlaysController(
+    chromeOverlayHost,
+    menuOverlayHost,
+    viewportHost,
+    env,
+  );
 
   let transformStartBox: Box | null = null;
   let currentEngineKey = '';
@@ -870,11 +875,15 @@ export function createStageBinder(
               commitTransformPlan(plan);
             }
           : undefined,
-      onDragActiveChange: env.onDragActiveChange,
+      onDragActiveChange: (dragging) => {
+        overlays.setDragging(dragging);
+        env.onDragActiveChange(dragging);
+      },
       onDropTargetCommit: env.onDropTargetCommit,
       onMoveSelected:
         activeManipulator && manipulatorCtx && selectionCaps.canMove
           ? (dxScreen, dyScreen, phase, coalesceKey) => {
+              overlays.setDragging(phase === 'start' || phase === 'move');
               const ctx = { ...manipulatorCtx, zoom: studio.getState().canvas.transform.z || 1 };
               if (phase === 'start') transformStartBox = { ...ctx.box };
               const startBox = transformStartBox ?? ctx.box;
@@ -910,6 +919,7 @@ export function createStageBinder(
       onResizeSelectedBox:
         activeManipulator && manipulatorCtx && selectionCaps.canResizeBox
           ? (nextBox, phase) => {
+              overlays.setDragging(phase === 'start' || phase === 'move');
               const ctx = { ...manipulatorCtx, zoom: studio.getState().canvas.transform.z || 1 };
               commitTransformPlan(
                 activeManipulator.planTransform({ kind: 'resizeBox', nextBox, phase }, ctx),
@@ -920,6 +930,7 @@ export function createStageBinder(
       onResizeSelected:
         activeManipulator && manipulatorCtx && selectionCaps.canScale
           ? (scaleRatio, phase, coalesceKey) => {
+              overlays.setDragging(phase === 'start' || phase === 'move');
               const ctx = { ...manipulatorCtx, zoom: studio.getState().canvas.transform.z || 1 };
               if (phase === 'start') transformStartBox = { ...ctx.box };
               commitTransformPlan(
@@ -935,6 +946,7 @@ export function createStageBinder(
       onRotateSelected:
         activeManipulator && manipulatorCtx && selectionCaps.canRotate
           ? (deltaDeg, phase, coalesceKey) => {
+              overlays.setDragging(phase === 'start' || phase === 'move');
               const ctx = { ...manipulatorCtx, zoom: studio.getState().canvas.transform.z || 1 };
               if (phase === 'start') transformStartBox = { ...ctx.box };
               commitTransformPlan(
@@ -1257,6 +1269,7 @@ export function createStageBinder(
       },
     };
     for (const fn of viewportListeners) fn();
+    overlays.syncCamera();
   };
 
   return {

@@ -286,6 +286,18 @@ export const PANELS = [
     outDir: 'libs/ui/src/mounts/stageContextMenu',
   },
   {
+    name: 'inlineSelectionPrompt',
+    rootComponent: 'InlineSelectionPromptView',
+    exportFn: 'mountInlineSelectionPromptView',
+    pc: 'libs/ui/src/studio-ui.dotproj/pc/stage-overlays.pc',
+    pcDomImport: '../../studio-ui.dotproj/pc/stage-overlays.pc.dom.ts',
+    cssImport: '../../studio-ui.dotproj/pc/stage-overlays.pc.css',
+    machines: ['libs/studio/machines/inlineSelectionPrompt.machine', 'libs/studio/machines/types.machine'],
+    pcm: 'libs/studio/mounts/inlineSelectionPrompt.pcm',
+    rail: 'libs/studio/rails/inlineSelectionPrompt.rail',
+    outDir: 'libs/ui/src/mounts/inlineSelectionPrompt',
+  },
+  {
     name: 'stageDockTrays',
     rootComponent: 'StageDockTraysView',
     exportFn: 'mountStageDockTraysView',
