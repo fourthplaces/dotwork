@@ -150,6 +150,9 @@ fn p3_live_two_phase_disk_tx_and_publish_cas_locked_with_blob_healing() {
     verify_shas.insert(blob_sha.clone());
     let head_g1 = serde_json::to_vec_pretty(&serde_json::json!({
         "generation": 1,
+        "live_beat_id": "b-1",
+        "live_tree_sha256": "tree-1",
+        "refs": { "main": "b-1" },
         "journal_file": "journal-g1.jsonl",
         "committed_journal_bytes": 3,
         "last_committed_tx_id": "tx-1",
@@ -250,6 +253,25 @@ fn p3_live_two_phase_disk_tx_and_publish_cas_locked_with_blob_healing() {
         fs::read(persist_dir.join("blobs").join(&blob_sha)).unwrap(),
         blob_bytes
     );
+
+    // 4. Stale expected_prev_gen must fail closed before mutating CAS.
+    let stale_err = publish_cas_locked(
+        &lock,
+        &SealedCasPayload {
+            expected_prev_gen: Some(99),
+            next_gen: 100,
+            required_blobs: BTreeMap::new(),
+            required_trees: BTreeMap::new(),
+            verify_blob_shas: BTreeSet::new(),
+            blob_healer: None,
+            journal_op: JournalWriteOp::WriteFull {
+                journal_file: "journal-g100.jsonl".into(),
+                bytes: b"{}\n".to_vec(),
+            },
+            sealed_head_json: b"{}".to_vec(),
+        },
+    );
+    assert!(stale_err.is_err(), "mismatched expected_prev_gen must fail closed");
 
     std::env::remove_var("DOTWORK_DEST_LOCKS_DIR");
 }

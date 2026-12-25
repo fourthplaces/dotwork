@@ -502,7 +502,7 @@ impl SessionStore {
         session_id: &str,
         channel_id: &str,
     ) -> Result<Option<(ParticipantSession, Vec<FieldLease>)>, String> {
-        let (rev, out, roster) = {
+        let (rev, out, roster, pending_deferred) = {
             let mut guard = self.write_session(workspace_id)?;
             let s = &mut *guard;
             let is_active = s.roster.read().is_channel_active(session_id, channel_id);
@@ -511,8 +511,9 @@ impl SessionStore {
             }
             let evicted = s.roster.get_mut().evict_session(session_id);
             let released = s.reconciler.release_leases_for_session(session_id);
+            let pending_deferred = s.reconciler.take_pending_deferred(now_epoch_ms());
             let roster = s.roster.read().list();
-            (s.rev, evicted.map(|e| (e, released)), roster)
+            (s.rev, evicted.map(|e| (e, released)), roster, pending_deferred)
         };
         if let Some((ref sess, ref leases)) = out {
             self.emit(
@@ -530,6 +531,9 @@ impl SessionStore {
                 );
             }
         }
+        if !pending_deferred.is_empty() {
+            let _ = self.replay_deferred_batches(workspace_id, pending_deferred);
+        }
         Ok(out)
     }
 
@@ -539,13 +543,14 @@ impl SessionStore {
         workspace_id: &str,
         session_id: &str,
     ) -> Result<Option<(ParticipantSession, Vec<FieldLease>)>, String> {
-        let (rev, out, roster) = {
+        let (rev, out, roster, pending_deferred) = {
             let mut guard = self.write_session(workspace_id)?;
             let s = &mut *guard;
             let evicted = s.roster.get_mut().evict_session(session_id);
             let released = s.reconciler.release_leases_for_session(session_id);
+            let pending_deferred = s.reconciler.take_pending_deferred(now_epoch_ms());
             let roster = s.roster.read().list();
-            (s.rev, evicted.map(|e| (e, released)), roster)
+            (s.rev, evicted.map(|e| (e, released)), roster, pending_deferred)
         };
         if let Some((ref sess, ref leases)) = out {
             self.emit(
@@ -562,6 +567,9 @@ impl SessionStore {
                     json!({ "leaseId": lease.id, "path": lease.path.display(), "reason": "session_evicted" }),
                 );
             }
+        }
+        if !pending_deferred.is_empty() {
+            let _ = self.replay_deferred_batches(workspace_id, pending_deferred);
         }
         Ok(out)
     }
@@ -573,7 +581,7 @@ impl SessionStore {
         now_ms_override: Option<u64>,
     ) -> Result<Vec<(ParticipantSession, Vec<FieldLease>)>, String> {
         let now_ms = now_ms_override.unwrap_or_else(now_epoch_ms);
-        let (rev, evicted_pairs, roster) = {
+        let (rev, evicted_pairs, roster, pending_deferred) = {
             let mut guard = self.write_session(workspace_id)?;
             let s = &mut *guard;
             let evicted = s.roster.get_mut().prune_expired(now_ms);
@@ -582,8 +590,9 @@ impl SessionStore {
                 let leases = s.reconciler.release_leases_for_session(&sess.session_id);
                 pairs.push((sess, leases));
             }
+            let pending_deferred = s.reconciler.take_pending_deferred(now_ms);
             let roster = s.roster.read().list();
-            (s.rev, pairs, roster)
+            (s.rev, pairs, roster, pending_deferred)
         };
         for (sess, leases) in &evicted_pairs {
             self.emit(
@@ -601,6 +610,9 @@ impl SessionStore {
                 );
             }
         }
+        if !pending_deferred.is_empty() {
+            let _ = self.replay_deferred_batches(workspace_id, pending_deferred);
+        }
         Ok(evicted_pairs)
     }
 
@@ -610,7 +622,7 @@ impl SessionStore {
         workspace_id: &str,
         on_behalf_of_principal_id: &str,
     ) -> Result<Vec<ParticipantSession>, String> {
-        let (rev, revoked, released_leases, roster) = {
+        let (rev, revoked, released_leases, roster, pending_deferred) = {
             let mut guard = self.write_session(workspace_id)?;
             let s = &mut *guard;
             let revoked = s.roster.get_mut().revoke_delegated_for(on_behalf_of_principal_id);
@@ -618,8 +630,9 @@ impl SessionStore {
             for r in &revoked {
                 leases.extend(s.reconciler.release_leases_for_session(&r.session_id));
             }
+            let pending_deferred = s.reconciler.take_pending_deferred(now_epoch_ms());
             let roster = s.roster.read().list();
-            (s.rev, revoked, leases, roster)
+            (s.rev, revoked, leases, roster, pending_deferred)
         };
         for r in &revoked {
             self.emit(
@@ -636,6 +649,9 @@ impl SessionStore {
                 rev,
                 json!({ "leaseId": lease.id, "path": lease.path.display(), "reason": "delegation_revoked" }),
             );
+        }
+        if !pending_deferred.is_empty() {
+            let _ = self.replay_deferred_batches(workspace_id, pending_deferred);
         }
         Ok(revoked)
     }

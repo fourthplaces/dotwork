@@ -53,7 +53,11 @@ impl SessionStore {
                         }
                     }
                 }
-                self.sessions.reserve_auto(&self.next_id)
+                let boot_hash = dotwork_workspace_store::sha256_hex(
+                    self.authority_instance_id.as_bytes(),
+                );
+                let boot_prefix = &boot_hash[..8.min(boot_hash.len())];
+                self.sessions.reserve_auto(boot_prefix, &self.next_id)
             }
         };
         let id = id_reservation.id().to_string();

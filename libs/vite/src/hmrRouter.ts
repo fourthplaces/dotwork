@@ -229,7 +229,7 @@ export function createHmrRouter(params: {
             const rawQuery = (mod.id ?? '').split('?')[1] ?? '';
             const modTake = rawQuery ? new URLSearchParams(rawQuery).get('take')?.trim() : undefined;
             const modIdentity = resolveMountIdentity(modTake, overlay.refName);
-            // Gate A21: When global compare mode is toggled (`compare_toggled`), ONLY invalidate
+            // When global compare mode is toggled (`compare_toggled`), ONLY invalidate
             // `'implicit-default'` modules — explicit `?take=<defaultRef>` modules stay pinned to
             // the Take and are unaffected by toggling global compare mode to disk!
             if (ev.kind === 'compare_toggled') {

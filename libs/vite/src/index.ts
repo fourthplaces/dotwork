@@ -26,7 +26,13 @@ import {
   VIRTUAL_PC_CSS_SUFFIX,
 } from './moduleCompiler.ts';
 import { mountDotworkMiddlewares, validateLocalProxyRequest } from './overlayBridge.ts';
-import {
+import { renderStageEntryModule, VIRTUAL_STAGE_BRIDGE_ID, VIRTUAL_STAGE_ENTRY_ID, type DotworkViteStageOptions } from './stage.ts';
+
+export { PcDepGraph } from './depGraph.ts';
+export { VIRTUAL_DEV_BRIDGE_ID } from './htmlInjector.ts';
+export { dotworkBuild, resolveMountIdentity } from './moduleCompiler.ts';
+export { validateLocalProxyRequest } from './overlayBridge.ts';
+export {
   renderStageEntryModule,
   renderStageHtml,
   resolveStageEntryViteUrl,
@@ -36,22 +42,6 @@ import {
   VIRTUAL_STAGE_ENTRY_ID,
   type DotworkViteStageOptions,
 } from './stage.ts';
-
-export {
-  dotworkBuild,
-  PcDepGraph,
-  renderStageEntryModule,
-  renderStageHtml,
-  resolveMountIdentity,
-  resolveStageEntryViteUrl,
-  sanitizeComponentName,
-  sanitizeStageEntryPath,
-  validateLocalProxyRequest,
-  VIRTUAL_DEV_BRIDGE_ID,
-  VIRTUAL_STAGE_BRIDGE_ID,
-  VIRTUAL_STAGE_ENTRY_ID,
-  type DotworkViteStageOptions,
-};
 
 const pluginRequire = createRequire(import.meta.url);
 const pluginDir = path.dirname(fileURLToPath(import.meta.url));
@@ -200,6 +190,7 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
   let activeServer: ViteDevServerLike | null = null;
   let activeUnsub: (() => void) | null = null;
   let serverClosed = false;
+  let detachedOnce = false;
   const watchedDirs = new Set<string>();
   const lastServedJs = new Map<string, ServedJsEntry>();
   const depGraph = new PcDepGraph();
@@ -207,13 +198,9 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
 
   const detachOverlay = (targetCtrl?: DraftOverlayController) => {
     if (targetCtrl && overlay !== targetCtrl) return;
-    const prevUnsub = activeUnsub;
-    const prevOverlay = overlay;
-    const prevDaemon = daemon;
-    activeUnsub = null;
-    overlay = null;
-    initPromise = null;
-    daemon = null;
+    if (overlay) detachedOnce = true;
+    const [prevUnsub, prevOverlay, prevDaemon] = [activeUnsub, overlay, daemon];
+    activeUnsub = overlay = initPromise = daemon = null;
     prevUnsub?.();
     prevOverlay?.stopEventStream();
     void prevDaemon?.close();
@@ -230,14 +217,23 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
       }
     }
     activeUnsub = ctrl.onUpdate((ev) => {
-      if (ev.kind === 'session_closed') {
-        detachOverlay(ctrl);
-        return;
-      }
-      if (activeServer) {
-        void hmrRouter.enqueueSurgicalHmr(activeServer, ev);
-      }
+      if (ev.kind === 'session_closed') { detachOverlay(ctrl); return; }
+      if (activeServer) void hmrRouter.enqueueSurgicalHmr(activeServer, ev);
     });
+    if (detachedOnce) {
+      detachedOnce = false;
+      const catchUp = (ctrl.getManifest()?.pcFiles ?? []).map((p) => (p.startsWith('pc/') ? p : `pc/${p}`));
+      if (catchUp.length > 0) {
+        void hmrRouter.enqueueSurgicalHmr(activeServer, {
+          kind: 'draft_updated',
+          treeSha256: ctrl.effectiveTreeSha(),
+          mode: ctrl.getMode(),
+          changedPaths: catchUp,
+          refName: ctrl.refName,
+          sessionId: ctrl.daemon.sessionId,
+        });
+      }
+    }
   };
 
   const ensureOverlay = async (): Promise<DraftOverlayController> => {

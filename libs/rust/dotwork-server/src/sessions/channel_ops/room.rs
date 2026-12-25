@@ -508,7 +508,7 @@ impl SessionStore {
         session_id: &str,
         path: &FieldPath,
     ) -> Result<Vec<FieldLease>, String> {
-        let (rev, stolen) = {
+        let (rev, stolen, pending_deferred) = {
             let mut guard = self.write_session(workspace_id)?;
             let s = &mut *guard;
             let sess = s
@@ -516,7 +516,8 @@ impl SessionStore {
                 .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
             authorize_command(sess.principal.policy, WorkspaceCommandKind::LeaseSteal)?;
             let stolen = s.reconciler.steal_leases_on_path(path);
-            (s.rev, stolen)
+            let pending_deferred = s.reconciler.take_pending_deferred(now_epoch_ms());
+            (s.rev, stolen, pending_deferred)
         };
         for lease in &stolen {
             self.emit(
@@ -525,6 +526,9 @@ impl SessionStore {
                 rev,
                 json!({ "leaseId": lease.id, "path": lease.path.display(), "reason": "owner_steal" }),
             );
+        }
+        if !pending_deferred.is_empty() {
+            let _ = self.replay_deferred_batches(workspace_id, pending_deferred);
         }
         Ok(stolen)
     }

@@ -6,7 +6,7 @@ pub mod graph_view;
 pub mod outbox;
 pub mod surfaces;
 
-pub use deadline_timer::{DeadlineInputs, DeadlineSweepReport};
+pub use deadline_timer::DeadlineSweepReport;
 pub use graph_view::ReaderAuthorizedGraphView;
 pub use outbox::{OutboxDispatcher, OutboxWakeGuard};
 pub use surfaces::{

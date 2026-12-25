@@ -11,7 +11,9 @@ use serde_json::json;
 #[test]
 fn lsp_streams_did_change_save_close_and_commits_renames_over_live_ws() {
     let tmp = tempfile::tempdir().unwrap();
-    let proj_dir = tmp.path().join("demo.dotproj");
+    let proj_dir = std::fs::canonicalize(tmp.path())
+        .unwrap_or_else(|_| tmp.path().to_path_buf())
+        .join("demo.dotproj");
 
     let ui_v1 = "target html\n\npublic component Badge {\n  render span {\n    text \"ok\"\n  }\n}\n";
     let page_v1 = "target html\nimport \"./ui.pc\" as ui\n\npublic component Page {\n  render div {\n    ui.Badge()\n  }\n}\n";

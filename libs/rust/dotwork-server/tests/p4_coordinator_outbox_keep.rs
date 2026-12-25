@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use dotwork_server::history_engine::store::GraphHistoryStore;
 use dotwork_server::mutation::{ensure_hydrated, CollaborationDelta, HydrationOutcome};
-use dotwork_server::projection::{DeadlineInputs, ReaderAuthorizedGraphView};
+use dotwork_server::projection::ReaderAuthorizedGraphView;
 use dotwork_server::reconciler::{Actor, ConflictPolicy, FieldPath, StateOp};
 use dotwork_server::sessions::{OpenSessionInput, SessionStore};
 use dotwork_server::workspace_store::{DocOp, RetentionPolicy, WorkspaceTransaction};
@@ -274,24 +274,26 @@ fn p4_reader_graph_view_installed_workspace_swap_and_unified_deadline_timer() {
     let proj = base.join("proj-misc");
     write_project(&proj);
 
-    // 1. Unified Deadline Timer: `DeadlineInputs::next_deadline_ms` picks strict minimum
-    let dl = DeadlineInputs {
-        next_lease_expiry_ms: Some(5000),
-        next_participant_expiry_ms: Some(2500),
-        next_stream_expiry_ms: None,
-        next_volatile_expiry_ms: Some(9000),
-    };
-    assert_eq!(dl.next_deadline_ms(), Some(2500));
-
-    // 2. Live `drive_expired_deadlines` replays expired deferred batch via `coordination.rs:312`
-    //    and emits `Invalidation::LeaseExpired`!
+    // 1. Live `drive_expired_deadlines` replays expired deferred batch immediately and
+    //    per-boot session IDs are unique across distinct SessionStore instances.
     let store = make_store(vec![base.clone()]);
+    let store2 = make_store(vec![base.clone()]);
     let (sid, _, _) = store
         .open_session(OpenSessionInput {
             source_path: Some(proj.clone()),
             ..Default::default()
         })
         .unwrap();
+    let (sid2, _, _) = store2
+        .open_session(OpenSessionInput {
+            source_path: Some(proj.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_ne!(
+        sid, sid2,
+        "distinct server boots must mint distinct automatic session IDs"
+    );
     let alice = Actor::from_origin("alice");
     let bob = Actor::from_origin("bob");
     let path = FieldPath::from_workspace_path("pc/a.pc");

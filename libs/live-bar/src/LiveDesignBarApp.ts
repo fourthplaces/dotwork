@@ -47,6 +47,8 @@ import {
 } from './domTarget.ts';
 
 interface LiveDraftManifest {
+  authorityInstanceId?: string;
+  sessionIncarnation?: number;
   sessionId: string;
   refName: string;
   hasDraft: boolean;
@@ -1077,7 +1079,7 @@ export function mountLiveDesignBarApp(
   }
 
   function setFlightCss(treeSha: string, patch: Record<string, string>) {
-    // M27 (`P2-2`): Only skip flight CSS if this EXACT revision is the currently settled tip in
+    // Only skip flight CSS if this EXACT revision is the currently settled tip in
     // the active `(sessionId, refName, epoch)` scope (never permanently suppressing a reverted hash!).
     if (treeSha && lastSettledTreeSha === treeSha) return;
     activeFlightTreeSha = treeSha;
@@ -1140,6 +1142,8 @@ export function mountLiveDesignBarApp(
       }
       appliedConfigReqSeq = reqSeq;
       const prevSessionId = config?.sessionId;
+      const prevAuthorityId = config?.manifest?.authorityInstanceId;
+      const prevIncarnation = config?.manifest?.sessionIncarnation;
       const prevRefName = config?.refName;
       const prevMode = config?.mode;
       const nextTreeSha = effectiveTreeShaForConfig(data);
@@ -1170,12 +1174,12 @@ export function mountLiveDesignBarApp(
       appliedTreeSha = nextTreeSha;
       config = data;
       coreState = reduceLiveBarCore(coreState, { type: 'set_compare_mode', mode: data.mode });
-      // P1-13 + P1.12: Clear stale sourceMap immediately on (sessionId, refName, mode, treeSha)
+      // Clear stale sourceMap immediately on (sessionId, refName, mode, treeSha)
       // change so old provenance NEVER leaks across config or revision changes!
       if (contextChanged) {
         sourceMap = null;
       }
-      // P1-10: Invalidate any open review modal if owning session or refName changed!
+      // Invalidate any open review modal if owning session or refName changed!
       if (
         saveState &&
         (saveState.sessionId !== data.sessionId || saveState.refName !== data.refName)
@@ -1183,7 +1187,16 @@ export function mountLiveDesignBarApp(
         strategyPrepareSeq += 1;
         saveState = null;
       }
-      if (data.sessionId && data.sessionId !== prevSessionId) {
+      const nextAuthorityId = data.manifest?.authorityInstanceId;
+      const nextIncarnation = data.manifest?.sessionIncarnation;
+      const authorityChanged =
+        (prevAuthorityId !== undefined &&
+          nextAuthorityId !== undefined &&
+          prevAuthorityId !== nextAuthorityId) ||
+        (prevIncarnation !== undefined &&
+          nextIncarnation !== undefined &&
+          prevIncarnation !== nextIncarnation);
+      if (data.sessionId && (data.sessionId !== prevSessionId || authorityChanged)) {
         connectSse(data.sessionId);
       } else if (prevRefName && prevRefName !== data.refName) {
         dropFlightCss();
@@ -1192,7 +1205,7 @@ export function mountLiveDesignBarApp(
           connectLiveManifestSse(data.sessionId);
         }
       }
-      // M26 (`P1-16`): If an authoritative config fetch started strictly AFTER `setFlightCss`
+      // If an authoritative config fetch started strictly AFTER `setFlightCss`
       // reports a different live `treeSha` (or disk/no-draft mode), any delayed older flight CSS
       // patch is obsolete and MUST be dropped immediately!
       if (
@@ -1212,7 +1225,7 @@ export function mountLiveDesignBarApp(
         const smMode = data.mode;
         const smEffectiveRef = smMode === 'disk' || !data.manifest?.hasDraft ? 'main' : smRefName;
         const smExpectedTree = nextTreeSha;
-        // P1.7: Request the exact `smEffectiveRef` being rendered (falling back to `main` when
+        // Request the exact `smEffectiveRef` being rendered (falling back to `main` when
         // there is no active draft), AND require non-empty matching `(refName, treeSha256)`!
         const smRes = await fetch(
           `/__dotwork/api/sessions/${encodeURIComponent(smSessionId)}/draft/source-map?ref=${encodeURIComponent(smEffectiveRef)}`,
@@ -1233,7 +1246,7 @@ export function mountLiveDesignBarApp(
             sourceMap?: PcSourceMap;
           };
           const refMatches = typeof smData.refName === 'string' && smData.refName === smEffectiveRef;
-          // P2.3: Require BOTH a known nonempty expected tree AND an exact match from the daemon!
+          // Require BOTH a known nonempty expected tree AND an exact match from the daemon!
           const treeMatches =
             smExpectedTree.length > 0 &&
             typeof smData.treeSha256 === 'string' &&
@@ -1492,7 +1505,7 @@ export function mountLiveDesignBarApp(
     render();
     try {
       const result = await toggleCompareMode(fetch, nextMode);
-      // P2-5: Ignore stale completions from superseded rapid compare toggles!
+      // Ignore stale completions from superseded rapid compare toggles!
       if (destroyed || reqSeq !== compareReqSeq) {
         return;
       }
@@ -1525,7 +1538,7 @@ export function mountLiveDesignBarApp(
     activeSaveOpSeq = keepSeq;
     const keepSessionId = config.sessionId;
     const keepRefName = config.refName;
-    // P1-17: Bind auto-Keep to the exact revision the user actually saw when clicking Keep!
+    // Bind auto-Keep to the exact revision the user actually saw when clicking Keep!
     const displayedDraftTreeSha = config.manifest?.draftTreeSha256 ?? '';
     const displayedMainTreeSha = config.manifest?.mainTreeSha256 ?? '';
     const isCurrentKeepContext = () =>
@@ -1660,7 +1673,7 @@ export function mountLiveDesignBarApp(
         expectedMainTreeSha256,
         allowWarnings,
       });
-      // P1.6 + P2.3: Guard ALL post-Save UI effects (toasts, state clears, busy reset) against
+      // Guard ALL post-Save UI effects (toasts, state clears, busy reset) against
       // stale completions after a session/ref switch or newer interaction!
       if (!isCurrentSaveContext()) {
         return;
@@ -1723,7 +1736,7 @@ export function mountLiveDesignBarApp(
     };
     try {
       const result = await discardLiveDraft(fetch, targetSessionId, targetRefName, guards);
-      // P1-9 + P1.6 + P2.3: Guard ALL post-Revert UI effects (including error toasts) against
+      // Guard ALL post-Revert UI effects (including error toasts) against
       // stale completions after session/ref switch or newer interaction!
       if (!isCurrentRevertContext()) {
         return;
@@ -2011,6 +2024,7 @@ export function mountLiveDesignBarApp(
 
   // ── SSE subscription (events + cursor-resumable `/draft/live-manifest` LiveView) ──
   let eventSource: EventSource | null = null;
+  let eventSourceReconnectTimer: number | null = null;
   let liveManifestSource: EventSource | null = null;
   let liveManifestReconnectTimer: number | null = null;
 
@@ -2034,7 +2048,7 @@ export function mountLiveDesignBarApp(
           type?: string;
           cursor?: string;
         };
-        // C7 (`P1-01`, `P2-03`): Rust `live-view` serializes frames with `#[serde(tag = "type")]`.
+        // Rust `live-view` serializes frames with `#[serde(tag = "type")]`.
         // Advance `liveManifestCursor` ONLY AFTER `refreshConfig()` succeeds (or on `unchanged`).
         if (frame.type === 'revoke') {
           coreState = reduceLiveBarCore(coreState, { type: 'revoke' });
@@ -2088,6 +2102,11 @@ export function mountLiveDesignBarApp(
 
   function connectSse(sessionId: string) {
     eventSource?.close();
+    eventSource = null;
+    if (eventSourceReconnectTimer !== null) {
+      window.clearTimeout(eventSourceReconnectTimer);
+      eventSourceReconnectTimer = null;
+    }
     coreState = reduceLiveBarCore(coreState, { type: 'reset_session' });
     connectLiveManifestSse(sessionId);
     const es = new EventSource(
@@ -2096,7 +2115,7 @@ export function mountLiveDesignBarApp(
     let sseOpenedOnce = false;
     es.addEventListener('open', () => {
       if (sseOpenedOnce) {
-        // M28 (`P2-05`): Reconcile authoritative config, source map, and flight CSS on reconnect!
+        // Reconcile authoritative config, source map, and flight CSS on reconnect!
         dropFlightCss();
         void refreshConfig();
       }
@@ -2122,7 +2141,7 @@ export function mountLiveDesignBarApp(
           };
         };
         if (parsed.eventType === 'resync_required' || ev.type === 'resync_required') {
-          // M28 (`P2-05`): Explicitly honor server `resync_required` gap notifications!
+          // Explicitly honor server `resync_required` gap notifications!
           dropFlightCss();
           void refreshConfig();
           return;
@@ -2219,6 +2238,23 @@ export function mountLiveDesignBarApp(
     es.addEventListener('live_draft_discarded', onMsg as EventListener);
     es.addEventListener('room_message_appended', onMsg as EventListener);
     es.addEventListener('room_message', onMsg as EventListener);
+    es.addEventListener('error', () => {
+      if (destroyed || eventSource !== es) return;
+      if (es.readyState !== EventSource.CLOSED) return;
+      es.close();
+      eventSource = null;
+      if (eventSourceReconnectTimer === null) {
+        eventSourceReconnectTimer = window.setTimeout(() => {
+          eventSourceReconnectTimer = null;
+          if (destroyed) return;
+          void refreshConfig().then(() => {
+            if (!destroyed && !eventSource && config?.sessionId) {
+              connectSse(config.sessionId);
+            }
+          });
+        }, 1000);
+      }
+    });
     eventSource = es;
   }
 
@@ -2252,11 +2288,11 @@ export function mountLiveDesignBarApp(
         browserApplied?: boolean;
       }>
     ).detail;
-    // M29 (`P2-04`): Reject unconfirmed settlements that still await browser module application.
+    // Reject unconfirmed settlements that still await browser module application.
     if (detail?.awaitsBrowserApply === true && detail?.browserApplied !== true) {
       return;
     }
-    // M27 (`P2-2`): Scope HMR settlement tracking by `(sessionId, refName, epoch)` and ignore
+    // Scope HMR settlement tracking by `(sessionId, refName, epoch)` and ignore
     // foreign session/ref settlements; reset generation fence when producer epoch restarts.
     if (
       config &&
@@ -2327,7 +2363,7 @@ export function mountLiveDesignBarApp(
     settlementRaf = requestAnimationFrame(() => {
       settlementRaf = 0;
       if (scheduledScopeKey !== lastSettledScopeKey) return;
-      // M27 (`P2-1`, `P2-2`): Only clear in-flight CSS when the confirmed settled tree matches
+      // Only clear in-flight CSS when the confirmed settled tree matches
       // the active flight patch (or no flight patch is active).
       if (
         activeFlightTreeSha === null ||
@@ -2341,7 +2377,7 @@ export function mountLiveDesignBarApp(
   window.addEventListener('dotwork:hmr-settled', onHmrSettled);
 
   const onHmrOverflow = () => {
-    // M30 (`P2-09`): Pending settlement queue overflowed — clear stale flight CSS and reconcile
+    // Pending settlement queue overflowed — clear stale flight CSS and reconcile
     // directly from `/config` instead of staying stuck on an abandoned revision.
     dropFlightCss();
     void refreshConfig();
@@ -2474,6 +2510,10 @@ export function mountLiveDesignBarApp(
       cancelAnimationFrame(hoverRaf);
       eventSource?.close();
       eventSource = null;
+      if (eventSourceReconnectTimer !== null) {
+        window.clearTimeout(eventSourceReconnectTimer);
+        eventSourceReconnectTimer = null;
+      }
       liveManifestSource?.close();
       liveManifestSource = null;
       if (liveManifestReconnectTimer !== null) {

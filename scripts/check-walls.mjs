@@ -2354,13 +2354,17 @@ for (const pcFile of studioPcFiles) {
 // (`sessions/mod.rs` 6,074 LOC, `sessions/live_draft.rs` 5,926 LOC, `libs/vite/src/index.ts` 1,727 LOC)
 // can never silently regrow.
 {
-  const retiredLiveDraftFile = join(root, 'libs/rust/dotwork-server/src/sessions/live_draft.rs');
-  if (existsSync(retiredLiveDraftFile)) {
-    fail(
-      31,
-      { rel: 'libs/rust/dotwork-server/src/sessions/live_draft.rs' },
-      'retired monolith sessions/live_draft.rs must not be reintroduced (use sessions/live_draft/{mod,read,hydrate,disk,keep}.rs)',
-    );
+  const RETIRED_MONOLITHS = [
+    ['libs/rust/dotwork-server/src/sessions/live_draft.rs', 'sessions/live_draft/{mod,read,hydrate,disk,keep}.rs'],
+    ['libs/rust/dotwork-server/src/sessions/pc_live.rs', 'sessions/pc_live/{mod,compile,disk_watch,graph_ops,streaming,engines_and_code}.rs'],
+    ['libs/rust/dotwork-server/src/sessions/room_commands.rs', 'sessions/room_commands/{mod,threads,dispatch,mutations}.rs'],
+    ['libs/rust/dotwork-server/src/session_routes/sources_and_pc.rs', 'session_routes/sources_and_pc/{mod,pc_routes,draft_routes,surface_and_standards,room_and_exploration}.rs'],
+    ['libs/rust/dotwork-server/src/channel_routes.rs', 'channel_routes/{mod,driver,commands,http}.rs'],
+  ];
+  for (const [rel, replacement] of RETIRED_MONOLITHS) {
+    if (existsSync(join(root, rel))) {
+      fail(31, { rel }, `retired monolith ${rel} must not be reintroduced (use ${replacement})`);
+    }
   }
   const WALL_31_LOC_CEILINGS = {
     'libs/rust/dotwork-server/src/sessions/mod.rs': 1500,
@@ -2373,7 +2377,25 @@ for (const pcFile of studioPcFiles) {
     'libs/rust/dotwork-server/src/sessions/live_draft/hydrate.rs': 1100,
     'libs/rust/dotwork-server/src/sessions/live_draft/disk.rs': 1700,
     'libs/rust/dotwork-server/src/sessions/live_draft/keep.rs': 1850,
-    'libs/rust/dotwork-server/src/sessions/pc_live.rs': 4700,
+    'libs/rust/dotwork-server/src/sessions/pc_live/mod.rs': 400,
+    'libs/rust/dotwork-server/src/sessions/pc_live/compile.rs': 1100,
+    'libs/rust/dotwork-server/src/sessions/pc_live/disk_watch.rs': 1120,
+    'libs/rust/dotwork-server/src/sessions/pc_live/graph_ops.rs': 1050,
+    'libs/rust/dotwork-server/src/sessions/pc_live/streaming.rs': 900,
+    'libs/rust/dotwork-server/src/sessions/pc_live/engines_and_code.rs': 560,
+    'libs/rust/dotwork-server/src/sessions/room_commands/mod.rs': 50,
+    'libs/rust/dotwork-server/src/sessions/room_commands/threads.rs': 650,
+    'libs/rust/dotwork-server/src/sessions/room_commands/dispatch.rs': 800,
+    'libs/rust/dotwork-server/src/sessions/room_commands/mutations.rs': 920,
+    'libs/rust/dotwork-server/src/session_routes/sources_and_pc/mod.rs': 200,
+    'libs/rust/dotwork-server/src/session_routes/sources_and_pc/draft_routes.rs': 560,
+    'libs/rust/dotwork-server/src/session_routes/sources_and_pc/pc_routes.rs': 750,
+    'libs/rust/dotwork-server/src/session_routes/sources_and_pc/surface_and_standards.rs': 860,
+    'libs/rust/dotwork-server/src/session_routes/sources_and_pc/room_and_exploration.rs': 900,
+    'libs/rust/dotwork-server/src/channel_routes/mod.rs': 450,
+    'libs/rust/dotwork-server/src/channel_routes/http.rs': 460,
+    'libs/rust/dotwork-server/src/channel_routes/driver.rs': 750,
+    'libs/rust/dotwork-server/src/channel_routes/commands.rs': 1120,
     'libs/rust/dotwork-server/src/history_engine/store.rs': 4060,
     'libs/rust/dotwork-server/src/history_engine/persist.rs': 1150,
     'libs/rust/dotwork-server/src/projection/surfaces.rs': 350,

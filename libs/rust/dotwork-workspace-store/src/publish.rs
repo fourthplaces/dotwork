@@ -227,6 +227,16 @@ pub fn publish_cas_locked_with_healer(
     healers: Option<&CasObjectHealers<'_>>,
 ) -> Result<(u64, Option<String>), String> {
     let persist_dir = persist_guard.dir();
+    if let Some(expected_gen) = cas.expected_prev_gen {
+        let actual_gen = crate::disk_tx::read_head_commit_info_strict(persist_dir)?
+            .map(|(g, _, _)| g);
+        if actual_gen != Some(expected_gen) {
+            return Err(format!(
+                "CAS head generation drift (expected {expected_gen}, found {:?}).",
+                actual_gen
+            ));
+        }
+    }
     let pid = std::process::id();
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)

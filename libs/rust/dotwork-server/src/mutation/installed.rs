@@ -1,10 +1,8 @@
-//! Bucket 1 atomic `InstalledWorkspace` snapshot/swap unit, `CollaborationDelta`, and
-//! `AdmissionEnvelope` (Contract 1.1 & 1.7, 74/74 `Session` field-bucket table).
+//! Atomic `InstalledWorkspace` snapshot/swap unit, `CollaborationDelta`, and `AdmissionEnvelope`.
 //!
-//! In Phase 4, `InstalledWorkspace` exposes a single temporary
-//! `legacy_installed_mut_escape_hatch` so the 12 unmigrated Phase 5 writers keep compiling while
-//! `KeepTakePlan` runs through the atomic Phase 0.5–7 coordinator. Phase 5 deletes the escape
-//! hatch and activates Wall 29.
+//! Every workspace-mutating planner computes candidate state against a cloned `InstalledWorkspace`
+//! and commits through the unified persistence coordinator, then installs the replacement state
+//! atomically under one short write guard.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -209,7 +207,9 @@ impl InstalledWorkspace {
                 s.reconciler.invalidate_undo_entries_after_global_restore(floor);
             }
             for lease_id in &delta.revoke_lease_ids {
-                let _ = s.reconciler.release_lease(lease_id);
+                if let Some((_lease, deferred)) = s.reconciler.release_lease(lease_id) {
+                    s.reconciler.push_pending_deferred(deferred);
+                }
             }
             if !delta.anchor_remaps.is_empty() {
                 for thread in s.room.threads.values_mut() {

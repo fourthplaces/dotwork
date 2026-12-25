@@ -96,7 +96,7 @@ impl SessionStore {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
 
-            // M33 (`P0-02`): Canonicalize client-supplied `StateOp::Pc*` paths ONCE BEFORE
+            // Canonicalize client-supplied `StateOp::Pc*` paths ONCE BEFORE
             // stale-replace resolution and reconciler lease/lock admission so admission and commit
             // always target the exact same canonical relative path. Already-canonical replay
             // batches (`pc_paths_normalized == true`) bypass client normalization completely.
@@ -338,7 +338,7 @@ impl SessionStore {
                 None,
                 true,
                 Vec::new(),
-                // M33 (`P0-01`/`P0-02`): Deferred batches were already canonicalized before
+                // Deferred batches were already canonicalized before
                 // deferral; replay them verbatim without re-normalizing paths.
                 true,
             ) {
@@ -532,7 +532,7 @@ impl SessionStore {
             return Ok(None);
         };
         let label = format!("Undo: {}", entry.label);
-        // C7 (`P1-09`): Supply `Some(entry.rev)` as concurrency base so `RejectOnConflict`
+        // Supply `Some(entry.rev)` as concurrency base so `RejectOnConflict`
         // detects any intervening peer edit to the same field instead of overwriting it!
         let outcome = self.reconcile_batch_core_inner(
             session_id,
@@ -565,7 +565,7 @@ impl SessionStore {
             return Ok(None);
         };
         let label = format!("Redo: {}", entry.label);
-        // C9 (`P1-01`): Use `undone_at_rev` (the revision produced by Undo) as the concurrency
+        // Use `undone_at_rev` (the revision produced by Undo) as the concurrency
         // base for Redo so legitimate create -> Undo -> Redo is never blocked by its own Undo,
         // while any peer edit after Undo STILL conflicts!
         let redo_base_rev = entry.undone_at_rev.or(Some(entry.rev));
@@ -605,7 +605,7 @@ impl SessionStore {
             return Err(format!("Transaction \"{tx_id}\" has no revertible operations."));
         }
         let label = format!("Revert: {}", entry.label);
-        // C7 (`P1-09`): Supply `Some(entry.rev)` so selective Revert detects intervening edits!
+        // Supply `Some(entry.rev)` so selective Revert detects intervening edits!
         self.reconcile_batch_core_inner(
             session_id,
             by_actor,

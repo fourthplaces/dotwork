@@ -81,7 +81,7 @@ impl FieldPath {
                 }
             }
         }
-        // M31 (`P1-04`): Normalize bare workspace file namespaces (`code/...`, `engines/...`,
+        // Normalize bare workspace file namespaces (`code/...`, `engines/...`,
         // `sources/...`) to the canonical `["file", ...]` form used by `from_workspace_path` so
         // locks/leases acquired via `FieldPath::parse("code/app.ts")` conflict identically with
         // `FieldPath::from_workspace_path("code/app.ts")`!
@@ -116,7 +116,7 @@ impl FieldPath {
 
     pub fn pc_field(rel_path: &str, op: &paperclip::MutationOp) -> Self {
         let trimmed = rel_path.trim_start_matches('/');
-        // M32 (`P1-06`): `rel_path` is already PC-relative — do NOT strip `pc/` so nested
+        // `rel_path` is already PC-relative — do NOT strip `pc/` so nested
         // `pc/card.pc` (workspace `pc/pc/card.pc`) stays strictly distinct from root `card.pc`!
         let clean = paperclip::semantic::normalize_path(trimmed);
         let mut segs = vec!["pc".to_string(), clean];
@@ -126,7 +126,7 @@ impl FieldPath {
 
     pub fn pc_file(rel_path: &str) -> Self {
         let trimmed = rel_path.trim_start_matches('/');
-        // M32 (`P1-06`): `rel_path` is already PC-relative — do NOT strip `pc/` so
+        // `rel_path` is already PC-relative — do NOT strip `pc/` so
         // `FieldPath::from_workspace_path("pc/pc/card.pc")` and `FieldPath::parse("pc/pc/card.pc")`
         // both map to `["pc", "pc/card.pc"]` without colliding with `["pc", "card.pc"]`!
         let clean = paperclip::semantic::normalize_path(trimmed);
@@ -701,6 +701,11 @@ impl SessionReconciler {
             .collect()
     }
 
+    /// Re-queue deferred batches released from a revoked lease so they are never silently dropped.
+    pub fn push_pending_deferred(&mut self, batches: Vec<DeferredBatch>) {
+        self.pending_deferred.extend(batches);
+    }
+
     /// Owner override/steal: forcibly break any active lease colliding with `path`.
     pub fn steal_leases_on_path(&mut self, path: &FieldPath) -> Vec<FieldLease> {
         let ids: Vec<String> = self
@@ -753,7 +758,7 @@ impl SessionReconciler {
         if id_remap.is_empty() {
             return;
         }
-        // C7 (`P2-05`): Callers pass canonical `.pc` relative paths (e.g. `pc/card.pc` for nested
+        // Callers pass canonical `.pc` relative paths (e.g. `pc/card.pc` for nested
         // files); never strip a leading `pc/` prefix a second time!
         let clean = rel_file.trim_start_matches('/');
         let remap_fp = |fp: &mut FieldPath| {
@@ -1120,7 +1125,7 @@ impl SessionReconciler {
         }
 
         // 3. Path-level commutative reconciliation against commits since `base_rev`.
-        // C6 (`P1-09`): Enforce canonical `dotwork_workspace_core::validate_base_rev` uniformly
+        // Enforce canonical `dotwork_workspace_core::validate_base_rev` uniformly
         // across core, store, and server (rejecting `baseRev == 0` and future `baseRev > current_rev`)!
         let validated_base = match dotwork_workspace_core::validate_base_rev(base_rev, current_rev)
         {

@@ -31,7 +31,7 @@ use crate::locks::{
     SortedPhysicalDestGuards as PhysicalDestLocks,
 };
 
-fn read_head_commit_info_strict_for_recovery(
+pub fn read_head_commit_info_strict(
     dir: &Path,
 ) -> Result<Option<(u64, Option<String>, Vec<String>)>, String> {
     #[derive(Deserialize)]
@@ -296,7 +296,7 @@ fn finalize_disk_tx_commit(tx_dir: &Path) -> Result<Option<String>, String> {
             ));
         }
     }
-    // P1.3: Always execute the mandatory `tx_dir` fsync unconditionally (never skipping on
+    // Always execute the mandatory `tx_dir` fsync unconditionally (never skipping on
     // metadata errors via `if tx_dir.is_dir()`!).
     let dir_sync_res = maybe_inject_test_journal_dir_sync_fault()
         .and_then(|_| fsync_dir_checked(tx_dir));
@@ -383,7 +383,7 @@ pub fn recover_pending_disk_tx_if_present(
         .map_err(|e| format!("read pending disk-tx {}: {e}", pending_path.display()))?;
     let manifest: DiskTxManifest = serde_json::from_slice(&raw)
         .map_err(|e| format!("parse pending disk-tx {}: {e}", pending_path.display()))?;
-    // P1-6: Support both legacy M24 version-2 manifests (no `dest-*.owner.json` records) and
+    // Support both legacy M24 version-2 manifests (no `dest-*.owner.json` records) and
     // current version-3 manifests (strict `tx_id` + `dest-*.owner.json` ownership records).
     if manifest.version != 2 && manifest.version != 3 {
         return Err(format!(
@@ -393,7 +393,7 @@ pub fn recover_pending_disk_tx_if_present(
         ));
     }
     let require_dest_owner_record = manifest.version >= 3;
-    // M27 (`P1-2`): Version >= 3 manifests MUST carry a non-empty `tx_id` agreeing with any
+    // Version >= 3 manifests MUST carry a non-empty `tx_id` agreeing with any
     // `cas_commit.tx_id`; never silently downgrade to unowned v2 behavior on missing `tx_id`!
     let effective_tx_id = if !manifest.tx_id.is_empty() {
         manifest.tx_id.clone()
@@ -483,7 +483,7 @@ pub fn recover_pending_disk_tx_if_present(
 
     if let Some(ref marker) = manifest.cas_commit {
         let cas_dir = PathBuf::from(&marker.cas_dir);
-        // M28 (`P0-11`): Require canonical absolute `cas_dir` matching this journal's owning
+        // Require canonical absolute `cas_dir` matching this journal's owning
         // persistence directory so cwd changes or mismatched markers can never cause a committed
         // transaction to be misclassified as missing and rolled back!
         if !cas_dir.is_absolute() {
@@ -510,7 +510,7 @@ pub fn recover_pending_disk_tx_if_present(
             ));
         }
         let commit_info =
-            read_head_commit_info_strict_for_recovery(&canon_marker_dir)?;
+            read_head_commit_info_strict(&canon_marker_dir)?;
         if let Some((cas_gen, head_tx_id, committed_tx_ids)) = commit_info {
             let tx_recorded = !marker.tx_id.is_empty()
                 && (head_tx_id.as_deref() == Some(marker.tx_id.as_str())
@@ -625,7 +625,7 @@ pub fn recover_pending_disk_tx_if_present(
             .get(&entry.idx)
             .cloned()
             .unwrap_or_else(|| dst.clone());
-        // M27 (`P1-3`): Use `symlink_metadata` (never following `metadata`) so recovery NEVER
+        // Use `symlink_metadata` (never following `metadata`) so recovery NEVER
         // validates a symlink target and then overwrites the symlink entry itself!
         let actual_sha = match std::fs::symlink_metadata(&canon_dst) {
             Ok(meta) if meta.file_type().is_symlink() => {
@@ -726,7 +726,7 @@ pub fn recover_pending_disk_tx_if_present(
 
     let pid = std::process::id();
     let nonce = next_unique_tx_nonce();
-    // P0.2: Collect EVERY manifest entry's parent directory (including `Skip` entries!) so a
+    // Collect EVERY manifest entry's parent directory (including `Skip` entries!) so a
     // retried recovery after an earlier post-rename parent-fsync failure STILL confirms every
     // destination parent directory's durability BEFORE clearing `pending.json`!
     let mut touched_parents: BTreeSet<PathBuf> = BTreeSet::new();
@@ -1020,7 +1020,7 @@ fn rollback_applied_disk_batch(
         }
     }
     if rollback_errors.is_empty() {
-        // P1-8: Preserve durable destination ownership until journal cleanup has been durably
+        // Preserve durable destination ownership until journal cleanup has been durably
         // confirmed (unlink `pending.json` + fsync `tx_dir` + remove `pending-priors`).
         if let Some(dir) = tx_dir {
             match finalize_disk_tx_commit(dir) {
@@ -1077,7 +1077,7 @@ pub fn apply_disk_batch_atomic_two_phase(
             _dest_locks: PhysicalDestLocks::empty(),
         });
     }
-    // P0-1: Validate every destination ONCE (rejecting leaf symlinks via `symlink_metadata` and
+    // Validate every destination ONCE (rejecting leaf symlinks via `symlink_metadata` and
     // normalizing canonical parent + leaf name) so locking, ownership markers, prior reads,
     // `pending.json`, `rename(2)`, rollback, and recovery all address the EXACT same object!
     let mut resolved_dsts: Vec<PathBuf> = Vec::with_capacity(ops.len());
@@ -1096,7 +1096,7 @@ pub fn apply_disk_batch_atomic_two_phase(
         resolved_dsts.push(validated);
     }
     let dest_locks = acquire_physical_dest_locks(&seen_dsts)?;
-    // P0-1 + P1-3: Check durable cross-anchor active-tx ownership UNDER `PhysicalDestLocks`!
+    // Check durable cross-anchor active-tx ownership UNDER `PhysicalDestLocks`!
     for canon in &seen_dsts {
         check_no_unresolved_dest_owner_locked(canon)?;
     }
@@ -1158,7 +1158,7 @@ pub fn apply_disk_batch_atomic_two_phase(
         if let Some(parent) = dst.parent() {
             touched_parents.insert(parent.to_path_buf());
         }
-        // P0-1: Re-check `symlink_metadata` UNDER `PhysicalDestLocks`!
+        // Re-check `symlink_metadata` UNDER `PhysicalDestLocks`!
         let (prior, prior_mode) = match std::fs::symlink_metadata(dst) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 cleanup_tmps(&staged_tmps);
@@ -1270,7 +1270,7 @@ pub fn apply_disk_batch_atomic_two_phase(
         }
         let mut entries = Vec::with_capacity(records.len());
         for (idx, rec) in records.iter().enumerate() {
-            // P0-2: ALWAYS persist canonical absolute destination paths in `pending.json` so
+            // ALWAYS persist canonical absolute destination paths in `pending.json` so
             // crash recovery is completely independent of process working directory!
             let canon_dst_str = canonical_or_absolute(&rec.dst)
                 .to_string_lossy()
@@ -1339,7 +1339,7 @@ pub fn apply_disk_batch_atomic_two_phase(
             let _ = cleanup_disk_tx_dir(dir);
             return Err(e);
         }
-        // P0-1: Durably register cross-anchor active ownership for every destination BEFORE
+        // Durably register cross-anchor active ownership for every destination BEFORE
         // performing any rename/remove so separately anchored sessions see this journal!
         if let Err(e) = write_dest_active_owners(&seen_dsts, &batch_tx_id, dir, pid, nonce) {
             cleanup_tmps(&staged_tmps);

@@ -387,10 +387,11 @@ fn live_04_external_claude_disk_add_component_preserves_designer_lease_without_e
     assert!(live_src.contains("public token gold = #b88b3a"), "{live_src}");
     assert!(live_src.contains("public component PricingCard"), "{live_src}");
 
-    // Conversely, a destructive branch switch that deletes `Hero` MUST still trigger an epoch bump!
+    // Conversely, a destructive branch switch (`force_epoch_bump: true`, as signaled on `.git/HEAD`
+    // change) that deletes `Hero` MUST still trigger an epoch bump and revoke the lease!
     let branch_switch = "target html\n\npublic component TotallyDifferent {\n  render div root {\n    text \"Branch B\"\n  }\n}\n";
     let switch_out = store
-        .ingest_disk_pc_change(&ws_id, "app.pc", branch_switch, false)
+        .ingest_disk_pc_change(&ws_id, "app.pc", branch_switch, true)
         .expect("branch switch");
     assert!(
         switch_out.epoch_bumped,

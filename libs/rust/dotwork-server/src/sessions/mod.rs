@@ -182,12 +182,20 @@ impl SessionTable {
         }))
     }
 
-    /// Atomically reserve the next unused automatic `sess-N` ID, skipping any active or reserved IDs.
-    fn reserve_auto<'a>(&'a self, next_id: &AtomicU64) -> SessionIdReservation<'a> {
+    /// Atomically reserve the next unused per-boot `sess-<boot>-N` ID, skipping active/reserved IDs
+    /// so session IDs never collide across daemon restarts or projects sharing one endpoint.
+    fn reserve_auto<'a>(
+        &'a self,
+        boot_prefix: &str,
+        next_id: &AtomicU64,
+    ) -> SessionIdReservation<'a> {
         let map = self.map.read();
         let mut reserved = self.reserved.lock();
         loop {
-            let candidate = format!("sess-{}", next_id.fetch_add(1, Ordering::Relaxed));
+            let candidate = format!(
+                "sess-{boot_prefix}-{}",
+                next_id.fetch_add(1, Ordering::Relaxed)
+            );
             if !map.contains_key(&candidate) && reserved.insert(candidate.clone()) {
                 return SessionIdReservation {
                     table: self,

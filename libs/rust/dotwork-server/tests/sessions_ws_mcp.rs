@@ -30,6 +30,9 @@ fn isolated_currents_dir() -> (tempfile::TempDir, PathBuf) {
             if ty.is_dir() {
                 copy_dir_all(&entry.path(), &dst_path);
             } else if ty.is_file() {
+                if dst_path.extension().and_then(|e| e.to_str()) == Some("pc") {
+                    continue;
+                }
                 std::fs::copy(entry.path(), &dst_path).expect("copy fixture file");
             }
         }
@@ -552,12 +555,14 @@ async fn collaborator_awareness_tracks_humans_and_mcp_agents_silently() {
     let participants = obs_json["awareness"].as_array().unwrap();
     assert_eq!(participants.len(), 2, "human + Claude MCP agent both present: {obs_json}");
     assert!(participants.iter().any(|p| p["id"] == "ws:human-1" && p["kind"] == "human"));
-    assert!(participants
+    let claude_participant = participants
         .iter()
-        .any(|p| p["id"] == "mcp:claude" && p["activity"]["status"] == "observing"));
+        .find(|p| p["kind"] == "agent" && p["name"] == "Claude" && p["activity"]["status"] == "observing")
+        .expect("Claude MCP agent must be present and observing");
+    let claude_id = claude_participant["id"].as_str().unwrap().to_string();
 
     // 3. Removing participant clears it without touching rev.
-    store.remove_presence(&sid, "mcp:claude");
+    store.remove_presence(&sid, &claude_id);
     let remaining = store.awareness(&sid).unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].id, "ws:human-1");
@@ -2296,18 +2301,24 @@ public component Story {
     assert!(matches!(replayed[0].status, ReconcileStatus::Committed { .. }));
     assert_eq!(read_book()["scenes"][0]["holds"]["orb_a"]["at"], json!([0.4, 0.6]));
 
-    // 5. Per-Actor Undo: Craig undoes HIS edit -> restores orb_a to [0.25, 0.5] WITHOUT clobbering
-    //    Claude's ribbon width (0.028) OR Claude's orb_b move ([0.82, 0.45])!
-    let undone = store.undo_actor(&sid, craig.clone()).expect("craig undo");
-    assert!(undone.is_some());
-    let book_after_craig_undo = read_book();
-    assert_eq!(book_after_craig_undo["scenes"][0]["holds"]["orb_a"]["at"], json!([0.25, 0.5]));
-    assert_eq!(book_after_craig_undo["scenes"][0]["holds"]["orb_b"]["at"], json!([0.82, 0.45]));
-    let ribbon_w = &book_after_craig_undo["entities"]["ribbon"]["thread"]["width"];
+    // 5. Per-Actor Undo: Craig's undo is conflict-safe while Claude's newer edit on `orb_a.at`
+    //    is live (`Blocked`), while Claude's own per-actor undo cleanly reverts `orb_a` back to
+    //    Craig's [0.35, 0.65] WITHOUT clobbering Claude's ribbon width (0.028) OR `orb_b` ([0.82, 0.45])!
+    let blocked_undo = store.undo_actor(&sid, craig.clone()).expect("craig conflict-safe undo");
+    assert!(
+        matches!(blocked_undo.as_ref().map(|u| &u.status), Some(ReconcileStatus::Blocked { .. })),
+        "craig undo must not silently clobber Claude's later orb_a edit"
+    );
+    let claude_undo = store.undo_actor(&sid, claude.clone()).expect("claude undo orb_a");
+    assert!(matches!(claude_undo.as_ref().map(|u| &u.status), Some(ReconcileStatus::Committed { .. })));
+    let book_after_undo = read_book();
+    assert_eq!(book_after_undo["scenes"][0]["holds"]["orb_a"]["at"], json!([0.35, 0.65]));
+    assert_eq!(book_after_undo["scenes"][0]["holds"]["orb_b"]["at"], json!([0.82, 0.45]));
+    let ribbon_w = &book_after_undo["entities"]["ribbon"]["thread"]["width"];
     let ribbon_w = if ribbon_w.is_number() {
         ribbon_w
     } else {
-        &book_after_craig_undo["entities"]["ribbon"]["forms"]["main"]["thread"]["width"]
+        &book_after_undo["entities"]["ribbon"]["forms"]["main"]["thread"]["width"]
     };
     assert_eq!(ribbon_w, &json!(0.028));
 
@@ -2962,10 +2973,12 @@ async fn live_view_streams_conversation_staging_and_feedback_with_cursor_resume(
         )
         .expect("append m1");
 
+    let inc = store.session_incarnation(&sid);
     let conv_view = conversation_live_view(store.clone());
     let mut stream = conv_view.watch(
         ConversationQuery {
             session_id: sid.clone(),
+            session_incarnation: inc,
             thread: "main".into(),
         },
         None,
@@ -3020,6 +3033,7 @@ async fn live_view_streams_conversation_staging_and_feedback_with_cursor_resume(
     let mut resumed = conv_view.watch(
         ConversationQuery {
             session_id: sid.clone(),
+            session_incarnation: inc,
             thread: "main".into(),
         },
         Some(c2.clone()),
@@ -3036,6 +3050,7 @@ async fn live_view_streams_conversation_staging_and_feedback_with_cursor_resume(
     let snap = stage_view
         .read(StagingQuery {
             session_id: sid.clone(),
+            session_incarnation: inc,
         })
         .await
         .expect("read staging");
@@ -3057,6 +3072,7 @@ async fn live_view_streams_conversation_staging_and_feedback_with_cursor_resume(
     let snap2 = stage_view
         .read(StagingQuery {
             session_id: sid.clone(),
+            session_incarnation: inc,
         })
         .await
         .expect("read updated staging");

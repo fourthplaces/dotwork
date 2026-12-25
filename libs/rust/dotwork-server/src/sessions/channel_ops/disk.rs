@@ -105,7 +105,7 @@ fn lower_ast_diff_to_ops(
         return None;
     }
 
-    // M34 (`P1-01`): Reject fine-grained lowering immediately whenever non-component declarations
+    // Reject fine-grained lowering immediately whenever non-component declarations
     // changed or any existing token was deleted, so deleted tokens can never be omitted from ops!
     if non_component_shell_fp(old_doc) != non_component_shell_fp(new_doc) {
         return None;
@@ -320,18 +320,6 @@ fn lower_component_upserts_to_ops(
     }
     // Any deleted token -> epoch bump.
     let new_tok_names: HashSet<&str> = new_doc.tokens.iter().map(|t| t.name.as_str()).collect();
-    for old_tok in &old_doc.tokens {
-        if !new_tok_names.contains(old_tok.name.as_str()) {
-            return None;
-        }
-    }
-
-    // M34 (`P1-01`): Reject fine-grained lowering immediately whenever non-component declarations
-    // changed or any existing token was deleted, so deleted tokens can never be omitted from ops!
-    if non_component_shell_fp(old_doc) != non_component_shell_fp(new_doc) {
-        return None;
-    }
-    let new_tok_names: HashSet<&str> = new_doc.tokens.iter().map(|t| t.name.as_str()).collect();
     if old_doc
         .tokens
         .iter()
@@ -347,14 +335,23 @@ fn lower_component_upserts_to_ops(
         .map(|t| (t.name.as_str(), &t.value))
         .collect();
     for nt in &new_doc.tokens {
-        if old_tokens.get(nt.name.as_str()) != Some(&&nt.value) {
-            ops.push(StateOp::Pc {
+        match old_tokens.get(nt.name.as_str()) {
+            None => ops.push(StateOp::Pc {
+                path: rel_file.to_string(),
+                op: paperclip::MutationOp::AddToken {
+                    name: nt.name.clone(),
+                    is_public: nt.is_public,
+                    value: nt.value.clone(),
+                },
+            }),
+            Some(old_val) if *old_val != &nt.value => ops.push(StateOp::Pc {
                 path: rel_file.to_string(),
                 op: paperclip::MutationOp::SetToken {
                     name: nt.name.clone(),
                     value: nt.value.clone(),
                 },
-            });
+            }),
+            Some(_) => {}
         }
     }
     for nc in &new_doc.components {
@@ -544,7 +541,7 @@ impl SessionStore {
                     old_doc.as_ref(),
                     old_src.as_deref(),
                 ) {
-                    // M35 (`P1-06`): Search ONLY within the active file incarnation (stopping at
+                    // Search ONLY within the active file incarnation (stopping at
                     // the newest deletion tombstone!) so disk 3-way merge NEVER crosses a deletion!
                     let proven_base: Option<String> = s
                         .find_pc_in_current_incarnation(clean, |_, src| {
@@ -571,7 +568,7 @@ impl SessionStore {
                                 let mres = paperclip::graft::merge_pc_documents(
                                     &base_doc, head_doc, &new_doc,
                                 );
-                                // P0-1: NEVER silently overwrite a conflicting external edit on the
+                                // NEVER silently overwrite a conflicting external edit on the
                                 // same property with left-winning Studio HEAD! Only auto-merge when
                                 // `mres.conflicts` is empty (true disjoint changes). On a genuine
                                 // same-property collision, preserve the developer's disk file and
@@ -622,7 +619,7 @@ impl SessionStore {
             }];
             disk_tx.next_meta = Some(s.capture_meta());
 
-            // P1-12: Explicit semantics separating Dotwork-generated 3-way merge publications
+            // Explicit semantics separating Dotwork-generated 3-way merge publications
             // from authoritative external disk observations:
             // - Dotwork-generated merge (`merged_with_studio_head == true`): enforce foreign
             //   FieldLocks BEFORE mutating anything, stage & commit `disk_tx` in-memory FIRST with
@@ -631,7 +628,7 @@ impl SessionStore {
             // - Authoritative external disk observation (`merged_with_studio_head == false`): disk
             //   already changed outside Dotwork, so record the observation and emit explicit
             //   `lock_override_warnings` for any active FieldLocks affected by the external write.
-            // M33 (`P1-01`): Enforce active foreign channel leases uniformly BEFORE either
+            // Enforce active foreign channel leases uniformly BEFORE either
             // observation branch (`merged_with_studio_head == true` OR `false`) against the exact
             // lowered `forward_ops` `FieldPath`s (so disjoint property edits commute cleanly while
             // overlapping property edits or whole-file rewrites NEVER override or revoke active
@@ -755,7 +752,7 @@ impl SessionStore {
                 s.commit_workspace_preserving_provenance(disk_tx)?
             };
             let _ = &durability_warning;
-            // P1.7: Apply epoch bump, lease revocation, roster/reconciler ID remaps, and anchor
+            // Apply epoch bump, lease revocation, roster/reconciler ID remaps, and anchor
             // reattachment strictly AFTER both disk publication AND workspace commit succeed!
             let mut revoked_lease_count = 0usize;
             if is_gross_rewrite {
@@ -785,7 +782,7 @@ impl SessionStore {
             let rev = s.rev;
             let epoch = s.epoch;
             if is_gross_rewrite {
-                // C9 (`P0-04`): A gross disk rewrite / branch switch MUST establish a conservative
+                // A gross disk rewrite / branch switch MUST establish a conservative
                 // concurrency barrier for legacy `baseRev`-only callers too: advance
                 // `retained_rev_floor` AND break the file's incarnation so delayed pre-rewrite
                 // operations (including `PcRemove`) can NEVER silently clobber the rewritten doc!

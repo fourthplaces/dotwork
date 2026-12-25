@@ -522,10 +522,10 @@ impl SessionStore {
         let (commit, report, snap) = {
             let mut guard = self.write_session(session_id)?;
             let s = &mut *guard;
-            // M28 (`P1-03`): Enforce the single `.pc` disk admission gate (`.pc` extension +
-            // configured `paperclip.dirs` + `allowed_roots`) BEFORE committing any generic
-            // workspace transaction that touches `pc/*`!
-            if !s.is_archive_session() {
+            // Enforce the single `.pc` disk admission gate (`.pc` extension + configured
+            // `paperclip.dirs` + `allowed_roots`) BEFORE committing any disk-backed workspace
+            // transaction that touches `pc/*` (memory-only sessions allow companion sources).
+            if !s.is_archive_session() && s.pc_disk_base_dir().is_some() {
                 for pc_ws_path in &tx_pc_paths {
                     let rel = pc_ws_path.strip_prefix("pc/").unwrap_or(pc_ws_path.as_str());
                     s.validate_pc_disk_admission(rel, &allowed_roots)?;

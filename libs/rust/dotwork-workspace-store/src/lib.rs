@@ -21,7 +21,8 @@ pub use arena::{prune_orphan_spills, CandidateBlobArena};
 pub use disk_tx::{
     apply_disk_batch_atomic_two_phase, apply_disk_batch_atomic_with_journal_checked,
     check_no_unresolved_dest_owner_locked, check_no_unresolved_dest_owner_readonly,
-    recover_pending_disk_tx_if_present, DiskBatchOp, DiskTxCasCommitMarker, PreparedDiskTxCommit,
+    read_head_commit_info_strict, recover_pending_disk_tx_if_present, DiskBatchOp,
+    DiskTxCasCommitMarker, PreparedDiskTxCommit,
 };
 pub use error::StoreError;
 pub use faults::{

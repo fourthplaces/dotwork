@@ -610,21 +610,6 @@ pub(super) async fn drive_bridge_ws(
                     crate::observe::ParticipantKind::Tool,
                     origin,
                 );
-                let expected_rev = match history_routes::parse_optional_expected_rev(&req) {
-                    Ok(r) => r,
-                    Err(err) => {
-                        let reply = json!({
-                            "type": "refactor_pc_reply",
-                            "id": req_id,
-                            "ok": false,
-                            "error": err,
-                        });
-                        if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
-                            break;
-                        }
-                        continue;
-                    }
-                };
                 let dry_run = match req.get("dryRun") {
                     None => false,
                     Some(Value::Bool(b)) => *b,
@@ -639,6 +624,28 @@ pub(super) async fn drive_bridge_ws(
                             break;
                         }
                         continue;
+                    }
+                };
+                // `paperclip-lsp`'s `/ws` `refactor_pc` bridge encodes an unset `expectedRev`
+                // as `0u64` (e.g., `didRenameFiles` and dry-run previews); treat `0` as `None`
+                // while rejecting negative/non-integer values.
+                let expected_rev = if req.get("expectedRev").and_then(Value::as_u64) == Some(0) {
+                    None
+                } else {
+                    match history_routes::parse_optional_expected_rev(&req) {
+                        Ok(r) => r,
+                        Err(err) => {
+                            let reply = json!({
+                                "type": "refactor_pc_reply",
+                                "id": req_id,
+                                "ok": false,
+                                "error": err,
+                            });
+                            if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                                break;
+                            }
+                            continue;
+                        }
                     }
                 };
                 let include_snapshot = match req.get("includeSnapshot") {

@@ -213,56 +213,12 @@ pub use dotwork_workspace_store::{
 const LEGACY_JOURNAL_FILE: &str = "journal.jsonl";
 const MAX_COMMITTED_TX_RING: usize = 64;
 
-/// Strictly read `head.json`'s `(generation, last_committed_tx_id, committed_tx_ids)`:
-/// - `Ok(None)` ONLY when `head.json` does not exist (`NotFound`).
-/// - `Err(...)` when `head.json` exists but is unreadable, corrupt, or structurally invalid (e.g.
-///   missing required `live_beat_id` / `live_tree_sha256` such as `{}`).
+/// Strictly read `head.json`'s `(generation, last_committed_tx_id, committed_tx_ids)` via Organ 2
+/// (`dotwork_workspace_store::read_head_commit_info_strict`).
 pub fn read_head_commit_info_strict(
     dir: &Path,
 ) -> Result<Option<(u64, Option<String>, Vec<String>)>, String> {
-    #[derive(Deserialize)]
-    struct HeadGenCheck {
-        #[serde(default)]
-        generation: u64,
-        live_beat_id: String,
-        live_tree_sha256: String,
-        #[serde(default)]
-        refs: Option<BTreeMap<String, String>>,
-        #[serde(default, rename = "refsV2")]
-        refs_v2: Option<BTreeMap<String, RefEntryV2>>,
-        #[serde(default)]
-        last_committed_tx_id: Option<String>,
-        #[serde(default)]
-        committed_tx_ids: Vec<String>,
-    }
-    let path = dir.join("head.json");
-    match fs::read(&path) {
-        Ok(raw) => {
-            let parsed: HeadGenCheck = serde_json::from_slice(&raw)
-                .map_err(|e| format!("corrupt head.json at {}: {e}", path.display()))?;
-            if parsed.live_beat_id.trim().is_empty() || parsed.live_tree_sha256.trim().is_empty() {
-                return Err(format!(
-                    "corrupt head.json at {}: missing live beat or tree identity",
-                    path.display()
-                ));
-            }
-            let ctx = format!(" at {}", path.display());
-            let _ = decode_head_refs(
-                parsed.generation,
-                &parsed.live_beat_id,
-                parsed.refs,
-                parsed.refs_v2,
-                &ctx,
-            )?;
-            Ok(Some((
-                parsed.generation,
-                parsed.last_committed_tx_id,
-                parsed.committed_tx_ids,
-            )))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("read {}: {e}", path.display())),
-    }
+    dotwork_workspace_store::read_head_commit_info_strict(dir)
 }
 
 pub fn read_head_generation_strict(dir: &Path) -> Result<Option<u64>, String> {
