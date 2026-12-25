@@ -41,6 +41,7 @@ export type StudioCommandContext = {
   duplicateSelectedPcNode?: () => boolean | void;
   startCompareBefore?: () => boolean | void;
   endCompareBefore?: () => void;
+  toggleCodeExport?: () => boolean | void;
 };
 
 export type StudioCommandDescriptor = {
@@ -271,6 +272,14 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       release: ({ endCompareBefore }) => {
         endCompareBefore?.();
       },
+    },
+    {
+      id: 'view.code_export',
+      label: 'Code & Export',
+      category: 'View',
+      shortcut: 'Mod+Shift+E',
+      when: 'workspace',
+      run: ({ toggleCodeExport }) => toggleCodeExport?.() === true,
     },
     {
       id: 'view.toggle_preview',

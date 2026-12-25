@@ -1,0 +1,133 @@
+// Universal Engine-Aware Code & Export Drawer (`CodeExportDrawerView`) `.machine`:
+// Owns open/closed lifecycle, format & multi-file tab switching, async loading/error/ready
+// states, and copy/download dispatch across all built-in and custom engines.
+
+context codeExportDrawer (layer: ui) {
+  struct CedFormatInput {
+    id: string,
+    label: string,
+    filename: string,
+    binary: bool,
+  }
+
+  struct CedFileInput {
+    filename: string,
+    language: string,
+    code: string,
+  }
+
+  struct CedFormatRowView {
+    id: string,
+    label: string,
+    active: bool,
+    isBinary: bool,
+  }
+
+  struct CedFileRowView {
+    filename: string,
+    language: string,
+    active: bool,
+  }
+
+  struct CedUiView {
+    open: bool,
+    loading: bool,
+    hasError: bool,
+    isBinary: bool,
+    hasMultipleFiles: bool,
+    copied: bool,
+    title: string,
+    subtitle: string,
+    activeFilename: string,
+    codeText: string,
+    binarySummary: string,
+    errorText: string,
+    metaText: string,
+    copyLabel: string,
+    downloadLabel: string,
+    formats: CedFormatRowView[],
+    files: CedFileRowView[],
+  }
+
+  in opened(
+    title: string,
+    subtitle: string,
+    formats: CedFormatInput[],
+    activeFormatId: string,
+  )
+  in closed
+  in formatClicked(id: string)
+  in fileClicked(filename: string)
+  in artifactLoaded(
+    formatId: string,
+    files: CedFileInput[],
+    activeFilename: string,
+    isBinary: bool,
+    binarySummary: string,
+    metaText: string,
+  )
+  in artifactFailed(formatId: string, error: string)
+  in copyClicked
+  in downloadClicked
+
+  pub fact cedFormatRequested(emitFormatId: string)
+  pub fact cedCopyRequested(emitText: string)
+  pub fact cedDownloadRequested(emitFormatId: string, emitFilename: string)
+  pub fact cedClosed
+
+  machine flow {
+    data {
+      title: string = "Code & Export"
+      subtitle: string = ""
+      formats: CedFormatInput[] = []
+      activeFormatId: string = ""
+      files: CedFileInput[] = []
+      activeFilename: string = ""
+      isBinary: bool = false
+      binarySummary: string = ""
+      errorText: string = ""
+      metaText: string = ""
+      copied: bool = false
+      emitFormatId: string = ""
+      emitText: string = ""
+      emitFilename: string = ""
+    }
+
+    states initial closed {
+      closed {
+        on opened -> open.loading emit pub cedFormatRequested(emitFormatId) | stay
+      }
+
+      open {
+        initial loading
+
+        on closed -> closed emit pub cedClosed
+        on formatClicked -> open.loading emit pub cedFormatRequested(emitFormatId) | stay
+
+        loading {
+          on artifactLoaded -> open.readyText | open.readyBinary | stay
+          on artifactFailed -> open.error | stay
+        }
+
+        readyText {
+          on fileClicked
+          on copyClicked -> stay emit pub cedCopyRequested(emitText)
+          on downloadClicked -> stay emit pub cedDownloadRequested(emitFormatId, emitFilename)
+        }
+
+        readyBinary {
+          on downloadClicked -> stay emit pub cedDownloadRequested(emitFormatId, emitFilename)
+        }
+
+        error {
+          on artifactLoaded -> open.readyText | open.readyBinary | stay
+        }
+      }
+    }
+
+    property "closed state always clears error text"
+    property "open states always have an active format"
+  }
+
+  pub view ui: CedUiView reads flow
+}

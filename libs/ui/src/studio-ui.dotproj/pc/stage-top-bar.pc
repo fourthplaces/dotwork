@@ -454,6 +454,7 @@ public component StageTopBarView {
   variant canCompare
   variant comparing
   variant compareLoading
+  variant codeExportOpen
   variant selfMenuOpen
   variant themeDark
   variant themeLight
@@ -477,6 +478,7 @@ public component StageTopBarView {
   signal takesClicked
   signal compareToggleClicked
   signal compareDismissClicked
+  signal codeExportClicked
   signal selfAvatarClicked
   signal themeDarkClicked
   signal themeLightClicked
@@ -1067,6 +1069,34 @@ public component StageTopBarView {
           on click -> compareToggleClicked
           icons.IconSplit(size: "sm")
         }
+      }
+
+      // Universal Code & Export Drawer trigger (`⇧⌘E`)
+      button codeExportBtn(type: "button", title: "Code & Export (⇧⌘E)", aria-label: "Code and Export", data-testid: "stage-code-export-btn") {
+        style {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 26px
+          height: 26px
+          borderRadius: theme.radiusPill
+          border: { width: 1px, style: solid, color: transparent }
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+        }
+        style variant hover {
+          background: theme.bgWellHover
+          color: theme.inkPrimary
+        }
+        style variant codeExportOpen {
+          background: theme.accentSoft
+          border: { width: 1px, style: solid, color: theme.accentBorder }
+          color: theme.inkPrimary
+        }
+        on click -> codeExportClicked
+        icons.IconCode(size: "sm")
       }
 
       // History Button + Popover + Takes Pill

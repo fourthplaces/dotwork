@@ -1511,6 +1511,65 @@ export class DotworkSessionClient {
     return this.dispatch('pc.selectEntry', { path }, origin);
   }
 
+  /** Read raw `.pc` source text for an entry file under `pc/`. */
+  async readPcFile(path: string): Promise<string | null> {
+    const clean = path.replace(/^\/+/, '').replace(/^pc\//, '');
+    if (!clean) return null;
+    try {
+      const res = await this.http(`${this.endpoint}/pc/${encodeURI(clean)}`, {
+        method: 'GET',
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as { ok?: boolean; content?: string };
+      return body.ok && typeof body.content === 'string' ? body.content : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Compile the session's active (or specified) `.pc` entry to readable multi-target code
+   * (`react`, `swiftui`, `compose`, `tokens:css`, `tokens:json`, `tokens:ts`, `tokens:swift`).
+   */
+  async compilePcTarget(
+    target: string,
+    entry?: string | null,
+    packageName?: string,
+  ): Promise<{
+    entry: string;
+    target: string;
+    files: Array<{ filename: string; language: string; code: string }>;
+    emittedComponents: string[];
+    diagnostics: unknown[];
+  } | null> {
+    const qs = new URLSearchParams();
+    qs.set('target', target);
+    if (entry) qs.set('entry', entry.replace(/^\/+/, '').replace(/^pc\//, ''));
+    if (packageName) qs.set('package', packageName);
+    const res = await this.http(`${this.endpoint}/pc/compile?${qs.toString()}`, {
+      method: 'GET',
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      entry?: string;
+      target?: string;
+      files?: Array<{ filename: string; language: string; code: string }>;
+      emittedComponents?: string[];
+      diagnostics?: unknown[];
+    };
+    if (!res.ok || !body.ok || !Array.isArray(body.files)) {
+      throw new Error(body.error ?? `Failed to compile target "${target}" (HTTP ${res.status})`);
+    }
+    return {
+      entry: body.entry ?? entry ?? '',
+      target: body.target ?? target,
+      files: body.files,
+      emittedComponents: Array.isArray(body.emittedComponents) ? body.emittedComponents : [],
+      diagnostics: Array.isArray(body.diagnostics) ? body.diagnostics : [],
+    };
+  }
+
   /** Create or overwrite a `.pc` source file under `pc/` (supports nested folders). */
   async writePcFile(path: string, content: string): Promise<boolean> {
     const clean = path.replace(/^\/+/, '').replace(/^pc\//, '');

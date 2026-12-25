@@ -1,0 +1,35 @@
+mount CodeExportDrawerView to codeExportDrawer.flow {
+  open <- ui.open
+  loading <- ui.loading
+  hasError <- ui.hasError
+  isBinary <- ui.isBinary
+  hasMultipleFiles <- ui.hasMultipleFiles
+  copied <- ui.copied
+  title <- ui.title
+  subtitle <- ui.subtitle
+  activeFilename <- ui.activeFilename
+  codeText <- ui.codeText
+  binarySummary <- ui.binarySummary
+  errorText <- ui.errorText
+  metaText <- ui.metaText
+  copyLabel <- ui.copyLabel
+  downloadLabel <- ui.downloadLabel
+
+  on closed -> closed
+  on copyClicked -> copyClicked
+  on downloadClicked -> downloadClicked
+
+  each formatsSlot <- ui.formats (key: id) as CedFormatChip {
+    label <- row.label
+    active <- row.active
+    isBinary <- row.isBinary
+    on clicked -> formatClicked(id: row.id)
+  }
+
+  each filesSlot <- ui.files (key: filename) as CedFileTab {
+    filename <- row.filename
+    language <- row.language
+    active <- row.active
+    on clicked -> fileClicked(filename: row.filename)
+  }
+}

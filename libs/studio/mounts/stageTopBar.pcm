@@ -23,6 +23,7 @@ mount StageTopBarView to stageTopBar.flow {
   canCompare <- ui.canCompare
   comparing <- ui.comparing
   compareLoading <- ui.compareLoading
+  codeExportOpen <- ui.codeExportOpen
   selfMenuOpen <- ui.selfMenuOpen
   themeDark <- ui.themeDark
   themeLight <- ui.themeLight
@@ -76,6 +77,7 @@ mount StageTopBarView to stageTopBar.flow {
   on takesClicked -> takesClicked
   on compareToggleClicked -> compareToggleClicked
   on compareDismissClicked -> compareDismissClicked
+  on codeExportClicked -> codeExportClicked
   on selfAvatarClicked -> selfAvatarClicked
   on themeDarkClicked -> themeDarkClicked
   on themeLightClicked -> themeLightClicked

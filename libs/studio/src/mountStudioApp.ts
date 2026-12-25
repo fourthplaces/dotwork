@@ -22,7 +22,11 @@ import {
   type RendererCommand,
   type StageHost,
 } from '@dotwork/stage-protocol';
-import { createStudioViewportShell, createStudioWorkspace } from '@dotwork/ui/metal';
+import {
+  createStudioViewportShell,
+  createStudioWorkspace,
+  mountCodeExportDrawerView,
+} from '@dotwork/ui/metal';
 import { buildEscapeContext, decideEscapeCore } from './app/designerCore.ts';
 import { registerEnginePluginMeta } from './app/inspector.ts';
 import { selectActiveProject } from './app/selectors.ts';
@@ -54,6 +58,7 @@ import type { WorkspaceChannelClient } from './session/channelClient.ts';
 import { DotworkSessionClient } from './session/client.ts';
 import { createCompiledPayloadHydrator } from './session/compiledPayload.ts';
 import { createCanvasCompareController } from './session/canvasCompareController.ts';
+import { createCodeExportDrawerController } from './session/codeExportDrawerController.ts';
 import { buildStudioFocus, captureCanvasPngAsync } from './session/focusAndPatch.ts';
 import { createHistoryReelController } from './session/historyReelController.ts';
 import { createPcActions } from './session/pcActions.ts';
@@ -537,6 +542,37 @@ export function mountDotworkStudio(
     isHistoryReelActive: () => historyReel.isActive(),
   });
 
+  const capturePreviewPngAsyncImpl = async (): Promise<string | null> => {
+    const host = hostRef.current;
+    if (typeof host?.captureFrame === 'function') {
+      const captured = await host.captureFrame({ format: 'png' }).catch(() => null);
+      return captured?.dataUrl ?? null;
+    }
+    const candidate = resolveSurfaceCanvas(machine.getState().stage.activeCanvasId);
+    if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
+    return captureCanvasPngAsync(candidate);
+  };
+
+  const exportDotworkImpl = async (): Promise<ExportDotworkResult | null> => {
+    await holdTransformCommitter?.whenIdle();
+    if (sessionClient) return sessionClient.exportDotwork();
+    return null;
+  };
+
+  // Universal Engine-Aware Code & Export Drawer controller (`⇧⌘E` or Top Bar Code button)
+  const codeExport = createCodeExportDrawerController({
+    studio: machine,
+    engineRegistry,
+    getSessionClient: () => sessionClient,
+    getHost: () => hostRef.current,
+    getActivePcPath: () => {
+      const st = machine.getState();
+      return st.session.activePcPath ?? selectActiveProject(st)?.pcPath ?? projectRef.current.pcPath ?? null;
+    },
+    exportDotwork: exportDotworkImpl,
+    capturePreviewPngAsync: capturePreviewPngAsyncImpl,
+  });
+
   // Flush helpers & drag coordination
   const flushBufferedHostCommands = () => {
     if (bufferedHostCommands.length === 0) return;
@@ -648,13 +684,15 @@ export function mountDotworkStudio(
 
   const quickFindHostEl = document.createElement('div');
   const modalsHostEl = document.createElement('div');
+  const codeExportHostEl = document.createElement('div');
 
-  viewportShell.slots.content.set([homeHostEl, ws.root, quickFindHostEl, modalsHostEl]);
+  viewportShell.slots.content.set([homeHostEl, ws.root, quickFindHostEl, modalsHostEl, codeExportHostEl]);
   rootEl.replaceChildren(viewportEl);
 
   let prevSyncState: ReturnType<typeof machine.getState> | null = null;
   let prevHistorySnap: ReturnType<typeof historyReel.getSnapshot> | null = null;
   let prevCompareSnap: ReturnType<typeof canvasCompare.getSnapshot> | null = null;
+  let prevCodeExportSnap: ReturnType<typeof codeExport.getSnapshot> | null = null;
   let prevShellScreen: string | null = null;
   let prevCanvasInlineTextEdit: unknown = null;
   let prevCanvasMenu: unknown = null;
@@ -668,6 +706,7 @@ export function mountDotworkStudio(
       const st = machine.getState();
       const histSnap = historyReel.getSnapshot();
       const compareSnap = canvasCompare.getSnapshot();
+      const codeExportSnap = codeExport.getSnapshot();
       const shell = machine.contexts.studioShell.views.ui();
       const canvasUi = machine.contexts.canvas.views.ui();
       const prev = prevSyncState;
@@ -691,11 +730,13 @@ export function mountDotworkStudio(
         st.pipeline === prev.pipeline &&
         histSnap === prevHistorySnap &&
         compareSnap === prevCompareSnap &&
+        codeExportSnap === prevCodeExportSnap &&
         shell.screen === prevShellScreen;
 
       prevSyncState = st;
       prevHistorySnap = histSnap;
       prevCompareSnap = compareSnap;
+      prevCodeExportSnap = codeExportSnap;
       prevShellScreen = shell.screen;
       prevCanvasInlineTextEdit = canvasUi.inlineTextEdit;
       prevCanvasMenu = canvasUi.canvasMenu;
@@ -845,6 +886,7 @@ export function mountDotworkStudio(
     previewProvider,
     historyReel,
     compare: canvasCompare,
+    codeExport,
     attention: attentionActions,
     getSessionClient: () => sessionClient,
     getStageHost: () => hostRef.current,
@@ -1005,6 +1047,7 @@ export function mountDotworkStudio(
   overlaysBinder = createSessionOverlaysBinder(overlaysSlotEl, env);
   quickFindBinder = createQuickFindBinder(quickFindHostEl, env);
   modalsBinder = createModalsBinder(modalsHostEl, env);
+  const codeExportMount = mountCodeExportDrawerView(codeExportHostEl, codeExport.ctx, { scheduler });
 
   // Start Studio machine & open initial project
   machine.startHostEffects();
@@ -1054,6 +1097,10 @@ export function mountDotworkStudio(
 
   // Keyboard shortcuts
   const handleHistoryEscape = (): boolean => {
+    if (codeExport.isOpen()) {
+      codeExport.close();
+      return true;
+    }
     if (canvasCompare.isComparing()) {
       canvasCompare.dismiss();
       return true;
@@ -1085,6 +1132,7 @@ export function mountDotworkStudio(
     duplicateSelectedPcNode: pcActions.duplicateSelectedPcNode,
     startCompareBefore: () => canvasCompare.startHold(),
     endCompareBefore: () => canvasCompare.endHold(),
+    toggleCodeExport: () => codeExport.toggle(),
   }));
 
   // Viewport pointer presence + file drag-and-drop listeners
@@ -1335,6 +1383,7 @@ export function mountDotworkStudio(
 
   const unsubHistory = historyReel.subscribe(() => scheduleSync());
   const unsubCompare = canvasCompare.subscribe(() => scheduleSync(true));
+  const unsubCodeExport = codeExport.subscribe(() => scheduleSync(true));
   const unsubPayloadCompare = payloadHydrator.subscribeCompare(() => {
     canvasCompare.syncAvailability();
     scheduleSync();
@@ -1460,21 +1509,8 @@ export function mountDotworkStudio(
         return null;
       }
     },
-    async capturePreviewPngAsync(): Promise<string | null> {
-      const host = hostRef.current;
-      if (typeof host?.captureFrame === 'function') {
-        const captured = await host.captureFrame({ format: 'png' }).catch(() => null);
-        return captured?.dataUrl ?? null;
-      }
-      const candidate = resolveSurfaceCanvas(machine.getState().stage.activeCanvasId);
-      if (!candidate || candidate.width === 0 || candidate.height === 0) return null;
-      return captureCanvasPngAsync(candidate);
-    },
-    async exportDotwork(): Promise<ExportDotworkResult | null> {
-      await holdTransformCommitter?.whenIdle();
-      if (sessionClient) return sessionClient.exportDotwork();
-      return null;
-    },
+    capturePreviewPngAsync: capturePreviewPngAsyncImpl,
+    exportDotwork: exportDotworkImpl,
     executeCommand(commandId: string): boolean {
       return commandRegistry.execute(commandId, {
         state: machine.getState(),
@@ -1486,6 +1522,7 @@ export function mountDotworkStudio(
         duplicateSelectedPcNode: pcActions.duplicateSelectedPcNode,
         startCompareBefore: () => canvasCompare.startHold(),
         endCompareBefore: () => canvasCompare.endHold(),
+        toggleCodeExport: () => codeExport.toggle(),
       });
     },
     listCommands(): CommandListEntry[] {
@@ -1526,6 +1563,7 @@ export function mountDotworkStudio(
       unbindKeymap();
       unsubTelemetry();
       unsubPayloadCompare();
+      unsubCodeExport();
       unsubCompare();
       unsubHistory();
       unsubMachine();
@@ -1543,8 +1581,10 @@ export function mountDotworkStudio(
       overlaysBinder?.dispose();
       quickFindBinder?.dispose();
       modalsBinder?.dispose();
+      codeExportMount.destroy();
       ws.destroy();
       viewportShell.destroy();
+      codeExport.dispose();
       canvasCompare.dispose();
       historyReel.dispose();
       editCommitCtrl.dispose();

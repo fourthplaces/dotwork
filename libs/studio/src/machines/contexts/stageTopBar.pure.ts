@@ -38,6 +38,7 @@ export const stageTopBarPure = defineStageTopBarPure({
         data.compareLoading = ev.compareLoading;
         data.compareLabel = ev.compareLabel;
         data.compareTitle = ev.compareTitle;
+        data.codeExportOpen = ev.codeExportOpen;
         data.studioTheme = ev.studioTheme;
         data.studioDensity = ev.studioDensity;
         data.openPopover = ev.openPopover;
@@ -86,6 +87,7 @@ export const stageTopBarPure = defineStageTopBarPure({
       takesClicked: (_st, _ev, next) => next.stay(),
       compareToggleClicked: (_st, _ev, next) => next.stay(),
       compareDismissClicked: (_st, _ev, next) => next.stay(),
+      codeExportClicked: (_st, _ev, next) => next.stay(),
       selfAvatarClicked: (_st, _ev, next, data) => {
         data.emitPeerId = '__self__';
         return next.stay();
@@ -149,6 +151,7 @@ export const stageTopBarPure = defineStageTopBarPure({
         canCompare: d.canCompare,
         comparing: d.comparing,
         compareLoading: d.compareLoading,
+        codeExportOpen: d.codeExportOpen,
         selfMenuOpen: openPeerId === '__self__',
         themeDark: d.studioTheme === 'dark',
         themeLight: d.studioTheme === 'light',

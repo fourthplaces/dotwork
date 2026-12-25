@@ -1,0 +1,516 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+/**
+ * Pure Paperclip Universal Engine-Aware Code & Export Drawer (`CodeExportDrawerView`).
+ * Compiled directly to Direct-DOM via `pc-dom` + `paperclip-mount` (`.pcm`) with zero React.
+ */
+
+public component CedFormatChip {
+  prop label = ""
+  variant active
+  variant isBinary
+  signal clicked
+
+  render button root(type: "button", data-testid: "code-export-format-chip") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      height: 28px
+      padding: { x: theme.space03, y: 0 }
+      borderRadius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.borderHairline }
+      background: theme.bgWell
+      color: theme.inkSecondary
+      font: { family: inherit, size: theme.textMicro, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+      flexShrink: 0
+    }
+    style variant hover {
+      background: theme.bgWellHover
+      color: theme.inkPrimary
+    }
+    style variant active {
+      background: theme.accentSoft
+      border: { width: 1px, style: solid, color: theme.accentBorder }
+      color: theme.inkPrimary
+      font: { weight: 600 }
+    }
+    on click -> clicked
+
+    span binDot(aria-hidden: "true") {
+      style {
+        display: none
+        width: 5px
+        height: 5px
+        borderRadius: theme.radiusPill
+        background: theme.warn
+      }
+      style variant isBinary {
+        display: inline-block
+      }
+    }
+
+    span lbl {
+      text label
+    }
+  }
+}
+
+public component CedFileTab {
+  prop filename = ""
+  prop language = ""
+  variant active
+  signal clicked
+
+  render button root(type: "button", title: language, data-testid: "code-export-file-tab") {
+    style {
+      display: inline-flex
+      alignItems: center
+      height: 24px
+      padding: { x: theme.space03, y: 0 }
+      borderRadius: theme.radiusSm
+      border: { width: 1px, style: solid, color: transparent }
+      background: transparent
+      color: theme.inkMuted
+      font: { family: theme.fontMono, size: theme.textMicro, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+      flexShrink: 0
+    }
+    style variant hover {
+      background: theme.bgWell
+      color: theme.inkPrimary
+    }
+    style variant active {
+      background: theme.bgWellActive
+      border: { width: 1px, style: solid, color: theme.border }
+      color: theme.inkPrimary
+      font: { weight: 600 }
+    }
+    on click -> clicked
+
+    text filename
+  }
+}
+
+public component CodeExportDrawerView {
+  prop title = "Code & Export"
+  prop subtitle = ""
+  prop activeFilename = ""
+  prop codeText = ""
+  prop binarySummary = ""
+  prop errorText = ""
+  prop metaText = ""
+  prop copyLabel = "Copy"
+  prop downloadLabel = "Download"
+
+  variant open
+  variant loading
+  variant hasError
+  variant isBinary
+  variant hasMultipleFiles
+  variant copied
+
+  signal closed
+  signal copyClicked
+  signal downloadClicked
+
+  render div root {
+    style {
+      display: none
+      position: fixed
+      inset: 0
+      zIndex: 82
+    }
+    style variant open {
+      display: block
+    }
+
+    div backdrop(aria-hidden: "true", data-testid: "code-export-backdrop") {
+      style {
+        position: fixed
+        inset: 0
+        background: theme.bgBackdrop
+        backdropFilter: blur(4px)
+      }
+      on click -> closed
+    }
+
+    div drawer(role: "dialog", aria-modal: "true", aria-label: "Code and Export", data-testid: "code-export-drawer") {
+      style {
+        position: fixed
+        top: theme.inset
+        right: theme.inset
+        bottom: theme.inset
+        width: min(640px, 92vw)
+        zIndex: 83
+        display: flex
+        flexDirection: column
+        background: theme.bgSidecar
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        borderRadius: theme.radiusPanel
+        shadow: { x: 0, y: 24px, blur: 64px, color: theme.shadowOverlay }
+        color: theme.inkPrimary
+        overflow: hidden
+      }
+
+      // Header
+      div header {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space03
+          height: theme.panelHeadH
+          padding: { x: theme.space05, y: 0 }
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+          flexShrink: 0
+        }
+
+        div titleGroup {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space03
+            minWidth: 0
+          }
+
+          span titleIcon(aria-hidden: "true") {
+            style {
+              display: inline-flex
+              alignItems: center
+              color: theme.accent
+              flexShrink: 0
+            }
+            icons.IconCode(size: "sm")
+          }
+
+          strong titleEl {
+            style {
+              font: { size: theme.textCaption, weight: 600 }
+              color: theme.inkPrimary
+              whiteSpace: nowrap
+            }
+            text title
+          }
+
+          span subtitleEl {
+            style {
+              font: { family: theme.fontMono, size: theme.textMicro }
+              color: theme.inkMuted
+              overflow: hidden
+              textOverflow: ellipsis
+              whiteSpace: nowrap
+            }
+            text subtitle
+          }
+        }
+
+        button closeBtn(type: "button", title: "Close (Esc)", aria-label: "Close Code and Export", data-testid: "code-export-close-btn") {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 26px
+            height: 26px
+            borderRadius: theme.radiusSm
+            border: none
+            background: transparent
+            color: theme.inkMuted
+            cursor: pointer
+            padding: 0
+            flexShrink: 0
+          }
+          style variant hover {
+            background: theme.bgWellHover
+            color: theme.inkPrimary
+          }
+          on click -> closed
+          icons.IconClose(size: "sm")
+        }
+      }
+
+      // Format strip
+      div formatStrip(role: "tablist", aria-label: "Export formats", data-testid: "code-export-formats") {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space02
+          padding: { x: theme.space05, y: theme.space03 }
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+          overflowX: auto
+          flexShrink: 0
+        }
+        slot formatsSlot
+      }
+
+      // Optional multi-file sub-tabs (e.g. React `.pc.tsx` / `.pc.css` / `.pc.d.ts`)
+      div fileStrip(role: "tablist", aria-label: "Generated files", data-testid: "code-export-files") {
+        style {
+          display: none
+          alignItems: center
+          gap: theme.space02
+          padding: { x: theme.space05, y: theme.space02 }
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+          background: theme.bgPanelSubtle
+          overflowX: auto
+          flexShrink: 0
+        }
+        style variant hasMultipleFiles {
+          display: flex
+        }
+        slot filesSlot
+      }
+
+      // Content body
+      div body {
+        style {
+          flex: 1
+          minHeight: 0
+          display: flex
+          flexDirection: column
+          padding: theme.space04
+          overflow: hidden
+        }
+
+        div loadingBox(data-testid: "code-export-loading") {
+          style {
+            display: none
+            flex: 1
+            alignItems: center
+            justifyContent: center
+            color: theme.inkMuted
+            font: { size: theme.textSmall }
+          }
+          style variant loading {
+            display: flex
+          }
+          text "Compiling production export…"
+        }
+
+        div errorBox(data-testid: "code-export-error") {
+          style {
+            display: none
+            padding: theme.space04
+            borderRadius: theme.radiusMd
+            background: theme.dangerSoft
+            border: { width: 1px, style: solid, color: theme.dangerBorder }
+            color: theme.dangerInk
+            font: { size: theme.textSmall }
+            lineHeight: 1.5
+          }
+          style variant hasError {
+            display: block
+          }
+          text errorText
+        }
+
+        div binaryBox(data-testid: "code-export-binary") {
+          style {
+            display: none
+            flex: 1
+            flexDirection: column
+            alignItems: center
+            justifyContent: center
+            gap: theme.space04
+            padding: theme.space06
+            borderRadius: theme.radiusMd
+            background: theme.bgPanelSubtle
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+            textAlign: center
+          }
+          style variant isBinary {
+            display: flex
+          }
+          style variant loading {
+            display: none
+          }
+          style variant hasError {
+            display: none
+          }
+
+          span binIcon(aria-hidden: "true") {
+            style {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              width: 40px
+              height: 40px
+              borderRadius: theme.radiusPill
+              background: theme.accentSoft
+              color: theme.accent
+            }
+            icons.IconExport(size: "md")
+          }
+
+          strong binFile {
+            style {
+              font: { family: theme.fontMono, size: theme.textCaption, weight: 600 }
+              color: theme.inkPrimary
+            }
+            text activeFilename
+          }
+
+          p binSummary {
+            style {
+              margin: 0
+              maxWidth: 420px
+              font: { size: theme.textSmall }
+              color: theme.inkSecondary
+              lineHeight: 1.55
+            }
+            text binarySummary
+          }
+        }
+
+        pre codeBox(data-testid: "code-export-code") {
+          style {
+            display: block
+            flex: 1
+            minHeight: 0
+            margin: 0
+            padding: theme.space04
+            borderRadius: theme.radiusMd
+            background: theme.bgPanelSubtle
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+            color: theme.inkPrimary
+            font: { family: theme.fontMono, size: theme.textMicro }
+            lineHeight: 1.55
+            overflow: auto
+            whiteSpace: pre
+            userSelect: text
+          }
+          style variant loading {
+            display: none
+          }
+          style variant hasError {
+            display: none
+          }
+          style variant isBinary {
+            display: none
+          }
+          text codeText
+        }
+      }
+
+      // Footer
+      div footer {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space03
+          padding: { x: theme.space05, y: theme.space03 }
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+          background: theme.bgPanel
+          flexShrink: 0
+        }
+
+        span metaEl(data-testid: "code-export-meta") {
+          style {
+            font: { family: theme.fontMono, size: theme.textMicro }
+            color: theme.inkMuted
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+            minWidth: 0
+          }
+          text metaText
+        }
+
+        div actions {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space02
+            flexShrink: 0
+          }
+
+          button copyBtn(type: "button", data-testid: "code-export-copy-btn") {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: theme.space02
+              height: 28px
+              padding: { x: theme.space03, y: 0 }
+              borderRadius: theme.radiusSm
+              border: { width: 1px, style: solid, color: theme.border }
+              background: theme.bgWell
+              color: theme.inkPrimary
+              font: { family: inherit, size: theme.textMicro, weight: 600 }
+              cursor: pointer
+            }
+            style variant hover {
+              background: theme.bgWellHover
+            }
+            style variant copied {
+              background: theme.liveSoft
+              border: { width: 1px, style: solid, color: theme.live }
+              color: theme.live
+            }
+            style variant isBinary {
+              display: none
+            }
+            on click -> copyClicked
+
+            span copyIcon(aria-hidden: "true") {
+              style {
+                display: inline-flex
+                alignItems: center
+              }
+              style variant copied {
+                display: none
+              }
+              icons.IconCopy(size: "xs")
+            }
+
+            span checkIcon(aria-hidden: "true") {
+              style {
+                display: none
+                alignItems: center
+              }
+              style variant copied {
+                display: inline-flex
+              }
+              icons.IconCheck(size: "xs")
+            }
+
+            span copyLbl {
+              text copyLabel
+            }
+          }
+
+          button downloadBtn(type: "button", data-testid: "code-export-download-btn") {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: theme.space02
+              height: 28px
+              padding: { x: theme.space04, y: 0 }
+              borderRadius: theme.radiusSm
+              border: { width: 1px, style: solid, color: theme.accentBorder }
+              background: theme.accentSoft
+              color: theme.inkPrimary
+              font: { family: inherit, size: theme.textMicro, weight: 600 }
+              cursor: pointer
+            }
+            style variant hover {
+              background: theme.accentSoftHover
+            }
+            on click -> downloadClicked
+
+            icons.IconExport(size: "xs")
+            span dlLbl {
+              text downloadLabel
+            }
+          }
+        }
+      }
+    }
+  }
+}

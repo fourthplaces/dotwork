@@ -108,6 +108,7 @@ context stageTopBar (layer: ui) {
     canCompare: bool,
     comparing: bool,
     compareLoading: bool,
+    codeExportOpen: bool,
     selfMenuOpen: bool,
     themeDark: bool,
     themeLight: bool,
@@ -186,6 +187,7 @@ context stageTopBar (layer: ui) {
     compareLoading: bool,
     compareLabel: string,
     compareTitle: string,
+    codeExportOpen: bool,
     studioTheme: "dark" | "light" | "atelier",
     studioDensity: "default" | "compact",
     openPopover: "none" | "state" | "history" | "peer",
@@ -212,6 +214,7 @@ context stageTopBar (layer: ui) {
   in takesClicked
   in compareToggleClicked
   in compareDismissClicked
+  in codeExportClicked
   in selfAvatarClicked
   in themeDarkClicked
   in themeLightClicked
@@ -237,6 +240,7 @@ context stageTopBar (layer: ui) {
   pub fact stbTakesOpened
   pub fact stbCompareToggled
   pub fact stbCompareDismissed
+  pub fact stbCodeExportRequested
   pub fact stbPeerMenuToggled(emitPeerId: string)
   pub fact stbPeerFollowToggled(emitPeerId: string)
   pub fact stbThemeSelected(emitTheme: "dark" | "light" | "atelier")
@@ -278,6 +282,7 @@ context stageTopBar (layer: ui) {
       compareLoading: bool = false
       compareLabel: string = "Previous edit"
       compareTitle: string = "Compare Before / After (Hold \\ or Click)"
+      codeExportOpen: bool = false
       studioTheme: "dark" | "light" | "atelier" = "dark"
       studioDensity: "default" | "compact" = "default"
       openPopover: "none" | "state" | "history" | "peer" = "none"
@@ -314,6 +319,7 @@ context stageTopBar (layer: ui) {
         on takesClicked -> stay emit pub stbTakesOpened
         on compareToggleClicked -> stay emit pub stbCompareToggled
         on compareDismissClicked -> stay emit pub stbCompareDismissed
+        on codeExportClicked -> stay emit pub stbCodeExportRequested
         on selfAvatarClicked -> stay emit pub stbPeerMenuToggled(emitPeerId)
         on themeDarkClicked -> stay emit pub stbThemeSelected(emitTheme)
         on themeLightClicked -> stay emit pub stbThemeSelected(emitTheme)

@@ -298,6 +298,18 @@ export const PANELS = [
     outDir: 'libs/ui/src/mounts/inlineSelectionPrompt',
   },
   {
+    name: 'codeExportDrawer',
+    rootComponent: 'CodeExportDrawerView',
+    exportFn: 'mountCodeExportDrawerView',
+    pc: 'libs/ui/src/studio-ui.dotproj/pc/code-export-drawer.pc',
+    pcDomImport: '../../studio-ui.dotproj/pc/code-export-drawer.pc.dom.ts',
+    cssImport: '../../studio-ui.dotproj/pc/code-export-drawer.pc.css',
+    machines: ['libs/studio/machines/codeExportDrawer.machine', 'libs/studio/machines/types.machine'],
+    pcm: 'libs/studio/mounts/codeExportDrawer.pcm',
+    rail: 'libs/studio/rails/codeExportDrawer.rail',
+    outDir: 'libs/ui/src/mounts/codeExportDrawer',
+  },
+  {
     name: 'stageDockTrays',
     rootComponent: 'StageDockTraysView',
     exportFn: 'mountStageDockTraysView',
