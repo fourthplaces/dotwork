@@ -294,6 +294,8 @@ describe('Phase 7 Vite 7-module split: PcDepGraph & 4-identity HMR (Gates A21 & 
     let currentSessionId = 'sess-1';
     let currentTree = 'tree-1';
     let currentTsx = 'export function Card() { return "v1"; }';
+    let goneSessionId: string | null = null;
+    let seen404ForOldSession = false;
 
     const mockServer = http.createServer((req, res) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -333,6 +335,12 @@ describe('Phase 7 Vite 7-module split: PcDepGraph & 4-identity HMR (Gates A21 & 
         return;
       }
       if (req.method === 'GET' && url.pathname.endsWith('/events')) {
+        if (goneSessionId && url.pathname.includes(`/${goneSessionId}/events`)) {
+          seen404ForOldSession = true;
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Session not found' }));
+          return;
+        }
         sseOpenCount += 1;
         res.writeHead(200, {
           'content-type': 'text/event-stream',
@@ -458,9 +466,26 @@ describe('Phase 7 Vite 7-module split: PcDepGraph & 4-identity HMR (Gates A21 & 
         'surgical HMR update after session_closed reconnect',
       );
 
-      // 4. Closing Vite server MUST cleanly close the replacement SSE stream (no leak)
+      // 4. Simulate hard daemon restart: drop stream and return 404 for the old session ID on /events
+      const oldSid = currentSessionId;
+      goneSessionId = oldSid;
+      sseStreams[1]!.end();
+      await waitFor(() => sseCloseCount >= 2, 'second SSE stream dropped on daemon restart');
+      // After oldSid returns 404 on /events reconnect, overlay detaches -> next load opens sess-3!
+      await waitFor(() => seen404ForOldSession, 'overlay observes 404 on stale session /events');
+      currentTree = 'tree-4';
+      currentTsx = 'export function Card() { return "v4-after-restart"; }';
+      const loadedAfterRestart = await plugin.load?.(cardAbs);
+      assert.ok(
+        typeof loadedAfterRestart === 'string' && loadedAfterRestart.includes('v4-after-restart'),
+        'next load after daemon restart 404 must open a fresh session cleanly',
+      );
+      assert.equal(openCount, 3, `expected fresh session after ${oldSid} disappeared on restart`);
+      await waitFor(() => sseOpenCount === 3, 'third SSE connection after daemon restart');
+
+      // 5. Closing Vite server MUST cleanly close the latest SSE stream (no leak)
       httpEmitter.emit('close');
-      await waitFor(() => sseCloseCount >= 2, 'replacement SSE stream teardown on Vite close');
+      await waitFor(() => sseCloseCount >= 3, 'latest SSE stream teardown on Vite close');
     } finally {
       httpEmitter.emit('close');
       for (const s of sseStreams) {

@@ -1451,7 +1451,7 @@ impl SessionStore {
             session_id,
             actor,
             &label,
-            base_rev,
+            base_rev.or_else(|| (current_rev > 0).then_some(current_rev)),
             state_ops,
             policy,
             None,

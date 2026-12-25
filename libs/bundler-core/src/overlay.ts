@@ -1042,6 +1042,7 @@ export class DraftOverlayController {
     (async () => {
       let backoffMs = 250;
       let hasConnectedOnce = false;
+      let consecutiveConnectFailures = 0;
       const reconcileAfterGap = async (forceNotifyOnPaths: boolean) => {
         const prevManifest = this.getManifest();
         const prevTree = this.effectiveTreeSha();
@@ -1171,7 +1172,7 @@ export class DraftOverlayController {
       while (!ctrl.signal.aborted) {
         try {
           const res = await fetch(url, { headers, signal: ctrl.signal });
-          if (res.status === 401 || res.status === 403 || res.status === 410) {
+          if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) {
             this.notify({
               kind: 'session_closed',
               treeSha256: this.effectiveTreeSha(),
@@ -1187,6 +1188,7 @@ export class DraftOverlayController {
             throw new Error(`SSE status ${res.status}`);
           }
           backoffMs = 250;
+          consecutiveConnectFailures = 0;
           await reconcileAfterGap(hasConnectedOnce);
           hasConnectedOnce = true;
           const reader = res.body.getReader();
@@ -1507,6 +1509,19 @@ export class DraftOverlayController {
           }
         } catch {
           if (ctrl.signal.aborted) break;
+          consecutiveConnectFailures += 1;
+          if (consecutiveConnectFailures >= 3) {
+            this.notify({
+              kind: 'session_closed',
+              treeSha256: this.effectiveTreeSha(),
+              mode: this.getMode(),
+              changedPaths: [],
+              refName: this.refName,
+              sessionId: this.daemon.sessionId,
+            });
+            ctrl.abort();
+            break;
+          }
         }
         if (ctrl.signal.aborted) break;
         await new Promise<void>((resolve) => {

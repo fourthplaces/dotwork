@@ -49,11 +49,16 @@ pub(super) async fn run_vision(
 pub(super) async fn session_events(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+) -> Response {
+    if store.session_incarnation(&id).is_none() {
+        return err_json(StatusCode::NOT_FOUND, format!("Session `{id}` not found."));
+    }
     let rx = store.subscribe();
     let ready_id = id.clone();
     let ready = stream::once(async move {
-        Ok(Event::default().data(json!({ "type": "ready", "sessionId": ready_id }).to_string()))
+        Ok::<Event, Infallible>(
+            Event::default().data(json!({ "type": "ready", "sessionId": ready_id }).to_string()),
+        )
     });
     let filter_id = id;
     let store_for_sse = store.clone();
@@ -87,7 +92,9 @@ pub(super) async fn session_events(
             }
         }
     });
-    Sse::new(ready.chain(updates)).keep_alive(KeepAlive::default())
+    Sse::new(ready.chain(updates))
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1096,6 +1103,24 @@ mod tests {
             crate::channel_routes::event_topic("deferred_batch_rejected"),
             Some(FeedTopic::Docs),
             "live /channel WS forwarding must include deferred_batch_rejected under Docs"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_events_returns_404_for_unknown_session() {
+        use axum::extract::{Path, State};
+        use axum::http::StatusCode;
+
+        let store = crate::sessions::SessionStore::new(
+            crate::LlmDesignerProvider::from_env(),
+            crate::AutoVisionProvider::disabled(),
+            false,
+        );
+        let resp = super::session_events(State(store), Path("nonexistent-session".to_string())).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "GET /events for a missing session (e.g. after daemon restart) must return 404"
         );
     }
 }

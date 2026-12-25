@@ -498,13 +498,11 @@ fn p4_uc05_deferred_batch_error_isolation_and_epoch_bump_rejection() {
         .unwrap();
     assert!(matches!(r_c.status, ReconcileStatus::Deferred { .. }));
 
+    let switched_src =
+        "target html\npublic component BrandNew { render section { text \"switched branch\" } }\n";
+    fs::write(proj.join("pc/a.pc"), switched_src).unwrap();
     let _ = store
-        .ingest_disk_pc_change(
-            &sid,
-            "a.pc",
-            "target html\npublic component BrandNew { render section { text \"switched branch\" } }\n",
-            true,
-        )
+        .ingest_disk_pc_change(&sid, "a.pc", switched_src, true)
         .expect("gross rewrite epoch bump");
 
     let mut saw_c_rejected = false;
@@ -519,5 +517,73 @@ fn p4_uc05_deferred_batch_error_isolation_and_epoch_bump_rejection() {
     assert!(
         saw_c_rejected,
         "UC-05: epoch bump must emit deferred_batch_rejected for dropped queued batches"
+    );
+
+    // 3. Deferred batch with `base_rev: None` must capture `current_rev` at deferral time so
+    //    when the lease holder commits during the lease and releases, the stale deferred batch
+    //    is Blocked (`deferred_batch_rejected`) instead of silently overwriting the holder's work!
+    let lease3 = store
+        .acquire_lease(&sid, &human, FieldPath::parse("pc/a.pc"), 60_000)
+        .unwrap();
+    let agent_d = Actor::from_origin("agent-d");
+    let r_d = store
+        .reconcile_batch(
+            &sid,
+            agent_d,
+            "agent-d omits baseRev while human holds lease",
+            None,
+            vec![StateOp::PcReplace {
+                path: "pc/a.pc".into(),
+                content: "target html\npublic component BrandNew { render section { text \"stale agent-d\" } }\n"
+                    .into(),
+            }],
+            ConflictPolicy::DeferOnLease,
+        )
+        .unwrap();
+    assert!(matches!(r_d.status, ReconcileStatus::Deferred { .. }));
+
+    // Lease holder commits an edit while holding the lease.
+    let holder_commit = store
+        .reconcile_batch(
+            &sid,
+            human.clone(),
+            "human commits while holding lease",
+            None,
+            vec![StateOp::PcReplace {
+                path: "pc/a.pc".into(),
+                content: "target html\npublic component BrandNew { render section { text \"human wins\" } }\n"
+                    .into(),
+            }],
+            ConflictPolicy::RejectOnConflict,
+        )
+        .unwrap();
+    assert!(matches!(holder_commit.status, ReconcileStatus::Committed { .. }));
+
+    // Releasing the lease replays `agent-d`, which MUST conflict against the holder's commit!
+    let replayed_d = store.release_lease(&sid, &lease3.id).unwrap();
+    assert_eq!(replayed_d.len(), 1);
+    assert!(
+        matches!(replayed_d[0].status, ReconcileStatus::Blocked { .. }),
+        "UC-05: deferred batch with base_rev:None must be Blocked after holder commits, got {:?}",
+        replayed_d[0].status
+    );
+    let final_src = store.read_pc_file(&sid, "a.pc").unwrap().unwrap();
+    assert!(
+        final_src.contains("human wins"),
+        "holder's edit must NOT be overwritten by stale deferred batch: {final_src}"
+    );
+    let mut saw_d_rejected = false;
+    while let Ok(ev) = ev_rx.try_recv() {
+        if ev.session_id == sid
+            && ev.event_type == "deferred_batch_rejected"
+            && ev.payload["label"].as_str()
+                == Some("agent-d omits baseRev while human holds lease")
+        {
+            saw_d_rejected = true;
+        }
+    }
+    assert!(
+        saw_d_rejected,
+        "UC-05: blocked deferred replay must emit deferred_batch_rejected"
     );
 }

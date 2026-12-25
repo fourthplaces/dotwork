@@ -1105,7 +1105,7 @@ impl SessionReconciler {
                             actor: actor.clone(),
                             label: label.to_string(),
                             ops: ops.to_vec(),
-                            base_rev,
+                            base_rev: base_rev.or_else(|| (current_rev > 0).then_some(current_rev)),
                             queued_at_ms: now_ms,
                         });
                     }
