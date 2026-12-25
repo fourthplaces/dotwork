@@ -669,27 +669,11 @@ impl SessionStore {
                                       rollback_snap: crate::sessions::commit_pipeline::SessionRollbackSnapshot,
                                       prev_take_abort,
                                       prev_side_state: crate::sessions::TakeSideStateSnapshot| {
-                let _ = s
-                    .workspace
-                    .history_mut()
-                    .rollback_failed_commit_with_undo(rollback_snap.prev_rev, rollback_snap.prev_undo);
                 s.workspace
                     .history_mut()
                     .rollback_failed_take_commit(prev_take_abort);
                 s.restore_take_side_state(prev_side_state);
-                s.designs = rollback_snap.prev_designs;
-                s.pc_entries = rollback_snap.prev_pc_entries;
-                s.html_cache = rollback_snap.prev_html_cache;
-                s.live_html_cache = rollback_snap.prev_live_html_cache;
-                s.mount_index = rollback_snap.prev_mount_index;
-                s.pc_ast_cache.get_mut().clear();
-                s.engine = rollback_snap.prev_engine;
-                s.render_module_id = rollback_snap.prev_render_module_id;
-                s.active_design_id = rollback_snap.prev_active_design_id;
-                s.last_style_id = rollback_snap.prev_last_style_id;
-                s.rev = rollback_snap.prev_rev;
-                s.restore_session_meta_from_workspace();
-                s.maybe_auto_compact_and_prune();
+                s.restore_rollback_snapshot(rollback_snap);
             };
 
             if res.mutated {

@@ -443,10 +443,8 @@ export function createHmrRouter(params: {
         existing.changedPaths.add(p);
       }
       existing.server = server;
-      existing.ev = {
-        ...ev,
-        changedPaths: Array.from(existing.changedPaths),
-      };
+      const kind = ev.kind === 'compare_toggled' && existing.ev.kind !== 'compare_toggled' ? existing.ev.kind : ev.kind;
+      existing.ev = { ...ev, kind, changedPaths: Array.from(existing.changedPaths) };
       existing.generation = gen;
     } else {
       const paths = new Set(ev.changedPaths);

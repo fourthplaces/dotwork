@@ -24,9 +24,11 @@ Concise orientation for AI coding agents and human contributors working in this 
 
 ---
 
-## Architecture Map (22 Rust Crates + Zero-Leak Walls)
+## Architecture Map (24 Rust Crates + Zero-Leak Walls)
 
-### Rust Workspace (`libs/rust/` — 21 Workspace Crates + Tauri Desktop)
+### Rust Workspace (`libs/rust/` — 23 Workspace Crates + Tauri Desktop)
+- **`dotwork-workspace-core`** — Pure, zero-I/O workspace domain types, revision/incarnation validation, reader visibility, and typed paths (Wall 15f).
+- **`dotwork-workspace-store`** — OS-boundary 2PC host-disk transactions (`disk_tx`), cross-process locks, single CAS publisher (`publish_cas_locked_with_healer`), and strict `head.json` reader (Wall 15g).
 - **`dotwork-runtime`** — Pure, zero-I/O, zero-GPU core IR, `.dotwork` bundle/skin schemas, expression evaluator, and safe `Player`. (`legacy-codecs` feature-gated off for `pkg-player` & `dotwork-player-ffi`.)
 - **`dotwork-brushwork`** — Pure, zero-I/O, zero-GPU peer Brushwork particle engine, `.dwpt` v1 binary painting codec, and single-source 4-pass WGSL shaders (`brushwork_strokes`, `bloom_h/v`, `present`).
 - **`dotwork-compiler`** — CPU-only WGSL → MSL/GLSL/SPIR-V/WGSL (`naga`), `portable-gpu` profile validator & `instanceLayout` generator, `.dotwork` ZIP/JSON exporter, stateless compile/check/inspect service, and in-process `oxc` TypeScript/TSX bundler (`code_bundler`). Zero `wgpu`, zero `paperclip`.

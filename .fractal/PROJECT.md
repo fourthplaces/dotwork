@@ -19,7 +19,7 @@
 - **Live Draft Take (`take/live-bar/*`):** Recoverable staging ref over real disk files; never silently outranks newer disk edits.
 
 ## 3. Organ Map (Authoritative Source: `AGENTS.md` & `scripts/check-walls.mjs`)
-21 Rust workspace crates (`libs/rust/`) + 1 Tauri desktop crate (`designers/dotwork-desktop/src-tauri/`), 16 TypeScript packages/designers (`libs/*`, `designers/*`), pure Metal+JSC Apple SDK (`libs/swift/`), and Rust-JNI + Kotlin/Compose + GLES 3.0 Android SDK (`libs/android/`) — guarded by Walls 1–27 + Wall 28 bundle hygiene in `scripts/check-walls.mjs` & `scripts/check-bundle-hygiene.mjs`.
+23 Rust workspace crates (`libs/rust/`, including Organ 1 `dotwork-workspace-core` and Organ 2 `dotwork-workspace-store`) + 1 Tauri desktop crate (`designers/dotwork-desktop/src-tauri/`), 16 TypeScript packages/designers (`libs/*`, `designers/*`), pure Metal+JSC Apple SDK (`libs/swift/`), and Rust-JNI + Kotlin/Compose + GLES 3.0 Android SDK (`libs/android/`) — guarded by Walls 1–27, 29–31 + Wall 28 bundle hygiene in `scripts/check-walls.mjs` & `scripts/check-bundle-hygiene.mjs`.
 
 ## 4. Project-Specific Lints & Mechanical Commands (`$0` First)
 ```sh

@@ -1,8 +1,8 @@
 //! Atomic `InstalledWorkspace` snapshot/swap unit, `CollaborationDelta`, and `AdmissionEnvelope`.
 //!
-//! Every workspace-mutating planner computes candidate state against a cloned `InstalledWorkspace`
-//! and commits through the unified persistence coordinator, then installs the replacement state
-//! atomically under one short write guard.
+//! Workspace-mutating planners that adopt the atomic swap path compute candidate state against a
+//! cloned `InstalledWorkspace`, commit through the persistence coordinator, and install the
+//! replacement state atomically under one short write guard.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;

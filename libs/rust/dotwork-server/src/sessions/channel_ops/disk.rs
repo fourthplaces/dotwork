@@ -499,9 +499,6 @@ impl SessionStore {
                 (Some(prev), Some(curr)) => prev != curr,
                 _ => false,
             };
-            if git_head_changed {
-                s.last_git_head = current_git_head;
-            }
 
             let old_doc = old_src
                 .as_deref()
@@ -752,8 +749,11 @@ impl SessionStore {
                 s.commit_workspace_preserving_provenance(disk_tx)?
             };
             let _ = &durability_warning;
-            // Apply epoch bump, lease revocation, roster/reconciler ID remaps, and anchor
+            // Apply git HEAD update, epoch bump, lease revocation, ID remaps, and anchor
             // reattachment strictly AFTER both disk publication AND workspace commit succeed!
+            if git_head_changed {
+                s.last_git_head = current_git_head;
+            }
             let mut revoked_lease_count = 0usize;
             if is_gross_rewrite {
                 s.epoch = s.epoch.saturating_add(1);

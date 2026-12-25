@@ -599,8 +599,7 @@ pub(crate) fn schedule_volatile_expiry(store: Arc<SessionStore>, workspace_id: S
     use tokio::sync::Notify;
 
     struct SweepEntry {
-        earliest_ms: u64,
-        latest_ms: u64,
+        deadlines_ms: std::collections::BTreeSet<u64>,
         notify: Arc<Notify>,
     }
 
@@ -619,21 +618,20 @@ pub(crate) fn schedule_volatile_expiry(store: Arc<SessionStore>, workspace_id: S
     let spawn_notify = {
         let mut guard = map.lock();
         if let Some(entry) = guard.get_mut(&workspace_id) {
-            if target_ms > entry.latest_ms {
-                entry.latest_ms = target_ms;
-            }
-            if target_ms < entry.earliest_ms {
-                entry.earliest_ms = target_ms;
+            let prev_earliest = entry.deadlines_ms.first().copied();
+            entry.deadlines_ms.insert(target_ms);
+            if prev_earliest.is_none_or(|e| target_ms < e) {
                 entry.notify.notify_one();
             }
             None
         } else {
             let notify = Arc::new(Notify::new());
+            let mut deadlines_ms = std::collections::BTreeSet::new();
+            deadlines_ms.insert(target_ms);
             guard.insert(
                 workspace_id.clone(),
                 SweepEntry {
-                    earliest_ms: target_ms,
-                    latest_ms: target_ms,
+                    deadlines_ms,
                     notify: notify.clone(),
                 },
             );
@@ -647,7 +645,9 @@ pub(crate) fn schedule_volatile_expiry(store: Arc<SessionStore>, workspace_id: S
         loop {
             let next_wake = {
                 let guard = map.lock();
-                guard.get(&workspace_id).map(|e| e.earliest_ms)
+                guard
+                    .get(&workspace_id)
+                    .and_then(|e| e.deadlines_ms.first().copied())
             };
             let Some(earliest_ms) = next_wake else {
                 break;
@@ -667,12 +667,10 @@ pub(crate) fn schedule_volatile_expiry(store: Arc<SessionStore>, workspace_id: S
             let mut guard = map.lock();
             match guard.get_mut(&workspace_id) {
                 Some(entry) => {
-                    if entry.latest_ms <= after_now {
+                    entry.deadlines_ms.retain(|&ts| ts > after_now);
+                    if entry.deadlines_ms.is_empty() {
                         guard.remove(&workspace_id);
                         break;
-                    }
-                    if entry.earliest_ms <= after_now {
-                        entry.earliest_ms = entry.latest_ms;
                     }
                 }
                 None => break,
