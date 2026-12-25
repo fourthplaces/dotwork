@@ -719,17 +719,22 @@ impl SessionReconciler {
     }
 
     /// Invalidate all active leases and prior-epoch undo entries on a workspace `epoch` bump
-    /// (e.g. `git checkout` / branch switch / gross external rewrite).
-    pub fn invalidate_for_epoch_bump(&mut self) -> Vec<FieldLease> {
-        let revoked: Vec<FieldLease> = self.leases.values().cloned().collect();
-        self.leases.clear();
-        self.pending_deferred.clear();
+    /// (e.g. `git checkout` / branch switch / gross external rewrite), returning both revoked
+    /// leases and every dropped deferred batch so callers emit explicit `deferred_batch_rejected`
+    /// notifications instead of silently dropping queued agent edits (`UC-05`).
+    pub fn invalidate_for_epoch_bump(&mut self) -> (Vec<FieldLease>, Vec<DeferredBatch>) {
+        let mut dropped_deferred = std::mem::take(&mut self.pending_deferred);
+        let mut revoked = Vec::with_capacity(self.leases.len());
+        for (_, mut lease) in std::mem::take(&mut self.leases) {
+            dropped_deferred.extend(std::mem::take(&mut lease.deferred));
+            revoked.push(lease);
+        }
         for entry in &mut self.entries {
             entry.undone = true;
             entry.forward_ops.clear();
             entry.inverse_ops.clear();
         }
-        revoked
+        (revoked, dropped_deferred)
     }
 
     /// Invalidate stale per-session undo/redo `inverse_ops` after a global workspace history

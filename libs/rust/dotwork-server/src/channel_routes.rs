@@ -1391,6 +1391,7 @@ async fn handle_channel_command(
             let lease = store
                 .acquire_channel_lease(workspace_id, session_id, FieldPath::parse(path_str), ttl_ms)
                 .map_err(map_err)?;
+            schedule_volatile_expiry(store.clone(), workspace_id.to_string(), ttl_ms.clamp(1_000, 300_000));
             Ok(json!({ "lease": lease }))
         }
         "lease.steal" => {

@@ -1172,6 +1172,14 @@ export class DraftOverlayController {
         try {
           const res = await fetch(url, { headers, signal: ctrl.signal });
           if (res.status === 401 || res.status === 403 || res.status === 410) {
+            this.notify({
+              kind: 'session_closed',
+              treeSha256: this.effectiveTreeSha(),
+              mode: this.getMode(),
+              changedPaths: [],
+              refName: this.refName,
+              sessionId: this.daemon.sessionId,
+            });
             ctrl.abort();
             break;
           }
@@ -1205,6 +1213,14 @@ export class DraftOverlayController {
               }
               const evType = (parsed.eventType as string | undefined) ?? sseFrame.event;
               if (evType === 'session_closed' || evType === 'revoke' || evType === 'session_revoked') {
+                this.notify({
+                  kind: 'session_closed',
+                  treeSha256: this.effectiveTreeSha(),
+                  mode: this.getMode(),
+                  changedPaths: [],
+                  refName: this.refName,
+                  sessionId: this.daemon.sessionId,
+                });
                 ctrl.abort();
                 break;
               }

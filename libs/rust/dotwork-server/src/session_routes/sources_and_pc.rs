@@ -1898,7 +1898,16 @@ pub(super) fn write_standards_for_root(
     if let Err(msg) = store.check_path_allowed(&toml_path) {
         return err_json(StatusCode::FORBIDDEN, msg);
     }
-    let existing_text = std::fs::read_to_string(&toml_path).unwrap_or_default();
+    let existing_text = match std::fs::read_to_string(&toml_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return err_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to read existing {}: {e}", toml_path.display()),
+            );
+        }
+    };
     let snippet = standards.to_toml_snippet();
     let updated_text = upsert_paperclip_lint_toml_section(&existing_text, &snippet);
     if let Err(e) = crate::mutation::write_artifact_files_locked(&[(

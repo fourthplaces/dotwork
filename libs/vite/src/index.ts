@@ -257,6 +257,14 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
         server.watcher?.add?.(dir);
       }
       const unsub = ctrl.onUpdate((ev) => {
+        if (ev.kind === 'session_closed') {
+          if (overlay === ctrl) {
+            overlay = null;
+            initPromise = null;
+            daemon = null;
+          }
+          return;
+        }
         void hmrRouter.enqueueSurgicalHmr(server, ev);
       });
 

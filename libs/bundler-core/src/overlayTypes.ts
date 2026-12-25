@@ -71,7 +71,7 @@ export interface CompiledPcModule {
 }
 
 export interface OverlayUpdateEvent {
-  kind: 'draft_updated' | 'draft_saved' | 'draft_discarded' | 'compare_toggled';
+  kind: 'draft_updated' | 'draft_saved' | 'draft_discarded' | 'compare_toggled' | 'session_closed';
   treeSha256: string;
   mode: OverlayViewMode;
   changedPaths: string[];

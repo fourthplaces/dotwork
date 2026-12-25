@@ -760,7 +760,20 @@ impl SessionStore {
             let mut revoked_lease_count = 0usize;
             if is_gross_rewrite {
                 s.epoch = s.epoch.saturating_add(1);
-                revoked_lease_count = s.reconciler.invalidate_for_epoch_bump().len();
+                let (revoked_leases, dropped_deferred) = s.reconciler.invalidate_for_epoch_bump();
+                revoked_lease_count = revoked_leases.len();
+                for batch in dropped_deferred {
+                    s.outbox.enqueue_event(
+                        "deferred_batch_rejected",
+                        commit.rev,
+                        json!({
+                            "actor": batch.actor,
+                            "label": batch.label,
+                            "baseRev": batch.base_rev,
+                            "reason": "workspace epoch bumped (gross external rewrite / branch switch)",
+                        }),
+                    );
+                }
             }
             if !id_remap.is_empty() {
                 s.roster.get_mut().apply_id_remap(clean, &id_remap);

@@ -398,3 +398,126 @@ fn p4_reader_graph_view_installed_workspace_swap_and_unified_deadline_timer() {
     assert!(admin_view.authorized_refs().contains_key("take/alice-priv"));
     assert!(admin_view.authorized_refs().contains_key("explore/legacy-sys"));
 }
+
+#[test]
+fn p4_uc05_deferred_batch_error_isolation_and_epoch_bump_rejection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().to_path_buf();
+    let proj = base.join("proj-uc05");
+    write_project(&proj);
+
+    let store = make_store(vec![base.clone()]);
+    let mut ev_rx = store.subscribe();
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(proj.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let human = Actor::from_origin("human");
+    let agent_a = Actor::from_origin("agent-a");
+    let agent_b = Actor::from_origin("agent-b");
+    let path = FieldPath::from_workspace_path("pc/a.pc");
+
+    // 1. Failing deferred batch (invalid AST op on nonexistent node) followed by a valid batch:
+    //    Agent A must emit `deferred_batch_rejected` with `reason`, AND Agent B must STILL commit!
+    let lease = store.acquire_lease(&sid, &human, path.clone(), 50).unwrap();
+    let r_a = store
+        .reconcile_batch(
+            &sid,
+            agent_a,
+            "agent-a bad ast edit",
+            Some(1),
+            vec![StateOp::PcReplace {
+                path: "pc/a.pc".into(),
+                content: "target html\npublic component Broken {{{".into(),
+            }],
+            ConflictPolicy::DeferOnLease,
+        )
+        .unwrap();
+    assert!(matches!(r_a.status, ReconcileStatus::Deferred { .. }));
+
+    let r_b = store
+        .reconcile_batch(
+            &sid,
+            agent_b,
+            "agent-b valid edit",
+            Some(1),
+            vec![StateOp::PcReplace {
+                path: "pc/a.pc".into(),
+                content: "target html\npublic component A { render div { text \"agent-b-survived\" } }\n"
+                    .into(),
+            }],
+            ConflictPolicy::DeferOnLease,
+        )
+        .unwrap();
+    assert!(matches!(r_b.status, ReconcileStatus::Deferred { .. }));
+
+    let _ = store
+        .drive_expired_deadlines(&sid, lease.expires_at_ms + 100)
+        .unwrap();
+
+    let after = store.read_pc_file(&sid, "a.pc").unwrap().unwrap();
+    assert!(
+        after.contains("agent-b-survived"),
+        "UC-05: valid second deferred batch MUST still commit after first batch errors, got: {after}"
+    );
+    let mut saw_a_rejected = false;
+    while let Ok(ev) = ev_rx.try_recv() {
+        if ev.session_id == sid
+            && ev.event_type == "deferred_batch_rejected"
+            && ev.payload["label"].as_str() == Some("agent-a bad ast edit")
+            && ev.payload["reason"].as_str().is_some()
+        {
+            saw_a_rejected = true;
+        }
+    }
+    assert!(
+        saw_a_rejected,
+        "UC-05: failing deferred batch must emit deferred_batch_rejected with reason"
+    );
+
+    // 2. Epoch bump (e.g. git checkout / gross external rewrite) while an agent edit is queued
+    //    must emit explicit `deferred_batch_rejected` instead of silently clearing the queue!
+    let _lease2 = store.acquire_lease(&sid, &human, path, 60_000).unwrap();
+    let agent_c = Actor::from_origin("agent-c");
+    let r_c = store
+        .reconcile_batch(
+            &sid,
+            agent_c,
+            "agent-c queued before checkout",
+            None,
+            vec![StateOp::PcReplace {
+                path: "pc/a.pc".into(),
+                content: "target html\npublic component A { render div { text \"agent-c\" } }\n"
+                    .into(),
+            }],
+            ConflictPolicy::DeferOnLease,
+        )
+        .unwrap();
+    assert!(matches!(r_c.status, ReconcileStatus::Deferred { .. }));
+
+    let _ = store
+        .ingest_disk_pc_change(
+            &sid,
+            "a.pc",
+            "target html\npublic component BrandNew { render section { text \"switched branch\" } }\n",
+            true,
+        )
+        .expect("gross rewrite epoch bump");
+
+    let mut saw_c_rejected = false;
+    while let Ok(ev) = ev_rx.try_recv() {
+        if ev.session_id == sid
+            && ev.event_type == "deferred_batch_rejected"
+            && ev.payload["label"].as_str() == Some("agent-c queued before checkout")
+        {
+            saw_c_rejected = true;
+        }
+    }
+    assert!(
+        saw_c_rejected,
+        "UC-05: epoch bump must emit deferred_batch_rejected for dropped queued batches"
+    );
+}

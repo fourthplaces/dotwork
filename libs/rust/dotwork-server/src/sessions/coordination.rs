@@ -327,7 +327,7 @@ impl SessionStore {
             let actor = batch.actor;
             let label = batch.label;
             let base_rev = batch.base_rev;
-            let outcome = self.reconcile_batch_core_inner(
+            match self.reconcile_batch_core_inner(
                 session_id,
                 actor.clone(),
                 &label,
@@ -341,21 +341,41 @@ impl SessionStore {
                 // M33 (`P0-01`/`P0-02`): Deferred batches were already canonicalized before
                 // deferral; replay them verbatim without re-normalizing paths.
                 true,
-            )?;
-            if let ReconcileStatus::Blocked { ref conflicts } = outcome.status {
-                self.emit(
-                    session_id,
-                    "deferred_batch_rejected",
-                    outcome.rev,
-                    json!({
-                        "actor": actor,
-                        "label": label,
-                        "baseRev": base_rev,
-                        "conflicts": conflicts,
-                    }),
-                );
+            ) {
+                Ok(outcome) => {
+                    if let ReconcileStatus::Blocked { ref conflicts } = outcome.status {
+                        self.emit(
+                            session_id,
+                            "deferred_batch_rejected",
+                            outcome.rev,
+                            json!({
+                                "actor": actor,
+                                "label": label,
+                                "baseRev": base_rev,
+                                "conflicts": conflicts,
+                            }),
+                        );
+                    }
+                    replayed.push(outcome);
+                }
+                Err(err) => {
+                    let cur_rev = self
+                        .read_session(session_id)
+                        .map(|s| s.rev)
+                        .unwrap_or_else(|_| base_rev.unwrap_or(0));
+                    self.emit(
+                        session_id,
+                        "deferred_batch_rejected",
+                        cur_rev,
+                        json!({
+                            "actor": actor,
+                            "label": label,
+                            "baseRev": base_rev,
+                            "reason": err,
+                        }),
+                    );
+                }
             }
-            replayed.push(outcome);
         }
         Ok(replayed)
     }
