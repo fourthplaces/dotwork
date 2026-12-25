@@ -1,0 +1,187 @@
+// Universal Side-by-Side Live Variations ("Try 3 Directions") `.machine`:
+// Owns open/closed lifecycle, direction steering input, 2/3/4 count selection,
+// state-scoped exploration polling (`after 450ms`), tile preview/favorite/checkpoint/retry/keep
+// orchestration, and staging proposal parity across all built-in and custom engines.
+
+context variationsGallery (layer: ui) {
+  struct VgTileInput {
+    id: string,
+    slot: u64,
+    origin: "exploration" | "staging",
+    status: "queued" | "running" | "ready" | "failed",
+    label: string,
+    subtitle: string,
+    previewUrl: string,
+    hasPreviewImage: bool,
+    previewing: bool,
+    favorited: bool,
+    canRetry: bool,
+    canDismiss: bool,
+    errorText: string,
+    checkpointARef: string,
+    checkpointALabel: string,
+    checkpointBRef: string,
+    checkpointBLabel: string,
+  }
+
+  struct VgTileRowView {
+    id: string,
+    slot: u64,
+    label: string,
+    subtitle: string,
+    previewUrl: string,
+    hasPreviewImage: bool,
+    isRunning: bool,
+    isReady: bool,
+    isFailed: bool,
+    isExploration: bool,
+    canFavorite: bool,
+    previewing: bool,
+    favorited: bool,
+    canRetry: bool,
+    canDismiss: bool,
+    errorText: string,
+    hasCheckpointA: bool,
+    checkpointARef: string,
+    checkpointALabel: string,
+    hasCheckpointB: bool,
+    checkpointBRef: string,
+    checkpointBLabel: string,
+    previewLabel: string,
+    keepLabel: string,
+  }
+
+  struct VgUiView {
+    open: bool,
+    running: bool,
+    promoting: bool,
+    hasError: bool,
+    hasTiles: bool,
+    canRoll: bool,
+    showDismissAll: bool,
+    count2: bool,
+    count3: bool,
+    count4: bool,
+    title: string,
+    targetBadge: string,
+    instruction: string,
+    statusText: string,
+    errorText: string,
+    rollBtnLabel: string,
+    tiles: VgTileRowView[],
+  }
+
+  in opened(
+    targetBadge: string,
+    canRoll: bool,
+    tiles: VgTileInput[],
+    autoRoll: bool,
+  )
+  in closed
+  in instructionChanged(value: string)
+  in count2Clicked
+  in count3Clicked
+  in count4Clicked
+  in rollClicked
+  in tilesSynced(tiles: VgTileInput[], allSettled: bool, statusText: string)
+  in rollFailed(error: string)
+  in tilePreviewClicked(id: string)
+  in tileFavoriteClicked(id: string)
+  in tileKeepClicked(id: string)
+  in tileCheckpointAClicked(id: string)
+  in tileCheckpointBClicked(id: string)
+  in tileRetryClicked(id: string)
+  in tileDismissClicked(id: string)
+  in dismissAllClicked
+  in promotionSettled(ok: bool, error: string)
+
+  pub fact vgRollRequested(
+    emitInstruction: string,
+    emitCount: u64,
+    emitBaseTileId: string,
+    emitLockCheckpoint: string,
+  )
+  pub fact vgPollTicked
+  pub fact vgPreviewToggled(emitTileId: string)
+  pub fact vgFavoriteToggled(emitTileId: string)
+  pub fact vgKeepRequested(emitTileId: string)
+  pub fact vgRetryRequested(emitSlot: u64)
+  pub fact vgTileDismissed(emitTileId: string)
+  pub fact vgDismissAllRequested
+  pub fact vgClosed
+
+  machine flow {
+    data {
+      targetBadge: string = ""
+      canRoll: bool = false
+      instruction: string = ""
+      count: u64 = 3
+      tiles: VgTileInput[] = []
+      statusText: string = ""
+      errorText: string = ""
+      emitInstruction: string = ""
+      emitCount: u64 = 3
+      emitBaseTileId: string = ""
+      emitLockCheckpoint: string = ""
+      emitTileId: string = ""
+      emitSlot: u64 = 0
+    }
+
+    states initial closed {
+      closed {
+        on opened -> open.running emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | open.ready | open.idle
+      }
+
+      open {
+        initial idle
+
+        on closed -> closed emit pub vgClosed
+        on instructionChanged
+        on count2Clicked
+        on count3Clicked
+        on count4Clicked
+        on rollClicked -> open.running emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
+        on tilesSynced -> open.ready | open.running | open.idle | stay
+        on dismissAllClicked -> open.idle emit pub vgDismissAllRequested
+
+        idle {}
+
+        running {
+          on_enter emit pub vgPollTicked
+          after 450ms -> open.running
+          on rollFailed -> open.error
+          on tilePreviewClicked -> stay emit pub vgPreviewToggled(emitTileId)
+          on tileFavoriteClicked -> stay emit pub vgFavoriteToggled(emitTileId)
+          on tileKeepClicked -> open.promoting emit pub vgKeepRequested(emitTileId) | stay
+          on tileCheckpointAClicked -> open.running emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
+          on tileCheckpointBClicked -> open.running emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
+          on tileRetryClicked -> open.running emit pub vgRetryRequested(emitSlot) | stay
+          on tileDismissClicked -> stay emit pub vgTileDismissed(emitTileId)
+        }
+
+        ready {
+          on tilePreviewClicked -> stay emit pub vgPreviewToggled(emitTileId)
+          on tileFavoriteClicked -> stay emit pub vgFavoriteToggled(emitTileId)
+          on tileKeepClicked -> open.promoting emit pub vgKeepRequested(emitTileId) | stay
+          on tileCheckpointAClicked -> open.running emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
+          on tileCheckpointBClicked -> open.running emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
+          on tileRetryClicked -> open.running emit pub vgRetryRequested(emitSlot) | stay
+          on tileDismissClicked -> stay emit pub vgTileDismissed(emitTileId)
+        }
+
+        promoting {
+          on promotionSettled -> closed emit pub vgClosed | open.error
+        }
+
+        error {
+          on tileRetryClicked -> open.running emit pub vgRetryRequested(emitSlot) | stay
+        }
+      }
+    }
+
+    property "closed state always clears error text"
+    property "count is always bounded between 2 and 4"
+  }
+
+  pub view ui: VgUiView reads flow
+}

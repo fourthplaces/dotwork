@@ -310,6 +310,18 @@ export const PANELS = [
     outDir: 'libs/ui/src/mounts/codeExportDrawer',
   },
   {
+    name: 'variationsGallery',
+    rootComponent: 'VariationsGalleryView',
+    exportFn: 'mountVariationsGalleryView',
+    pc: 'libs/ui/src/studio-ui.dotproj/pc/variations-gallery.pc',
+    pcDomImport: '../../studio-ui.dotproj/pc/variations-gallery.pc.dom.ts',
+    cssImport: '../../studio-ui.dotproj/pc/variations-gallery.pc.css',
+    machines: ['libs/studio/machines/variationsGallery.machine', 'libs/studio/machines/types.machine'],
+    pcm: 'libs/studio/mounts/variationsGallery.pcm',
+    rail: 'libs/studio/rails/variationsGallery.rail',
+    outDir: 'libs/ui/src/mounts/variationsGallery',
+  },
+  {
     name: 'stageDockTrays',
     rootComponent: 'StageDockTraysView',
     exportFn: 'mountStageDockTraysView',

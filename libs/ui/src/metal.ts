@@ -74,6 +74,7 @@ export { mountStageTopBarView } from './mounts/stageTopBar/index.ts';
 export { mountStageContextMenuView } from './mounts/stageContextMenu/index.ts';
 export { mountInlineSelectionPromptView } from './mounts/inlineSelectionPrompt/index.ts';
 export { mountCodeExportDrawerView } from './mounts/codeExportDrawer/index.ts';
+export { mountVariationsGalleryView } from './mounts/variationsGallery/index.ts';
 export { mountStageDockTraysView } from './mounts/stageDockTrays/index.ts';
 export { mountPcPropertiesView } from './mounts/pcProperties/index.ts';
 export { mountInspectorEngineView } from './mounts/inspectorEngine/index.ts';

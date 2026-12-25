@@ -26,6 +26,7 @@ import {
   createStudioViewportShell,
   createStudioWorkspace,
   mountCodeExportDrawerView,
+  mountVariationsGalleryView,
 } from '@dotwork/ui/metal';
 import { buildEscapeContext, decideEscapeCore } from './app/designerCore.ts';
 import { registerEnginePluginMeta } from './app/inspector.ts';
@@ -59,6 +60,7 @@ import { DotworkSessionClient } from './session/client.ts';
 import { createCompiledPayloadHydrator } from './session/compiledPayload.ts';
 import { createCanvasCompareController } from './session/canvasCompareController.ts';
 import { createCodeExportDrawerController } from './session/codeExportDrawerController.ts';
+import { createVariationsGalleryController } from './session/variationsGalleryController.ts';
 import { buildStudioFocus, captureCanvasPngAsync } from './session/focusAndPatch.ts';
 import { createHistoryReelController } from './session/historyReelController.ts';
 import { createPcActions } from './session/pcActions.ts';
@@ -573,6 +575,30 @@ export function mountDotworkStudio(
     capturePreviewPngAsync: capturePreviewPngAsyncImpl,
   });
 
+  // Universal Side-by-Side Live Variations ("Try 3 Directions") controller (`⇧⌘V` or Top Bar Sparkles)
+  const variationsGallery = createVariationsGalleryController({
+    studio: machine,
+    payloadHydrator,
+    getSessionClient: () => sessionClient,
+    getHost: () => hostRef.current,
+    getActivePcPath: () => {
+      const st = machine.getState();
+      return st.session.activePcPath ?? selectActiveProject(st)?.pcPath ?? projectRef.current.pcPath ?? null;
+    },
+    onSnapshotApplied: (snap) => syncSnapshotRef.current?.(snap),
+    onRecordRecentEdit: recordRecentEdit,
+    onPreviewVariation: (id) => {
+      void sessionClient?.previewVariation(id).catch(() => {});
+    },
+    onKeepVariation: (id, label) => {
+      recordRecentEdit({ kind: 'keep', target: label });
+      void sessionClient?.applyVariation(id).catch(() => {});
+    },
+    onDismissVariations: () => {
+      void sessionClient?.discardVariations().catch(() => {});
+    },
+  });
+
   // Flush helpers & drag coordination
   const flushBufferedHostCommands = () => {
     if (bufferedHostCommands.length === 0) return;
@@ -685,14 +711,23 @@ export function mountDotworkStudio(
   const quickFindHostEl = document.createElement('div');
   const modalsHostEl = document.createElement('div');
   const codeExportHostEl = document.createElement('div');
+  const variationsHostEl = document.createElement('div');
 
-  viewportShell.slots.content.set([homeHostEl, ws.root, quickFindHostEl, modalsHostEl, codeExportHostEl]);
+  viewportShell.slots.content.set([
+    homeHostEl,
+    ws.root,
+    quickFindHostEl,
+    modalsHostEl,
+    codeExportHostEl,
+    variationsHostEl,
+  ]);
   rootEl.replaceChildren(viewportEl);
 
   let prevSyncState: ReturnType<typeof machine.getState> | null = null;
   let prevHistorySnap: ReturnType<typeof historyReel.getSnapshot> | null = null;
   let prevCompareSnap: ReturnType<typeof canvasCompare.getSnapshot> | null = null;
   let prevCodeExportSnap: ReturnType<typeof codeExport.getSnapshot> | null = null;
+  let prevVariationsSnap: ReturnType<typeof variationsGallery.getSnapshot> | null = null;
   let prevShellScreen: string | null = null;
   let prevCanvasInlineTextEdit: unknown = null;
   let prevCanvasMenu: unknown = null;
@@ -707,6 +742,7 @@ export function mountDotworkStudio(
       const histSnap = historyReel.getSnapshot();
       const compareSnap = canvasCompare.getSnapshot();
       const codeExportSnap = codeExport.getSnapshot();
+      const variationsSnap = variationsGallery.getSnapshot();
       const shell = machine.contexts.studioShell.views.ui();
       const canvasUi = machine.contexts.canvas.views.ui();
       const prev = prevSyncState;
@@ -731,12 +767,14 @@ export function mountDotworkStudio(
         histSnap === prevHistorySnap &&
         compareSnap === prevCompareSnap &&
         codeExportSnap === prevCodeExportSnap &&
+        variationsSnap === prevVariationsSnap &&
         shell.screen === prevShellScreen;
 
       prevSyncState = st;
       prevHistorySnap = histSnap;
       prevCompareSnap = compareSnap;
       prevCodeExportSnap = codeExportSnap;
+      prevVariationsSnap = variationsSnap;
       prevShellScreen = shell.screen;
       prevCanvasInlineTextEdit = canvasUi.inlineTextEdit;
       prevCanvasMenu = canvasUi.canvasMenu;
@@ -759,6 +797,7 @@ export function mountDotworkStudio(
       ws.update({ previewMode: st.workspace.previewMode });
 
       canvasCompare.syncAvailability();
+      variationsGallery.syncFromStaging();
       homeLibraryBinder?.sync();
       stageBinder?.sync();
       topBarBinder?.sync();
@@ -887,6 +926,7 @@ export function mountDotworkStudio(
     historyReel,
     compare: canvasCompare,
     codeExport,
+    variations: variationsGallery,
     attention: attentionActions,
     getSessionClient: () => sessionClient,
     getStageHost: () => hostRef.current,
@@ -1048,6 +1088,7 @@ export function mountDotworkStudio(
   quickFindBinder = createQuickFindBinder(quickFindHostEl, env);
   modalsBinder = createModalsBinder(modalsHostEl, env);
   const codeExportMount = mountCodeExportDrawerView(codeExportHostEl, codeExport.ctx, { scheduler });
+  const variationsMount = mountVariationsGalleryView(variationsHostEl, variationsGallery.ctx, { scheduler });
 
   // Start Studio machine & open initial project
   machine.startHostEffects();
@@ -1097,6 +1138,10 @@ export function mountDotworkStudio(
 
   // Keyboard shortcuts
   const handleHistoryEscape = (): boolean => {
+    if (variationsGallery.isOpen()) {
+      variationsGallery.close();
+      return true;
+    }
     if (codeExport.isOpen()) {
       codeExport.close();
       return true;
@@ -1133,6 +1178,7 @@ export function mountDotworkStudio(
     startCompareBefore: () => canvasCompare.startHold(),
     endCompareBefore: () => canvasCompare.endHold(),
     toggleCodeExport: () => codeExport.toggle(),
+    toggleVariationsGallery: () => variationsGallery.toggle(),
   }));
 
   // Viewport pointer presence + file drag-and-drop listeners
@@ -1384,6 +1430,7 @@ export function mountDotworkStudio(
   const unsubHistory = historyReel.subscribe(() => scheduleSync());
   const unsubCompare = canvasCompare.subscribe(() => scheduleSync(true));
   const unsubCodeExport = codeExport.subscribe(() => scheduleSync(true));
+  const unsubVariations = variationsGallery.subscribe(() => scheduleSync(true));
   const unsubPayloadCompare = payloadHydrator.subscribeCompare(() => {
     canvasCompare.syncAvailability();
     scheduleSync();
@@ -1523,6 +1570,7 @@ export function mountDotworkStudio(
         startCompareBefore: () => canvasCompare.startHold(),
         endCompareBefore: () => canvasCompare.endHold(),
         toggleCodeExport: () => codeExport.toggle(),
+        toggleVariationsGallery: () => variationsGallery.toggle(),
       });
     },
     listCommands(): CommandListEntry[] {
@@ -1563,6 +1611,7 @@ export function mountDotworkStudio(
       unbindKeymap();
       unsubTelemetry();
       unsubPayloadCompare();
+      unsubVariations();
       unsubCodeExport();
       unsubCompare();
       unsubHistory();
@@ -1581,9 +1630,11 @@ export function mountDotworkStudio(
       overlaysBinder?.dispose();
       quickFindBinder?.dispose();
       modalsBinder?.dispose();
+      variationsMount.destroy();
       codeExportMount.destroy();
       ws.destroy();
       viewportShell.destroy();
+      variationsGallery.dispose();
       codeExport.dispose();
       canvasCompare.dispose();
       historyReel.dispose();

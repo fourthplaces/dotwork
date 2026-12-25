@@ -1,0 +1,444 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { RendererCommand, StageHost } from '@dotwork/stage-protocol';
+import { createStudioCommandRegistry } from '../src/commands/registry.ts';
+import {
+  buildVariationTilesFromExploration,
+  buildVariationTilesFromStaging,
+  parsePlayableThemePreviewSvg,
+  resolveExplorationTargetId,
+} from '../src/domains/variations/variationsCatalog.ts';
+import { createVariationsGalleryContext } from '../src/machines/contexts/variationsGallery.gen.ts';
+import { variationsGalleryPure } from '../src/machines/contexts/variationsGallery.pure.ts';
+import { createMachineGroup } from '../src/machines/runtime.ts';
+import type { DotworkSessionClient } from '../src/session/client.ts';
+import { createCompiledPayloadHydrator } from '../src/session/compiledPayload.ts';
+import { createVariationsGalleryController } from '../src/session/variationsGalleryController.ts';
+import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
+
+test('variationsCatalog resolves targets, builds staging & exploration tiles, and renders theme SVG previews', () => {
+  assert.equal(
+    resolveExplorationTargetId('custom/lottie', [
+      { targetId: 'html', availability: 'available' } as never,
+      { targetId: 'custom/lottie', availability: 'available' } as never,
+    ]),
+    'custom/lottie',
+  );
+  assert.equal(
+    resolveExplorationTargetId('unknown', [
+      { targetId: 'dotwork/brushwork', availability: 'available' } as never,
+    ]),
+    'dotwork/brushwork',
+  );
+
+  // Theme SVG preview renders real token colors from playable Paperclip JSON and ignores `theme.*` refs
+  const playable = JSON.stringify({
+    'theme.pc': 'public token {\n  bg: #1e1a16\n  surface: #28231d\n  ink: #f5efe6\n  accent: #dfa066\n}',
+    'screen.pc': 'public component Screen {\n  render div root { style { background: theme.bg } text "Atelier Hero" }\n}',
+  });
+  const svgUrl = parsePlayableThemePreviewSvg(playable, '1 · Warm Atelier (Split)');
+  assert.ok(svgUrl?.startsWith('data:image/svg+xml;charset=utf-8,'));
+  const decoded = decodeURIComponent(svgUrl!.slice('data:image/svg+xml;charset=utf-8,'.length));
+  assert.ok(decoded.includes('#1e1a16'));
+  assert.ok(decoded.includes('#dfa066'));
+  assert.ok(!decoded.includes('theme.bg'));
+  assert.ok(decoded.includes('Atelier Hero'));
+
+  // Staging proposals -> normalized tiles (excluding private proposals)
+  const stagingTiles = buildVariationTilesFromStaging({
+    previewingId: 'v2',
+    proposals: [
+      { id: 'v1', label: 'Warmer Paper', rationale: 'Softer contrast', patch: {} },
+      { id: 'v2', label: 'Compact Bento', rationale: 'Tighter grid', patch: {}, previewDataUrl: 'data:image/png;base64,AAA' },
+      { id: 'v3', label: 'Hidden', private: true, patch: {} },
+    ],
+  });
+  assert.equal(stagingTiles.length, 2);
+  assert.equal(stagingTiles[1]?.previewing, true);
+  assert.equal(stagingTiles[1]?.hasPreviewImage, true);
+  assert.equal(stagingTiles[0]?.canDismiss, true);
+
+  // Exploration snapshot -> normalized tiles with checkpoints & favorites
+  const exp = buildVariationTilesFromExploration(
+    {
+      explorationId: 'exp-1',
+      runs: [
+        {
+          runId: 'run-1',
+          slots: [
+            { slot: 0, attempt: 1, status: 'ready', candidateId: 'c1', latestRevision: 1 },
+            { slot: 1, attempt: 1, status: 'running' },
+          ],
+        },
+      ],
+      candidates: {
+        c1: [
+          {
+            id: 'c1',
+            revision: 1,
+            targetId: 'html',
+            label: '1 · Editorial (Split)',
+            readiness: 'ready',
+            artifacts: [
+              { digest: 'sha-poster', mediaType: 'image/png', byteLength: 100, role: 'poster', format: 'png', formatVersion: 1 },
+            ],
+            checkpoints: [
+              { ref: 'ckpt:layout', label: 'Keep layout' },
+              { ref: 'ckpt:style', label: 'Keep visual style' },
+            ],
+            continuation: 'ckpt:style',
+          },
+        ],
+      },
+      favorites: ['c1'],
+    },
+    {
+      previewingId: null,
+      resolvedPreviewUrls: new Map(),
+      artifactUrl: (d) => `/artifacts/${d}`,
+    },
+  );
+  assert.equal(exp.allSettled, false);
+  assert.equal(exp.tiles.length, 2);
+  assert.equal(exp.tiles[0]?.favorited, true);
+  assert.equal(exp.tiles[0]?.previewUrl, '/artifacts/sha-poster');
+  assert.equal(exp.tiles[0]?.checkpointA?.label, 'Keep layout');
+  assert.equal(exp.tiles[1]?.status, 'running');
+});
+
+test('variationsGallery.machine enforces properties, count bounds, checkpoint branching, and promotion lifecycle', () => {
+  const group = createMachineGroup();
+  const emitted: Array<{ fact: string; payload: Record<string, unknown> }> = [];
+  group.bus.subscribe((fact, payload) => emitted.push({ fact, payload }));
+
+  const ctx = createVariationsGalleryContext({
+    pure: variationsGalleryPure,
+    group,
+    enforceProperties: true,
+  });
+
+  assert.equal(ctx.getSnapshot().flow.state, 'closed');
+
+  // Opening with autoRoll=true enters open.running and emits vgRollRequested + vgPollTicked (on_enter)
+  const scheduledTimers: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
+  const fakeClock = {
+    now: () => 0,
+    setTimeout(fn: () => void, ms: number) {
+      const rec = { fn, ms, cancelled: false };
+      scheduledTimers.push(rec);
+      return () => {
+        rec.cancelled = true;
+      };
+    },
+  };
+  const pollGroup = createMachineGroup({ clock: fakeClock });
+  const pollFacts: string[] = [];
+  pollGroup.bus.subscribe((fact) => pollFacts.push(fact));
+  const pollCtx = createVariationsGalleryContext({
+    pure: variationsGalleryPure,
+    group: pollGroup,
+    enforceProperties: true,
+  });
+  pollCtx.in.opened({ targetBadge: 'html', canRoll: true, tiles: [], autoRoll: true });
+  assert.equal(pollCtx.getSnapshot().flow.state, 'open.running');
+  assert.ok(pollFacts.includes('variationsGallery/vgRollRequested'));
+  assert.ok(scheduledTimers.some((t) => t.ms === 450 && !t.cancelled));
+  const ticksBefore = pollFacts.filter((f) => f === 'variationsGallery/vgPollTicked').length;
+  // Firing the 450ms timer MUST re-enter open.running and emit vgPollTicked!
+  scheduledTimers.find((t) => t.ms === 450 && !t.cancelled)!.fn();
+  assert.equal(
+    pollFacts.filter((f) => f === 'variationsGallery/vgPollTicked').length,
+    ticksBefore + 1,
+  );
+  // In-flight running tiles keep canFavorite=false until ready
+  pollCtx.in.tilesSynced({
+    allSettled: false,
+    statusText: 'Synthesizing…',
+    tiles: [
+      {
+        id: 'slot:0',
+        slot: 0,
+        origin: 'exploration',
+        status: 'running',
+        label: 'Direction 1',
+        subtitle: 'Synthesizing direction…',
+        previewUrl: '',
+        hasPreviewImage: false,
+        previewing: false,
+        favorited: false,
+        canRetry: false,
+        canDismiss: false,
+        errorText: '',
+        checkpointARef: '',
+        checkpointALabel: '',
+        checkpointBRef: '',
+        checkpointBLabel: '',
+      },
+    ],
+  });
+  assert.equal(pollCtx.views.ui().tiles[0]?.canFavorite, false);
+  pollCtx.dispose();
+  pollGroup.dispose();
+
+  // Opening with autoRoll=true enters open.running and emits vgRollRequested
+  ctx.in.opened({ targetBadge: 'html', canRoll: true, tiles: [], autoRoll: true });
+  assert.equal(ctx.getSnapshot().flow.state, 'open.running');
+  assert.ok(emitted.some((e) => e.fact === 'variationsGallery/vgRollRequested' && e.payload.emitCount === 3));
+
+  // Switching count to 4 updates view cleanly
+  ctx.in.count4Clicked();
+  assert.equal(ctx.views.ui().count4, true);
+  assert.equal(ctx.views.ui().title, 'Try 4 Directions');
+
+  // Settled tiles transition to open.ready
+  ctx.in.tilesSynced({
+    allSettled: true,
+    statusText: '2 of 2 directions ready',
+    tiles: [
+      {
+        id: 'c1@1',
+        slot: 0,
+        origin: 'exploration',
+        status: 'ready',
+        label: '1 · Warm Atelier',
+        subtitle: 'html',
+        previewUrl: 'data:image/svg+xml;charset=utf-8,x',
+        hasPreviewImage: true,
+        previewing: false,
+        favorited: false,
+        canRetry: false,
+        canDismiss: false,
+        errorText: '',
+        checkpointARef: 'ckpt:layout',
+        checkpointALabel: 'Keep layout',
+        checkpointBRef: 'ckpt:style',
+        checkpointBLabel: 'Keep visual style',
+      },
+    ],
+  });
+  assert.equal(ctx.getSnapshot().flow.state, 'open.ready');
+
+  // Checkpoint A click emits vgRollRequested with lockCheckpoint
+  ctx.in.tileCheckpointAClicked({ id: 'c1@1' });
+  assert.equal(ctx.getSnapshot().flow.state, 'open.running');
+  const cpRoll = [...emitted].reverse().find((e) => e.fact === 'variationsGallery/vgRollRequested');
+  assert.equal(cpRoll?.payload.emitLockCheckpoint, 'ckpt:layout');
+  assert.equal(cpRoll?.payload.emitBaseTileId, 'c1@1');
+
+  // Keep transitions to open.promoting, promotionSettled(ok=true) closes cleanly
+  ctx.in.tileKeepClicked({ id: 'c1@1' });
+  assert.equal(ctx.getSnapshot().flow.state, 'open.promoting');
+  assert.equal(emitted.at(-1)?.fact, 'variationsGallery/vgKeepRequested');
+  ctx.in.promotionSettled({ ok: true, error: '' });
+  assert.equal(ctx.getSnapshot().flow.state, 'closed');
+  assert.equal(emitted.at(-1)?.fact, 'variationsGallery/vgClosed');
+
+  ctx.dispose();
+  group.dispose();
+});
+
+test('createVariationsGalleryController runs 3-direction exploration, renders previews, favorites, previews on canvas, and promotes', async () => {
+  const studio = createStudioRuntime({
+    autoStartHostEffects: false,
+    seed: {
+      projects: [
+        {
+          id: 'proj-var',
+          title: 'Hero App',
+          targetId: 'html',
+          surfaceKind: 'dom',
+          pcPath: 'pc/screen.pc',
+        },
+      ],
+      openProjectId: 'proj-var',
+    },
+  });
+  const hydrator = createCompiledPayloadHydrator();
+  const commands: RendererCommand[] = [];
+  const host = {
+    send(cmd: RendererCommand) {
+      commands.push(cmd);
+    },
+    dispose() {},
+  } as unknown as StageHost;
+  hydrator.apply({
+    compiled: { payload: { live: true } },
+    pcPath: 'pc/screen.pc',
+    projectId: 'proj-var',
+    host,
+    state: studio.getState(),
+    studio,
+  });
+  commands.length = 0;
+
+  let promotedId: string | null = null;
+  let favoritedCalls = 0;
+  const playableBytes = new TextEncoder().encode(
+    JSON.stringify({
+      'theme.pc': 'public token {\n  bg: #11161f\n  surface: #1b2230\n  ink: #eef2f6\n  accent: #6ec49c\n}',
+      'screen.pc': 'public component Screen { render div root { text "Fresh Direction" } }',
+    }),
+  );
+
+  const mockClient = {
+    explorationArtifactUrl: (digest: string) => `/exp/${digest}`,
+    async describeExplorations() {
+      return {
+        protocolVersion: 1,
+        workspaceId: 'proj-var',
+        rev: 1,
+        activeTarget: 'html',
+        taste: { version: 1, summary: '', keep: [], avoid: [], anchors: [] },
+        engines: [{ targetId: 'html', availability: 'available' }],
+      };
+    },
+    async startExploration(req: { count?: number }) {
+      return {
+        protocolVersion: 1,
+        explorationId: 'exp-42',
+        runId: 'run-1',
+        generation: 1,
+        targetId: 'html',
+        intent: 'generate',
+        fidelity: 'preview',
+        slots: Array.from({ length: req.count ?? 3 }, (_, slot) => ({
+          slot,
+          attempt: 1,
+          status: 'ready',
+          candidateId: `cand-${slot}`,
+          latestRevision: 1,
+        })),
+        baseEpoch: 1,
+        baseRev: 1,
+        baseTreeSha256: 'abc',
+        idempotentReplay: false,
+      };
+    },
+    async getExploration() {
+      return {
+        explorationId: 'exp-42',
+        runs: [
+          {
+            runId: 'run-1',
+            slots: [
+              { slot: 0, attempt: 1, status: 'ready', candidateId: 'cand-0', latestRevision: 1 },
+              { slot: 1, attempt: 1, status: 'ready', candidateId: 'cand-1', latestRevision: 1 },
+              { slot: 2, attempt: 1, status: 'ready', candidateId: 'cand-2', latestRevision: 1 },
+            ],
+          },
+        ],
+        candidates: {
+          'cand-0': [
+            {
+              id: 'cand-0',
+              revision: 1,
+              targetId: 'html',
+              label: '1 · Warm Editorial (Split)',
+              readiness: 'ready',
+              artifacts: [
+                { digest: 'd0', mediaType: 'application/json', byteLength: playableBytes.length, role: 'playable', format: 'dotwork.html.pc.v1', formatVersion: 1 },
+              ],
+              checkpoints: [{ ref: 'ckpt:0', label: 'Keep layout' }],
+              continuation: 'ckpt:0',
+              draftTakeRef: 'explore/exp-42/cand-0-r1',
+            },
+          ],
+          'cand-1': [
+            {
+              id: 'cand-1',
+              revision: 1,
+              targetId: 'html',
+              label: '2 · Midnight Bento',
+              readiness: 'ready',
+              artifacts: [],
+              checkpoints: [],
+              continuation: '',
+            },
+          ],
+          'cand-2': [
+            {
+              id: 'cand-2',
+              revision: 1,
+              targetId: 'html',
+              label: '3 · Daylight Minimal',
+              readiness: 'ready',
+              artifacts: [],
+              checkpoints: [],
+              continuation: '',
+            },
+          ],
+        },
+        favorites: [],
+      };
+    },
+    async compileHistoryBeat() {
+      return { payload: { previewedCandidate: 'cand-0' } };
+    },
+    async fetchExplorationArtifactBytes() {
+      return playableBytes;
+    },
+    async favoriteExplorationCandidate(_expId: string, candId: string) {
+      favoritedCalls += 1;
+      return [candId];
+    },
+    async promoteExplorationCandidate(req: { candidateId: string }) {
+      promotedId = req.candidateId;
+      return {
+        explorationId: 'exp-42',
+        candidateId: req.candidateId,
+        candidateRevision: 1,
+        committedRev: 2,
+        committedTreeSha256: 'def',
+        promotedAtMs: Date.now(),
+      };
+    },
+    async getSnapshot() {
+      return null;
+    },
+  } as unknown as DotworkSessionClient;
+
+  const gallery = createVariationsGalleryController({
+    studio,
+    payloadHydrator: hydrator,
+    getSessionClient: () => mockClient,
+    getHost: () => host,
+    getActivePcPath: () => 'pc/screen.pc',
+    onRecordRecentEdit: () => {},
+    onPreviewVariation: () => {},
+    onKeepVariation: () => {},
+    onDismissVariations: () => {},
+  });
+
+  // Open auto-rolls 3 directions and renders live theme SVG preview for cand-0
+  assert.equal(gallery.open(), true);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(gallery.getSnapshot().tiles.length, 3);
+  assert.equal(gallery.getSnapshot().tiles[0]?.hasPreviewImage, true);
+
+  // Favorite cand-0
+  gallery.ctx.in.tileFavoriteClicked({ id: 'cand-0@1' });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(favoritedCalls, 1);
+  assert.equal(gallery.getSnapshot().tiles[0]?.favorited, true);
+
+  // Preview cand-0 on canvas, then toggle off -> restores live payload!
+  gallery.ctx.in.tilePreviewClicked({ id: 'cand-0@1' });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal((commands.at(-1) as { payload: { previewedCandidate?: string } }).payload.previewedCandidate, 'cand-0');
+  gallery.ctx.in.tilePreviewClicked({ id: 'cand-0@1' });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal((commands.at(-1) as { payload: { live?: boolean } }).payload.live, true);
+
+  // Keep cand-0 -> promotes atomically and closes gallery
+  gallery.ctx.in.tileKeepClicked({ id: 'cand-0@1' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(promotedId, 'cand-0');
+  assert.equal(gallery.isOpen(), false);
+
+  // Verify `view.try_variations` (`Mod+Shift+V`) shortcut is registered
+  const cmds = createStudioCommandRegistry();
+  assert.equal(cmds.get('view.try_variations')?.shortcut, 'Mod+Shift+V');
+
+  gallery.dispose();
+  studio.dispose();
+});

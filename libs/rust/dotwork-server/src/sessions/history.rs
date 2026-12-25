@@ -2377,15 +2377,20 @@ impl SessionStore {
             let guard = self.read_session(session_id)?;
             let s = &*guard;
             let h = s.workspace.history();
+            let resolved_beat_id = h
+                .refs()
+                .get(beat_id)
+                .map(String::as_str)
+                .unwrap_or(beat_id);
             let view = h
-                .project_beat(beat_id)
+                .project_beat(resolved_beat_id)
                 .ok_or_else(|| format!("Unknown beat `{beat_id}`."))?;
             let requested = pc_path
                 .map(|p| p.trim_start_matches('/').trim_start_matches("pc/"))
                 .filter(|p| !p.is_empty());
             let resolved_rel = if let Some(rel) = requested {
                 let ws_live = format!("pc/{rel}");
-                let traced = h.trace_path_lineage(h.live_beat_id(), beat_id, &ws_live);
+                let traced = h.trace_path_lineage(h.live_beat_id(), resolved_beat_id, &ws_live);
                 traced.strip_prefix("pc/").unwrap_or(&traced).to_string()
             } else {
                 view.list_pc_rel_paths()

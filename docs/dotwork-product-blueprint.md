@@ -52,8 +52,8 @@ Auditing Dotwork Studio against the **Direct + Dial** standard tracks 9 universa
 
 ### Tier 2 — The AI-First Edge
 
-5. **Universal Side-by-Side Live Variations ("Try 3 Directions")** — **`HORIZON`**
-   - Variation staging exists in Brushwork/chat; universal 2–4 live multi-engine variation tiles remain a Horizon item.
+5. **Universal Side-by-Side Live Variations ("Try 3 Directions")** — **`SHIPPED`**
+   - Universal Paperclip Metal side-by-side variations gallery (`VariationsGalleryView`, `variationsGallery.machine` with state-scoped `after 450ms` polling, `variationsGallery.pcm`/`.rail`, `variationsCatalog.ts`, `createVariationsGalleryController`) triggered from Top Bar `stage-variations-btn` or `⇧⌘V` (`view.try_variations`). Bridges both the Universal Exploration Engine (`POST /explorations/start` across `html`, `dotwork/brushwork`, and `SchemaAgent` custom engines, with 2–4 count selector, direction steering input, Retina 2× PNG preview tiles, Favorite stars, `Keep layout` / `Keep visual style` checkpoint branching, non-destructive live canvas preview, per-slot retry, and atomic `promoteExplorationCandidate` with 1× Undo) and staged AI `VariationProposal` sets in one unified grid.
 6. **Layer / Token Guardrails ("Lock What You Love")** — **`SHIPPED`**
    - Server `FieldLock` enforcement (`lock.set` / `lock.clear` + Blast-Radius `lockedConflicts`) is wired end-to-end to one-click Studio Layer locks (Left Sidebar `LsLayerRow`, Right Panel Properties `pc-node-lock-btn`, Canvas right-click context menu) and Page Overview Palette Token swatch locks (`PcpSwatchDot`), backed by canonical `FieldPath` resolution (`libs/studio/src/domains/session/fieldLocks.ts`), live WS `lock_changed` sync, and `StudioFocus.lockedFields` AI observability.
 7. **Floating State / Marker / Variant Playtest Pills** — **`SHIPPED`**

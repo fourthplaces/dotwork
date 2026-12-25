@@ -1,0 +1,708 @@
+target html
+
+import "./tokens.pc" as theme
+import "./kit-icons.pc" as icons
+
+/**
+ * Pure Paperclip Universal Side-by-Side Live Variations ("Try 3 Directions") Gallery.
+ * Compiled directly to Direct-DOM via `pc-dom` + `paperclip-mount` (`.pcm`) with zero React.
+ */
+
+public component VgTileCard {
+  prop label = ""
+  prop subtitle = ""
+  prop previewUrl = ""
+  prop errorText = ""
+  prop checkpointALabel = ""
+  prop checkpointBLabel = ""
+  prop previewLabel = "Preview"
+  prop keepLabel = "Keep"
+
+  variant hasPreviewImage
+  variant isRunning
+  variant isReady
+  variant isFailed
+  variant isExploration
+  variant canFavorite
+  variant previewing
+  variant favorited
+  variant canRetry
+  variant canDismiss
+  variant hasCheckpointA
+  variant hasCheckpointB
+
+  signal previewClicked
+  signal favoriteClicked
+  signal keepClicked
+  signal checkpointAClicked
+  signal checkpointBClicked
+  signal retryClicked
+  signal dismissClicked
+
+  render div root(data-testid: "variation-tile-card") {
+    style {
+      display: flex
+      flexDirection: column
+      borderRadius: theme.radiusMd
+      background: theme.bgPanel
+      border: { width: 1px, style: solid, color: theme.border }
+      overflow: hidden
+      minWidth: 0
+    }
+    style variant previewing {
+      border: { width: 1px, style: solid, color: theme.accent }
+      shadow: { x: 0, y: 0, blur: 0, spread: 1px, color: theme.accentGlow }
+    }
+
+    // Visual preview stage (16:10)
+    div stageWrap {
+      style {
+        position: relative
+        height: 184px
+        background: theme.bgPanelSubtle
+        borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+        display: flex
+        alignItems: center
+        justifyContent: center
+        overflow: hidden
+      }
+
+      img previewImg(src: previewUrl, alt: label, data-testid: "variation-tile-img") {
+        style {
+          display: none
+          width: 100%
+          height: 100%
+          objectFit: cover
+        }
+        style variant hasPreviewImage {
+          display: block
+        }
+      }
+
+      div runningFallback {
+        style {
+          display: none
+          flexDirection: column
+          alignItems: center
+          gap: theme.space02
+          color: theme.inkMuted
+          font: { size: theme.textMicro }
+        }
+        style variant isRunning {
+          display: flex
+        }
+        icons.IconSparkles(size: "sm")
+        span runTxt { text "Synthesizing direction…" }
+      }
+
+      div failedFallback {
+        style {
+          display: none
+          flexDirection: column
+          alignItems: center
+          gap: theme.space03
+          padding: theme.space04
+          textAlign: center
+          color: theme.dangerInk
+          font: { size: theme.textMicro }
+        }
+        style variant isFailed {
+          display: flex
+        }
+        span errTxt { text errorText }
+        button retryBtn(type: "button", data-testid: "variation-tile-retry") {
+          style {
+            display: none
+            alignItems: center
+            gap: theme.space01
+            height: 24px
+            padding: { x: theme.space03, y: 0 }
+            borderRadius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 600 }
+            cursor: pointer
+          }
+          style variant canRetry {
+            display: inline-flex
+          }
+          on click -> retryClicked
+          icons.IconRepeat(size: "xs")
+          span rLbl { text "Retry" }
+        }
+      }
+
+      // Top-right overlay badges (Favorite / Dismiss)
+      div topActions {
+        style {
+          position: absolute
+          top: 8px
+          right: 8px
+          display: inline-flex
+          alignItems: center
+          gap: theme.space01
+        }
+
+        button favBtn(type: "button", title: "Favorite direction", aria-label: "Favorite direction", data-testid: "variation-tile-favorite") {
+          style {
+            display: none
+            alignItems: center
+            justifyContent: center
+            width: 26px
+            height: 26px
+            borderRadius: theme.radiusPill
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgPill
+            color: theme.inkMuted
+            cursor: pointer
+            padding: 0
+          }
+          style variant canFavorite {
+            display: inline-flex
+          }
+          style variant favorited {
+            background: theme.warnSoft
+            border: { width: 1px, style: solid, color: theme.warnBorder }
+            color: theme.warn
+          }
+          on click -> favoriteClicked
+          icons.IconStar(size: "xs")
+        }
+
+        button dismissBtn(type: "button", title: "Dismiss direction", aria-label: "Dismiss direction", data-testid: "variation-tile-dismiss") {
+          style {
+            display: none
+            alignItems: center
+            justifyContent: center
+            width: 26px
+            height: 26px
+            borderRadius: theme.radiusPill
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgPill
+            color: theme.inkMuted
+            cursor: pointer
+            padding: 0
+          }
+          style variant canDismiss {
+            display: inline-flex
+          }
+          on click -> dismissClicked
+          icons.IconClose(size: "xs")
+        }
+      }
+    }
+
+    // Tile metadata + checkpoints + actions
+    div cardBody {
+      style {
+        display: flex
+        flexDirection: column
+        gap: theme.space03
+        padding: theme.space04
+      }
+
+      div head {
+        style {
+          display: flex
+          flexDirection: column
+          gap: theme.space01
+          minWidth: 0
+        }
+
+        strong lbl {
+          style {
+            font: { size: theme.textSmall, weight: 600 }
+            color: theme.inkPrimary
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          text label
+        }
+
+        span sub {
+          style {
+            font: { size: theme.textMicro }
+            color: theme.inkMuted
+            overflow: hidden
+            textOverflow: ellipsis
+            whiteSpace: nowrap
+          }
+          text subtitle
+        }
+      }
+
+      div checkpoints {
+        style {
+          display: flex
+          flexWrap: wrap
+          gap: theme.space02
+        }
+
+        button cpABtn(type: "button", title: "Branch 3 more locking this checkpoint", data-testid: "variation-tile-checkpoint-a") {
+          style {
+            display: none
+            alignItems: center
+            height: 22px
+            padding: { x: theme.space02, y: 0 }
+            borderRadius: theme.radiusXs
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+            background: theme.bgWell
+            color: theme.inkSecondary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant hasCheckpointA {
+            display: inline-flex
+          }
+          on click -> checkpointAClicked
+          text checkpointALabel
+        }
+
+        button cpBBtn(type: "button", title: "Branch 3 more locking this checkpoint", data-testid: "variation-tile-checkpoint-b") {
+          style {
+            display: none
+            alignItems: center
+            height: 22px
+            padding: { x: theme.space02, y: 0 }
+            borderRadius: theme.radiusXs
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+            background: theme.bgWell
+            color: theme.inkSecondary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant hasCheckpointB {
+            display: inline-flex
+          }
+          on click -> checkpointBClicked
+          text checkpointBLabel
+        }
+      }
+
+      div actions {
+        style {
+          display: none
+          alignItems: center
+          gap: theme.space02
+        }
+        style variant isReady {
+          display: flex
+        }
+
+        button previewBtn(type: "button", data-testid: "variation-tile-preview") {
+          style {
+            flex: 1
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            gap: theme.space01
+            height: 28px
+            padding: { x: theme.space03, y: 0 }
+            borderRadius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant previewing {
+            background: theme.accentSoft
+            border: { width: 1px, style: solid, color: theme.accentBorder }
+            font: { weight: 600 }
+          }
+          on click -> previewClicked
+          text previewLabel
+        }
+
+        button keepBtn(type: "button", data-testid: "variation-tile-keep") {
+          style {
+            flex: 1
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            gap: theme.space01
+            height: 28px
+            padding: { x: theme.space03, y: 0 }
+            borderRadius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.accentBorder }
+            background: theme.accentSoft
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textMicro, weight: 600 }
+            cursor: pointer
+          }
+          on click -> keepClicked
+          icons.IconCheck(size: "xs")
+          span kLbl { text keepLabel }
+        }
+      }
+    }
+  }
+}
+
+public component VariationsGalleryView {
+  prop title = "Try 3 Directions"
+  prop targetBadge = ""
+  prop instruction = ""
+  prop statusText = ""
+  prop errorText = ""
+  prop rollBtnLabel = "Roll 3 Directions"
+
+  variant open
+  variant running
+  variant promoting
+  variant hasError
+  variant hasTiles
+  variant canRoll
+  variant showDismissAll
+  variant count2
+  variant count3
+  variant count4
+
+  signal closed
+  signal instructionChanged(value: string)
+  signal count2Clicked
+  signal count3Clicked
+  signal count4Clicked
+  signal rollClicked
+  signal dismissAllClicked
+
+  render div root {
+    style {
+      display: none
+      position: fixed
+      inset: 0
+      zIndex: 84
+    }
+    style variant open {
+      display: flex
+      alignItems: center
+      justifyContent: center
+    }
+
+    div backdrop(aria-hidden: "true", data-testid: "variations-backdrop") {
+      style {
+        position: fixed
+        inset: 0
+        background: theme.bgBackdrop
+        backdropFilter: blur(6px)
+      }
+      on click -> closed
+    }
+
+    div sheet(role: "dialog", aria-modal: "true", aria-label: "Try Directions Side-by-Side Variations", data-testid: "variations-gallery") {
+      style {
+        position: relative
+        zIndex: 85
+        width: min(1040px, 94vw)
+        maxHeight: 84vh
+        display: flex
+        flexDirection: column
+        background: theme.bgSidecar
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        borderRadius: theme.radiusPanel
+        shadow: { x: 0, y: 24px, blur: 64px, color: theme.shadowOverlay }
+        color: theme.inkPrimary
+        overflow: hidden
+      }
+
+      // Header
+      div header {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space03
+          height: theme.panelHeadH
+          padding: { x: theme.space05, y: 0 }
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+          flexShrink: 0
+        }
+
+        div titleGroup {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space03
+            minWidth: 0
+          }
+
+          span iconWrap(aria-hidden: "true") {
+            style {
+              display: inline-flex
+              alignItems: center
+              color: theme.accent
+            }
+            icons.IconSparkles(size: "sm")
+          }
+
+          strong titleEl {
+            style {
+              font: { size: theme.textCaption, weight: 600 }
+              color: theme.inkPrimary
+            }
+            text title
+          }
+
+          span badgeEl {
+            style {
+              padding: { x: theme.space02, y: theme.space01 }
+              borderRadius: theme.radiusXs
+              background: theme.bgWell
+              color: theme.inkMuted
+              font: { family: theme.fontMono, size: theme.textMicro }
+            }
+            text targetBadge
+          }
+        }
+
+        div headerRight {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space03
+          }
+
+          div countSeg(role: "group", aria-label: "Number of directions") {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: theme.space01
+              padding: theme.space01
+              borderRadius: theme.radiusPill
+              background: theme.bgWell
+              border: { width: 1px, style: solid, color: theme.borderHairline }
+            }
+
+            button c2Btn(type: "button", data-testid: "variations-count-2") {
+              style {
+                height: 22px
+                minWidth: 26px
+                padding: { x: theme.space02, y: 0 }
+                borderRadius: theme.radiusPill
+                border: none
+                background: transparent
+                color: theme.inkMuted
+                font: { family: inherit, size: theme.textMicro, weight: 600 }
+                cursor: pointer
+              }
+              style variant count2 {
+                background: theme.accentSoft
+                color: theme.inkPrimary
+              }
+              on click -> count2Clicked
+              text "2"
+            }
+
+            button c3Btn(type: "button", data-testid: "variations-count-3") {
+              style {
+                height: 22px
+                minWidth: 26px
+                padding: { x: theme.space02, y: 0 }
+                borderRadius: theme.radiusPill
+                border: none
+                background: transparent
+                color: theme.inkMuted
+                font: { family: inherit, size: theme.textMicro, weight: 600 }
+                cursor: pointer
+              }
+              style variant count3 {
+                background: theme.accentSoft
+                color: theme.inkPrimary
+              }
+              on click -> count3Clicked
+              text "3"
+            }
+
+            button c4Btn(type: "button", data-testid: "variations-count-4") {
+              style {
+                height: 22px
+                minWidth: 26px
+                padding: { x: theme.space02, y: 0 }
+                borderRadius: theme.radiusPill
+                border: none
+                background: transparent
+                color: theme.inkMuted
+                font: { family: inherit, size: theme.textMicro, weight: 600 }
+                cursor: pointer
+              }
+              style variant count4 {
+                background: theme.accentSoft
+                color: theme.inkPrimary
+              }
+              on click -> count4Clicked
+              text "4"
+            }
+          }
+
+          button closeBtn(type: "button", title: "Close (Esc)", aria-label: "Close Try Directions", data-testid: "variations-close-btn") {
+            style {
+              display: inline-flex
+              alignItems: center
+              justifyContent: center
+              width: 26px
+              height: 26px
+              borderRadius: theme.radiusSm
+              border: none
+              background: transparent
+              color: theme.inkMuted
+              cursor: pointer
+              padding: 0
+            }
+            on click -> closed
+            icons.IconClose(size: "sm")
+          }
+        }
+      }
+
+      // Direction steering bar
+      div steerBar {
+        style {
+          display: flex
+          alignItems: center
+          gap: theme.space03
+          padding: { x: theme.space05, y: theme.space03 }
+          borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
+          background: theme.bgPanel
+          flexShrink: 0
+        }
+
+        input steerInput(type: "text", value: instruction, placeholder: "Steer directions (e.g. warmer editorial palette, tighter spacing, softer corners)…", aria-label: "Steer directions", data-testid: "variations-instruction-input") {
+          style {
+            flex: 1
+            height: 32px
+            padding: { x: theme.space03, y: 0 }
+            borderRadius: theme.radiusInput
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgPanelSubtle
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textSmall }
+          }
+          on input -> instructionChanged
+        }
+
+        button rollBtn(type: "button", data-testid: "variations-roll-btn") {
+          style {
+            display: inline-flex
+            alignItems: center
+            gap: theme.space02
+            height: 32px
+            padding: { x: theme.space04, y: 0 }
+            borderRadius: theme.radiusInput
+            border: { width: 1px, style: solid, color: theme.accentBorder }
+            background: theme.accentSoft
+            color: theme.inkPrimary
+            font: { family: inherit, size: theme.textSmall, weight: 600 }
+            cursor: pointer
+            whiteSpace: nowrap
+          }
+          on click -> rollClicked
+          icons.IconSparkles(size: "xs")
+          span rLbl { text rollBtnLabel }
+        }
+      }
+
+      // Error box
+      div errorBox(data-testid: "variations-error") {
+        style {
+          display: none
+          margin: { x: theme.space05, y: theme.space03 }
+          padding: theme.space03
+          borderRadius: theme.radiusSm
+          background: theme.dangerSoft
+          border: { width: 1px, style: solid, color: theme.dangerBorder }
+          color: theme.dangerInk
+          font: { size: theme.textSmall }
+        }
+        style variant hasError {
+          display: block
+        }
+        text errorText
+      }
+
+      // Side-by-side live variation tiles grid
+      div gridWrap {
+        style {
+          flex: 1
+          minHeight: 220px
+          overflowY: auto
+          padding: theme.space05
+        }
+
+        div emptyState {
+          style {
+            display: flex
+            flexDirection: column
+            alignItems: center
+            justifyContent: center
+            gap: theme.space03
+            minHeight: 200px
+            color: theme.inkMuted
+            font: { size: theme.textSmall }
+            textAlign: center
+          }
+          style variant hasTiles {
+            display: none
+          }
+          icons.IconSparkles(size: "md")
+          span emptyTxt { text statusText }
+        }
+
+        div tileGrid(data-testid: "variations-tile-grid") {
+          style {
+            display: none
+            gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))"
+            gap: theme.space04
+          }
+          style variant hasTiles {
+            display: grid
+          }
+          slot tilesSlot
+        }
+      }
+
+      // Footer
+      div footer {
+        style {
+          display: flex
+          alignItems: center
+          justifyContent: space-between
+          gap: theme.space03
+          padding: { x: theme.space05, y: theme.space03 }
+          borderTop: { width: 1px, style: solid, color: theme.borderHairline }
+          background: theme.bgPanel
+          flexShrink: 0
+        }
+
+        span statusEl(data-testid: "variations-status") {
+          style {
+            font: { size: theme.textMicro }
+            color: theme.inkMuted
+          }
+          text statusText
+        }
+
+        button dismissAllBtn(type: "button", data-testid: "variations-dismiss-all") {
+          style {
+            display: none
+            alignItems: center
+            height: 26px
+            padding: { x: theme.space03, y: 0 }
+            borderRadius: theme.radiusSm
+            border: { width: 1px, style: solid, color: theme.border }
+            background: theme.bgWell
+            color: theme.inkSecondary
+            font: { family: inherit, size: theme.textMicro, weight: 500 }
+            cursor: pointer
+          }
+          style variant showDismissAll {
+            display: inline-flex
+          }
+          on click -> dismissAllClicked
+          text "Clear Directions"
+        }
+      }
+    }
+  }
+}

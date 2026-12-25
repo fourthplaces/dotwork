@@ -455,6 +455,8 @@ public component StageTopBarView {
   variant comparing
   variant compareLoading
   variant codeExportOpen
+  variant variationsOpen
+  variant hasStagedVariations
   variant selfMenuOpen
   variant themeDark
   variant themeLight
@@ -479,6 +481,7 @@ public component StageTopBarView {
   signal compareToggleClicked
   signal compareDismissClicked
   signal codeExportClicked
+  signal variationsClicked
   signal selfAvatarClicked
   signal themeDarkClicked
   signal themeLightClicked
@@ -1097,6 +1100,50 @@ public component StageTopBarView {
         }
         on click -> codeExportClicked
         icons.IconCode(size: "sm")
+      }
+
+      // Universal Try 3 Directions Side-by-Side Variations trigger (`⇧⌘V`)
+      button variationsBtn(type: "button", title: "Try 3 Directions (⇧⌘V)", aria-label: "Try 3 Directions", data-testid: "stage-variations-btn") {
+        style {
+          position: relative
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 26px
+          height: 26px
+          borderRadius: theme.radiusPill
+          border: { width: 1px, style: solid, color: transparent }
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+        }
+        style variant hover {
+          background: theme.bgWellHover
+          color: theme.inkPrimary
+        }
+        style variant variationsOpen {
+          background: theme.accentSoft
+          border: { width: 1px, style: solid, color: theme.accentBorder }
+          color: theme.inkPrimary
+        }
+        on click -> variationsClicked
+        icons.IconSparkles(size: "sm")
+        span stagedDot(aria-hidden: "true") {
+          style {
+            display: none
+            position: absolute
+            top: 4px
+            right: 4px
+            width: 5px
+            height: 5px
+            borderRadius: theme.radiusPill
+            background: theme.accent
+          }
+          style variant hasStagedVariations {
+            display: block
+          }
+        }
       }
 
       // History Button + Popover + Takes Pill

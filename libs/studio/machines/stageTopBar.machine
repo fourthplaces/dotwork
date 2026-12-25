@@ -109,6 +109,8 @@ context stageTopBar (layer: ui) {
     comparing: bool,
     compareLoading: bool,
     codeExportOpen: bool,
+    variationsOpen: bool,
+    hasStagedVariations: bool,
     selfMenuOpen: bool,
     themeDark: bool,
     themeLight: bool,
@@ -188,6 +190,8 @@ context stageTopBar (layer: ui) {
     compareLabel: string,
     compareTitle: string,
     codeExportOpen: bool,
+    variationsOpen: bool,
+    hasStagedVariations: bool,
     studioTheme: "dark" | "light" | "atelier",
     studioDensity: "default" | "compact",
     openPopover: "none" | "state" | "history" | "peer",
@@ -215,6 +219,7 @@ context stageTopBar (layer: ui) {
   in compareToggleClicked
   in compareDismissClicked
   in codeExportClicked
+  in variationsClicked
   in selfAvatarClicked
   in themeDarkClicked
   in themeLightClicked
@@ -241,6 +246,7 @@ context stageTopBar (layer: ui) {
   pub fact stbCompareToggled
   pub fact stbCompareDismissed
   pub fact stbCodeExportRequested
+  pub fact stbVariationsRequested
   pub fact stbPeerMenuToggled(emitPeerId: string)
   pub fact stbPeerFollowToggled(emitPeerId: string)
   pub fact stbThemeSelected(emitTheme: "dark" | "light" | "atelier")
@@ -283,6 +289,8 @@ context stageTopBar (layer: ui) {
       compareLabel: string = "Previous edit"
       compareTitle: string = "Compare Before / After (Hold \\ or Click)"
       codeExportOpen: bool = false
+      variationsOpen: bool = false
+      hasStagedVariations: bool = false
       studioTheme: "dark" | "light" | "atelier" = "dark"
       studioDensity: "default" | "compact" = "default"
       openPopover: "none" | "state" | "history" | "peer" = "none"
@@ -320,6 +328,7 @@ context stageTopBar (layer: ui) {
         on compareToggleClicked -> stay emit pub stbCompareToggled
         on compareDismissClicked -> stay emit pub stbCompareDismissed
         on codeExportClicked -> stay emit pub stbCodeExportRequested
+        on variationsClicked -> stay emit pub stbVariationsRequested
         on selfAvatarClicked -> stay emit pub stbPeerMenuToggled(emitPeerId)
         on themeDarkClicked -> stay emit pub stbThemeSelected(emitTheme)
         on themeLightClicked -> stay emit pub stbThemeSelected(emitTheme)

@@ -1206,6 +1206,8 @@ test('Wave 5A stage machines (attentionOverlay, stageChrome) enforce views and e
     compareLabel: 'Before style edit',
     compareTitle: 'Compare Before / After (Hold \\ or Click)',
     codeExportOpen: false,
+    variationsOpen: false,
+    hasStagedVariations: false,
     studioTheme: 'dark',
     studioDensity: 'default',
     openPopover: 'none',
@@ -1227,6 +1229,8 @@ test('Wave 5A stage machines (attentionOverlay, stageChrome) enforce views and e
   assert.equal(emitted.at(-1)?.fact, 'stageTopBar/stbCompareDismissed');
   stb.in.codeExportClicked();
   assert.equal(emitted.at(-1)?.fact, 'stageTopBar/stbCodeExportRequested');
+  stb.in.variationsClicked();
+  assert.equal(emitted.at(-1)?.fact, 'stageTopBar/stbVariationsRequested');
 
   group.dispose();
 });

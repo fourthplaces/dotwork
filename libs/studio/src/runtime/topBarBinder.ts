@@ -179,6 +179,9 @@ export function createTopBarBinder(hostEl: HTMLElement, env: StudioMountEnv): St
         case 'stageTopBar/stbCodeExportRequested':
           env.codeExport.toggle();
           break;
+        case 'stageTopBar/stbVariationsRequested':
+          env.variations.toggle();
+          break;
         case 'stageTopBar/stbPeerMenuToggled': {
           const peerId = String(payload.emitPeerId ?? '__self__');
           studio.contexts.studioShell.in.topBarPopoverToggled({ kind: 'peer', peerId });
@@ -545,6 +548,8 @@ export function createTopBarBinder(hostEl: HTMLElement, env: StudioMountEnv): St
       compareLabel: compareUi.bannerText,
       compareTitle: compareUi.buttonTitle,
       codeExportOpen: env.codeExport.isOpen(),
+      variationsOpen: env.variations.isOpen(),
+      hasStagedVariations: st.session.staging.proposals.some((p) => !p.private),
       studioTheme: shellUi.studioTheme,
       studioDensity: shellUi.studioDensity,
       openPopover,

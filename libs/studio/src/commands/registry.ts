@@ -42,6 +42,7 @@ export type StudioCommandContext = {
   startCompareBefore?: () => boolean | void;
   endCompareBefore?: () => void;
   toggleCodeExport?: () => boolean | void;
+  toggleVariationsGallery?: () => boolean | void;
 };
 
 export type StudioCommandDescriptor = {
@@ -280,6 +281,14 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: 'Mod+Shift+E',
       when: 'workspace',
       run: ({ toggleCodeExport }) => toggleCodeExport?.() === true,
+    },
+    {
+      id: 'view.try_variations',
+      label: 'Try 3 Directions (Variations)',
+      category: 'View',
+      shortcut: 'Mod+Shift+V',
+      when: 'workspace',
+      run: ({ toggleVariationsGallery }) => toggleVariationsGallery?.() === true,
     },
     {
       id: 'view.toggle_preview',

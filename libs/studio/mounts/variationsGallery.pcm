@@ -1,0 +1,56 @@
+mount VariationsGalleryView to variationsGallery.flow {
+  open <- ui.open
+  running <- ui.running
+  promoting <- ui.promoting
+  hasError <- ui.hasError
+  hasTiles <- ui.hasTiles
+  canRoll <- ui.canRoll
+  showDismissAll <- ui.showDismissAll
+  count2 <- ui.count2
+  count3 <- ui.count3
+  count4 <- ui.count4
+  title <- ui.title
+  targetBadge <- ui.targetBadge
+  instruction <- ui.instruction
+  statusText <- ui.statusText
+  errorText <- ui.errorText
+  rollBtnLabel <- ui.rollBtnLabel
+
+  on closed -> closed
+  on instructionChanged -> instructionChanged
+  on count2Clicked -> count2Clicked
+  on count3Clicked -> count3Clicked
+  on count4Clicked -> count4Clicked
+  on rollClicked -> rollClicked
+  on dismissAllClicked -> dismissAllClicked
+
+  each tilesSlot <- ui.tiles (key: id) as VgTileCard {
+    label <- row.label
+    subtitle <- row.subtitle
+    previewUrl <- row.previewUrl
+    errorText <- row.errorText
+    checkpointALabel <- row.checkpointALabel
+    checkpointBLabel <- row.checkpointBLabel
+    previewLabel <- row.previewLabel
+    keepLabel <- row.keepLabel
+    hasPreviewImage <- row.hasPreviewImage
+    isRunning <- row.isRunning
+    isReady <- row.isReady
+    isFailed <- row.isFailed
+    isExploration <- row.isExploration
+    canFavorite <- row.canFavorite
+    previewing <- row.previewing
+    favorited <- row.favorited
+    canRetry <- row.canRetry
+    canDismiss <- row.canDismiss
+    hasCheckpointA <- row.hasCheckpointA
+    hasCheckpointB <- row.hasCheckpointB
+    on previewClicked -> tilePreviewClicked(id: row.id)
+    on favoriteClicked -> tileFavoriteClicked(id: row.id)
+    on keepClicked -> tileKeepClicked(id: row.id)
+    on checkpointAClicked -> tileCheckpointAClicked(id: row.id)
+    on checkpointBClicked -> tileCheckpointBClicked(id: row.id)
+    on retryClicked -> tileRetryClicked(id: row.id)
+    on dismissClicked -> tileDismissClicked(id: row.id)
+  }
+}
