@@ -117,7 +117,19 @@ test('session.machine syncs FieldLocks and surfaces them in buildStudioFocus for
   const studio = createStudioRuntime({
     autoStartHostEffects: false,
     seed: {
-      projects: [{ id: 'proj-locks', title: 'Lock Test', targetId: 'html', pcPath: 'pc/main.pc' }],
+      projects: [
+        {
+          id: 'proj-locks',
+          title: 'Lock Test',
+          collectionTitle: 'Test',
+          bookId: null,
+          sceneIndex: 0,
+          defaultLook: 'brushed',
+          pipeline: {},
+          targetId: 'html',
+          pcPath: 'pc/main.pc',
+        },
+      ],
       openProjectId: 'proj-locks',
     },
   });

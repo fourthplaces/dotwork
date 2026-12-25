@@ -110,6 +110,11 @@ test('payloadHydrator tracks (before, current) compare pairs and notifies subscr
         {
           id: 'proj-cmp',
           title: 'Compare App',
+          collectionTitle: 'Test',
+          bookId: null,
+          sceneIndex: 0,
+          defaultLook: 'brushed',
+          pipeline: {},
           targetId: 'html',
           surfaceKind: 'dom',
           pcPath: 'pc/main.pc',
@@ -181,6 +186,11 @@ test('createCanvasCompareController swaps 0ms in-memory payloads and auto-dismis
         {
           id: 'proj-html',
           title: 'HTML App',
+          collectionTitle: 'Test',
+          bookId: null,
+          sceneIndex: 0,
+          defaultLook: 'brushed',
+          pipeline: {},
           targetId: 'html',
           surfaceKind: 'dom',
           pcPath: 'pc/home.pc',
@@ -275,6 +285,11 @@ test('createCanvasCompareController server DAG fallback compiles parent beat onc
         {
           id: 'proj-dag',
           title: 'DAG App',
+          collectionTitle: 'Test',
+          bookId: null,
+          sceneIndex: 0,
+          defaultLook: 'brushed',
+          pipeline: {},
           targetId: 'html',
           surfaceKind: 'dom',
           pcPath: 'pc/main.pc',
@@ -319,8 +334,8 @@ test('createCanvasCompareController server DAG fallback compiles parent beat onc
         liveBeatId: 'b2',
         refs: { main: 'b2' },
         beats: [
-          { id: 'b1', label: 'Initial hero', parents: [], author: 'human' },
-          { id: 'b2', label: 'Refine CTA', parents: ['b1'], author: 'ai' },
+          { id: 'b1', label: 'Initial hero', parentId: null, author: 'human' },
+          { id: 'b2', label: 'Refine CTA', parentId: 'b1', author: 'ai' },
         ],
       };
     },
@@ -369,6 +384,11 @@ test('view.compare_before (Hold \\) fires startCompareBefore on Backslash keydow
         {
           id: 'proj-key',
           title: 'Keymap App',
+          collectionTitle: 'Test',
+          bookId: null,
+          sceneIndex: 0,
+          defaultLook: 'brushed',
+          pipeline: {},
           targetId: 'html',
           surfaceKind: 'dom',
           pcPath: 'pc/main.pc',

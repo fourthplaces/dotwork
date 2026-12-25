@@ -133,8 +133,10 @@ export function createInlineSelectionPromptController(
 
   const sync = (st: StudioState, historyActive: boolean) => {
     const dims = readViewportDims(st);
+    const inlineTextEditing = Boolean(studio.contexts.canvas.views.ui().inlineTextEdit);
     const eligible =
-      !env.compare.isComparing() && isInlineSelectionPromptEligible(st, historyActive, dims);
+      !env.compare.isComparing() &&
+      isInlineSelectionPromptEligible(st, historyActive, dims, inlineTextEditing);
     const box = eligible ? resolveSelectionUnionBox(st) : null;
     latestSelectionBox = box;
 

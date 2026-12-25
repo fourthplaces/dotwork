@@ -245,6 +245,11 @@ test('createVariationsGalleryController runs 3-direction exploration, renders pr
         {
           id: 'proj-var',
           title: 'Hero App',
+          collectionTitle: 'Test',
+          bookId: null,
+          sceneIndex: 0,
+          defaultLook: 'brushed',
+          pipeline: {},
           targetId: 'html',
           surfaceKind: 'dom',
           pcPath: 'pc/screen.pc',

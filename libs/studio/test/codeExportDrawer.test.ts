@@ -172,6 +172,11 @@ test('createCodeExportDrawerController wires engine exportArtifact, multi-target
         {
           id: 'proj-lottie',
           title: 'Rocket Motion',
+          collectionTitle: 'Test',
+          bookId: null,
+          sceneIndex: 0,
+          defaultLook: 'brushed',
+          pipeline: {},
           targetId: 'custom/lottie',
           surfaceKind: 'canvas',
           pcPath: 'pc/rocket.pc',

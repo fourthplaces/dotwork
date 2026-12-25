@@ -163,12 +163,13 @@ export function isInlineSelectionPromptEligible(
   st: DotworkState,
   historyActive: boolean,
   viewportDims?: { width: number; height: number },
+  inlineTextEditing = false,
 ): boolean {
   if (historyActive) return false;
   if (!selectActiveProject(st)) return false;
   if (st.workspace.previewMode) return false;
   if (st.workspace.isFileDragging || st.workspace.activeDragSource) return false;
-  if (st.canvas.placingComment || st.canvas.inlineTextEdit) return false;
+  if (st.canvas.placingComment || inlineTextEditing) return false;
   if (st.session.doodleMode !== 'off') return false;
   if (
     st.session.followingPeerId ||

@@ -240,6 +240,11 @@ test('isInlineSelectionPromptEligible respects selection, preview, doodle, comme
         {
           id: 'proj-inline',
           title: 'Inline Test',
+          collectionTitle: 'Test',
+          bookId: null,
+          sceneIndex: 0,
+          defaultLook: 'brushed',
+          pipeline: {},
           targetId: 'html',
           surfaceKind: 'dom',
           pcPath: 'pc/main.pc',

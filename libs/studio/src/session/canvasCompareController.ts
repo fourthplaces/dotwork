@@ -198,7 +198,7 @@ export function createCanvasCompareController(
           const dag = await client.getHistoryBeats();
           if (disposed || myGen !== reqGen || deps.getHost() !== host) return;
           const liveBeat = dag.beats.find((b) => b.id === dag.liveBeatId);
-          const parentId = liveBeat?.parents?.[0] ?? null;
+          const parentId = liveBeat?.parentId ?? liveBeat?.mergeParents?.[0] ?? null;
           const beforeBeat =
             (parentId ? dag.beats.find((b) => b.id === parentId) : null) ??
             (dag.beats.length >= 2 ? dag.beats[dag.beats.length - 2] : null);
