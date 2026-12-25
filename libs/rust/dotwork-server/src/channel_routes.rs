@@ -68,60 +68,18 @@ fn verify_http_security(
     Ok(())
 }
 
-fn event_topic(event_type: &str) -> Option<FeedTopic> {
+pub(crate) fn event_topic(event_type: &str) -> Option<FeedTopic> {
+    if let Some(topic) = crate::sessions::channel_ops::durable_event_topic(event_type) {
+        return Some(topic);
+    }
     match event_type {
-        "reconcile_committed"
-        | "reconcile_reverted"
-        | "pc_updated"
-        | "pc_stream_chunk"
-        | "pc_streaming_overlay"
-        | "shotgun_started"
-        | "shotgun_plan"
-        | "shotgun_worker_started"
-        | "shotgun_slice_ready"
-        | "shotgun_worker_done"
-        | "shotgun_worker_cancelled"
-        | "shotgun_worker_failed"
-        | "shotgun_completed"
-        | "shotgun_slice_streaming"
-        | "agent_frame_started"
-        | "agent_frame_settled"
-        | "undo"
-        | "redo"
-        | "epoch_bumped"
-        | "command_applied"
-        | "doodle_stroke_upserted"
-        | "doodle_stroke_erased"
-        | "doodle_cleared"
-        | "synthesis_progress"
+        "synthesis_progress"
         | "exploration_event"
         | "exploration_promoted"
         | "taste_memory_updated"
-        | "export_progress"
-        | "session_opened"
-        | "session_restored" => Some(FeedTopic::Docs),
-        "room_thread_created"
-        | "room_thread_updated"
-        | "room_message_appended"
-        | "room_entry_updated"
-        | "room_read_updated"
-        | "room_thread_cancel_requested"
-        | "room_anchors_updated"
-        | "agent_step"
-        | "chat_delta"
-        | "lease_acquired"
-        | "lease_released" => Some(FeedTopic::Threads),
-        "participant_joined"
-        | "participant_resumed"
-        | "participant_suspended"
-        | "participant_left"
-        | "presence_volatile"
-        | "presence_changed" => Some(FeedTopic::Presence),
-        "staging_updated"
-        | "variation_proposed"
-        | "variation_previewed"
-        | "variation_applied"
-        | "variation_dismissed" => Some(FeedTopic::Staging),
+        | "export_progress" => Some(FeedTopic::Docs),
+        "agent_step" | "chat_delta" => Some(FeedTopic::Threads),
+        "presence_volatile" => Some(FeedTopic::Presence),
         _ => None,
     }
 }

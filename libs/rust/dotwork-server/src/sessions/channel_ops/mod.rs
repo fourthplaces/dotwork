@@ -165,10 +165,11 @@ fn extract_source_ids_from_ops(ops: &[StateOp]) -> (Option<String>, Vec<String>)
     (first_doc, ids)
 }
 
-fn durable_event_topic(event_type: &str) -> Option<FeedTopic> {
+pub(crate) fn durable_event_topic(event_type: &str) -> Option<FeedTopic> {
     match event_type {
         "reconcile_committed"
         | "reconcile_reverted"
+        | "deferred_batch_rejected"
         | "pc_updated"
         | "pc_stream_chunk"
         | "pc_streaming_overlay"

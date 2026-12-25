@@ -64,7 +64,7 @@ use crate::workspace_store::{
 
 
 mod brushwork_transforms;
-mod channel_ops;
+pub(crate) mod channel_ops;
 mod commit_pipeline;
 mod coordination;
 mod designer;

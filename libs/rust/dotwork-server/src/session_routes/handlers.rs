@@ -328,7 +328,17 @@ pub(super) async fn dispatch_command(
         Some(&transport_actor_id),
         expected,
     ) {
-        Ok((rev, snapshot)) => ok_json(json!({ "ok": true, "sessionId": id, "rev": rev, "snapshot": snapshot })),
+        Ok((rev, snapshot)) => {
+            if command == "lease.acquire" {
+                let ttl_ms = params.get("ttlMs").and_then(Value::as_u64).unwrap_or(5_000);
+                crate::channel_routes::schedule_volatile_expiry(
+                    store.clone(),
+                    id.clone(),
+                    ttl_ms.clamp(1_000, 300_000),
+                );
+            }
+            ok_json(json!({ "ok": true, "sessionId": id, "rev": rev, "snapshot": snapshot }))
+        }
         Err(e) if e.starts_with("Revision conflict:") => err_json(StatusCode::CONFLICT, e),
         Err(e) => err_json(StatusCode::OK, e),
     }

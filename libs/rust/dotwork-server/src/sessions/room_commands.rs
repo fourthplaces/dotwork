@@ -532,6 +532,7 @@ impl SessionStore {
                             | "doodle_cleared"
                             | "lease_acquired"
                             | "lease_released"
+                            | "deferred_batch_rejected"
                     ) {
                         let (threads, msgs, _) = check_new()?;
                         let doodle_strokes = self

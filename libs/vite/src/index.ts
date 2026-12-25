@@ -197,9 +197,48 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
   let daemon: DaemonHandle | null = null;
   let overlay: DraftOverlayController | null = null;
   let initPromise: Promise<DraftOverlayController> | null = null;
+  let activeServer: ViteDevServerLike | null = null;
+  let activeUnsub: (() => void) | null = null;
+  let serverClosed = false;
+  const watchedDirs = new Set<string>();
   const lastServedJs = new Map<string, ServedJsEntry>();
   const depGraph = new PcDepGraph();
   const hmrProducerEpoch = crypto.randomUUID();
+
+  const detachOverlay = (targetCtrl?: DraftOverlayController) => {
+    if (targetCtrl && overlay !== targetCtrl) return;
+    const prevUnsub = activeUnsub;
+    const prevOverlay = overlay;
+    const prevDaemon = daemon;
+    activeUnsub = null;
+    overlay = null;
+    initPromise = null;
+    daemon = null;
+    prevUnsub?.();
+    prevOverlay?.stopEventStream();
+    void prevDaemon?.close();
+  };
+
+  const attachOverlay = (ctrl: DraftOverlayController) => {
+    activeUnsub?.();
+    activeUnsub = null;
+    if (!activeServer || serverClosed) return;
+    for (const dir of ctrl.pcDirs) {
+      if (!watchedDirs.has(dir)) {
+        watchedDirs.add(dir);
+        activeServer.watcher?.add?.(dir);
+      }
+    }
+    activeUnsub = ctrl.onUpdate((ev) => {
+      if (ev.kind === 'session_closed') {
+        detachOverlay(ctrl);
+        return;
+      }
+      if (activeServer) {
+        void hmrRouter.enqueueSurgicalHmr(activeServer, ev);
+      }
+    });
+  };
 
   const ensureOverlay = async (): Promise<DraftOverlayController> => {
     if (overlay) return overlay;
@@ -220,9 +259,16 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
             tokenPrefix: options.tokenPrefix,
           });
           await nextOverlay.refreshManifest();
-          nextOverlay.startEventStream();
+          if (serverClosed) {
+            nextOverlay.stopEventStream();
+            void nextDaemon.close();
+            initPromise = null;
+            return nextOverlay;
+          }
           daemon = nextDaemon;
           overlay = nextOverlay;
+          attachOverlay(nextOverlay);
+          nextOverlay.startEventStream();
           return nextOverlay;
         } catch (err) {
           initPromise = null;
@@ -252,26 +298,15 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
 
     async configureServer(server) {
       rootDir = server.config.root;
+      activeServer = server;
+      serverClosed = false;
+      watchedDirs.clear();
       const ctrl = await ensureOverlay();
-      for (const dir of ctrl.pcDirs) {
-        server.watcher?.add?.(dir);
-      }
-      const unsub = ctrl.onUpdate((ev) => {
-        if (ev.kind === 'session_closed') {
-          if (overlay === ctrl) {
-            overlay = null;
-            initPromise = null;
-            daemon = null;
-          }
-          return;
-        }
-        void hmrRouter.enqueueSurgicalHmr(server, ev);
-      });
+      if (!activeUnsub) attachOverlay(ctrl);
 
       server.httpServer?.once('close', () => {
-        unsub();
-        ctrl.stopEventStream();
-        void daemon?.close();
+        serverClosed = true;
+        detachOverlay();
       });
 
       mountDotworkMiddlewares({
@@ -283,8 +318,14 @@ export function dotworkServe(options: DotworkViteOptions = {}): DotworkVitePlugi
     },
 
     async handleHotUpdate(ctx) {
-      const activeOverlay = overlay;
-      if (!activeOverlay) return;
+      let activeOverlay = overlay;
+      if (!activeOverlay) {
+        try {
+          activeOverlay = await ensureOverlay();
+        } catch {
+          return;
+        }
+      }
       const target = activeOverlay.resolvePcTarget(ctx.file);
       if (!target) return;
       activeOverlay.clearCache();

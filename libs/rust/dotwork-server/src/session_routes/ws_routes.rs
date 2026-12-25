@@ -324,7 +324,17 @@ pub(super) async fn drive_session_ws(
                                 Some(&transport_actor_id),
                                 expected,
                             ) {
-                                Ok((rev, snapshot)) => json!({ "type": "reply", "id": req_id, "ok": true, "rev": rev, "snapshot": snapshot }),
+                                Ok((rev, snapshot)) => {
+                                    if cmd == "lease.acquire" {
+                                        let ttl_ms = params.get("ttlMs").and_then(Value::as_u64).unwrap_or(5_000);
+                                        crate::channel_routes::schedule_volatile_expiry(
+                                            store.clone(),
+                                            session_id.clone(),
+                                            ttl_ms.clamp(1_000, 300_000),
+                                        );
+                                    }
+                                    json!({ "type": "reply", "id": req_id, "ok": true, "rev": rev, "snapshot": snapshot })
+                                }
                                 Err(error) => json!({ "type": "reply", "id": req_id, "ok": false, "error": error }),
                             };
                             if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
@@ -728,7 +738,17 @@ pub(super) async fn drive_bridge_ws(
                     Some(&bridge_actor_id),
                     expected,
                 ) {
-                    Ok((rev, snapshot)) => json!({ "type": "reply", "id": req_id, "ok": true, "rev": rev, "snapshot": snapshot }),
+                    Ok((rev, snapshot)) => {
+                        if cmd == "lease.acquire" {
+                            let ttl_ms = params.get("ttlMs").and_then(Value::as_u64).unwrap_or(5_000);
+                            crate::channel_routes::schedule_volatile_expiry(
+                                store.clone(),
+                                session_id.clone(),
+                                ttl_ms.clamp(1_000, 300_000),
+                            );
+                        }
+                        json!({ "type": "reply", "id": req_id, "ok": true, "rev": rev, "snapshot": snapshot })
+                    }
                     Err(error) => json!({ "type": "reply", "id": req_id, "ok": false, "error": error }),
                 }
                 }
@@ -885,16 +905,7 @@ pub(super) async fn mcp_sse(
                                 continue;
                             }
                         }
-                        let push_worthy = matches!(
-                            ev.event_type.as_str(),
-                            "room_message"
-                                | "room_message_appended"
-                                | "room_thread_created"
-                                | "doodle_updated"
-                                | "runtime_error"
-                                | "live_draft_pin_started"
-                        );
-                        if !push_worthy {
+                        if !is_mcp_push_worthy(&ev.event_type) {
                             continue;
                         }
                         // Suppress agent self-echoes so agents don't wake themselves on their own replies.
@@ -1050,5 +1061,42 @@ pub(super) async fn mcp_rpc(
         }
     }
     resp
+}
+
+pub(crate) fn is_mcp_push_worthy(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "room_message"
+            | "room_message_appended"
+            | "room_thread_created"
+            | "doodle_updated"
+            | "runtime_error"
+            | "live_draft_pin_started"
+            | "deferred_batch_rejected"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_mcp_push_worthy;
+    use crate::channel::FeedTopic;
+
+    #[test]
+    fn deferred_batch_rejected_reaches_mcp_push_and_channel_topics() {
+        assert!(
+            is_mcp_push_worthy("deferred_batch_rejected"),
+            "MCP SSE push stream must forward deferred_batch_rejected to waiting agents"
+        );
+        assert_eq!(
+            crate::sessions::channel_ops::durable_event_topic("deferred_batch_rejected"),
+            Some(FeedTopic::Docs),
+            "channel reconnect replay must include deferred_batch_rejected under Docs"
+        );
+        assert_eq!(
+            crate::channel_routes::event_topic("deferred_batch_rejected"),
+            Some(FeedTopic::Docs),
+            "live /channel WS forwarding must include deferred_batch_rejected under Docs"
+        );
+    }
 }
 
