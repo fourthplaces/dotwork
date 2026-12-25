@@ -321,3 +321,82 @@ test('createCodeExportDrawerController wires engine exportArtifact, multi-target
   drawer.dispose();
   studio.dispose();
 });
+
+test('P1-09 + P2-06: offline Scene JSON exports projected authored book (including local edits) and calls onBeforeOpen', async () => {
+  const studio = createStudioRuntime();
+  const book = {
+    version: 1,
+    title: 'Offline Export',
+    scenes: [
+      {
+        id: 's0',
+        name: 'Scene 1',
+        holds: {
+          'hold-a': { label: 'Hold A', points: [[0.2, 0.2]] },
+          'hold-b': { label: 'Hold B', points: [[0.5, 0.5]] },
+        },
+      },
+    ],
+  };
+  studio.actions.appOpened({
+    projectId: 'p-off-export',
+    projects: [
+      {
+        id: 'p-off-export',
+        title: 'Offline Export',
+        collectionTitle: 'Test',
+        bookId: null,
+        sceneIndex: 0,
+        engine: 'particle',
+        targetId: 'dotwork/brushwork',
+        defaultLook: 'brushed',
+        pipeline: {},
+      },
+    ],
+  });
+  studio.contexts.stage.in.bookLoaded({
+    projectId: 'p-off-export',
+    openProjectId: 'p-off-export',
+    project: {
+      id: 'p-off-export',
+      title: 'Offline Export',
+      defaultLook: 'brushed',
+      targetId: 'dotwork/brushwork',
+    },
+    branchId: 'crafted',
+    book: book as never,
+    sceneIndex: 0,
+  });
+
+  // Hide hold-b locally (committed local authoring edit outside raw baseBook)
+  studio.actions.toggleEntityVisibility('hold-b');
+
+  let beforeOpenCalls = 0;
+  const drawer = createCodeExportDrawerController({
+    studio,
+    engineRegistry: new RenderEngineRegistry(),
+    getSessionClient: () => null,
+    getHost: () => null,
+    getActivePcPath: () => null,
+    exportDotwork: async () => null,
+    capturePreviewPngAsync: async () => null,
+    onBeforeOpen: () => {
+      beforeOpenCalls += 1;
+    },
+  });
+
+  assert.equal(drawer.open('book:json'), true);
+  assert.equal(beforeOpenCalls, 1);
+  await new Promise((r) => setTimeout(r, 10));
+  const exported = JSON.parse(drawer.getSnapshot().codeText) as {
+    scenes: Array<{ holds: Record<string, unknown> }>;
+  };
+  assert.ok('hold-a' in exported.scenes[0]!.holds, 'hold-a must remain in exported JSON');
+  assert.ok(
+    !('hold-b' in exported.scenes[0]!.holds),
+    'P1-09: hidden hold-b must be omitted from offline Scene JSON export',
+  );
+
+  drawer.dispose();
+  studio.dispose();
+});

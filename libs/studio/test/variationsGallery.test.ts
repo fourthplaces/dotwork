@@ -140,10 +140,15 @@ test('variationsGallery.machine enforces properties, count bounds, checkpoint br
     enforceProperties: true,
   });
   pollCtx.in.opened({ targetBadge: 'html', canRoll: true, tiles: [], autoRoll: true });
-  assert.equal(pollCtx.getSnapshot().flow.state, 'open.running');
+  assert.equal(pollCtx.getSnapshot().flow.state, 'open.starting');
   assert.ok(pollFacts.includes('variationsGallery/vgRollRequested'));
+  assert.equal(pollFacts.filter((f) => f === 'variationsGallery/vgPollTicked').length, 0);
+  // Polling begins only after `rollStarted` acks `startExploration` -> enters `open.running`
+  pollCtx.in.rollStarted();
+  assert.equal(pollCtx.getSnapshot().flow.state, 'open.running');
   assert.ok(scheduledTimers.some((t) => t.ms === 450 && !t.cancelled));
   const ticksBefore = pollFacts.filter((f) => f === 'variationsGallery/vgPollTicked').length;
+  assert.equal(ticksBefore, 1);
   // Firing the 450ms timer MUST re-enter open.running and emit vgPollTicked!
   scheduledTimers.find((t) => t.ms === 450 && !t.cancelled)!.fn();
   assert.equal(
@@ -180,10 +185,12 @@ test('variationsGallery.machine enforces properties, count bounds, checkpoint br
   pollCtx.dispose();
   pollGroup.dispose();
 
-  // Opening with autoRoll=true enters open.running and emits vgRollRequested
+  // Opening with autoRoll=true enters open.starting and emits vgRollRequested; rollStarted enters open.running
   ctx.in.opened({ targetBadge: 'html', canRoll: true, tiles: [], autoRoll: true });
-  assert.equal(ctx.getSnapshot().flow.state, 'open.running');
+  assert.equal(ctx.getSnapshot().flow.state, 'open.starting');
   assert.ok(emitted.some((e) => e.fact === 'variationsGallery/vgRollRequested' && e.payload.emitCount === 3));
+  ctx.in.rollStarted();
+  assert.equal(ctx.getSnapshot().flow.state, 'open.running');
 
   // Switching count to 4 updates view cleanly
   ctx.in.count4Clicked();
@@ -218,17 +225,21 @@ test('variationsGallery.machine enforces properties, count bounds, checkpoint br
   });
   assert.equal(ctx.getSnapshot().flow.state, 'open.ready');
 
-  // Checkpoint A click emits vgRollRequested with lockCheckpoint
+  // Checkpoint A click emits vgRollRequested with lockCheckpoint -> open.starting -> rollStarted -> open.running
   ctx.in.tileCheckpointAClicked({ id: 'c1@1' });
+  assert.equal(ctx.getSnapshot().flow.state, 'open.starting');
+  ctx.in.rollStarted();
   assert.equal(ctx.getSnapshot().flow.state, 'open.running');
   const cpRoll = [...emitted].reverse().find((e) => e.fact === 'variationsGallery/vgRollRequested');
   assert.equal(cpRoll?.payload.emitLockCheckpoint, 'ckpt:layout');
   assert.equal(cpRoll?.payload.emitBaseTileId, 'c1@1');
 
-  // Keep transitions to open.promoting, promotionSettled(ok=true) closes cleanly
+  // Keep transitions to open.promoting, ignores late tilesSynced, and promotionSettled(ok=true) closes cleanly
   ctx.in.tileKeepClicked({ id: 'c1@1' });
   assert.equal(ctx.getSnapshot().flow.state, 'open.promoting');
   assert.equal(emitted.at(-1)?.fact, 'variationsGallery/vgKeepRequested');
+  ctx.in.tilesSynced({ allSettled: true, statusText: 'late poll', tiles: [] });
+  assert.equal(ctx.getSnapshot().flow.state, 'open.promoting', 'late tilesSynced MUST NOT abort open.promoting');
   ctx.in.promotionSettled({ ok: true, error: '' });
   assert.equal(ctx.getSnapshot().flow.state, 'closed');
   assert.equal(emitted.at(-1)?.fact, 'variationsGallery/vgClosed');
@@ -443,6 +454,252 @@ test('createVariationsGalleryController runs 3-direction exploration, renders pr
   // Verify `view.try_variations` (`Mod+Shift+V`) shortcut is registered
   const cmds = createStudioCommandRegistry();
   assert.equal(cmds.get('view.try_variations')?.shortcut, 'Mod+Shift+V');
+
+  gallery.dispose();
+  studio.dispose();
+});
+
+test('P0-01 + P1-03 + P1-04 + P1-05 + P1-06: staging sync converges, previews fence against close/missingInBeat/failed-keep, reopen resumes polling, and staged Keep awaits server', async () => {
+  const studio = createStudioRuntime();
+  studio.actions.appOpened({
+    projectId: 'p-vg-hardening',
+    projects: [
+      {
+        id: 'p-vg-hardening',
+        title: 'Hardening Demo',
+        collectionTitle: 'Test',
+        bookId: null,
+        sceneIndex: 0,
+        engine: 'html',
+        targetId: 'html',
+        engineBadge: 'HTML',
+        pcPath: 'screen.pc',
+        defaultLook: 'brushed',
+        pipeline: {},
+      },
+    ],
+  });
+
+  // 1. P0-01: Opening with staged proposals + mount-style subscribe -> syncFromStaging converges in <= 2 flushes (zero loop!)
+  studio.contexts.session.in.stagingUpdated({
+    staging: {
+      previewingId: null,
+      proposals: [
+        {
+          id: 'stage-1',
+          label: 'Editorial Warm',
+          rationale: 'Warmer palette',
+          patch: {},
+        },
+      ],
+    },
+  });
+
+  const commands: RendererCommand[] = [];
+  const host = {
+    send(cmd: RendererCommand) {
+      commands.push(cmd);
+    },
+    dispose() {},
+  } as unknown as StageHost;
+  const payloadHydrator = createCompiledPayloadHydrator();
+  payloadHydrator.apply({
+    compiled: { payload: { live: 'v1' } },
+    pcPath: 'screen.pc',
+    projectId: 'p-vg-hardening',
+    host,
+    state: studio.getState(),
+    studio,
+  });
+
+  let rejectStagedKeep = true;
+  const recentEdits: string[] = [];
+  let resolveDelayedCompile!: (val: unknown) => void;
+  let pollPhase = 0;
+  let pollCount = 0;
+  let failPromote = true;
+
+  const mockClient = {
+    async describeExplorations() {
+      return { engines: [{ targetId: 'html', availability: 'available' }] };
+    },
+    async startExploration() {
+      return { explorationId: 'exp-h', runId: 'run-h', generation: 1 };
+    },
+    async getExploration() {
+      pollCount += 1;
+      if (pollPhase === 0) {
+        return {
+          explorationId: 'exp-h',
+          runs: [{ runId: 'run-h', generation: 1, slots: [{ slot: 0, status: 'running' }] }],
+          candidates: {},
+          favorites: [],
+        };
+      }
+      return {
+        explorationId: 'exp-h',
+        runs: [
+          {
+            runId: 'run-h',
+            generation: 1,
+            slots: [
+              { slot: 0, status: 'ready', candidateId: 'c0' },
+              { slot: 1, status: 'ready', candidateId: 'c1' },
+            ],
+          },
+        ],
+        candidates: {
+          c0: [
+            {
+              id: 'c0',
+              revision: 1,
+              slot: 0,
+              targetId: 'html',
+              label: 'Delayed Tile',
+              draftTakeRef: 'explore/exp-h/c0-r1',
+              artifacts: [],
+              checkpoints: [],
+            },
+          ],
+          c1: [
+            {
+              id: 'c1',
+              revision: 1,
+              slot: 1,
+              targetId: 'dotwork/brushwork',
+              label: 'Missing Beat Tile',
+              draftTakeRef: 'explore/exp-h/c1-r1',
+              artifacts: [],
+              checkpoints: [],
+            },
+          ],
+        },
+        favorites: [],
+      };
+    },
+    async compileHistoryBeat(beatId: string) {
+      if (beatId === 'explore/exp-h/c1-r1') {
+        return {
+          beatId,
+          path: 'brushwork.pc',
+          targetId: 'html',
+          missingInBeat: true,
+          payload: { frames: [], rules: [] },
+        };
+      }
+      return await new Promise((resolve) => {
+        resolveDelayedCompile = resolve;
+      });
+    },
+    async promoteExplorationCandidate() {
+      if (failPromote) throw new Error('Server conflict on promote');
+      return { ok: true };
+    },
+    async getSnapshot() {
+      return {};
+    },
+    async cancelExploration() {},
+    explorationArtifactUrl: (d: string) => `/art/${d}`,
+  } as unknown as DotworkSessionClient;
+
+  const gallery = createVariationsGalleryController({
+    studio,
+    payloadHydrator,
+    getSessionClient: () => mockClient,
+    getHost: () => host,
+    getActivePcPath: () => 'screen.pc',
+    onRecordRecentEdit: (e) => recentEdits.push(`${e.kind}:${e.target}`),
+    onPreviewVariation: async () => {},
+    onKeepVariation: async () => {
+      if (rejectStagedKeep) throw new Error('Stale staged proposal rejected');
+    },
+    onDismissVariations: async () => {},
+  });
+
+  let syncLoops = 0;
+  const unsubLoop = gallery.subscribe(() => {
+    syncLoops += 1;
+    if (syncLoops < 20) {
+      gallery.syncFromStaging();
+    }
+  });
+  assert.equal(gallery.open(), true);
+  gallery.syncFromStaging();
+  assert.ok(syncLoops <= 2, `P0-01: staging sync must converge immediately, got ${syncLoops} loops`);
+  unsubLoop();
+
+  // 2. P1-06: Failed staged Keep MUST surface error and NEVER close or record recent edit
+  gallery.ctx.in.tileKeepClicked({ id: 'stage-1' });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(gallery.isOpen(), true);
+  assert.equal(gallery.getSnapshot().hasError, true);
+  assert.match(gallery.getSnapshot().errorText, /Stale staged proposal rejected/);
+  assert.equal(recentEdits.length, 0);
+
+  // Successful staged Keep confirms & records recent edit
+  rejectStagedKeep = false;
+  gallery.ctx.in.tileKeepClicked({ id: 'stage-1' });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(gallery.isOpen(), false);
+  assert.deepEqual(recentEdits, ['keep:1. Editorial Warm']);
+
+  // Clear staging to test exploration lifecycle
+  studio.contexts.session.in.stagingUpdated({ staging: { proposals: [], previewingId: null } });
+
+  // 3. P1-05: Close while running, advance server to ready, reopen -> resumes polling & settles!
+  assert.equal(gallery.open(), true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(gallery.getSnapshot().running, true);
+  assert.equal(pollCount, 1);
+  gallery.close();
+  pollPhase = 1;
+  assert.equal(gallery.open({ autoRoll: false }), true);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.ok(pollCount >= 2, 'P1-05: reopening unfinished exploration MUST resume polling');
+  assert.equal(gallery.getSnapshot().running, false);
+  assert.equal(gallery.getSnapshot().tiles.length, 2);
+
+  // 4. P1-03: missingInBeat MUST NOT blank canvas or flip tile into previewing state
+  const countBeforeMissing = commands.length;
+  gallery.ctx.in.tilePreviewClicked({ id: 'c1@1' });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(commands.length, countBeforeMissing);
+  assert.equal(gallery.getSnapshot().tiles[1]?.previewing, false);
+
+  // 5. P1-04a: Delayed compile resolving AFTER close MUST NOT write to host
+  const countBeforeDelayed = commands.length;
+  gallery.ctx.in.tilePreviewClicked({ id: 'c0@1' });
+  gallery.close();
+  resolveDelayedCompile({
+    beatId: 'explore/exp-h/c0-r1',
+    path: 'screen.pc',
+    targetId: 'html',
+    payload: { candidate: 'late-ghost' },
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(commands.length, countBeforeDelayed, 'P1-04: closed gallery MUST NOT paint late preview');
+
+  // 6. P1-04b: Preview -> failed Keep MUST restore original live payload!
+  assert.equal(gallery.open({ autoRoll: false }), true);
+  gallery.ctx.in.tilePreviewClicked({ id: 'c0@1' });
+  await new Promise((r) => setTimeout(r, 5));
+  resolveDelayedCompile({
+    beatId: 'explore/exp-h/c0-r1',
+    path: 'screen.pc',
+    targetId: 'html',
+    payload: { candidate: 'c0-preview' },
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal((commands.at(-1) as { payload: { candidate?: string } }).payload.candidate, 'c0-preview');
+
+  gallery.ctx.in.tileKeepClicked({ id: 'c0@1' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(gallery.getSnapshot().hasError, true);
+  assert.equal(
+    (commands.at(-1) as { payload: { live?: string } }).payload.live,
+    'v1',
+    'P1-04: failed Keep MUST restore original live payload instead of stranding preview',
+  );
 
   gallery.dispose();
   studio.dispose();

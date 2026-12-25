@@ -84,6 +84,9 @@ pub struct StudioFocus {
     /// Parameters explicitly locked by the user — mechanically protected from AI overwrites.
     #[serde(default)]
     pub locked_params: Vec<String>,
+    /// Canonical reconciler FieldLock paths (`pc/<rel>/{el,text,component,token}/...`) locked by the user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_fields: Vec<String>,
     /// Visible canvases & layers currently rendered in the Studio tree.
     #[serde(default)]
     pub layers: Vec<Value>,
@@ -134,6 +137,7 @@ impl StudioFocus {
             cursor: self.cursor,
             gesture_path: Vec::new(),
             locked_params: self.locked_params.clone(),
+            locked_fields: self.locked_fields.clone(),
             layers: Vec::new(),
             controls: Vec::new(),
             viewport: self.viewport.clone(),
@@ -1019,6 +1023,30 @@ mod tests {
         assert!(
             rx2.try_recv().is_err(),
             "newer tab-b must NOT receive capture meant for tab-a"
+        );
+    }
+
+    #[test]
+    fn studio_focus_round_trips_locked_fields_and_preserves_in_lean_presence() {
+        let raw = serde_json::json!({
+            "activePcPath": "screens/recipes.pc",
+            "lockedParams": ["speed"],
+            "lockedFields": ["pc/screens/recipes.pc/el/hero", "pc/tokens.pc/token/accent"]
+        });
+        let focus: StudioFocus = serde_json::from_value(raw).expect("StudioFocus deserializes");
+        assert_eq!(
+            focus.locked_fields,
+            vec![
+                "pc/screens/recipes.pc/el/hero".to_string(),
+                "pc/tokens.pc/token/accent".to_string()
+            ]
+        );
+        let lean = focus.lean_presence();
+        assert_eq!(lean.locked_fields, focus.locked_fields);
+        let reserialized = serde_json::to_value(&lean).expect("StudioFocus serializes");
+        assert_eq!(
+            reserialized["lockedFields"][0],
+            "pc/screens/recipes.pc/el/hero"
         );
     }
 }

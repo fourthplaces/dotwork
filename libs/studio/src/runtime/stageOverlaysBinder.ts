@@ -25,6 +25,7 @@ import type { LayeredManifest } from '../domains/pipeline/state.ts';
 import {
   resolveCanonicalLayerLockPath,
   resolveFieldLockStatus,
+  resolveToggleLockTarget,
 } from '../domains/session/fieldLocks.ts';
 import {
   createPipelineUiContext,
@@ -288,7 +289,7 @@ export function createStageOverlaysController(
         shortcut: '⌘2',
       });
     }
-    if (env.onToggleFieldLock) {
+    if (env.onToggleFieldLock && env.getSessionClient()) {
       const lockTargetNode =
         menuNode && !menuNode.isFallbackPreview
           ? menuNode
@@ -304,13 +305,16 @@ export function createStageOverlaysController(
       });
       if (ctxLockPath) {
         const lockStatus = resolveFieldLockStatus(st.session.fieldLocks, ctxLockPath);
+        const toggleTarget = resolveToggleLockTarget(st.session.fieldLocks, ctxLockPath);
         const lockTargetLabel =
           lockTargetNode?.label ?? selected?.entity.name ?? 'Layer';
-        addRow(
-          lockStatus.locked ? `Unlock ${lockTargetLabel}` : `Lock ${lockTargetLabel} (Protect from AI)`,
-          'canvas-ctx-toggle-lock',
-          () => env.onToggleFieldLock!(ctxLockPath, !lockStatus.locked, lockTargetLabel),
-        );
+        if (toggleTarget) {
+          addRow(
+            lockStatus.locked ? `Unlock ${lockTargetLabel}` : `Lock ${lockTargetLabel} (Protect from AI)`,
+            'canvas-ctx-toggle-lock',
+            () => env.onToggleFieldLock!(toggleTarget.path, toggleTarget.nextLocked, lockTargetLabel),
+          );
+        }
       }
     }
     if (

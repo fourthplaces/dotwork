@@ -4,7 +4,7 @@
 // and performs zero target-specific branching in Studio core.
 
 import type { RenderEngineRegistry, StageHost } from '@dotwork/stage-protocol';
-import { selectActiveProject } from '../app/selectors.ts';
+import { selectActiveProject, selectAuthoredBook } from '../app/selectors.ts';
 import {
   formatByteCount,
   formatExportArtifactMeta,
@@ -48,6 +48,8 @@ export interface CodeExportDrawerControllerDeps {
   readonly getActivePcPath: () => string | null;
   readonly exportDotwork: () => Promise<ExportDotworkResult | null>;
   readonly capturePreviewPngAsync: () => Promise<string | null>;
+  /** Dismisses any read-only canvas preview (Compare / Variations) before reading live host exports. */
+  readonly onBeforeOpen?: () => void;
   readonly onDownload?: (payload: CodeExportDownloadPayload) => void;
 }
 
@@ -291,9 +293,9 @@ export function createCodeExportDrawerController(
         return;
       }
 
-      // 5. Offline BookDocument JSON (zero dead ends in offline Brushwork/Skin mode)
+      // 5. Offline Authored BookDocument JSON (includes all committed local overrides at active cursor)
       if (fmt.source === 'bookJson') {
-        const book = st.stage.baseBook;
+        const book = selectAuthoredBook(st);
         if (!book) {
           ctx.in.artifactFailed({ formatId, error: 'No scene document loaded yet.' });
           return;
@@ -444,6 +446,7 @@ export function createCodeExportDrawerController(
   });
 
   const open = (preferredFormatId?: string): boolean => {
+    deps.onBeforeOpen?.();
     const st = studio.getState();
     const project = selectActiveProject(st);
     const activePcPath = deps.getActivePcPath() ?? st.session.activePcPath ?? project?.pcPath ?? null;

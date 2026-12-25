@@ -27,6 +27,30 @@ export interface SessionKernel {
   ) => T[];
 }
 
+function normalizeLockPathPure(raw: string): string {
+  const segs = raw
+    .split('/')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (segs.length === 0) return '';
+  if (segs[0] === 'pc' && segs.length >= 2) {
+    const pcIdx = segs.findIndex((s, i) => i >= 1 && s.endsWith('.pc'));
+    if (pcIdx >= 1) {
+      const stack: string[] = [];
+      for (const seg of segs.slice(1, pcIdx + 1)) {
+        if (!seg || seg === '.') continue;
+        if (seg === '..') stack.pop();
+        else stack.push(seg);
+      }
+      return ['pc', stack.join('/'), ...segs.slice(pcIdx + 1)].join('/');
+    }
+  }
+  if ((segs[0] === 'code' || segs[0] === 'engines' || segs[0] === 'sources') && segs.length >= 2) {
+    return ['file', ...segs].join('/');
+  }
+  return segs.join('/');
+}
+
 const EMPTY_STAGING: StagingSet = Object.freeze({
   proposals: [],
   previewingId: null,
@@ -234,13 +258,11 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
         data.fieldLocks = [...ev.locks];
       },
       fieldLockUpdated(_st, ev, data) {
-        const norm = ev.path
-          .split('/')
-          .map((s) => s.trim())
-          .filter((s) => s.length > 0)
-          .join('/');
+        const norm = normalizeLockPathPure(ev.path);
         if (!norm) return;
-        const filtered = data.fieldLocks.filter((item) => item.path !== norm);
+        const filtered = data.fieldLocks.filter(
+          (item) => normalizeLockPathPure(item.path) !== norm,
+        );
         data.fieldLocks = ev.locked
           ? [...filtered, { path: norm, owner: ev.owner }]
           : filtered;
@@ -249,6 +271,9 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
     inactive: {
       started(_st, ev, next, data) {
         data.activePcPath = ev.initialPcPath;
+        if (!ev.hasClient) {
+          data.fieldLocks = [];
+        }
         return ev.hasClient ? next.active() : next.stay();
       },
     },

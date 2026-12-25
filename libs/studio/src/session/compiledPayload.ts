@@ -41,10 +41,14 @@ export type CompiledPayloadHydrator = {
   isCurrent: (gen: number) => boolean;
   /** Invalidate any in-flight compile/hydrate requests (e.g. on project or host switch). */
   invalidate: () => number;
-  /** Return the cached `(before, current)` compiled payloads for `pcPath` when at least 2 versions have rendered. */
-  getComparePair: (pcPath: string | null | undefined) => CompiledComparePair | null;
-  /** Return the latest cached compiled payload for `pcPath`, if any. */
-  getCurrent: (pcPath: string | null | undefined) => CompiledPcPayloadResult | null;
+  /** Return the cached `(before, current)` compiled payloads for `pcPath` when at least 2 clean versions have rendered. */
+  getComparePair: (pcPath: string | null | undefined, projectId?: string | null) => CompiledComparePair | null;
+  /** Return the latest clean cached compiled payload for `pcPath`, or null if stale/absent. */
+  getCurrent: (pcPath: string | null | undefined, projectId?: string | null) => CompiledPcPayloadResult | null;
+  /** Mark `pcPath` (or all paths) as having received direct host patches that bypassed `apply()`. */
+  markLivePatched: (pcPath?: string | null) => void;
+  /** True when direct host patches have bypassed `apply()` since the last full compile for `pcPath`. */
+  isCurrentStale: (pcPath: string | null | undefined) => boolean;
   /** Clear cached compare payloads (e.g. on project reset). */
   clearCompare: (pcPath?: string | null) => void;
   /** Subscribe to compare-history updates whenever a new payload is hydrated. */
@@ -64,7 +68,12 @@ export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
   let latestGen = 0;
   const compareHistory = new Map<
     string,
-    { before: CompiledPcPayloadResult | null; current: CompiledPcPayloadResult }
+    {
+      projectId: string;
+      before: CompiledPcPayloadResult | null;
+      current: CompiledPcPayloadResult;
+      stale: boolean;
+    }
   >();
   const compareListeners = new Set<() => void>();
   const notifyCompareListeners = () => {
@@ -86,20 +95,50 @@ export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
       latestGen += 1;
       return latestGen;
     },
-    getComparePair(pcPath) {
+    getComparePair(pcPath, projectId) {
       const key = normKey(pcPath);
       if (!key) return null;
       const entry = compareHistory.get(key);
-      if (!entry || !entry.before) return null;
+      if (!entry || !entry.before || entry.stale) return null;
+      if (projectId && entry.projectId && entry.projectId !== projectId) return null;
       return { before: entry.before, current: entry.current };
     },
-    getCurrent(pcPath) {
+    getCurrent(pcPath, projectId) {
       const key = normKey(pcPath);
       if (!key) return null;
-      return compareHistory.get(key)?.current ?? null;
+      const entry = compareHistory.get(key);
+      if (!entry || entry.stale) return null;
+      if (projectId && entry.projectId && entry.projectId !== projectId) return null;
+      return entry.current;
+    },
+    markLivePatched(pcPath) {
+      let changed = false;
+      if (!pcPath) {
+        for (const entry of compareHistory.values()) {
+          if (!entry.stale) {
+            entry.stale = true;
+            changed = true;
+          }
+        }
+      } else {
+        const key = normKey(pcPath);
+        const entry = key ? compareHistory.get(key) : undefined;
+        if (entry && !entry.stale) {
+          entry.stale = true;
+          changed = true;
+        }
+      }
+      if (changed) notifyCompareListeners();
+    },
+    isCurrentStale(pcPath) {
+      const key = normKey(pcPath);
+      if (!key) return false;
+      const entry = compareHistory.get(key);
+      return Boolean(entry?.stale);
     },
     clearCompare(pcPath) {
       if (!pcPath) {
+        if (compareHistory.size === 0) return;
         compareHistory.clear();
         notifyCompareListeners();
         return;
@@ -131,11 +170,21 @@ export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
       const cacheKey = normKey(pcPath);
       if (cacheKey) {
         const prev = compareHistory.get(cacheKey);
-        if (!prev) {
-          compareHistory.set(cacheKey, { before: null, current: compiled });
+        if (!prev || prev.projectId !== projectId) {
+          compareHistory.set(cacheKey, {
+            projectId,
+            before: null,
+            current: compiled,
+            stale: false,
+          });
           notifyCompareListeners();
-        } else if (prev.current !== compiled) {
-          compareHistory.set(cacheKey, { before: prev.current, current: compiled });
+        } else if (prev.current !== compiled || prev.stale) {
+          compareHistory.set(cacheKey, {
+            projectId,
+            before: prev.stale ? null : prev.current,
+            current: compiled,
+            stale: false,
+          });
           notifyCompareListeners();
         }
       }

@@ -334,6 +334,7 @@ pub(crate) fn build_lean_chat_brief(brief: &Value, prompt: &str, has_doodles: bo
             "selectedLayerMeta",
             "selectedNodes",
             "lockedParams",
+            "lockedFields",
             "pin",
             "activeScene",
         ] {

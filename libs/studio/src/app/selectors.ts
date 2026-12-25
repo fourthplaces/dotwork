@@ -805,6 +805,60 @@ export const selectProjectedBook = (s: DotworkState): BookDocument | null =>
     s.stage.runtimePaintings,
   );
 
+/**
+ * Pure projection of the open project's authored Book + committed local overrides
+ * at the active branch cursor, explicitly excluding transient inspection focus isolation.
+ * Used for offline Scene JSON export so exported documents include all local edits.
+ */
+export const selectAuthoredBook = (s: DotworkState): BookDocument | null =>
+  memoProjectedBook(
+    s.stage.baseBook,
+    s.stage.sceneIndex,
+    selectActiveOverrides(s),
+    null,
+    s.stage.runtimePaintings,
+  );
+
+/**
+ * Pure read-only projection of a local offline branch at an explicit `cursor` without
+ * mutating the authoritative editing cursor or undo/redo history.
+ */
+export const selectBookAndStyleAtCursor = (
+  s: DotworkState,
+  cursor: number,
+): { document: BookDocument | null; style: RenderStyle; sceneIndex: number } => {
+  const baseOv = selectActiveOverrides(s);
+  const activeBranch = resolveActiveBranch(baseOv);
+  const clamped = Math.max(0, Math.min(activeBranch.history.length, Math.trunc(cursor)));
+  const previewBranch: VariationBranch = { ...activeBranch, cursor: clamped };
+  const previewBranches: Record<string, VariationBranch> = {
+    ...(baseOv.branches ?? {}),
+    [activeBranch.id]: previewBranch,
+  };
+  const previewOv: ProjectOverrides = {
+    ...baseOv,
+    activeBranchId: activeBranch.id,
+    branches: previewBranches,
+  };
+  const sceneIndex = s.stage.sceneIndex;
+  const document = s.stage.baseBook
+    ? projectBook(
+        s.stage.baseBook,
+        sceneIndex,
+        previewOv,
+        s.selection.focusedEntityId,
+        s.stage.runtimePaintings,
+      )
+    : null;
+  const { branch, look, styleOverrides } = resolveBranchStateAtCursor(previewOv, sceneIndex);
+  const effectiveLook = look || 'brushed';
+  const style: RenderStyle =
+    Object.keys(styleOverrides).length > 0
+      ? { look: effectiveLook, knobs: branch.knobs, overrides: styleOverrides }
+      : { look: effectiveLook, knobs: branch.knobs };
+  return { document, style, sceneIndex };
+};
+
 const memoRenderStyle = memoize(
   (ov: ProjectOverrides, sceneIndex: number): RenderStyle => {
     const { branch, look, styleOverrides } = memoBranchStateAtCursor(ov, sceneIndex);

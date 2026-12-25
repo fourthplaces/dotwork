@@ -888,12 +888,13 @@ export function buildRightPanelSnapshot(env: StudioMountEnv): RightPanelSnapshot
     getEngineCapabilities(project.targetId ?? pcInterface?.target)?.supportsComputedProps ??
     true;
 
+  const hasSessionClient = Boolean(env.getSessionClient());
   const selectedTreePcNode =
     selectedEntityId && pcTree
       ? resolvePcNodeByRuntimeId(pcTree, selectedEntityId, activeSceneIndex)
       : null;
   const activeNodeLockPath =
-    env.onToggleFieldLock && (selectedTreePcNode || activePcSourceId)
+    env.onToggleFieldLock && hasSessionClient && (selectedTreePcNode || activePcSourceId)
       ? resolveCanonicalLayerLockPath({
           pcNode: selectedTreePcNode,
           fallbackSourceId: activePcSourceId,
@@ -1458,12 +1459,13 @@ export function buildRightPanelSnapshot(env: StudioMountEnv): RightPanelSnapshot
             height: a.height,
           })),
           swatches: pageColorTokens.map((t) => {
-            const lockPath = env.onToggleFieldLock
-              ? buildPcTokenLockPath(
-                  tokenFileByName.get(t.name) ?? activeEntryFile ?? project.pcPath ?? 'tokens.pc',
-                  t.name,
-                )
-              : null;
+            const lockPath =
+              env.onToggleFieldLock && hasSessionClient
+                ? buildPcTokenLockPath(
+                    tokenFileByName.get(t.name) ?? activeEntryFile ?? project.pcPath ?? 'tokens.pc',
+                    t.name,
+                  )
+                : null;
             const locked = lockPath
               ? resolveFieldLockStatus(st.session.fieldLocks, lockPath).locked
               : false;

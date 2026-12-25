@@ -36,7 +36,7 @@ import {
   createStudioCommandRegistry,
   type CommandListEntry,
 } from './commands/registry.ts';
-import { parseSnapshotFieldLocks } from './domains/session/fieldLocks.ts';
+import { normalizeFieldLockPath, parseSnapshotFieldLocks } from './domains/session/fieldLocks.ts';
 import { buildStageSessionSyncEvent } from './domains/stage/sessionSyncHelper.ts';
 import { createLeftPanelBinder } from './runtime/leftPanelBinder.ts';
 import { createRightPanelBinder } from './runtime/rightPanelBinder.ts';
@@ -58,6 +58,7 @@ import { createHoldTransformCommitter } from './session/brushworkTransform.ts';
 import type { WorkspaceChannelClient } from './session/channelClient.ts';
 import { DotworkSessionClient } from './session/client.ts';
 import { createCompiledPayloadHydrator } from './session/compiledPayload.ts';
+import { createCanvasPreviewLease } from './session/canvasPreviewLease.ts';
 import { createCanvasCompareController } from './session/canvasCompareController.ts';
 import { createCodeExportDrawerController } from './session/codeExportDrawerController.ts';
 import { createVariationsGalleryController } from './session/variationsGalleryController.ts';
@@ -531,10 +532,14 @@ export function mountDotworkStudio(
     },
   });
 
+  // Single canvas preview authority shared across Compare, Variations, and `wsSessionSync`
+  const previewLease = createCanvasPreviewLease();
+
   // Canvas Before/After Compare controller (`Hold \` or Top Bar Compare Pill)
   const canvasCompare = createCanvasCompareController({
     studio: machine,
     payloadHydrator,
+    previewLease,
     getSessionClient: () => sessionClient,
     getHost: () => hostRef.current,
     getActivePcPath: () => {
@@ -561,6 +566,35 @@ export function mountDotworkStudio(
     return null;
   };
 
+  // Universal Side-by-Side Live Variations ("Try 3 Directions") controller (`⇧⌘V` or Top Bar Sparkles)
+  const variationsGallery = createVariationsGalleryController({
+    studio: machine,
+    payloadHydrator,
+    previewLease,
+    getSessionClient: () => sessionClient,
+    getHost: () => hostRef.current,
+    getActivePcPath: () => {
+      const st = machine.getState();
+      return st.session.activePcPath ?? selectActiveProject(st)?.pcPath ?? projectRef.current.pcPath ?? null;
+    },
+    onSnapshotApplied: (snap) => syncSnapshotRef.current?.(snap),
+    onRecordRecentEdit: recordRecentEdit,
+    onPreviewVariation: async (id) => {
+      if (!sessionClient) return;
+      await sessionClient.previewVariation(id);
+    },
+    onKeepVariation: async (id) => {
+      if (!sessionClient) {
+        throw new Error('Active Studio session is required to keep a staged variation.');
+      }
+      return sessionClient.applyVariation(id);
+    },
+    onDismissVariations: async () => {
+      if (!sessionClient) return;
+      await sessionClient.discardVariations();
+    },
+  });
+
   // Universal Engine-Aware Code & Export Drawer controller (`⇧⌘E` or Top Bar Code button)
   const codeExport = createCodeExportDrawerController({
     studio: machine,
@@ -573,29 +607,9 @@ export function mountDotworkStudio(
     },
     exportDotwork: exportDotworkImpl,
     capturePreviewPngAsync: capturePreviewPngAsyncImpl,
-  });
-
-  // Universal Side-by-Side Live Variations ("Try 3 Directions") controller (`⇧⌘V` or Top Bar Sparkles)
-  const variationsGallery = createVariationsGalleryController({
-    studio: machine,
-    payloadHydrator,
-    getSessionClient: () => sessionClient,
-    getHost: () => hostRef.current,
-    getActivePcPath: () => {
-      const st = machine.getState();
-      return st.session.activePcPath ?? selectActiveProject(st)?.pcPath ?? projectRef.current.pcPath ?? null;
-    },
-    onSnapshotApplied: (snap) => syncSnapshotRef.current?.(snap),
-    onRecordRecentEdit: recordRecentEdit,
-    onPreviewVariation: (id) => {
-      void sessionClient?.previewVariation(id).catch(() => {});
-    },
-    onKeepVariation: (id, label) => {
-      recordRecentEdit({ kind: 'keep', target: label });
-      void sessionClient?.applyVariation(id).catch(() => {});
-    },
-    onDismissVariations: () => {
-      void sessionClient?.discardVariations().catch(() => {});
+    onBeforeOpen: () => {
+      if (canvasCompare.isComparing()) canvasCompare.dismiss();
+      if (variationsGallery.isPreviewingCanvas()) variationsGallery.close();
     },
   });
 
@@ -832,6 +846,10 @@ export function mountDotworkStudio(
     resizeObs = null;
     if (hostRef.current) {
       canvasCompare.dismiss();
+      variationsGallery.resetForProjectSwitch();
+      codeExport.close();
+      previewLease.reset();
+      payloadHydrator.clearCompare();
       hostRef.current.dispose();
       hostRef.current = null;
     }
@@ -1028,42 +1046,60 @@ export function mountDotworkStudio(
         }
       : undefined,
     onRecordRecentEdit: recordRecentEdit,
-    onToggleFieldLock: (path, locked, label) => {
-      const cleanPath = path.trim();
-      if (!cleanPath) return;
-      machine.contexts.session.in.fieldLockUpdated({
-        path: cleanPath,
-        owner: 'human:designer',
-        locked,
-      });
-      if (label) {
-        recordRecentEdit({ kind: locked ? 'lock' : 'unlock', target: label });
-      }
-      if (!sessionClient) return;
-      void sessionClient
-        .setFieldLock(cleanPath, locked)
-        .then((snap) => {
-          if (!disposed) {
-            machine.contexts.session.in.fieldLocksSynced({
-              locks: parseSnapshotFieldLocks(snap),
-            });
-          }
-        })
-        .catch((err) => {
-          if (disposed) return;
-          machine.group.batch(() => {
-            machine.contexts.session.in.fieldLockUpdated({
-              path: cleanPath,
-              owner: null,
-              locked: !locked,
-            });
-            machine.contexts.studioShell.in.noticeShown({
-              kind: 'error',
-              text: err instanceof Error ? err.message : String(err),
+    onToggleFieldLock: (() => {
+      let lockOpSeq = 0;
+      const inFlightLockSeq = new Map<string, number>();
+      return (path: string, locked: boolean, label?: string) => {
+        if (!sessionClient) return;
+        const cleanPath = normalizeFieldLockPath(path);
+        if (!cleanPath) return;
+        lockOpSeq += 1;
+        const mySeq = lockOpSeq;
+        inFlightLockSeq.set(cleanPath, mySeq);
+        machine.contexts.session.in.fieldLockUpdated({
+          path: cleanPath,
+          owner: 'human:designer',
+          locked,
+        });
+        if (label) {
+          recordRecentEdit({ kind: locked ? 'lock' : 'unlock', target: label });
+        }
+        void sessionClient
+          .setFieldLock(cleanPath, locked)
+          .then((snap) => {
+            if (disposed) return;
+            if (inFlightLockSeq.get(cleanPath) === mySeq) {
+              inFlightLockSeq.delete(cleanPath);
+            }
+            // Only apply whole-set snapshot if no newer lock mutation is still in flight
+            if (mySeq === lockOpSeq && inFlightLockSeq.size === 0) {
+              machine.contexts.session.in.fieldLocksSynced({
+                locks: parseSnapshotFieldLocks(snap),
+              });
+            }
+          })
+          .catch((err) => {
+            if (disposed) return;
+            const isLatestForPath = inFlightLockSeq.get(cleanPath) === mySeq;
+            if (isLatestForPath) {
+              inFlightLockSeq.delete(cleanPath);
+            }
+            machine.group.batch(() => {
+              if (isLatestForPath) {
+                machine.contexts.session.in.fieldLockUpdated({
+                  path: cleanPath,
+                  owner: null,
+                  locked: !locked,
+                });
+              }
+              machine.contexts.studioShell.in.noticeShown({
+                kind: 'error',
+                text: err instanceof Error ? err.message : String(err),
+              });
             });
           });
-        });
-    },
+      };
+    })(),
     onPreviewVariation: (id) => {
       void sessionClient?.previewVariation(id).catch(() => {});
     },
@@ -1130,6 +1166,8 @@ export function mountDotworkStudio(
           handleSelectPcPageRef.current?.(path, focusTargetId, selectNodeId, opts);
         },
         isHistoryModeActive: () => historyReel.isActive(),
+        isCanvasPreviewActive: () => previewLease.isActive(),
+        onLiveUpdateDuringPreview: () => previewLease.markLiveDirty(),
         payloadHydrator,
         onLiveUpdateDuringHistoryMode: () => historyReel.actions.notifyLiveUpdated(),
         onTakesUpdated: (takes, refs) => historyReel.actions.syncActiveTakes(takes, refs),

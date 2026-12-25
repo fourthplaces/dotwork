@@ -880,6 +880,7 @@ export class DotworkSessionClient {
     beatId: string;
     path: string;
     targetId: string;
+    missingInBeat?: boolean;
     payload: unknown;
     mountedArtifacts?: Record<string, import('@dotwork/stage-protocol').CompiledMountArtifact>;
   }> {
@@ -895,6 +896,7 @@ export class DotworkSessionClient {
         beatId: string;
         path: string;
         targetId: string;
+        missingInBeat?: boolean;
         payload: unknown;
         mountedArtifacts?: Record<string, import('@dotwork/stage-protocol').CompiledMountArtifact>;
       };

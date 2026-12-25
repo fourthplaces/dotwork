@@ -85,6 +85,10 @@ export interface StudioSessionWsDeps {
   ) => void;
   /** When true, StageHost is displaying a History Mode draft; shield it from live WS patches. */
   isHistoryModeActive?: () => boolean;
+  /** When true, StageHost is displaying a read-only preview (Compare or Variations); shield it from live WS patches. */
+  isCanvasPreviewActive?: () => boolean;
+  /** Invoked whenever live workspace updates arrive while a non-history canvas preview is active. */
+  onLiveUpdateDuringPreview?: () => void;
   /** Shared monotonic compile/hydrate coordinator (falls back to a local instance in unit tests). */
   payloadHydrator?: CompiledPayloadHydrator;
   /** Invoked whenever live workspace updates arrive while History Mode is active (`Live +N`). */
@@ -903,6 +907,13 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           }
           return;
         }
+        if (deps.isCanvasPreviewActive?.()) {
+          // Shield active Compare / Variations canvas preview from live background updates;
+          // mark live payload dirty so preview exit restores from authoritative live state.
+          hydrator.markLivePatched(activeEntryPath);
+          deps.onLiveUpdateDuringPreview?.();
+          return;
+        }
         if (host && isDomSurface) {
           const mountCmd = selectMountedArtifactsCommand(payload);
           if (mountCmd) {
@@ -924,6 +935,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             knownPages.some((p) => p.path === activeEntryPath);
           if (cmd) {
             hydrator.invalidate();
+            hydrator.markLivePatched(activeEntryPath);
             if (deps.isDragLocked()) {
               deps.pushBufferedCommand(cmd);
             } else {

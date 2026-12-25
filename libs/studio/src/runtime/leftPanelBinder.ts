@@ -21,6 +21,7 @@ import {
 import {
   resolveCanonicalLayerLockPath,
   resolveFieldLockStatus,
+  resolveToggleLockTarget,
 } from '../domains/session/fieldLocks.ts';
 import {
   createFilesNavContext,
@@ -221,10 +222,12 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
           break;
         case 'toggleLockLayer': {
           const lockPath = currentLayerLockPaths.get(a) ?? (b ? currentLayerLockPaths.get(b) : undefined);
-          if (lockPath && env.onToggleFieldLock) {
+          if (lockPath && env.onToggleFieldLock && env.getSessionClient()) {
             const stNow = studio.getState();
-            const isLocked = resolveFieldLockStatus(stNow.session.fieldLocks, lockPath).locked;
-            env.onToggleFieldLock(lockPath, !isLocked, c || a);
+            const resolved = resolveToggleLockTarget(stNow.session.fieldLocks, lockPath);
+            if (resolved) {
+              env.onToggleFieldLock(resolved.path, resolved.nextLocked, c || a);
+            }
           }
           break;
         }
@@ -798,11 +801,9 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
         if (node.children?.length) walkAstForLocks(node.children);
       }
     };
-    walkAstForLocks(split.canvasLayers ?? null);
-    for (const ent of entities) {
-      if (!lockPathMap.has(ent.id)) {
-        registerLayerLock(ent.id, { sourceId: null, kind: 'element', name: ent.name, file: null });
-      }
+    const hasSessionClient = Boolean(env.getSessionClient());
+    if (hasSessionClient) {
+      walkAstForLocks(split.canvasLayers ?? null);
     }
     currentLayerLockPaths = lockPathMap;
 
@@ -854,7 +855,7 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
       canSelectSceneIndex: Boolean(layerActions.onSelectSceneIndex),
       canPreviewCanvas: Boolean(layerActions.onPreviewCanvas),
       canSelectPcPage: Boolean(env.onSelectPcPage),
-      canLockLayer: Boolean(env.onToggleFieldLock),
+      canLockLayer: Boolean(env.onToggleFieldLock && hasSessionClient && lockPathMap.size > 0),
       lockedLayerIds,
     });
     syncFilesNav();

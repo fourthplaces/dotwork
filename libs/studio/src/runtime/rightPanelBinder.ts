@@ -25,6 +25,7 @@ import {
   type SwarmRunSettingsView,
 } from '@dotwork/ui/metal';
 import { selectActiveProject } from '../app/selectors.ts';
+import { resolveToggleLockTarget } from '../domains/session/fieldLocks.ts';
 import type { ResponderMode } from '../domains/designer/state.ts';
 import type { RightPanelTab } from '../domains/workspace/state.ts';
 import {
@@ -958,8 +959,14 @@ export function createRightPanelBinder(
         case 'pcProperties/pcpTokenLockToggled': {
           const lockPath = String(d.emitLockPath ?? '').trim();
           const label = String(d.emitLockLabel ?? '').trim();
-          if (lockPath) {
-            env.onToggleFieldLock?.(lockPath, Boolean(d.emitNextLocked), label || undefined);
+          if (lockPath && env.onToggleFieldLock && env.getSessionClient()) {
+            const resolved = resolveToggleLockTarget(
+              studio.getState().session.fieldLocks,
+              lockPath,
+            );
+            if (resolved) {
+              env.onToggleFieldLock(resolved.path, resolved.nextLocked, label || undefined);
+            }
           }
           break;
         }

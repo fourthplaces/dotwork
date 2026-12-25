@@ -1,8 +1,9 @@
 // Universal Side-by-Side Live Variations ("Try 3 Directions") controller.
-// Wraps Tinkertank `variationsGallery.machine` (with state-scoped `after 450ms` polling)
-// and bridges BOTH the Universal Exploration Engine (`POST /explorations/start`, live
-// HTML/Brushwork/SchemaAgent candidates, checkpoints, favorites, atomic 1-click Undo promote)
-// AND staged AI `VariationProposal` sets into one unified 2-4 tile side-by-side gallery.
+// Wraps Tinkertank `variationsGallery.machine` (with `open.starting -> open.running`
+// and state-scoped `after 450ms` polling) and bridges BOTH the Universal Exploration Engine
+// (`POST /explorations/start`, live HTML/Brushwork/SchemaAgent candidates, checkpoints,
+// favorites, atomic 1-click Undo promote) AND staged AI `VariationProposal` sets into
+// one unified 2-4 tile side-by-side gallery coordinated via `CanvasPreviewLease`.
 
 import { renderHtmlComponentPreviewSvg, type HtmlCssOutput } from '@dotwork/html-host';
 import type {
@@ -29,21 +30,27 @@ import {
 } from '../machines/contexts/variationsGallery.gen.ts';
 import { variationsGalleryPure } from '../machines/contexts/variationsGallery.pure.ts';
 import type { StudioRuntime } from '../studio/studioRuntime.ts';
+import {
+  createCanvasPreviewLease,
+  type CanvasPreviewLease,
+} from './canvasPreviewLease.ts';
 import type { DotworkSessionClient } from './client.ts';
 import type {
   CompiledPayloadHydrator,
   CompiledPcPayloadResult,
 } from './compiledPayload.ts';
-import type { StudioRecentEdit, StudioSessionSnapshot } from './types.ts';
+import type { StagingSet, StudioRecentEdit, StudioSessionSnapshot } from './types.ts';
 
 export interface VariationsGalleryController {
   readonly ctx: VariationsGalleryContextHandle;
   getSnapshot(): VgUiView;
   isOpen(): boolean;
+  isPreviewingCanvas(): boolean;
   open(opts?: { autoRoll?: boolean }): boolean;
   close(): void;
   toggle(): boolean;
   syncFromStaging(): void;
+  resetForProjectSwitch(): void;
   subscribe(listener: () => void): () => void;
   dispose(): void;
 }
@@ -51,14 +58,18 @@ export interface VariationsGalleryController {
 export interface VariationsGalleryControllerDeps {
   readonly studio: StudioRuntime;
   readonly payloadHydrator: CompiledPayloadHydrator;
+  readonly previewLease?: CanvasPreviewLease;
   readonly getSessionClient: () => DotworkSessionClient | null;
   readonly getHost: () => StageHost | null;
   readonly getActivePcPath: () => string | null;
   readonly onSnapshotApplied?: (snap: StudioSessionSnapshot) => void;
   readonly onRecordRecentEdit: (entry: Omit<StudioRecentEdit, 'at'>) => void;
-  readonly onPreviewVariation: (variationId: string | null) => void;
-  readonly onKeepVariation: (variationId: string, label: string) => void;
-  readonly onDismissVariations: () => void;
+  readonly onPreviewVariation: (variationId: string | null) => Promise<void> | void;
+  readonly onKeepVariation: (
+    variationId: string,
+    label: string,
+  ) => Promise<StudioSessionSnapshot | void> | void;
+  readonly onDismissVariations: () => Promise<void> | void;
 }
 
 function toMachineTileInput(tile: VariationTileModel): VgTileInput {
@@ -86,11 +97,19 @@ function toMachineTileInput(tile: VariationTileModel): VgTileInput {
 function applyPayloadToHost(
   host: StageHost,
   compiled: { payload: unknown; mountedArtifacts?: Record<string, CompiledMountArtifact> },
+  pcPath?: string | null,
 ): void {
   if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
     host.send({ kind: 'updateMountedArtifacts', artifacts: compiled.mountedArtifacts });
   }
-  host.send({ kind: 'applyPayload', payload: compiled.payload });
+  const payload =
+    pcPath &&
+    compiled.payload &&
+    typeof compiled.payload === 'object' &&
+    !Array.isArray(compiled.payload)
+      ? { ...(compiled.payload as Record<string, unknown>), pcPath }
+      : compiled.payload;
+  host.send({ kind: 'applyPayload', payload });
 }
 
 function renderHtmlPreviewFromPayload(payload: unknown): string | null {
@@ -141,6 +160,7 @@ export function createVariationsGalleryController(
   deps: VariationsGalleryControllerDeps,
 ): VariationsGalleryController {
   const { studio, payloadHydrator } = deps;
+  const previewLease = deps.previewLease ?? createCanvasPreviewLease();
   const ctx = createVariationsGalleryContext({
     pure: variationsGalleryPure,
     group: studio.group,
@@ -148,16 +168,20 @@ export function createVariationsGalleryController(
   });
 
   let mode: 'exploration' | 'staging' = 'exploration';
+  let activeProjectId: string | null = studio.getState().workspace.openProjectId ?? null;
   let activeExplorationId: string | null = null;
   let activeRunId: string | null = null;
   let cachedOffers: EngineOffer[] | null = null;
   let latestSnapshot: ExplorationSnapshotLike | null = null;
   let currentTiles: VariationTileModel[] = [];
+  let lastSyncedStaging: StagingSet | null = null;
   let previewingTileId: string | null = null;
+  let activeLeaseToken: number | null = null;
   let stashedLive: {
     host: StageHost;
+    projectId: string;
     pcPath: string | null;
-    compiled: CompiledPcPayloadResult;
+    compiled: CompiledPcPayloadResult | null;
   } | null = null;
   const resolvedPreviewUrls = new Map<string, string>();
   const compiledPayloads = new Map<
@@ -165,18 +189,73 @@ export function createVariationsGalleryController(
     { payload: unknown; mountedArtifacts?: Record<string, CompiledMountArtifact> }
   >();
   const previewPending = new Set<string>();
-  let beatCompileSupportsRefs = true;
   let reqGen = 0;
+  let previewGen = 0;
   let pollInFlight = false;
   let disposed = false;
 
   const restoreLivePreview = () => {
+    previewGen += 1;
     previewingTileId = null;
     const saved = stashedLive;
     stashedLive = null;
-    if (saved && deps.getHost() === saved.host) {
-      applyPayloadToHost(saved.host, saved.compiled);
+    const leaseToken = activeLeaseToken;
+    activeLeaseToken = null;
+    const releaseRes =
+      leaseToken !== null
+        ? previewLease.release('variations', leaseToken)
+        : previewLease.release('variations');
+
+    if (!saved || deps.getHost() !== saved.host) return;
+    const latestClean =
+      !releaseRes.wasLiveDirty && !payloadHydrator.isCurrentStale(saved.pcPath)
+        ? (payloadHydrator.getCurrent(saved.pcPath, saved.projectId) ?? saved.compiled)
+        : null;
+    if (latestClean) {
+      applyPayloadToHost(saved.host, latestClean, saved.pcPath);
+      return;
     }
+    const client = deps.getSessionClient();
+    if (!client || !saved.pcPath) return;
+    const myPreviewGen = previewGen;
+    const hydratorGen = payloadHydrator.nextGen();
+    void client
+      .compilePcFile(saved.pcPath)
+      .then((compiled) => {
+        if (
+          disposed ||
+          myPreviewGen !== previewGen ||
+          !compiled ||
+          !payloadHydrator.isCurrent(hydratorGen) ||
+          deps.getHost() !== saved.host
+        ) {
+          return;
+        }
+        payloadHydrator.apply({
+          compiled,
+          pcPath: saved.pcPath!,
+          projectId: saved.projectId,
+          host: saved.host,
+          state: studio.getState(),
+          studio,
+          attachPcPathToPayload: true,
+        });
+      })
+      .catch(() => {});
+  };
+
+  const resetExplorationState = () => {
+    restoreLivePreview();
+    reqGen += 1;
+    activeExplorationId = null;
+    activeRunId = null;
+    cachedOffers = null;
+    latestSnapshot = null;
+    currentTiles = [];
+    lastSyncedStaging = null;
+    resolvedPreviewUrls.clear();
+    compiledPayloads.clear();
+    previewPending.clear();
   };
 
   const pushExplorationTiles = (snap: ExplorationSnapshotLike) => {
@@ -189,7 +268,7 @@ export function createVariationsGalleryController(
     currentTiles = tiles;
     const readyCount = tiles.filter((t) => t.status === 'ready').length;
     const statusText = allSettled
-      ? `${readyCount} of ${tiles.length} directions ready`
+      ? `${readyCount} of ${tiles.length} ${tiles.length === 1 ? 'direction' : 'directions'} ready`
       : `Synthesizing directions (${readyCount}/${tiles.length} ready)…`;
     ctx.in.tilesSynced({
       tiles: tiles.map(toMachineTileInput),
@@ -217,26 +296,26 @@ export function createVariationsGalleryController(
         continue;
       }
 
-      // 2. Async live vector SVG compilation (from `draftTakeRef`) OR client-side Paperclip theme preview
+      // 2. Async live vector compilation (server auto-selects the candidate's actual `.pc` entry)
+      //    OR client-side Paperclip theme preview fallback
       previewPending.add(tileId);
       const myGen = reqGen;
       void (async () => {
         try {
-          if (candidate.draftTakeRef && beatCompileSupportsRefs) {
+          if (candidate.draftTakeRef) {
             const compiled = await client
-              .compileHistoryBeat(candidate.draftTakeRef, 'screen.pc')
-              .catch(() => {
-                beatCompileSupportsRefs = false;
-                return null;
-              });
-            if (!disposed && myGen === reqGen && compiled) {
+              .compileHistoryBeat(candidate.draftTakeRef)
+              .catch(() => null);
+            if (!disposed && myGen === reqGen && compiled && !compiled.missingInBeat) {
               compiledPayloads.set(tileId, compiled);
               const svgUrl = renderHtmlPreviewFromPayload(compiled.payload);
               if (svgUrl) {
                 const pngUrl = await toSafeImageDataUrl(svgUrl);
                 if (!disposed && myGen === reqGen) {
                   resolvedPreviewUrls.set(tileId, pngUrl);
-                  if (latestSnapshot) pushExplorationTiles(latestSnapshot);
+                  if (latestSnapshot && ctx.views.ui().open && !ctx.views.ui().promoting) {
+                    pushExplorationTiles(latestSnapshot);
+                  }
                 }
                 return;
               }
@@ -256,7 +335,9 @@ export function createVariationsGalleryController(
                 const pngUrl = await toSafeImageDataUrl(fallbackSvg);
                 if (!disposed && myGen === reqGen) {
                   resolvedPreviewUrls.set(tileId, pngUrl);
-                  if (latestSnapshot) pushExplorationTiles(latestSnapshot);
+                  if (latestSnapshot && ctx.views.ui().open && !ctx.views.ui().promoting) {
+                    pushExplorationTiles(latestSnapshot);
+                  }
                 }
               }
             }
@@ -275,7 +356,7 @@ export function createVariationsGalleryController(
     const myGen = reqGen;
     try {
       const raw = await client.getExploration(activeExplorationId);
-      if (disposed || myGen !== reqGen || !ctx.views.ui().open) return;
+      if (disposed || myGen !== reqGen || !ctx.views.ui().open || ctx.views.ui().promoting) return;
       const snap = raw as unknown as ExplorationSnapshotLike;
       latestSnapshot = snap;
       resolveCandidatePreviews(snap);
@@ -305,9 +386,11 @@ export function createVariationsGalleryController(
     reqGen += 1;
     const myGen = reqGen;
     mode = 'exploration';
+    lastSyncedStaging = null;
 
     try {
       const st = studio.getState();
+      activeProjectId = st.workspace.openProjectId ?? null;
       const project = selectActiveProject(st);
       if (!cachedOffers) {
         const desc = await client.describeExplorations().catch(() => null);
@@ -343,10 +426,11 @@ export function createVariationsGalleryController(
           ...(selId ? { selection: { nodeId: selId, label: selLabel } } : {}),
         },
       });
-      if (disposed || myGen !== reqGen) return;
+      if (disposed || myGen !== reqGen || !ctx.views.ui().open) return;
       activeExplorationId = ack.explorationId;
       activeRunId = ack.runId;
-      await pollExploration();
+      // Transition `open.starting -> open.running`, which synchronously triggers `on_enter emit pub vgPollTicked`
+      ctx.in.rollStarted();
     } catch (err) {
       if (disposed || myGen !== reqGen) return;
       ctx.in.rollFailed({ error: err instanceof Error ? err.message : String(err) });
@@ -359,42 +443,84 @@ export function createVariationsGalleryController(
 
     if (tile.origin === 'staging') {
       const isActive = studio.getState().session.staging.previewingId === tile.id;
-      deps.onPreviewVariation(isActive ? null : tile.id);
+      try {
+        await deps.onPreviewVariation(isActive ? null : tile.id);
+      } catch (err) {
+        studio.contexts.studioShell.in.noticeShown({
+          kind: 'error',
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
       return;
     }
 
-    // Exploration live canvas preview (non-destructive swap)
+    // Exploration live canvas preview (non-destructive swap coordinated via CanvasPreviewLease)
     if (previewingTileId === tile.id) {
       restoreLivePreview();
-      if (latestSnapshot) pushExplorationTiles(latestSnapshot);
+      if (latestSnapshot && ctx.views.ui().open) pushExplorationTiles(latestSnapshot);
       return;
     }
 
     const host = deps.getHost();
     const client = deps.getSessionClient();
-    const activePcPath = deps.getActivePcPath() ?? studio.getState().session.activePcPath ?? null;
+    const st = studio.getState();
+    const projectId = st.workspace.openProjectId ?? '';
+    const activePcPath = deps.getActivePcPath() ?? st.session.activePcPath ?? null;
     if (!host) return;
+
+    previewGen += 1;
+    const myPreviewGen = previewGen;
+    const myReqGen = reqGen;
 
     let compiled = compiledPayloads.get(tile.id);
     if (!compiled && client && tile.draftTakeRef) {
+      // Omit hardcoded path so server compiles the beat's actual `.pc` entry (html/brushwork/schema_agent)
       const fetched = await client
-        .compileHistoryBeat(tile.draftTakeRef, 'screen.pc')
+        .compileHistoryBeat(tile.draftTakeRef)
         .catch(() => null);
-      if (fetched) {
+      if (
+        disposed ||
+        myPreviewGen !== previewGen ||
+        myReqGen !== reqGen ||
+        !ctx.views.ui().open ||
+        deps.getHost() !== host
+      ) {
+        return;
+      }
+      if (fetched && !fetched.missingInBeat) {
         compiled = fetched;
         compiledPayloads.set(tile.id, fetched);
       }
     }
 
-    previewingTileId = tile.id;
-    if (compiled) {
-      if (!stashedLive) {
-        const cur = payloadHydrator.getCurrent(activePcPath);
-        if (cur) stashedLive = { host, pcPath: activePcPath, compiled: cur };
-      }
-      applyPayloadToHost(host, compiled);
+    if (
+      disposed ||
+      myPreviewGen !== previewGen ||
+      myReqGen !== reqGen ||
+      !ctx.views.ui().open ||
+      deps.getHost() !== host
+    ) {
+      return;
     }
-    if (latestSnapshot) pushExplorationTiles(latestSnapshot);
+
+    if (!compiled) {
+      studio.contexts.studioShell.in.noticeShown({
+        kind: 'info',
+        text: `Live canvas preview is unavailable for "${tile.label}".`,
+      });
+      return;
+    }
+
+    if (!stashedLive) {
+      const cur = payloadHydrator.getCurrent(activePcPath, projectId);
+      stashedLive = { host, projectId, pcPath: activePcPath, compiled: cur };
+    }
+    if (activeLeaseToken === null) {
+      activeLeaseToken = previewLease.acquire('variations');
+    }
+    previewingTileId = tile.id;
+    applyPayloadToHost(host, compiled);
+    if (latestSnapshot && ctx.views.ui().open) pushExplorationTiles(latestSnapshot);
   };
 
   const toggleFavorite = async (tileId: string) => {
@@ -409,14 +535,24 @@ export function createVariationsGalleryController(
     ) {
       return;
     }
+    const myGen = reqGen;
+    const myExplorationId = activeExplorationId;
     try {
       const favorites = await client.favoriteExplorationCandidate(
-        activeExplorationId,
+        myExplorationId,
         tile.candidateId,
         !tile.favorited,
       );
-      if (latestSnapshot) {
-        latestSnapshot = { ...latestSnapshot, favorites };
+      if (
+        disposed ||
+        myGen !== reqGen ||
+        activeExplorationId !== myExplorationId ||
+        !latestSnapshot
+      ) {
+        return;
+      }
+      latestSnapshot = { ...latestSnapshot, favorites };
+      if (ctx.views.ui().open && !ctx.views.ui().promoting) {
         pushExplorationTiles(latestSnapshot);
       }
     } catch {
@@ -432,8 +568,19 @@ export function createVariationsGalleryController(
     }
 
     if (tile.origin === 'staging') {
-      deps.onKeepVariation(tile.id, tile.label);
-      ctx.in.promotionSettled({ ok: true, error: '' });
+      try {
+        const snap = await deps.onKeepVariation(tile.id, tile.label);
+        if (disposed) return;
+        if (snap) deps.onSnapshotApplied?.(snap);
+        deps.onRecordRecentEdit({ kind: 'keep', target: tile.label });
+        ctx.in.promotionSettled({ ok: true, error: '' });
+      } catch (err) {
+        if (disposed) return;
+        ctx.in.promotionSettled({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
       return;
     }
 
@@ -443,24 +590,47 @@ export function createVariationsGalleryController(
       return;
     }
 
+    const myGen = reqGen;
+    const myExplorationId = activeExplorationId;
     try {
-      stashedLive = null;
-      previewingTileId = null;
       await client.promoteExplorationCandidate({
-        explorationId: activeExplorationId,
+        explorationId: myExplorationId,
         candidateId: tile.candidateId,
         candidateRevision: tile.candidateRevision,
         label: `Keep ${tile.label}`,
       });
+      if (disposed || myGen !== reqGen) return;
+      // Clear preview stash ONLY after server acceptance so failed promotes always recover live view
+      previewGen += 1;
+      stashedLive = null;
+      previewingTileId = null;
+      if (activeLeaseToken !== null) {
+        previewLease.release('variations', activeLeaseToken);
+        activeLeaseToken = null;
+      } else {
+        previewLease.release('variations');
+      }
       deps.onRecordRecentEdit({ kind: 'keep', target: tile.label });
       const snap = await client.getSnapshot().catch(() => null);
-      if (snap) deps.onSnapshotApplied?.(snap);
+      if (!disposed && snap) deps.onSnapshotApplied?.(snap);
       studio.contexts.studioShell.in.noticeShown({
         kind: 'info',
         text: `Applied "${tile.label}" · 1× Undo`,
       });
       ctx.in.promotionSettled({ ok: true, error: '' });
     } catch (err) {
+      if (disposed) return;
+      // Restore live canvas cleanly on failed Keep so rejected preview never stays stranded
+      restoreLivePreview();
+      if (latestSnapshot) {
+        // Keep currentTiles metadata consistent without escaping open.error via tilesSynced
+        const refreshed = buildVariationTilesFromExploration(latestSnapshot, {
+          previewingId: null,
+          resolvedPreviewUrls,
+          artifactUrl: (digest) => (client ? client.explorationArtifactUrl(digest) : ''),
+        });
+        currentTiles = refreshed.tiles;
+      }
       ctx.in.promotionSettled({
         ok: false,
         error: err instanceof Error ? err.message : String(err),
@@ -479,10 +649,13 @@ export function createVariationsGalleryController(
       });
       return;
     }
+    const myGen = reqGen;
     try {
       await client.retryExplorationSlot(activeExplorationId, activeRunId, slot);
-      await pollExploration();
+      if (disposed || myGen !== reqGen || !ctx.views.ui().open) return;
+      ctx.in.rollStarted();
     } catch (err) {
+      if (disposed || myGen !== reqGen) return;
       ctx.in.rollFailed({ error: err instanceof Error ? err.message : String(err) });
     }
   };
@@ -514,8 +687,10 @@ export function createVariationsGalleryController(
         deps.onRecordRecentEdit({ kind: 'dismiss', target: prop.label });
         const remaining = curStaging.proposals.filter((p) => p.id !== id);
         const nextPreview = curStaging.previewingId === id ? null : curStaging.previewingId;
-        if (remaining.length === 0) deps.onDismissVariations();
-        else if (curStaging.previewingId === id) deps.onPreviewVariation(null);
+        if (remaining.length === 0) void Promise.resolve(deps.onDismissVariations()).catch(() => {});
+        else if (curStaging.previewingId === id) {
+          void Promise.resolve(deps.onPreviewVariation(null)).catch(() => {});
+        }
         studio.contexts.session.in.stagingUpdated({
           staging: { proposals: remaining, previewingId: nextPreview },
         });
@@ -523,26 +698,31 @@ export function createVariationsGalleryController(
     } else if (fact === 'variationsGallery/vgDismissAllRequested') {
       restoreLivePreview();
       if (mode === 'staging') {
-        deps.onDismissVariations();
+        lastSyncedStaging = null;
+        void Promise.resolve(deps.onDismissVariations()).catch(() => {});
       } else {
         const client = deps.getSessionClient();
         if (client && activeExplorationId) {
           void client.cancelExploration(activeExplorationId, activeRunId ?? undefined).catch(() => {});
         }
-        activeExplorationId = null;
-        activeRunId = null;
-        latestSnapshot = null;
-        currentTiles = [];
+        resetExplorationState();
       }
     } else if (fact === 'variationsGallery/vgClosed') {
       reqGen += 1;
+      lastSyncedStaging = null;
       restoreLivePreview();
     }
   });
 
   const syncFromStaging = () => {
-    if (disposed || !ctx.views.ui().open || mode !== 'staging') return;
-    const stagingTiles = buildVariationTilesFromStaging(studio.getState().session.staging);
+    if (disposed || !ctx.views.ui().open || mode !== 'staging' || ctx.views.ui().promoting) {
+      return;
+    }
+    const staging = studio.getState().session.staging;
+    // Converge on unchanged staging snapshot so binder sync never enters an infinite loop (P0-01)
+    if (staging === lastSyncedStaging) return;
+    lastSyncedStaging = staging;
+    const stagingTiles = buildVariationTilesFromStaging(staging);
     currentTiles = stagingTiles;
     ctx.in.tilesSynced({
       tiles: stagingTiles.map(toMachineTileInput),
@@ -556,6 +736,12 @@ export function createVariationsGalleryController(
 
   const open = (opts?: { autoRoll?: boolean }): boolean => {
     const st = studio.getState();
+    const openProjId = st.workspace.openProjectId ?? null;
+    if (openProjId !== activeProjectId) {
+      resetExplorationState();
+      activeProjectId = openProjId;
+    }
+
     const project = selectActiveProject(st);
     const targetBadge = project?.engineBadge || project?.targetId || st.session.pcTree?.target || 'Studio';
     const stagingTiles = buildVariationTilesFromStaging(st.session.staging);
@@ -564,12 +750,16 @@ export function createVariationsGalleryController(
     let initialTiles: VariationTileModel[] = [];
     if (stagingTiles.length > 0) {
       mode = 'staging';
+      currentTiles = stagingTiles;
+      lastSyncedStaging = st.session.staging;
       initialTiles = stagingTiles;
     } else if (latestSnapshot && currentTiles.length > 0) {
       mode = 'exploration';
+      lastSyncedStaging = null;
       initialTiles = currentTiles;
     } else {
       mode = 'exploration';
+      lastSyncedStaging = null;
       initialTiles = [];
     }
 
@@ -598,6 +788,7 @@ export function createVariationsGalleryController(
     ctx,
     getSnapshot: () => ctx.views.ui(),
     isOpen: () => ctx.views.ui().open,
+    isPreviewingCanvas: () => previewingTileId !== null || activeLeaseToken !== null,
     open,
     close,
     toggle() {
@@ -608,16 +799,20 @@ export function createVariationsGalleryController(
       return open();
     },
     syncFromStaging,
+    resetForProjectSwitch() {
+      if (ctx.views.ui().open) {
+        ctx.in.closed();
+      }
+      resetExplorationState();
+      activeProjectId = studio.getState().workspace.openProjectId ?? null;
+    },
     subscribe(listener) {
       return ctx.subscribeView('ui', listener);
     },
     dispose() {
       if (disposed) return;
       disposed = true;
-      reqGen += 1;
-      restoreLivePreview();
-      resolvedPreviewUrls.clear();
-      compiledPayloads.clear();
+      resetExplorationState();
       unsubBus();
       ctx.dispose();
     },

@@ -67,6 +67,28 @@ function prepareTileRetry(data: VariationsGalleryFlowData, tileId: string): bool
   return true;
 }
 
+function applyTilesSync(
+  currentState: string,
+  ev: { tiles: ReadonlyArray<VgTileInput>; allSettled: boolean; statusText: string },
+  next: {
+    'open.ready': () => unknown;
+    'open.running': () => unknown;
+    'open.idle': () => unknown;
+    stay: () => unknown;
+  },
+  data: VariationsGalleryFlowData,
+) {
+  data.tiles = [...ev.tiles];
+  data.statusText = ev.statusText;
+  if (ev.tiles.length === 0) {
+    return next['open.idle']();
+  }
+  if (ev.allSettled) {
+    return next['open.ready']();
+  }
+  return currentState === 'open.running' ? next.stay() : next['open.running']();
+}
+
 export const variationsGalleryPure = defineVariationsGalleryPure({
   flow: {
     closed: {
@@ -76,7 +98,15 @@ export const variationsGalleryPure = defineVariationsGalleryPure({
         data.tiles = [...ev.tiles];
         data.errorText = '';
         if (ev.tiles.length > 0) {
-          data.statusText = `${ev.tiles.length} ${ev.tiles.length === 1 ? 'direction' : 'directions'} ready`;
+          const hasPending = ev.tiles.some(
+            (t) => t.status === 'queued' || t.status === 'running',
+          );
+          const readyCount = ev.tiles.filter((t) => t.status === 'ready').length;
+          if (hasPending) {
+            data.statusText = `Synthesizing directions (${readyCount}/${ev.tiles.length} ready)…`;
+            return next['open.running']();
+          }
+          data.statusText = `${readyCount} of ${ev.tiles.length} ${ev.tiles.length === 1 ? 'direction' : 'directions'} ready`;
           return next['open.ready']();
         }
         if (ev.autoRoll && ev.canRoll) {
@@ -85,7 +115,7 @@ export const variationsGalleryPure = defineVariationsGalleryPure({
           data.emitCount = data.count;
           data.emitBaseTileId = '';
           data.emitLockCheckpoint = '';
-          return next['open.running']();
+          return next['open.starting']();
         }
         data.statusText = ev.canRoll
           ? `Click Roll ${data.count} Directions to compare live options side-by-side.`
@@ -118,18 +148,7 @@ export const variationsGalleryPure = defineVariationsGalleryPure({
         data.emitCount = data.count;
         data.emitBaseTileId = '';
         data.emitLockCheckpoint = '';
-        return next['open.running']();
-      },
-      tilesSynced(st, ev, next, data) {
-        data.tiles = [...ev.tiles];
-        data.statusText = ev.statusText;
-        if (ev.tiles.length === 0) {
-          return next['open.idle']();
-        }
-        if (ev.allSettled) {
-          return next['open.ready']();
-        }
-        return st.state === 'open.running' ? next.stay() : next['open.running']();
+        return next['open.starting']();
       },
       dismissAllClicked(_st, _ev, next, data) {
         data.tiles = [];
@@ -140,8 +159,26 @@ export const variationsGalleryPure = defineVariationsGalleryPure({
         return next['open.idle']();
       },
     },
+    'open.idle': {
+      tilesSynced(st, ev, next, data) {
+        return applyTilesSync(st.state, ev, next, data) as ReturnType<typeof next.stay>;
+      },
+    },
+    'open.starting': {
+      rollStarted(_st, _ev, next) {
+        return next['open.running']();
+      },
+      rollFailed(_st, ev, next, data) {
+        data.errorText = ev.error || 'Failed to explore directions.';
+        data.statusText = '';
+        return next['open.error']();
+      },
+    },
     'open.running': {
       'after:450ms': (_st, _ev, next) => next['open.running'](),
+      tilesSynced(st, ev, next, data) {
+        return applyTilesSync(st.state, ev, next, data) as ReturnType<typeof next.stay>;
+      },
       rollFailed(_st, ev, next, data) {
         data.errorText = ev.error || 'Failed to explore directions.';
         data.statusText = '';
@@ -163,13 +200,13 @@ export const variationsGalleryPure = defineVariationsGalleryPure({
         return next['open.promoting']();
       },
       tileCheckpointAClicked(_st, ev, next, data) {
-        return startCheckpointRoll(data, ev.id, 'A') ? next['open.running']() : next.stay();
+        return startCheckpointRoll(data, ev.id, 'A') ? next['open.starting']() : next.stay();
       },
       tileCheckpointBClicked(_st, ev, next, data) {
-        return startCheckpointRoll(data, ev.id, 'B') ? next['open.running']() : next.stay();
+        return startCheckpointRoll(data, ev.id, 'B') ? next['open.starting']() : next.stay();
       },
       tileRetryClicked(_st, ev, next, data) {
-        return prepareTileRetry(data, ev.id) ? next['open.running']() : next.stay();
+        return prepareTileRetry(data, ev.id) ? next['open.starting']() : next.stay();
       },
       tileDismissClicked(_st, ev, next, data) {
         data.emitTileId = ev.id;
@@ -177,6 +214,9 @@ export const variationsGalleryPure = defineVariationsGalleryPure({
       },
     },
     'open.ready': {
+      tilesSynced(st, ev, next, data) {
+        return applyTilesSync(st.state, ev, next, data) as ReturnType<typeof next.stay>;
+      },
       tilePreviewClicked(_st, ev, next, data) {
         data.emitTileId = ev.id;
         return next.stay();
@@ -193,13 +233,13 @@ export const variationsGalleryPure = defineVariationsGalleryPure({
         return next['open.promoting']();
       },
       tileCheckpointAClicked(_st, ev, next, data) {
-        return startCheckpointRoll(data, ev.id, 'A') ? next['open.running']() : next.stay();
+        return startCheckpointRoll(data, ev.id, 'A') ? next['open.starting']() : next.stay();
       },
       tileCheckpointBClicked(_st, ev, next, data) {
-        return startCheckpointRoll(data, ev.id, 'B') ? next['open.running']() : next.stay();
+        return startCheckpointRoll(data, ev.id, 'B') ? next['open.starting']() : next.stay();
       },
       tileRetryClicked(_st, ev, next, data) {
-        return prepareTileRetry(data, ev.id) ? next['open.running']() : next.stay();
+        return prepareTileRetry(data, ev.id) ? next['open.starting']() : next.stay();
       },
       tileDismissClicked(_st, ev, next, data) {
         data.emitTileId = ev.id;
@@ -219,8 +259,30 @@ export const variationsGalleryPure = defineVariationsGalleryPure({
       },
     },
     'open.error': {
+      tilesSynced(st, ev, next, data) {
+        return applyTilesSync(st.state, ev, next, data) as ReturnType<typeof next.stay>;
+      },
+      tilePreviewClicked(_st, ev, next, data) {
+        data.emitTileId = ev.id;
+        return next.stay();
+      },
+      tileFavoriteClicked(_st, ev, next, data) {
+        data.emitTileId = ev.id;
+        return next.stay();
+      },
+      tileKeepClicked(_st, ev, next, data) {
+        const hit = data.tiles.find((t) => t.id === ev.id && t.status === 'ready');
+        if (!hit) return next.stay();
+        data.emitTileId = hit.id;
+        data.statusText = `Applying "${hit.label}"…`;
+        return next['open.promoting']();
+      },
       tileRetryClicked(_st, ev, next, data) {
-        return prepareTileRetry(data, ev.id) ? next['open.running']() : next.stay();
+        return prepareTileRetry(data, ev.id) ? next['open.starting']() : next.stay();
+      },
+      tileDismissClicked(_st, ev, next, data) {
+        data.emitTileId = ev.id;
+        return next.stay();
       },
     },
     properties: {
@@ -233,7 +295,7 @@ export const variationsGalleryPure = defineVariationsGalleryPure({
   views: {
     ui(state, d) {
       const open = state.state !== 'closed';
-      const running = state.state === 'open.running';
+      const running = state.state === 'open.starting' || state.state === 'open.running';
       const promoting = state.state === 'open.promoting';
       const hasError = state.state === 'open.error' && Boolean(d.errorText);
       const count = d.count;

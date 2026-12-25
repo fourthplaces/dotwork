@@ -9,6 +9,8 @@ import { buildStageSessionSyncEvent } from '../src/domains/stage/sessionSyncHelp
 import { createCanvasCompareContext } from '../src/machines/contexts/canvasCompare.gen.ts';
 import { canvasComparePure } from '../src/machines/contexts/canvasCompare.pure.ts';
 import { createMachineGroup } from '../src/machines/runtime.ts';
+import { selectActiveBranch } from '../src/app/selectors.ts';
+import { createCanvasPreviewLease } from '../src/session/canvasPreviewLease.ts';
 import { createCanvasCompareController } from '../src/session/canvasCompareController.ts';
 import type { DotworkSessionClient } from '../src/session/client.ts';
 import { createCompiledPayloadHydrator } from '../src/session/compiledPayload.ts';
@@ -465,5 +467,171 @@ test('view.compare_before (Hold \\) fires startCompareBefore on Backslash keydow
   assert.equal(ends, 1);
 
   unbind();
+  studio.dispose();
+});
+
+test('P1-01: Compare restores latest live payload / recompiles when live edits or WS patches land during Compare', async () => {
+  const studio = createStudioRuntime();
+  studio.actions.appOpened({
+    projectId: 'p-cmp-live',
+    projects: [
+      {
+        id: 'p-cmp-live',
+        title: 'Compare Live',
+        collectionTitle: 'Test',
+        bookId: null,
+        sceneIndex: 0,
+        engine: 'html',
+        targetId: 'html',
+        pcPath: 'screen.pc',
+        defaultLook: 'brushed',
+        pipeline: {},
+      },
+    ],
+  });
+  const { host, commands } = createMockHost();
+  const payloadHydrator = createCompiledPayloadHydrator();
+  const previewLease = createCanvasPreviewLease();
+
+  let liveRecompiles = 0;
+  const mockClient = {
+    async compilePcFile(pcPath: string) {
+      liveRecompiles += 1;
+      return { payload: { version: 'V3-live', pcPath } };
+    },
+  } as unknown as DotworkSessionClient;
+
+  payloadHydrator.apply({
+    compiled: { payload: { version: 'V1' } },
+    pcPath: 'screen.pc',
+    projectId: 'p-cmp-live',
+    host,
+    state: studio.getState(),
+    studio,
+  });
+  payloadHydrator.apply({
+    compiled: { payload: { version: 'V2' } },
+    pcPath: 'screen.pc',
+    projectId: 'p-cmp-live',
+    host,
+    state: studio.getState(),
+    studio,
+  });
+
+  const compare = createCanvasCompareController({
+    studio,
+    payloadHydrator,
+    previewLease,
+    getSessionClient: () => mockClient,
+    getHost: () => host,
+    getActivePcPath: () => 'screen.pc',
+    isHistoryReelActive: () => false,
+  });
+
+  // Hold `\` -> shows V1 and holds Preview Lease
+  assert.equal(compare.startHold(), true);
+  assert.equal(previewLease.isActive(), true);
+  assert.equal((commands.at(-1) as { payload: { version: string } }).payload.version, 'V1');
+
+  // Simulate live WS update arriving while Compare is active -> marks lease dirty & payload stale
+  payloadHydrator.markLivePatched('screen.pc');
+  previewLease.markLiveDirty();
+
+  // Release `\` -> MUST recompile V3-live instead of restoring stale V2!
+  compare.endHold();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(liveRecompiles, 1);
+  assert.equal(previewLease.isActive(), false);
+  assert.equal(
+    (commands.at(-1) as { payload: { version: string } }).payload.version,
+    'V3-live',
+  );
+
+  compare.dispose();
+  studio.dispose();
+});
+
+test('P1-02: Offline local Compare projects read-only book at cursor-1 without mutating branch.cursor or truncating history', () => {
+  const studio = createStudioRuntime();
+  const book = {
+    version: 1,
+    title: 'Offline Book',
+    scenes: [
+      {
+        id: 's0',
+        name: 'Scene 1',
+        holds: {
+          'hold-a': { label: 'Hold A', points: [[0.2, 0.2]] },
+          'hold-b': { label: 'Hold B', points: [[0.5, 0.5]] },
+          'hold-c': { label: 'Hold C', points: [[0.8, 0.8]] },
+        },
+      },
+    ],
+  };
+  studio.actions.appOpened({
+    projectId: 'p-offline-cmp',
+    projects: [
+      {
+        id: 'p-offline-cmp',
+        title: 'Offline Book',
+        collectionTitle: 'Test',
+        bookId: null,
+        sceneIndex: 0,
+        engine: 'particle',
+        targetId: 'dotwork/brushwork',
+        defaultLook: 'brushed',
+        pipeline: {},
+      },
+    ],
+  });
+  studio.contexts.stage.in.bookLoaded({
+    projectId: 'p-offline-cmp',
+    openProjectId: 'p-offline-cmp',
+    project: {
+      id: 'p-offline-cmp',
+      title: 'Offline Book',
+      defaultLook: 'brushed',
+      targetId: 'dotwork/brushwork',
+    },
+    branchId: 'crafted',
+    book: book as never,
+    sceneIndex: 0,
+  });
+
+  const { host, commands } = createMockHost();
+  const payloadHydrator = createCompiledPayloadHydrator();
+  const compare = createCanvasCompareController({
+    studio,
+    payloadHydrator,
+    getSessionClient: () => null,
+    getHost: () => host,
+    getActivePcPath: () => null,
+    isHistoryReelActive: () => false,
+  });
+
+  // 1 edit only (cursor === 1): holding `\` MUST stay comparing (never self-cancel!) and keep cursor === 1
+  studio.actions.toggleEntityVisibility('hold-a');
+  assert.equal(selectActiveBranch(studio.getState()).cursor, 1);
+  compare.syncAvailability();
+  assert.equal(compare.startHold(), true);
+  compare.syncAvailability();
+  assert.equal(compare.isComparing(), true, 'P1-02: 1-edit offline Compare MUST NOT self-cancel');
+  assert.equal(selectActiveBranch(studio.getState()).cursor, 1, 'P1-02: real editing cursor MUST NOT move');
+  const beforeCmd = commands.at(-1) as { kind: string; document?: { scenes: Array<{ holds: Record<string, unknown> }> } };
+  assert.equal(beforeCmd.kind, 'setDocument');
+  assert.ok('hold-a' in (beforeCmd.document?.scenes[0]?.holds ?? {}), 'Before projection shows hold-a');
+  compare.endHold();
+
+  // 2 edits (A, B) -> toggle Compare -> edit C -> dismiss Compare: B MUST survive in history!
+  studio.actions.toggleEntityVisibility('hold-b');
+  assert.equal(selectActiveBranch(studio.getState()).history.length, 2);
+  assert.equal(compare.toggle(), true);
+  studio.actions.toggleEntityVisibility('hold-c');
+  compare.dismiss();
+  const finalBranch = selectActiveBranch(studio.getState());
+  assert.equal(finalBranch.history.length, 3, 'P1-02: edit during Compare MUST NOT truncate prior edit B');
+  assert.equal(finalBranch.cursor, 3);
+
+  compare.dispose();
   studio.dispose();
 });

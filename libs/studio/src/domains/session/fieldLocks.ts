@@ -17,13 +17,12 @@ export interface FieldLockStatus {
   readonly matchedPath: string | null;
 }
 
-function normalizeRelPcPath(raw: string): string {
-  const parts = raw
-    .trim()
-    .replace(/\\/g, '/')
-    .replace(/^\/+/, '')
-    .replace(/^pc\//, '')
-    .split('/');
+function normalizeRelPcPath(raw: string, stripLeadingPc = true): string {
+  let cleaned = raw.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  if (stripLeadingPc) {
+    cleaned = cleaned.replace(/^pc\//, '');
+  }
+  const parts = cleaned.split('/');
   const stack: string[] = [];
   for (const seg of parts) {
     if (!seg || seg === '.') continue;
@@ -48,7 +47,8 @@ export function normalizeFieldLockPath(raw: string | readonly string[]): string 
   if (segs[0] === 'pc' && segs.length >= 2) {
     const pcIdx = segs.findIndex((s, i) => i >= 1 && s.endsWith('.pc'));
     if (pcIdx >= 1) {
-      const joined = normalizeRelPcPath(segs.slice(1, pcIdx + 1).join('/'));
+      // `segs[0] === 'pc'` already consumed the namespace prefix; preserve any nested `pc/` dir!
+      const joined = normalizeRelPcPath(segs.slice(1, pcIdx + 1).join('/'), false);
       return ['pc', joined, ...segs.slice(pcIdx + 1)].join('/');
     }
   }
@@ -111,8 +111,9 @@ export function buildPcLayerLockPath(opts: {
 
 /**
  * Single canonical lock-path resolver shared by Left Sidebar, Right Panel, and Canvas
- * Context Menu so component roots, instances, elements, and text nodes always map to
- * the exact same `FieldPath` across every Studio surface.
+ * Context Menu. Returns ONLY paths that `dotwork-server`'s `Reconciler` enforces
+ * (`pc/<rel>/{el,text,component}/...`); returns `null` for non-Paperclip entities that
+ * have no enforceable reconciler `StateOp` address so UI never advertises false protection.
  */
 export function resolveCanonicalLayerLockPath(opts: {
   readonly pcNode?: {
@@ -146,10 +147,30 @@ export function resolveCanonicalLayerLockPath(opts: {
     });
     if (pcPath) return pcPath;
   }
-  if (opts.entityId) {
-    return buildEntityLayerLockPath(opts.designId, opts.entityId);
-  }
   return null;
+}
+
+/**
+ * Resolve the exact lock path & next state for a Lock/Unlock toggle click.
+ * When unlocking an inherited lock, targets the matched ancestor lock path (`matchedPath`)
+ * so `reconciler.rs` actually clears the protecting lock instead of sending a no-op child clear.
+ */
+export function resolveToggleLockTarget(
+  locks: readonly FieldLockItem[],
+  targetPath: string | null | undefined,
+): { readonly path: string; readonly nextLocked: boolean; readonly inherited: boolean } | null {
+  if (!targetPath) return null;
+  const norm = normalizeFieldLockPath(targetPath);
+  if (!norm) return null;
+  const status = resolveFieldLockStatus(locks, norm);
+  if (status.locked) {
+    return {
+      path: status.matchedPath ?? norm,
+      nextLocked: false,
+      inherited: status.inherited,
+    };
+  }
+  return { path: norm, nextLocked: true, inherited: false };
 }
 
 /**

@@ -83,6 +83,7 @@ context variationsGallery (layer: ui) {
   in count3Clicked
   in count4Clicked
   in rollClicked
+  in rollStarted
   in tilesSynced(tiles: VgTileInput[], allSettled: bool, statusText: string)
   in rollFailed(error: string)
   in tilePreviewClicked(id: string)
@@ -129,7 +130,7 @@ context variationsGallery (layer: ui) {
 
     states initial closed {
       closed {
-        on opened -> open.running emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | open.ready | open.idle
+        on opened -> open.starting emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | open.running | open.ready | open.idle
       }
 
       open {
@@ -140,32 +141,40 @@ context variationsGallery (layer: ui) {
         on count2Clicked
         on count3Clicked
         on count4Clicked
-        on rollClicked -> open.running emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
-        on tilesSynced -> open.ready | open.running | open.idle | stay
+        on rollClicked -> open.starting emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
         on dismissAllClicked -> open.idle emit pub vgDismissAllRequested
 
-        idle {}
+        idle {
+          on tilesSynced -> open.ready | open.running | open.idle | stay
+        }
+
+        starting {
+          on rollStarted -> open.running
+          on rollFailed -> open.error
+        }
 
         running {
           on_enter emit pub vgPollTicked
           after 450ms -> open.running
+          on tilesSynced -> open.ready | open.running | open.idle | stay
           on rollFailed -> open.error
           on tilePreviewClicked -> stay emit pub vgPreviewToggled(emitTileId)
           on tileFavoriteClicked -> stay emit pub vgFavoriteToggled(emitTileId)
           on tileKeepClicked -> open.promoting emit pub vgKeepRequested(emitTileId) | stay
-          on tileCheckpointAClicked -> open.running emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
-          on tileCheckpointBClicked -> open.running emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
-          on tileRetryClicked -> open.running emit pub vgRetryRequested(emitSlot) | stay
+          on tileCheckpointAClicked -> open.starting emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
+          on tileCheckpointBClicked -> open.starting emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
+          on tileRetryClicked -> open.starting emit pub vgRetryRequested(emitSlot) | stay
           on tileDismissClicked -> stay emit pub vgTileDismissed(emitTileId)
         }
 
         ready {
+          on tilesSynced -> open.ready | open.running | open.idle | stay
           on tilePreviewClicked -> stay emit pub vgPreviewToggled(emitTileId)
           on tileFavoriteClicked -> stay emit pub vgFavoriteToggled(emitTileId)
           on tileKeepClicked -> open.promoting emit pub vgKeepRequested(emitTileId) | stay
-          on tileCheckpointAClicked -> open.running emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
-          on tileCheckpointBClicked -> open.running emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
-          on tileRetryClicked -> open.running emit pub vgRetryRequested(emitSlot) | stay
+          on tileCheckpointAClicked -> open.starting emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
+          on tileCheckpointBClicked -> open.starting emit pub vgRollRequested(emitInstruction, emitCount, emitBaseTileId, emitLockCheckpoint) | stay
+          on tileRetryClicked -> open.starting emit pub vgRetryRequested(emitSlot) | stay
           on tileDismissClicked -> stay emit pub vgTileDismissed(emitTileId)
         }
 
@@ -174,7 +183,12 @@ context variationsGallery (layer: ui) {
         }
 
         error {
-          on tileRetryClicked -> open.running emit pub vgRetryRequested(emitSlot) | stay
+          on tilesSynced -> open.ready | open.running | open.idle | stay
+          on tilePreviewClicked -> stay emit pub vgPreviewToggled(emitTileId)
+          on tileFavoriteClicked -> stay emit pub vgFavoriteToggled(emitTileId)
+          on tileKeepClicked -> open.promoting emit pub vgKeepRequested(emitTileId) | stay
+          on tileRetryClicked -> open.starting emit pub vgRetryRequested(emitSlot) | stay
+          on tileDismissClicked -> stay emit pub vgTileDismissed(emitTileId)
         }
       }
     }

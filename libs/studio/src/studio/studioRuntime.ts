@@ -62,6 +62,7 @@ import {
 import type { EditingScope } from '../domains/selection/state.ts';
 import { createSessionHostPort, type SessionHostOptions } from '../domains/session/hostPort.ts';
 import { buildStageSessionSyncEvent } from '../domains/stage/sessionSyncHelper.ts';
+import { parseSnapshotFieldLocks } from '../domains/session/fieldLocks.ts';
 import {
   createStageHostBridge,
   createStageHostPort,
@@ -1015,13 +1016,20 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
         studioShell.in.noticeShown({ kind: 'error', text: ev.text });
       } else if (ev.type === 'loadInitialSnapshot.ok' && opts.sessionClient) {
         const syncEv = buildStageSessionSyncEvent(ev.snapshot, opts.sessionClient.endpoint);
-        stage.in.sessionSynced({
-          rev: syncEv.rev,
-          history: syncEv.history,
-          cursor: syncEv.cursor,
-          canUndo: syncEv.canUndo,
-          canRedo: syncEv.canRedo,
-          sources: syncEv.sources,
+        group.batch(() => {
+          stage.in.sessionSynced({
+            rev: syncEv.rev,
+            history: syncEv.history,
+            cursor: syncEv.cursor,
+            canUndo: syncEv.canUndo,
+            canRedo: syncEv.canRedo,
+            sources: syncEv.sources,
+          });
+          if (ev.snapshot.reconciler?.locks) {
+            session.in.fieldLocksSynced({
+              locks: parseSnapshotFieldLocks(ev.snapshot),
+            });
+          }
         });
       }
     },
@@ -3326,6 +3334,11 @@ export function createStudioRuntime(opts: StudioRuntimeOptions = {}): StudioRunt
           canRedo: initialSyncEv.canRedo,
           sources: initialSyncEv.sources,
         });
+        if (initialSnap?.reconciler?.locks) {
+          session.in.fieldLocksSynced({
+            locks: parseSnapshotFieldLocks(initialSnap),
+          });
+        }
       }
       if (shellHostBundle.hasStandardsFetch) {
         studioShell.in.aiStandardsRefreshRequested();

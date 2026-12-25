@@ -781,7 +781,14 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
       directPromptTargetLabel,
       directPromptBusy: designerTurn.status !== 'idle',
       directPromptFocusNonce: shellUi.directPromptFocusNonce,
-      suppressDirectFocus: isInlineSelectionPromptEligible(st, historyActive),
+      suppressDirectFocus:
+        !env.compare.isComparing() &&
+        isInlineSelectionPromptEligible(
+          st,
+          historyActive,
+          undefined,
+          Boolean(studio.contexts.canvas.views.ui().inlineTextEdit),
+        ),
       onSubmitDirectPrompt: project
         ? (text) => {
             studio.contexts.studioShell.in.rightTabSelected({ tab: 'chat' });
