@@ -136,14 +136,20 @@ context pcProperties (layer: ui) {
 
   struct PcpSwatchDotView {
     id: string,
+    name: string,
     swatchColor: string,
     title: string,
+    testId: string,
+    lockPath: string,
+    locked: bool,
+    lockable: bool,
   }
 
   struct PcpUiView {
     tokenListId: string,
     nodeName: string,
     nodeTag: string,
+    nodeLockTitle: string,
     identityDisabled: bool,
     externalText: string,
     slotTitle: string,
@@ -261,6 +267,8 @@ context pcProperties (layer: ui) {
 
     hasOverviewArtboards: bool,
     hasOverviewSwatches: bool,
+    canLockNode: bool,
+    nodeLocked: bool,
 
     tokenOpts: PcpTokenOptView[],
     targetSiblings: PcpTargetSiblingView[],
@@ -366,6 +374,8 @@ context pcProperties (layer: ui) {
 
   in fitAllClicked
   in artboardClicked(id: string)
+  in nodeLockToggled
+  in swatchLockClicked(lockPath: string, name: string, locked: bool)
 
   pub fact pcpRenameNode(slotKind: string, emitNodeId: string, emitName: string)
   pub fact pcpOverrideSlot(slotKind: string, emitOwnerId: string, emitSlotName: string)
@@ -389,6 +399,8 @@ context pcProperties (layer: ui) {
   pub fact pcpMixinVariantSelected(slotKind: string, emitVariant: string?)
   pub fact pcpFitAll(slotKind: string)
   pub fact pcpSelectArtboard(slotKind: string, emitArtboardId: string)
+  pub fact pcpNodeLockToggled(slotKind: string, emitLockPath: string, emitLockLabel: string, emitNextLocked: bool)
+  pub fact pcpTokenLockToggled(slotKind: string, emitLockPath: string, emitLockLabel: string, emitNextLocked: bool)
 
   machine flow {
     data {
@@ -460,6 +472,9 @@ context pcProperties (layer: ui) {
       emitVariantNames: string[] = []
       emitVariant: string? = null
       emitArtboardId: string = ""
+      emitLockPath: string = ""
+      emitLockLabel: string = ""
+      emitNextLocked: bool = false
       canEmit: bool = false
     }
 
@@ -532,6 +547,8 @@ context pcProperties (layer: ui) {
 
         on fitAllClicked -> stay emit pub pcpFitAll(slotKind)
         on artboardClicked -> stay emit pub pcpSelectArtboard(slotKind, emitArtboardId)
+        on nodeLockToggled -> stay emit pub pcpNodeLockToggled(slotKind, emitLockPath, emitLockLabel, emitNextLocked)
+        on swatchLockClicked -> stay emit pub pcpTokenLockToggled(slotKind, emitLockPath, emitLockLabel, emitNextLocked)
       }
     }
   }

@@ -54,8 +54,8 @@ Auditing Dotwork Studio against the **Direct + Dial** standard tracks 9 universa
 
 5. **Universal Side-by-Side Live Variations ("Try 3 Directions")** — **`HORIZON`**
    - Variation staging exists in Brushwork/chat; universal 2–4 live multi-engine variation tiles remain a Horizon item.
-6. **Layer / Token Guardrails ("Lock What You Love")** — **`PARTIAL`**
-   - Server `FieldLock` enforcement and Blast-Radius `lockedConflicts` exist (`dotwork-server`); one-click Studio Left Panel / Inspector lock toggles remain a Horizon polish item.
+6. **Layer / Token Guardrails ("Lock What You Love")** — **`SHIPPED`**
+   - Server `FieldLock` enforcement (`lock.set` / `lock.clear` + Blast-Radius `lockedConflicts`) is wired end-to-end to one-click Studio Layer locks (Left Sidebar `LsLayerRow`, Right Panel Properties `pc-node-lock-btn`, Canvas right-click context menu) and Page Overview Palette Token swatch locks (`PcpSwatchDot`), backed by canonical `FieldPath` resolution (`libs/studio/src/domains/session/fieldLocks.ts`), live WS `lock_changed` sync, and `StudioFocus.lockedFields` AI observability.
 7. **Floating State / Marker / Variant Playtest Pills** — **`SHIPPED`**
    - `playtest` cues and variants flow through `libs/studio/src/domains/stage/state.ts` and `libs/studio/src/mountStudioApp.ts`.
 8. **Engine-Aware `Code` & One-Click Export Drawer (Zero Dead Ends)** — **`PARTIAL`**

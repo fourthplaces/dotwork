@@ -73,6 +73,8 @@ context leftSidebar (layer: ui) {
     fillSlotInstanceAttr: string,
     fillSlotNameAttr: string,
     toggleVisTestId: string,
+    toggleLockTestId: string,
+    lockTitle: string,
     deleteTestId: string,
     canRemoveTestId: string,
     selected: bool,
@@ -109,6 +111,8 @@ context leftSidebar (layer: ui) {
     canFillSlot: bool,
     toggleable: bool,
     hiddenLayer: bool,
+    lockable: bool,
+    lockedLayer: bool,
     deletable: bool,
     renaming: bool,
   }
@@ -225,6 +229,8 @@ context leftSidebar (layer: ui) {
     canSelectSceneIndex: bool,
     canPreviewCanvas: bool,
     canSelectPcPage: bool,
+    canLockLayer: bool,
+    lockedLayerIds: string[],
   )
 
   in homeClicked
@@ -265,6 +271,7 @@ context leftSidebar (layer: ui) {
   in layerCollapseToggled(frameId: string, layerId: string)
   in layerPreviewClicked(frameId: string, layerId: string)
   in layerVisibilityToggled(frameId: string, layerId: string)
+  in layerLockToggled(frameId: string, layerId: string)
   in layerDeleteClicked(frameId: string, layerId: string)
   in layerRenameDraftChanged(value: string)
   in layerRenameSubmitted(frameId: string, layerId: string, value: string)
@@ -340,6 +347,8 @@ context leftSidebar (layer: ui) {
       canSelectSceneIndex: bool = false
       canPreviewCanvas: bool = false
       canSelectPcPage: bool = false
+      canLockLayer: bool = false
+      lockedLayerIds: string[] = []
 
       activeTab: "layers" | "files" = "layers"
       editingComponentId: string? = null
@@ -413,6 +422,7 @@ context leftSidebar (layer: ui) {
         on layerCollapseToggled
         on layerPreviewClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
         on layerVisibilityToggled -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
+        on layerLockToggled -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
         on layerDeleteClicked -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)
         on layerRenameDraftChanged
         on layerRenameSubmitted -> stay emit pub lsCommand(emitCmd, emitA, emitB, emitC)

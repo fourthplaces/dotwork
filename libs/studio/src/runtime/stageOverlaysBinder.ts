@@ -23,6 +23,10 @@ import {
 } from '../app/selectors.ts';
 import type { LayeredManifest } from '../domains/pipeline/state.ts';
 import {
+  resolveCanonicalLayerLockPath,
+  resolveFieldLockStatus,
+} from '../domains/session/fieldLocks.ts';
+import {
   createPipelineUiContext,
   type PipelineUiContextHandle,
 } from '../machines/contexts/pipelineUi.gen.ts';
@@ -283,6 +287,31 @@ export function createStageOverlaysController(
       addRow('Center in Canvas', 'canvas-ctx-center', () => studio.actions.centerBox(targetBox, false), {
         shortcut: '⌘2',
       });
+    }
+    if (env.onToggleFieldLock) {
+      const lockTargetNode =
+        menuNode && !menuNode.isFallbackPreview
+          ? menuNode
+          : effectiveMenuInstanceNode && !effectiveMenuInstanceNode.isFallbackPreview
+            ? effectiveMenuInstanceNode
+            : null;
+      const ctxLockPath = resolveCanonicalLayerLockPath({
+        pcNode: lockTargetNode,
+        fallbackFilePath:
+          lockTargetNode?.sourceFile ?? pcTree?.entry ?? activePcEntry ?? project?.pcPath ?? null,
+        designId: project?.id ?? 'main',
+        entityId: selectedEntityId,
+      });
+      if (ctxLockPath) {
+        const lockStatus = resolveFieldLockStatus(st.session.fieldLocks, ctxLockPath);
+        const lockTargetLabel =
+          lockTargetNode?.label ?? selected?.entity.name ?? 'Layer';
+        addRow(
+          lockStatus.locked ? `Unlock ${lockTargetLabel}` : `Lock ${lockTargetLabel} (Protect from AI)`,
+          'canvas-ctx-toggle-lock',
+          () => env.onToggleFieldLock!(ctxLockPath, !lockStatus.locked, lockTargetLabel),
+        );
+      }
     }
     if (
       menuNode &&

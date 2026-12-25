@@ -464,6 +464,8 @@ public component LsLayerRow {
   prop fillSlotInstanceAttr: string = ""
   prop fillSlotNameAttr: string = ""
   prop toggleVisTestId: string = ""
+  prop toggleLockTestId: string = ""
+  prop lockTitle: string = "Lock layer against AI edits"
   prop deleteTestId: string = ""
 
   variant selected
@@ -496,6 +498,8 @@ public component LsLayerRow {
   variant canFillSlot
   variant toggleable
   variant hiddenLayer
+  variant lockable
+  variant lockedLayer
   variant deletable
   variant hovered trigger { hover }
 
@@ -506,6 +510,7 @@ public component LsLayerRow {
   signal collapseToggled
   signal previewClicked
   signal visibilityToggled
+  signal lockToggled
   signal deleteClicked
 
   render div root(
@@ -791,6 +796,9 @@ public component LsLayerRow {
       style variant hiddenLayer {
         display: inline-flex
       }
+      style variant lockedLayer {
+        display: inline-flex
+      }
 
       button previewBtn(type: "button", title: "Preview Canvas (⌘P)", data-testid: previewTestId) {
         style {
@@ -872,6 +880,49 @@ public component LsLayerRow {
           }
           icons.IconEyeOff(size: "xs")
         }
+      }
+
+      button lockBtn(
+        type: "button",
+        title: lockTitle,
+        aria-label: lockTitle,
+        data-testid: toggleLockTestId
+      ) {
+        style {
+          display: none
+        }
+        style variant lockable {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 20px
+          height: 20px
+          border: none
+          radius: theme.radiusSm
+          background: transparent
+          color: theme.inkMuted
+          cursor: pointer
+          padding: 0
+        }
+        style variant hover {
+          background: theme.bgWellHover
+          color: theme.inkPrimary
+        }
+        style variant lockedLayer {
+          display: inline-flex
+          alignItems: center
+          justifyContent: center
+          width: 20px
+          height: 20px
+          border: none
+          radius: theme.radiusSm
+          background: theme.warnSoft
+          color: theme.warn
+          cursor: pointer
+          padding: 0
+        }
+        on click -> lockToggled
+        icons.IconLock(size: "xs")
       }
 
       button delBtn(type: "button", title: "Delete layer", data-testid: deleteTestId) {
@@ -1843,7 +1894,7 @@ public component LeftSidebarView {
               style variant drillCanAddSlot {
                 display: inline-flex
                 alignItems: center
-                gap: 2px
+                gap: theme.space01
                 height: 20px
                 padding: { x: theme.space02, y: 0 }
                 radius: theme.radiusPill
@@ -2401,7 +2452,7 @@ public component LeftSidebarView {
           display: block
           height: 1px
           background: theme.border
-          margin: { x: 0, y: 2px }
+          margin: { x: 0, y: theme.space01 }
         }
       }
 

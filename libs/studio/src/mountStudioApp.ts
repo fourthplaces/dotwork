@@ -31,6 +31,7 @@ import {
   createStudioCommandRegistry,
   type CommandListEntry,
 } from './commands/registry.ts';
+import { parseSnapshotFieldLocks } from './domains/session/fieldLocks.ts';
 import { buildStageSessionSyncEvent } from './domains/stage/sessionSyncHelper.ts';
 import { createLeftPanelBinder } from './runtime/leftPanelBinder.ts';
 import { createRightPanelBinder } from './runtime/rightPanelBinder.ts';
@@ -426,9 +427,16 @@ export function mountDotworkStudio(
   machineRef.current = machine;
 
   const syncSnapshotIntoMachine = (snap: StudioSessionSnapshot) => {
-    machine.contexts.stage.in.sessionSynced(
-      buildStageSessionSyncEvent(snap, sessionClient?.endpoint ?? ''),
-    );
+    machine.group.batch(() => {
+      machine.contexts.stage.in.sessionSynced(
+        buildStageSessionSyncEvent(snap, sessionClient?.endpoint ?? ''),
+      );
+      if (snap.reconciler?.locks) {
+        machine.contexts.session.in.fieldLocksSynced({
+          locks: parseSnapshotFieldLocks(snap),
+        });
+      }
+    });
   };
   syncSnapshotRef.current = syncSnapshotIntoMachine;
 
@@ -917,6 +925,42 @@ export function mountDotworkStudio(
         }
       : undefined,
     onRecordRecentEdit: recordRecentEdit,
+    onToggleFieldLock: (path, locked, label) => {
+      const cleanPath = path.trim();
+      if (!cleanPath) return;
+      machine.contexts.session.in.fieldLockUpdated({
+        path: cleanPath,
+        owner: 'human:designer',
+        locked,
+      });
+      if (label) {
+        recordRecentEdit({ kind: locked ? 'lock' : 'unlock', target: label });
+      }
+      if (!sessionClient) return;
+      void sessionClient
+        .setFieldLock(cleanPath, locked)
+        .then((snap) => {
+          if (!disposed) {
+            machine.contexts.session.in.fieldLocksSynced({
+              locks: parseSnapshotFieldLocks(snap),
+            });
+          }
+        })
+        .catch((err) => {
+          if (disposed) return;
+          machine.group.batch(() => {
+            machine.contexts.session.in.fieldLockUpdated({
+              path: cleanPath,
+              owner: null,
+              locked: !locked,
+            });
+            machine.contexts.studioShell.in.noticeShown({
+              kind: 'error',
+              text: err instanceof Error ? err.message : String(err),
+            });
+          });
+        });
+    },
     onPreviewVariation: (id) => {
       void sessionClient?.previewVariation(id).catch(() => {});
     },

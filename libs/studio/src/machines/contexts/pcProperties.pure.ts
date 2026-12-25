@@ -918,6 +918,24 @@ export const pcPropertiesPure = definePcPropertiesPure({
         d.canEmit = true;
         return next.stay();
       },
+
+      nodeLockToggled(_st, _ev, next, d) {
+        clearEmits(d);
+        d.emitLockPath = d.pcData?.lockPath ?? '';
+        d.emitLockLabel = d.pcData?.nodeName || 'Layer';
+        d.emitNextLocked = !Boolean(d.pcData?.locked);
+        d.canEmit = Boolean(d.emitLockPath);
+        return next.stay();
+      },
+
+      swatchLockClicked(_st, p, next, d) {
+        clearEmits(d);
+        d.emitLockPath = p.lockPath;
+        d.emitLockLabel = p.name;
+        d.emitNextLocked = !p.locked;
+        d.canEmit = Boolean(p.lockPath);
+        return next.stay();
+      },
     },
   },
 
@@ -1183,21 +1201,38 @@ export const pcPropertiesPure = definePcPropertiesPure({
           }))
         : [];
       const swatchRows: PcpSwatchDotView[] = ov
-        ? ov.swatches.map((s, i) => ({
-            id: `sw:${i}:${s.name}`,
-            swatchColor: s.value,
-            title: `${s.name}: ${s.value}`,
-          }))
+        ? ov.swatches.map((s, i) => {
+            const lockPath = s.lockPath ?? '';
+            const locked = Boolean(s.locked);
+            const lockable = lockPath.length > 0;
+            return {
+              id: `sw:${i}:${s.name}`,
+              name: s.name,
+              swatchColor: s.value,
+              title: lockable
+                ? `${s.name}: ${s.value} · ${locked ? 'Locked against AI edits (click to unlock)' : 'Click to lock token against AI edits'}`
+                : `${s.name}: ${s.value}`,
+              testId: `pc-token-swatch-${s.name}`,
+              lockPath,
+              locked,
+              lockable,
+            };
+          })
         : [];
 
       const si = showProps ? panel?.slotInfo ?? null : null;
       const activeVariantLabel = (panel?.activeVariantCombo ?? []).join(' + ');
       const mixinExtends = mixin?.extendsList ?? [];
+      const canLockNode = Boolean(panel?.lockPath);
+      const nodeLocked = Boolean(panel?.locked);
 
       return {
         tokenListId,
         nodeName: panel?.nodeName ?? '',
         nodeTag: panel?.nodeTag ?? '',
+        nodeLockTitle: nodeLocked
+          ? `Unlock ${panel?.nodeName || 'layer'} (currently protected from AI edits)`
+          : `Lock ${panel?.nodeName || 'layer'} against AI edits`,
         identityDisabled: readOnly || !nodeId || !d.canRenameNode,
         externalText: panel?.externalInfo ? `External component (${panel.externalInfo.source})` : '',
         slotTitle: si ? `slot ${si.slotName} · ${si.state}` : '',
@@ -1329,6 +1364,8 @@ export const pcPropertiesPure = definePcPropertiesPure({
 
         hasOverviewArtboards: artboardRows.length > 0,
         hasOverviewSwatches: swatchRows.length > 0,
+        canLockNode,
+        nodeLocked,
 
         tokenOpts,
         targetSiblings,

@@ -290,6 +290,9 @@ export function buildStudioFocus(
       : null,
     ...(extras?.cursor ? { cursor: extras.cursor } : {}),
     lockedParams,
+    ...(s.session.fieldLocks.length > 0
+      ? { lockedFields: s.session.fieldLocks.map((l) => l.path) }
+      : {}),
     layers,
     controls,
     viewport: {

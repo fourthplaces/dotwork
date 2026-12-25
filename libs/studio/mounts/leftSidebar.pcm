@@ -161,6 +161,8 @@ mount LeftSidebarView to leftSidebar.flow {
       fillSlotInstanceAttr <- row.fillSlotInstanceAttr
       fillSlotNameAttr     <- row.fillSlotNameAttr
       toggleVisTestId      <- row.toggleVisTestId
+      toggleLockTestId     <- row.toggleLockTestId
+      lockTitle            <- row.lockTitle
       deleteTestId         <- row.deleteTestId
 
       selected        <- row.selected
@@ -193,6 +195,8 @@ mount LeftSidebarView to leftSidebar.flow {
       canFillSlot     <- row.canFillSlot
       toggleable      <- row.toggleable
       hiddenLayer     <- row.hiddenLayer
+      lockable        <- row.lockable
+      lockedLayer     <- row.lockedLayer
       deletable       <- row.deletable
 
       on clicked            -> layerClicked(frameId: row.frameId, layerId: row.layerId)
@@ -202,6 +206,7 @@ mount LeftSidebarView to leftSidebar.flow {
       on collapseToggled    -> layerCollapseToggled(frameId: row.frameId, layerId: row.layerId)
       on previewClicked     -> layerPreviewClicked(frameId: row.frameId, layerId: row.layerId)
       on visibilityToggled  -> layerVisibilityToggled(frameId: row.frameId, layerId: row.layerId)
+      on lockToggled        -> layerLockToggled(frameId: row.frameId, layerId: row.layerId)
       on deleteClicked      -> layerDeleteClicked(frameId: row.frameId, layerId: row.layerId)
     }
     renaming => LsRenamingLayerRow {

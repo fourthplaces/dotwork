@@ -36,14 +36,14 @@ public component PcpTargetSiblingBtn {
     style {
       display: inline-flex
       alignItems: center
-      gap: 4px
+      gap: theme.space02
       height: 22px
       padding: { x: 7px, y: 0 }
       borderRadius: 5px
       border: { width: 1px, style: solid, color: theme.border }
       background: transparent
       color: theme.inkPrimary
-      font: { family: inherit, size: 11px, weight: 500 }
+      font: { family: inherit, size: theme.text2xs, weight: 500 }
       cursor: pointer
     }
     style variant hover {
@@ -62,8 +62,8 @@ public component PcpTargetSiblingBtn {
     span errBadge {
       style {
         display: none
-        padding: { x: 4px, y: 0 }
-        borderRadius: 999px
+        padding: { x: theme.space02, y: 0 }
+        borderRadius: theme.radiusPill
         background: theme.dangerSoft
         color: theme.danger
         font: { family: theme.fontMono, size: 9px, weight: 700 }
@@ -91,7 +91,7 @@ public component PcpActiveModeChip {
       border: { width: 1px, style: solid, color: theme.accent }
       background: theme.accentSoft
       color: theme.inkPrimary
-      font: { family: inherit, size: 11px }
+      font: { family: inherit, size: theme.text2xs }
       cursor: pointer
     }
     on click -> clicked
@@ -133,7 +133,7 @@ public component PcpDeclRow {
       style {
         display: flex
         alignItems: center
-        gap: 4px
+        gap: theme.space02
       }
 
       button pill(type: "button", title: originSummary, data-testid: pillTestId) {
@@ -144,11 +144,11 @@ public component PcpDeclRow {
           textOverflow: ellipsis
           whiteSpace: nowrap
           border: none
-          borderRadius: 4px
-          padding: { x: 5px, y: 2px }
+          borderRadius: theme.radiusXs
+          padding: { x: 5px, y: theme.space01 }
           background: theme.bgWell
           color: theme.inkMuted
-          font: { family: theme.fontMono, size: 11px }
+          font: { family: theme.fontMono, size: theme.text2xs }
           cursor: pointer
           textAlign: left
         }
@@ -177,12 +177,12 @@ public component PcpDeclRow {
           flex: 1
           minWidth: 0
           height: 22px
-          padding: { x: 6px, y: 0 }
-          borderRadius: 4px
+          padding: { x: theme.space3, y: 0 }
+          borderRadius: theme.radiusXs
           border: { width: 1px, style: solid, color: theme.borderHairline }
           background: theme.bgWell
           color: theme.inkPrimary
-          font: { family: theme.fontMono, size: 11px }
+          font: { family: theme.fontMono, size: theme.text2xs }
         }
         on change -> valueCommitted
         on commit -> valueCommitted
@@ -199,7 +199,7 @@ public component PcpDeclRow {
           width: 18px
           height: 18px
           border: none
-          borderRadius: 4px
+          borderRadius: theme.radiusXs
           background: transparent
           color: theme.inkMuted
           cursor: pointer
@@ -225,7 +225,7 @@ public component PcpDeclRow {
         display: none
         font: { size: 10px }
         color: theme.warnInk
-        padding: { left: 4px }
+        padding: { left: theme.space02 }
       }
       style variant hasDiag {
         display: block
@@ -256,12 +256,12 @@ public component PcpProvHeaderRow {
     style {
       display: flex
       flexDirection: column
-      gap: 4px
-      padding: { x: 8px, y: 6px }
-      borderRadius: 6px
+      gap: theme.space02
+      padding: { x: theme.space03, y: theme.space3 }
+      borderRadius: theme.radiusRow
       background: theme.bgWell
       border: { width: 1px, style: solid, color: theme.borderHairline }
-      font: { size: 11px }
+      font: { size: theme.text2xs }
     }
 
     div head {
@@ -339,9 +339,9 @@ public component PcpProvLayerRow {
       display: flex
       alignItems: center
       justifyContent: space-between
-      gap: 6px
-      padding: { x: 8px, y: 2px }
-      font: { size: 11px }
+      gap: theme.space3
+      padding: { x: theme.space03, y: theme.space01 }
+      font: { size: theme.text2xs }
       color: theme.inkPrimary
       opacity: 0.65
     }
@@ -363,7 +363,7 @@ public component PcpProvLayerRow {
         style {
           width: 5px
           height: 5px
-          borderRadius: 999px
+          borderRadius: theme.radiusPill
           background: theme.inkMuted
           flexShrink: 0
         }
@@ -405,7 +405,7 @@ public component PcpProvLayerRow {
       style {
         display: none
         alignItems: center
-        gap: 2px
+        gap: theme.space01
         border: none
         background: transparent
         color: theme.accent
@@ -438,9 +438,9 @@ public component PcpProvInactiveRow {
       display: flex
       alignItems: center
       justifyContent: space-between
-      gap: 6px
-      padding: { x: 8px, y: 2px }
-      font: { size: 11px }
+      gap: theme.space3
+      padding: { x: theme.space03, y: theme.space01 }
+      font: { size: theme.text2xs }
       color: theme.inkMuted
     }
 
@@ -475,9 +475,9 @@ public component PcpGroupHeaderRow {
 
   render div head(data-testid: testId) {
     style {
-      font: { family: theme.fontMono, size: 11px }
+      font: { family: theme.fontMono, size: theme.text2xs }
       color: theme.accent
-      padding: { top: 2px }
+      padding: { top: theme.space01 }
     }
     style variant warn {
       color: theme.warnInk
@@ -502,12 +502,12 @@ public component PcpKeyValRow {
     style {
       display: flex
       alignItems: center
-      gap: 4px
+      gap: theme.space02
     }
 
     span lbl(title: nameTitle) {
       style {
-        font: { family: theme.fontMono, size: 11px }
+        font: { family: theme.fontMono, size: theme.text2xs }
         color: theme.inkMuted
         minWidth: 72px
         overflow: hidden
@@ -526,12 +526,12 @@ public component PcpKeyValRow {
         flex: 1
         minWidth: 0
         height: 22px
-        padding: { x: 6px, y: 0 }
-        borderRadius: 4px
+        padding: { x: theme.space3, y: 0 }
+        borderRadius: theme.radiusXs
         border: { width: 1px, style: solid, color: theme.borderHairline }
         background: theme.bgWell
         color: theme.inkPrimary
-        font: { family: theme.fontMono, size: 11px }
+        font: { family: theme.fontMono, size: theme.text2xs }
       }
       on change -> valueCommitted
       on commit -> valueCommitted
@@ -543,7 +543,7 @@ public component PcpKeyValRow {
         width: 18px
         height: 18px
         border: none
-        borderRadius: 4px
+        borderRadius: theme.radiusXs
         background: transparent
         color: theme.inkMuted
         cursor: pointer
@@ -575,12 +575,12 @@ public component PcpUsedByRow {
       display: flex
       justifyContent: space-between
       width: 100%
-      padding: { x: 6px, y: 4px }
+      padding: { x: theme.space3, y: theme.space02 }
       borderRadius: 5px
       border: none
       background: theme.bgWell
       color: theme.inkPrimary
-      font: { family: inherit, size: 11px }
+      font: { family: inherit, size: theme.text2xs }
       cursor: pointer
       textAlign: left
     }
@@ -600,12 +600,12 @@ public component PcpMixinStateBtn {
   render button btn(type: "button", data-testid: testId) {
     style {
       height: 22px
-      padding: { x: 8px, y: 0 }
-      borderRadius: 6px
+      padding: { x: theme.space03, y: 0 }
+      borderRadius: theme.radiusRow
       border: { width: 1px, style: solid, color: theme.border }
       background: transparent
       color: theme.inkPrimary
-      font: { family: inherit, size: 11px }
+      font: { family: inherit, size: theme.text2xs }
       cursor: pointer
     }
     style variant active {
@@ -626,12 +626,12 @@ public component PcpMixinPickBtn {
   render button btn(type: "button", data-testid: testId) {
     style {
       textAlign: left
-      padding: { x: 8px, y: 4px }
+      padding: { x: theme.space03, y: theme.space02 }
       borderRadius: 5px
       border: none
       background: transparent
       color: theme.inkPrimary
-      font: { family: inherit, size: 12px }
+      font: { family: inherit, size: theme.textSmall }
       cursor: pointer
     }
     on click -> clicked
@@ -653,12 +653,12 @@ public component PcpArtboardRow {
       justifyContent: space-between
       alignItems: center
       width: 100%
-      padding: { x: 8px, y: 5px }
-      borderRadius: 6px
+      padding: { x: theme.space03, y: 5px }
+      borderRadius: theme.radiusRow
       border: { width: 1px, style: solid, color: theme.borderHairline }
       background: theme.bgWell
       color: theme.inkPrimary
-      font: { family: inherit, size: 12px }
+      font: { family: inherit, size: theme.textSmall }
       cursor: pointer
     }
     on click -> clicked
@@ -684,15 +684,57 @@ public component PcpArtboardRow {
 public component PcpSwatchDot {
   prop swatchColor = "transparent"
   prop title = ""
+  prop testId = ""
 
-  render span dot(title: title) {
+  variant locked
+  variant lockable
+  variant hovered trigger { hover }
+
+  signal clicked
+
+  render button dot(type: "button", title: title, aria-label: title, data-testid: testId) {
     style {
-      width: 18px
-      height: 18px
-      borderRadius: 4px
+      position: relative
+      width: 22px
+      height: 22px
+      padding: 0
+      borderRadius: 5px
       border: { width: 1px, style: solid, color: theme.border }
       background: swatchColor
-      display: inline-block
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      cursor: default
+      transition: transform 110ms ease, border-color 110ms ease
+    }
+    style variant lockable {
+      cursor: pointer
+    }
+    style variant hovered {
+      transform: scale(1.1)
+      borderColor: theme.accentBorderStrong
+    }
+    style variant locked {
+      border: { width: 2px, style: solid, color: theme.warn }
+    }
+    on click -> clicked
+
+    span lockBadge(aria-hidden: "true") {
+      style {
+        display: none
+        alignItems: center
+        justifyContent: center
+        width: 12px
+        height: 12px
+        borderRadius: theme.radiusPill
+        background: theme.bgPanel
+        color: theme.warn
+        border: { width: 1px, style: solid, color: theme.warnBorder }
+      }
+      style variant locked {
+        display: inline-flex
+      }
+      icons.IconLock(size: "xs")
     }
   }
 }
@@ -701,6 +743,7 @@ public component PcPropertiesView {
   prop tokenListId = ""
   prop nodeName = ""
   prop nodeTag = ""
+  prop nodeLockTitle = "Lock layer against AI edits"
   prop identityDisabled: bool = true
   prop externalText = ""
   prop slotTitle = ""
@@ -818,8 +861,11 @@ public component PcPropertiesView {
 
   variant hasOverviewArtboards
   variant hasOverviewSwatches
+  variant canLockNode
+  variant nodeLocked
 
   signal nodeNameCommitted(value: string)
+  signal nodeLockToggled
   signal overrideSlotClicked
   signal resetSlotClicked
   signal resetModesClicked
@@ -879,7 +925,7 @@ public component PcPropertiesView {
       style {
         display: none
         flexDirection: column
-        gap: 8px
+        gap: theme.space03
         padding: { top: theme.space03, right: theme.space04, bottom: 0, left: theme.space04 }
       }
       style variant showMixin {
@@ -891,12 +937,12 @@ public component PcPropertiesView {
           display: flex
           alignItems: center
           justifyContent: space-between
-          gap: 6px
+          gap: theme.space3
         }
 
         span mixinTitle {
           style {
-            font: { size: 12px, weight: 600 }
+            font: { size: theme.textSmall, weight: 600 }
             color: theme.inkPrimary
           }
           text mixinName
@@ -906,13 +952,13 @@ public component PcPropertiesView {
           style {
             display: inline-flex
             alignItems: center
-            gap: 4px
+            gap: theme.space02
           }
 
           span badgeEl {
             style {
-              padding: { x: 6px, y: 1px }
-              borderRadius: 999px
+              padding: { x: theme.space3, y: 1px }
+              borderRadius: theme.radiusPill
               background: theme.bgWell
               font: { size: 10px }
               color: theme.inkMuted
@@ -933,7 +979,7 @@ public component PcPropertiesView {
               width: 20px
               height: 20px
               border: none
-              borderRadius: 4px
+              borderRadius: theme.radiusXs
               background: transparent
               color: theme.inkMuted
               cursor: pointer
@@ -955,7 +1001,7 @@ public component PcPropertiesView {
           flexWrap: wrap
           alignItems: center
           gap: 5px
-          font: { size: 11px }
+          font: { size: theme.text2xs }
           color: theme.inkMuted
         }
 
@@ -967,7 +1013,7 @@ public component PcPropertiesView {
           style {
             display: none
             padding: { x: 5px, y: 1px }
-            borderRadius: 999px
+            borderRadius: theme.radiusPill
             background: theme.bgWell
             font: { family: theme.fontMono, size: 10px }
             color: theme.inkMuted
@@ -980,8 +1026,8 @@ public component PcPropertiesView {
 
         span reuseChip(data-testid: "pc-style-mixin-reuse-chip") {
           style {
-            padding: { x: 6px, y: 1px }
-            borderRadius: 999px
+            padding: { x: theme.space3, y: 1px }
+            borderRadius: theme.radiusPill
             background: theme.bgWell
             color: theme.inkMuted
             font: { size: 10px, weight: 500 }
@@ -1008,7 +1054,7 @@ public component PcPropertiesView {
 
       div previewStage(data-testid: "pc-style-mixin-preview-stage") {
         style {
-          padding: 14px
+          padding: theme.inset
           borderRadius: 8px
           border: { width: 1px, style: solid, color: theme.border }
           background: "repeating-conic-gradient(rgba(255,255,255,0.06) 0% 25%, rgba(0,0,0,0.12) 0% 50%) 50% / 12px 12px"
@@ -1048,19 +1094,19 @@ public component PcPropertiesView {
         style {
           display: flex
           flexWrap: wrap
-          gap: 4px
+          gap: theme.space02
           position: relative
         }
 
         button defaultBtn(type: "button", data-testid: "pc-style-mixin-state-default") {
           style {
             height: 22px
-            padding: { x: 8px, y: 0 }
-            borderRadius: 6px
+            padding: { x: theme.space03, y: 0 }
+            borderRadius: theme.radiusRow
             border: { width: 1px, style: solid, color: theme.border }
             background: transparent
             color: theme.inkPrimary
-            font: { family: inherit, size: 11px }
+            font: { family: inherit, size: theme.text2xs }
             cursor: pointer
           }
           style variant mixinDefaultActive {
@@ -1082,12 +1128,12 @@ public component PcPropertiesView {
           style {
             display: none
             height: 22px
-            padding: { x: 8px, y: 0 }
-            borderRadius: 6px
+            padding: { x: theme.space03, y: 0 }
+            borderRadius: theme.radiusRow
             border: { width: 1px, style: solid, color: theme.border }
             background: transparent
             color: theme.inkPrimary
-            font: { family: inherit, size: 11px }
+            font: { family: inherit, size: theme.text2xs }
             cursor: pointer
           }
           style variant canAddMixinState {
@@ -1106,12 +1152,12 @@ public component PcPropertiesView {
             left: 0
             zIndex: 40
             minWidth: 156px
-            padding: 4px
+            padding: theme.space02
             borderRadius: 8px
             border: { width: 1px, style: solid, color: theme.border }
             background: theme.bgPanel
             flexDirection: column
-            gap: 2px
+            gap: theme.space01
           }
           style variant mixinPickerOpen {
             display: flex
@@ -1126,7 +1172,7 @@ public component PcPropertiesView {
       style {
         display: none
         flexDirection: column
-        gap: 8px
+        gap: theme.space03
         padding: { x: theme.space04, y: theme.space03 }
       }
       style variant showEditor {
@@ -1142,8 +1188,8 @@ public component PcPropertiesView {
         style {
           display: none
           alignItems: center
-          gap: 6px
-          paddingBottom: 6px
+          gap: theme.space3
+          paddingBottom: theme.space3
           borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
         }
         style variant showIdentity {
@@ -1171,12 +1217,12 @@ public component PcPropertiesView {
             flex: 1
             minWidth: 0
             height: 24px
-            padding: { x: 6px, y: 0 }
+            padding: { x: theme.space3, y: 0 }
             borderRadius: 5px
             border: { width: 1px, style: solid, color: theme.borderHairline }
             background: theme.bgWell
             color: theme.inkPrimary
-            font: { family: theme.fontMono, size: 11px }
+            font: { family: theme.fontMono, size: theme.text2xs }
             outline: none
           }
           on change -> nodeNameCommitted
@@ -1186,8 +1232,8 @@ public component PcPropertiesView {
         span tagBadge {
           style {
             display: none
-            padding: { x: 5px, y: 2px }
-            borderRadius: 4px
+            padding: { x: 5px, y: theme.space01 }
+            borderRadius: theme.radiusXs
             background: theme.bgWell
             color: theme.inkMuted
             font: { family: theme.fontMono, size: 10px }
@@ -1198,16 +1244,61 @@ public component PcPropertiesView {
           }
           text nodeTag
         }
+
+        button nodeLockBtn(
+          type: "button",
+          title: nodeLockTitle,
+          aria-label: nodeLockTitle,
+          data-testid: "pc-node-lock-btn"
+        ) {
+          style {
+            display: none
+          }
+          style variant canLockNode {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 24px
+            height: 24px
+            padding: 0
+            borderRadius: 5px
+            border: { width: 1px, style: solid, color: theme.borderHairline }
+            background: theme.bgWell
+            color: theme.inkMuted
+            cursor: pointer
+            flexShrink: 0
+          }
+          style variant hover {
+            background: theme.bgWellHover
+            color: theme.inkPrimary
+          }
+          style variant nodeLocked {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 24px
+            height: 24px
+            padding: 0
+            borderRadius: 5px
+            border: { width: 1px, style: solid, color: theme.warnBorder }
+            background: theme.warnSoft
+            color: theme.warn
+            cursor: pointer
+            flexShrink: 0
+          }
+          on click -> nodeLockToggled
+          icons.IconLock(size: "xs")
+        }
       }
 
       div extBanner(data-testid: "pc-external-banner") {
         style {
           display: none
-          padding: 8px
+          padding: theme.space03
           borderRadius: 8px
           background: theme.bgWell
           border: { width: 1px, style: solid, color: theme.borderHairline }
-          font: { size: 11px }
+          font: { size: theme.text2xs }
           color: theme.inkMuted
         }
         style variant hasExternal {
@@ -1220,12 +1311,12 @@ public component PcPropertiesView {
         style {
           display: none
           flexDirection: column
-          gap: 6px
-          padding: 8px
+          gap: theme.space3
+          padding: theme.space03
           borderRadius: 8px
           background: theme.bgWell
           border: { width: 1px, style: solid, color: theme.borderHairline }
-          font: { size: 11px }
+          font: { size: theme.text2xs }
         }
         style variant hasSlotBanner {
           display: flex
@@ -1242,19 +1333,19 @@ public component PcPropertiesView {
         div slotBannerBtns {
           style {
             display: flex
-            gap: 6px
+            gap: theme.space3
           }
 
           button overrideBtn(type: "button", data-testid: "pc-override-slot-btn") {
             style {
               display: none
               height: 24px
-              padding: { x: 8px, y: 0 }
-              borderRadius: 6px
+              padding: { x: theme.space03, y: 0 }
+              borderRadius: theme.radiusRow
               border: { width: 1px, style: solid, color: theme.accent }
               background: theme.accentSoft
               color: theme.inkPrimary
-              font: { family: inherit, size: 11px }
+              font: { family: inherit, size: theme.text2xs }
               cursor: pointer
             }
             style variant canOverrideSlot {
@@ -1269,12 +1360,12 @@ public component PcPropertiesView {
             style {
               display: none
               height: 24px
-              padding: { x: 8px, y: 0 }
-              borderRadius: 6px
+              padding: { x: theme.space03, y: 0 }
+              borderRadius: theme.radiusRow
               border: { width: 1px, style: solid, color: theme.border }
               background: transparent
               color: theme.inkMuted
-              font: { family: inherit, size: 11px }
+              font: { family: inherit, size: theme.text2xs }
               cursor: pointer
             }
             style variant canResetSlot {
@@ -1292,7 +1383,7 @@ public component PcPropertiesView {
           display: none
           alignItems: center
           justifyContent: space-between
-          gap: 6px
+          gap: theme.space3
         }
         style variant hasImplements {
           display: flex
@@ -1300,7 +1391,7 @@ public component PcPropertiesView {
 
         span implLbl {
           style {
-            font: { size: 11px }
+            font: { size: theme.text2xs }
             color: theme.inkMuted
           }
           text implementsContract
@@ -1319,8 +1410,8 @@ public component PcPropertiesView {
         style {
           display: none
           flexDirection: column
-          gap: 6px
-          paddingBottom: 6px
+          gap: theme.space3
+          paddingBottom: theme.space3
           borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
         }
         style variant hasFrameModes {
@@ -1332,11 +1423,11 @@ public component PcPropertiesView {
             display: flex
             alignItems: center
             justifyContent: space-between
-            gap: 6px
+            gap: theme.space3
           }
           span modesTitle {
             style {
-              font: { size: 11px, weight: 600 }
+              font: { size: theme.text2xs, weight: 600 }
               color: theme.inkMuted
             }
             text "Modes"
@@ -1344,7 +1435,7 @@ public component PcPropertiesView {
           span modesAutoBadge {
             style {
               padding: { x: 5px, y: 1px }
-              borderRadius: 4px
+              borderRadius: theme.radiusXs
               background: theme.bgWell
               color: theme.inkMuted
               font: { size: 10px }
@@ -1376,7 +1467,7 @@ public component PcPropertiesView {
           style {
             display: none
             flexWrap: wrap
-            gap: 4px
+            gap: theme.space02
           }
           style variant hasActiveModes {
             display: flex
@@ -1388,12 +1479,12 @@ public component PcPropertiesView {
           style {
             display: none
             height: 24px
-            padding: { x: 6px, y: 0 }
-            borderRadius: 6px
+            padding: { x: theme.space3, y: 0 }
+            borderRadius: theme.radiusRow
             border: { width: 1px, style: solid, color: theme.border }
             background: theme.bgWell
             color: theme.inkPrimary
-            font: { family: inherit, size: 11px }
+            font: { family: inherit, size: theme.text2xs }
           }
           style variant canAddFrameMode {
             display: block
@@ -1407,8 +1498,8 @@ public component PcPropertiesView {
         style {
           display: none
           flexDirection: column
-          gap: 6px
-          paddingBottom: 6px
+          gap: theme.space3
+          paddingBottom: theme.space3
           borderBottom: { width: 1px, style: solid, color: theme.borderHairline }
         }
         style variant hasFrameBounds {
@@ -1423,7 +1514,7 @@ public component PcPropertiesView {
             border: none
             background: transparent
             color: theme.inkPrimary
-            font: { family: inherit, size: 12px, weight: 600 }
+            font: { family: inherit, size: theme.textSmall, weight: 600 }
             cursor: pointer
             padding: 0
           }
@@ -1489,7 +1580,7 @@ public component PcPropertiesView {
               border: none
               background: transparent
               color: theme.inkPrimary
-              font: { family: theme.fontMono, size: 11px }
+              font: { family: theme.fontMono, size: theme.text2xs }
               outline: none
             }
             on change -> frameXChanged
@@ -1522,7 +1613,7 @@ public component PcPropertiesView {
               border: none
               background: transparent
               color: theme.inkPrimary
-              font: { family: theme.fontMono, size: 11px }
+              font: { family: theme.fontMono, size: theme.text2xs }
               outline: none
             }
             on change -> frameYChanged
@@ -1555,7 +1646,7 @@ public component PcPropertiesView {
               border: none
               background: transparent
               color: theme.inkPrimary
-              font: { family: theme.fontMono, size: 11px }
+              font: { family: theme.fontMono, size: theme.text2xs }
               outline: none
             }
             on change -> frameWChanged
@@ -1588,7 +1679,7 @@ public component PcPropertiesView {
               border: none
               background: transparent
               color: theme.inkPrimary
-              font: { family: theme.fontMono, size: 11px }
+              font: { family: theme.fontMono, size: theme.text2xs }
               outline: none
             }
             on change -> frameHChanged
@@ -1602,7 +1693,7 @@ public component PcPropertiesView {
         style {
           display: none
           flexDirection: column
-          gap: 4px
+          gap: theme.space02
         }
         style variant hasTextEditor {
           display: flex
@@ -1610,7 +1701,7 @@ public component PcPropertiesView {
 
         span textLbl {
           style {
-            font: { size: 11px, weight: 600 }
+            font: { size: theme.text2xs, weight: 600 }
             color: theme.inkMuted
           }
           text "Text Content"
@@ -1624,12 +1715,12 @@ public component PcPropertiesView {
           style {
             width: 100%
             minHeight: 52px
-            padding: { x: 8px, y: 6px }
-            borderRadius: 6px
+            padding: { x: theme.space03, y: theme.space3 }
+            borderRadius: theme.radiusRow
             border: { width: 1px, style: solid, color: theme.border }
             background: theme.bgWell
             color: theme.inkPrimary
-            font: { family: inherit, size: 12px }
+            font: { family: inherit, size: theme.textSmall }
             boxSizing: border-box
           }
           on change -> textValueChanged
@@ -1641,7 +1732,7 @@ public component PcPropertiesView {
         style {
           display: none
           flexDirection: column
-          gap: 6px
+          gap: theme.space3
           borderTop: { width: 1px, style: solid, color: theme.borderHairline }
           padding: { top: theme.space03 }
         }
@@ -1654,7 +1745,7 @@ public component PcPropertiesView {
             display: flex
             alignItems: center
             justifyContent: space-between
-            gap: 6px
+            gap: theme.space3
           }
 
           button stylesToggle(type: "button") {
@@ -1665,7 +1756,7 @@ public component PcPropertiesView {
               border: none
               background: transparent
               color: theme.inkPrimary
-              font: { family: inherit, size: 12px, weight: 600 }
+              font: { family: inherit, size: theme.textSmall, weight: 600 }
               cursor: pointer
               padding: 0
             }
@@ -1698,7 +1789,7 @@ public component PcPropertiesView {
               style {
                 display: none
                 padding: { x: 5px, y: 1px }
-                borderRadius: 4px
+                borderRadius: theme.radiusXs
                 background: theme.propSoft
                 color: theme.prop
                 font: { size: 10px, weight: 600 }
@@ -1720,7 +1811,7 @@ public component PcPropertiesView {
               display: none
               width: 20px
               height: 20px
-              borderRadius: 4px
+              borderRadius: theme.radiusXs
               border: { width: 1px, style: solid, color: theme.borderHairline }
               background: theme.bgWell
               color: theme.inkPrimary
@@ -1744,7 +1835,7 @@ public component PcPropertiesView {
           style {
             display: none
             flexDirection: column
-            gap: 4px
+            gap: theme.space02
           }
           style variant stylesOpen {
             display: flex
@@ -1755,8 +1846,8 @@ public component PcPropertiesView {
           div addStyleForm {
             style {
               display: none
-              gap: 4px
-              padding: { top: 4px }
+              gap: theme.space02
+              padding: { top: theme.space02 }
             }
             style variant addingStyle {
               display: flex
@@ -1772,12 +1863,12 @@ public component PcPropertiesView {
                 flex: 1
                 minWidth: 0
                 height: 24px
-                padding: { x: 6px, y: 0 }
-                borderRadius: 4px
+                padding: { x: theme.space3, y: 0 }
+                borderRadius: theme.radiusXs
                 border: { width: 1px, style: solid, color: theme.border }
                 background: theme.bgWell
                 color: theme.inkPrimary
-                font: { size: 11px }
+                font: { size: theme.text2xs }
               }
               on input -> addStylePropInput
               on enter -> addStyleSubmitted
@@ -1795,12 +1886,12 @@ public component PcPropertiesView {
                 flex: 1
                 minWidth: 0
                 height: 24px
-                padding: { x: 6px, y: 0 }
-                borderRadius: 4px
+                padding: { x: theme.space3, y: 0 }
+                borderRadius: theme.radiusXs
                 border: { width: 1px, style: solid, color: theme.border }
                 background: theme.bgWell
                 color: theme.inkPrimary
-                font: { size: 11px }
+                font: { size: theme.text2xs }
               }
               on input -> addStyleValInput
               on enter -> addStyleSubmitted
@@ -1810,12 +1901,12 @@ public component PcPropertiesView {
             button addStyleBtn(type: "button", data-testid: "pc-style-new-submit") {
               style {
                 height: 24px
-                padding: { x: 8px, y: 0 }
-                borderRadius: 4px
+                padding: { x: theme.space03, y: 0 }
+                borderRadius: theme.radiusXs
                 border: { width: 1px, style: solid, color: theme.accent }
                 background: theme.accentSoft
                 color: theme.inkPrimary
-                font: { family: inherit, size: 11px }
+                font: { family: inherit, size: theme.text2xs }
                 cursor: pointer
               }
               on click -> addStyleSubmitted
@@ -1827,8 +1918,8 @@ public component PcPropertiesView {
             style {
               display: none
               flexDirection: column
-              gap: 4px
-              margin: { top: 4px }
+              gap: theme.space02
+              margin: { top: theme.space02 }
             }
             style variant hasInherited {
               display: flex
@@ -1838,14 +1929,14 @@ public component PcPropertiesView {
               style {
                 display: inline-flex
                 alignItems: center
-                gap: 4px
+                gap: theme.space02
                 border: none
                 background: transparent
                 color: theme.inkMuted
-                font: { family: inherit, size: 11px }
+                font: { family: inherit, size: theme.text2xs }
                 textAlign: left
                 cursor: pointer
-                padding: { x: 0, y: 2px }
+                padding: { x: 0, y: theme.space01 }
               }
               on click -> inheritedToggleClicked
               span inhChevOpen {
@@ -1867,7 +1958,7 @@ public component PcPropertiesView {
               style {
                 display: none
                 flexDirection: column
-                gap: 4px
+                gap: theme.space02
               }
               style variant showInherited {
                 display: flex
@@ -1883,7 +1974,7 @@ public component PcPropertiesView {
         style {
           display: none
           flexDirection: column
-          gap: 6px
+          gap: theme.space3
           borderTop: { width: 1px, style: solid, color: theme.borderHairline }
           padding: { top: theme.space03 }
         }
@@ -1896,7 +1987,7 @@ public component PcPropertiesView {
             display: flex
             alignItems: center
             justifyContent: space-between
-            gap: 6px
+            gap: theme.space3
           }
 
           button pseudoToggle(type: "button") {
@@ -1907,7 +1998,7 @@ public component PcPropertiesView {
               border: none
               background: transparent
               color: theme.inkPrimary
-              font: { family: inherit, size: 12px, weight: 600 }
+              font: { family: inherit, size: theme.textSmall, weight: 600 }
               cursor: pointer
               padding: 0
             }
@@ -1948,7 +2039,7 @@ public component PcPropertiesView {
               display: none
               width: 20px
               height: 20px
-              borderRadius: 4px
+              borderRadius: theme.radiusXs
               border: { width: 1px, style: solid, color: theme.borderHairline }
               background: theme.bgWell
               color: theme.inkPrimary
@@ -1969,7 +2060,7 @@ public component PcPropertiesView {
           style {
             display: none
             flexDirection: column
-            gap: 4px
+            gap: theme.space02
           }
           style variant pseudoOpen {
             display: flex
@@ -1981,7 +2072,7 @@ public component PcPropertiesView {
             style {
               display: none
               flexDirection: column
-              gap: 4px
+              gap: theme.space02
             }
             style variant addingPseudo {
               display: flex
@@ -1990,11 +2081,11 @@ public component PcPropertiesView {
             select pseudoSel(data-testid: "pc-pseudo-new-selector", value: addPseudoSel) {
               style {
                 height: 24px
-                borderRadius: 4px
+                borderRadius: theme.radiusXs
                 border: { width: 1px, style: solid, color: theme.border }
                 background: theme.bgWell
                 color: theme.inkPrimary
-                font: { size: 11px }
+                font: { size: theme.text2xs }
               }
               on change -> addPseudoSelChanged
               option o1(value: ":hover") { text ":hover" }
@@ -2010,7 +2101,7 @@ public component PcPropertiesView {
             div addPseudoRow2 {
               style {
                 display: flex
-                gap: 4px
+                gap: theme.space02
               }
 
               input newPseudoProp(
@@ -2023,12 +2114,12 @@ public component PcPropertiesView {
                   flex: 1
                   minWidth: 0
                   height: 24px
-                  padding: { x: 6px, y: 0 }
-                  borderRadius: 4px
+                  padding: { x: theme.space3, y: 0 }
+                  borderRadius: theme.radiusXs
                   border: { width: 1px, style: solid, color: theme.border }
                   background: theme.bgWell
                   color: theme.inkPrimary
-                  font: { size: 11px }
+                  font: { size: theme.text2xs }
                 }
                 on input -> addPseudoPropInput
                 on enter -> addPseudoSubmitted
@@ -2045,12 +2136,12 @@ public component PcPropertiesView {
                   flex: 1
                   minWidth: 0
                   height: 24px
-                  padding: { x: 6px, y: 0 }
-                  borderRadius: 4px
+                  padding: { x: theme.space3, y: 0 }
+                  borderRadius: theme.radiusXs
                   border: { width: 1px, style: solid, color: theme.border }
                   background: theme.bgWell
                   color: theme.inkPrimary
-                  font: { size: 11px }
+                  font: { size: theme.text2xs }
                 }
                 on input -> addPseudoValInput
                 on enter -> addPseudoSubmitted
@@ -2060,12 +2151,12 @@ public component PcPropertiesView {
               button addPseudoBtn(type: "button", data-testid: "pc-pseudo-new-submit") {
                 style {
                   height: 24px
-                  padding: { x: 8px, y: 0 }
-                  borderRadius: 4px
+                  padding: { x: theme.space03, y: 0 }
+                  borderRadius: theme.radiusXs
                   border: { width: 1px, style: solid, color: theme.accent }
                   background: theme.accentSoft
                   color: theme.inkPrimary
-                  font: { family: inherit, size: 11px }
+                  font: { family: inherit, size: theme.text2xs }
                   cursor: pointer
                 }
                 on click -> addPseudoSubmitted
@@ -2081,7 +2172,7 @@ public component PcPropertiesView {
         style {
           display: none
           flexDirection: column
-          gap: 6px
+          gap: theme.space3
           borderTop: { width: 1px, style: solid, color: theme.borderHairline }
           padding: { top: theme.space03 }
         }
@@ -2094,7 +2185,7 @@ public component PcPropertiesView {
             display: flex
             alignItems: center
             justifyContent: space-between
-            gap: 6px
+            gap: theme.space3
           }
 
           button globalToggle(type: "button") {
@@ -2105,7 +2196,7 @@ public component PcPropertiesView {
               border: none
               background: transparent
               color: theme.warnInk
-              font: { family: inherit, size: 12px, weight: 600 }
+              font: { family: inherit, size: theme.textSmall, weight: 600 }
               cursor: pointer
               padding: 0
             }
@@ -2140,7 +2231,7 @@ public component PcPropertiesView {
               display: none
               width: 20px
               height: 20px
-              borderRadius: 4px
+              borderRadius: theme.radiusXs
               border: { width: 1px, style: solid, color: theme.borderHairline }
               background: theme.bgWell
               color: theme.inkPrimary
@@ -2161,7 +2252,7 @@ public component PcPropertiesView {
           style {
             display: none
             flexDirection: column
-            gap: 4px
+            gap: theme.space02
           }
           style variant globalOpen {
             display: flex
@@ -2173,7 +2264,7 @@ public component PcPropertiesView {
             style {
               display: none
               flexDirection: column
-              gap: 4px
+              gap: theme.space02
             }
             style variant addingGlobal {
               display: flex
@@ -2187,12 +2278,12 @@ public component PcPropertiesView {
             ) {
               style {
                 height: 24px
-                padding: { x: 6px, y: 0 }
-                borderRadius: 4px
+                padding: { x: theme.space3, y: 0 }
+                borderRadius: theme.radiusXs
                 border: { width: 1px, style: solid, color: theme.border }
                 background: theme.bgWell
                 color: theme.inkPrimary
-                font: { size: 11px }
+                font: { size: theme.text2xs }
               }
               on input -> addGlobalTargetInput
               on enter -> addGlobalSubmitted
@@ -2202,7 +2293,7 @@ public component PcPropertiesView {
             div addGlobalRow2 {
               style {
                 display: flex
-                gap: 4px
+                gap: theme.space02
               }
 
               input newGlobalProp(
@@ -2215,12 +2306,12 @@ public component PcPropertiesView {
                   flex: 1
                   minWidth: 0
                   height: 24px
-                  padding: { x: 6px, y: 0 }
-                  borderRadius: 4px
+                  padding: { x: theme.space3, y: 0 }
+                  borderRadius: theme.radiusXs
                   border: { width: 1px, style: solid, color: theme.border }
                   background: theme.bgWell
                   color: theme.inkPrimary
-                  font: { size: 11px }
+                  font: { size: theme.text2xs }
                 }
                 on input -> addGlobalPropInput
                 on enter -> addGlobalSubmitted
@@ -2237,12 +2328,12 @@ public component PcPropertiesView {
                   flex: 1
                   minWidth: 0
                   height: 24px
-                  padding: { x: 6px, y: 0 }
-                  borderRadius: 4px
+                  padding: { x: theme.space3, y: 0 }
+                  borderRadius: theme.radiusXs
                   border: { width: 1px, style: solid, color: theme.border }
                   background: theme.bgWell
                   color: theme.inkPrimary
-                  font: { size: 11px }
+                  font: { size: theme.text2xs }
                 }
                 on input -> addGlobalValInput
                 on enter -> addGlobalSubmitted
@@ -2252,12 +2343,12 @@ public component PcPropertiesView {
               button addGlobalBtn(type: "button", data-testid: "pc-global-new-submit") {
                 style {
                   height: 24px
-                  padding: { x: 8px, y: 0 }
-                  borderRadius: 4px
+                  padding: { x: theme.space03, y: 0 }
+                  borderRadius: theme.radiusXs
                   border: { width: 1px, style: solid, color: theme.accent }
                   background: theme.accentSoft
                   color: theme.inkPrimary
-                  font: { family: inherit, size: 11px }
+                  font: { family: inherit, size: theme.text2xs }
                   cursor: pointer
                 }
                 on click -> addGlobalSubmitted
@@ -2273,7 +2364,7 @@ public component PcPropertiesView {
         style {
           display: none
           flexDirection: column
-          gap: 6px
+          gap: theme.space3
           borderTop: { width: 1px, style: solid, color: theme.borderHairline }
           padding: { top: theme.space03 }
         }
@@ -2286,7 +2377,7 @@ public component PcPropertiesView {
             display: flex
             alignItems: center
             justifyContent: space-between
-            gap: 6px
+            gap: theme.space3
           }
 
           button attrsToggle(type: "button") {
@@ -2297,7 +2388,7 @@ public component PcPropertiesView {
               border: none
               background: transparent
               color: theme.inkPrimary
-              font: { family: inherit, size: 12px, weight: 600 }
+              font: { family: inherit, size: theme.textSmall, weight: 600 }
               cursor: pointer
               padding: 0
             }
@@ -2338,7 +2429,7 @@ public component PcPropertiesView {
               display: none
               width: 20px
               height: 20px
-              borderRadius: 4px
+              borderRadius: theme.radiusXs
               border: { width: 1px, style: solid, color: theme.borderHairline }
               background: theme.bgWell
               color: theme.inkPrimary
@@ -2359,7 +2450,7 @@ public component PcPropertiesView {
           style {
             display: none
             flexDirection: column
-            gap: 4px
+            gap: theme.space02
           }
           style variant attrsOpen {
             display: flex
@@ -2370,7 +2461,7 @@ public component PcPropertiesView {
           div addAttrForm {
             style {
               display: none
-              gap: 4px
+              gap: theme.space02
             }
             style variant addingAttr {
               display: flex
@@ -2386,12 +2477,12 @@ public component PcPropertiesView {
                 flex: 1
                 minWidth: 0
                 height: 24px
-                padding: { x: 6px, y: 0 }
-                borderRadius: 4px
+                padding: { x: theme.space3, y: 0 }
+                borderRadius: theme.radiusXs
                 border: { width: 1px, style: solid, color: theme.border }
                 background: theme.bgWell
                 color: theme.inkPrimary
-                font: { size: 11px }
+                font: { size: theme.text2xs }
               }
               on input -> addAttrNameInput
               on enter -> addAttrSubmitted
@@ -2408,12 +2499,12 @@ public component PcPropertiesView {
                 flex: 1
                 minWidth: 0
                 height: 24px
-                padding: { x: 6px, y: 0 }
-                borderRadius: 4px
+                padding: { x: theme.space3, y: 0 }
+                borderRadius: theme.radiusXs
                 border: { width: 1px, style: solid, color: theme.border }
                 background: theme.bgWell
                 color: theme.inkPrimary
-                font: { size: 11px }
+                font: { size: theme.text2xs }
               }
               on input -> addAttrValInput
               on enter -> addAttrSubmitted
@@ -2423,12 +2514,12 @@ public component PcPropertiesView {
             button addAttrBtn(type: "button", data-testid: "pc-attr-new-submit") {
               style {
                 height: 24px
-                padding: { x: 8px, y: 0 }
-                borderRadius: 4px
+                padding: { x: theme.space03, y: 0 }
+                borderRadius: theme.radiusXs
                 border: { width: 1px, style: solid, color: theme.accent }
                 background: theme.accentSoft
                 color: theme.inkPrimary
-                font: { family: inherit, size: 11px }
+                font: { family: inherit, size: theme.text2xs }
                 cursor: pointer
               }
               on click -> addAttrSubmitted
@@ -2443,7 +2534,7 @@ public component PcPropertiesView {
         style {
           display: none
           flexDirection: column
-          gap: 6px
+          gap: theme.space3
           borderTop: { width: 1px, style: solid, color: theme.borderHairline }
           padding: { top: theme.space03 }
         }
@@ -2459,7 +2550,7 @@ public component PcPropertiesView {
             border: none
             background: transparent
             color: theme.inkPrimary
-            font: { family: inherit, size: 12px, weight: 600 }
+            font: { family: inherit, size: theme.textSmall, weight: 600 }
             cursor: pointer
             padding: 0
           }
@@ -2489,7 +2580,7 @@ public component PcPropertiesView {
           style {
             display: none
             flexDirection: column
-            gap: 4px
+            gap: theme.space02
           }
           style variant usedByOpen {
             display: flex
@@ -2516,14 +2607,14 @@ public component PcPropertiesView {
           display: flex
           alignItems: center
           justifyContent: space-between
-          gap: 8px
+          gap: theme.space03
         }
 
         div ovTitleWrap {
           style {
             display: flex
             flexDirection: column
-            gap: 2px
+            gap: theme.space01
           }
 
           span ovKicker {
@@ -2537,7 +2628,7 @@ public component PcPropertiesView {
 
           span ovFile {
             style {
-              font: { size: 12px, weight: 600 }
+              font: { size: theme.textSmall, weight: 600 }
               color: theme.inkPrimary
             }
             text overviewFileLabel
@@ -2547,12 +2638,12 @@ public component PcPropertiesView {
         button fitBtn(type: "button", title: "Fit all artboards (⌘0)") {
           style {
             height: 22px
-            padding: { x: 8px, y: 0 }
+            padding: { x: theme.space03, y: 0 }
             borderRadius: 5px
             border: { width: 1px, style: solid, color: theme.border }
             background: theme.bgWell
             color: theme.inkPrimary
-            font: { family: inherit, size: 11px }
+            font: { family: inherit, size: theme.text2xs }
             cursor: pointer
           }
           on click -> fitAllClicked
@@ -2564,7 +2655,7 @@ public component PcPropertiesView {
         style {
           display: none
           flexDirection: column
-          gap: 4px
+          gap: theme.space02
         }
         style variant hasOverviewArtboards {
           display: flex
@@ -2572,7 +2663,7 @@ public component PcPropertiesView {
 
         div ovArtLbl {
           style {
-            font: { size: 11px }
+            font: { size: theme.text2xs }
             color: theme.inkMuted
           }
           text overviewArtboardsLabel
@@ -2585,7 +2676,7 @@ public component PcPropertiesView {
         style {
           display: none
           flexDirection: column
-          gap: 4px
+          gap: theme.space02
         }
         style variant hasOverviewSwatches {
           display: flex
@@ -2593,7 +2684,7 @@ public component PcPropertiesView {
 
         div ovSwLbl {
           style {
-            font: { size: 11px }
+            font: { size: theme.text2xs }
             color: theme.inkMuted
           }
           text overviewSwatchesLabel

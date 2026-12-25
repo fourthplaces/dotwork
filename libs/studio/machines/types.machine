@@ -98,6 +98,7 @@ types studioTypes {
   value type ActiveHistoryTakeSummary from "../../session/historyReelController.ts"
   value type EditSessionState from "../../app/designerCore.ts"
   value type StudioRecentEdit from "../../session/types.ts"
+  value type FieldLockItem from "../../domains/session/fieldLocks.ts"
   value type DropSource from "@dotwork/stage-protocol"
   value type CanvasToolMode from "@dotwork/stage-protocol"
   value type CanvasToolState from "@dotwork/stage-protocol"

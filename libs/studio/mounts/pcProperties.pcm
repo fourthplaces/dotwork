@@ -2,6 +2,7 @@ mount PcPropertiesView to pcProperties.flow {
   tokenListId                <- ui.tokenListId
   nodeName                   <- ui.nodeName
   nodeTag                    <- ui.nodeTag
+  nodeLockTitle              <- ui.nodeLockTitle
   identityDisabled           <- ui.identityDisabled
   externalText               <- ui.externalText
   slotTitle                  <- ui.slotTitle
@@ -119,8 +120,11 @@ mount PcPropertiesView to pcProperties.flow {
 
   hasOverviewArtboards       <- ui.hasOverviewArtboards
   hasOverviewSwatches        <- ui.hasOverviewSwatches
+  canLockNode                <- ui.canLockNode
+  nodeLocked                 <- ui.nodeLocked
 
   on nodeNameCommitted         -> nodeNameCommitted
+  on nodeLockToggled           -> nodeLockToggled
   on overrideSlotClicked       -> overrideSlotClicked
   on resetSlotClicked          -> resetSlotClicked
   on resetModesClicked         -> resetModesClicked
@@ -372,5 +376,9 @@ mount PcPropertiesView to pcProperties.flow {
   each swatchRowsSlot <- ui.swatchRows (key: id) as PcpSwatchDot {
     swatchColor <- row.swatchColor
     title       <- row.title
+    testId      <- row.testId
+    locked      <- row.locked
+    lockable    <- row.lockable
+    on clicked -> swatchLockClicked(lockPath: row.lockPath, name: row.name, locked: row.locked)
   }
 }

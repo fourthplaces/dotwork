@@ -724,6 +724,22 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         return;
       }
 
+      if (ev.eventType === 'lock_changed') {
+        const path = typeof payload.path === 'string' ? payload.path : '';
+        if (path) {
+          const owner =
+            typeof payload.owner === 'string' && payload.owner.trim().length > 0
+              ? payload.owner
+              : null;
+          deps.studio.contexts.session.in.fieldLockUpdated({
+            path,
+            owner,
+            locked: Boolean(payload.locked),
+          });
+        }
+        return;
+      }
+
       if (ev.eventType === 'takes_updated') {
         const takes = Array.isArray(payload.activeTakes)
           ? (payload.activeTakes as Array<{

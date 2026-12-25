@@ -1,3 +1,4 @@
+import type { FieldLockItem } from './fieldLocks.ts';
 import type {
   ActiveBeaconState,
   FollowModeState,
@@ -95,6 +96,7 @@ export type SessionSliceState = {
   synthesisProgress: SessionSynthesisProgress | null;
   readCursorsByThread: Record<string, Record<string, string>>;
   recentEdits: StudioRecentEdit[];
+  fieldLocks: FieldLockItem[];
 };
 
 export const initialSessionState: SessionSliceState = {
@@ -123,4 +125,5 @@ export const initialSessionState: SessionSliceState = {
   synthesisProgress: null,
   readCursorsByThread: {},
   recentEdits: [],
+  fieldLocks: [],
 };

@@ -1663,6 +1663,15 @@ export class DotworkSessionClient {
     return this.dispatch('tx.revert', { txId }, 'designer', undefined, signal);
   }
 
+  /** Set or clear a hierarchical server FieldLock (`lock.set` / `lock.clear`). */
+  async setFieldLock(
+    path: string,
+    locked: boolean,
+    signal?: AbortSignal,
+  ): Promise<StudioSessionSnapshot> {
+    return this.dispatch(locked ? 'lock.set' : 'lock.clear', { path }, 'designer', undefined, signal);
+  }
+
   /** Derive the Two-Lane WorkspaceChannel WebSocket URL (`/api/dotwork/workspaces/{id}/channel`). */
   workspaceChannelUrl(): string | null {
     const sid = this.endpoint.split('/').pop()?.trim();

@@ -954,6 +954,15 @@ export function createRightPanelBinder(
         case 'pcProperties/pcpSelectArtboard':
           if (d.emitArtboardId) p.onSelectArtboard?.(String(d.emitArtboardId));
           break;
+        case 'pcProperties/pcpNodeLockToggled':
+        case 'pcProperties/pcpTokenLockToggled': {
+          const lockPath = String(d.emitLockPath ?? '').trim();
+          const label = String(d.emitLockLabel ?? '').trim();
+          if (lockPath) {
+            env.onToggleFieldLock?.(lockPath, Boolean(d.emitNextLocked), label || undefined);
+          }
+          break;
+        }
 
         // InspectorEngine (all 5 nested inspector slots)
         case 'inspectorEngine/ieControlChanged':

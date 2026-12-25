@@ -1054,12 +1054,25 @@ const dispose = (): void => {
 teardown();
 if (destroyRootOnDispose) handle.destroy();
 };
+  if (handle.onSignal) {
+    try {
+      cleanups.push(handle.onSignal("clicked", () => { const views = rt.getViews(); void views; rt.send("swatchLockClicked", { "lockPath": _getPath(_curItem, ["lockPath"]), "name": _getPath(_curItem, ["name"]), "locked": _getPath(_curItem, ["locked"]) }); }));
+    } catch (_err) {
+      dispose();
+      throw _err;
+    }
+  }
   const sync = (views: Readonly<Record<string, unknown>>, item?: Readonly<Record<string, unknown>>): void => {
 void views;
     _curItem = item ?? {};
     const patch: Record<string, unknown> = {};
     patch["swatchColor"] = _getPath(_curItem, ["swatchColor"]);
     patch["title"] = _getPath(_curItem, ["title"]);
+    patch["testId"] = _getPath(_curItem, ["testId"]);
+    patch["locked"] = _getPath(_curItem, ["locked"]);
+    patch["lockable"] = _getPath(_curItem, ["lockable"]);
+    patch["clickedDisabled"] = !rt.canAccept("swatchLockClicked");
+    handle.setSignalDisabled?.("clicked", Boolean(patch["clickedDisabled"]));
     handle.update(patch);
   };
 return { sync, teardown, dispose };
@@ -1229,6 +1242,7 @@ if (destroyRootOnDispose) handle.destroy();
   if (handle.onSignal) {
     try {
       cleanups.push(handle.onSignal("nodeNameCommitted", (payload) => { const views = rt.getViews(); void views; rt.send("nodeNameCommitted", { "value": _readPayloadField(payload, "value") }); }));
+      cleanups.push(handle.onSignal("nodeLockToggled", () => rt.send("nodeLockToggled")));
       cleanups.push(handle.onSignal("overrideSlotClicked", () => rt.send("overrideSlotClicked")));
       cleanups.push(handle.onSignal("resetSlotClicked", () => rt.send("resetSlotClicked")));
       cleanups.push(handle.onSignal("resetModesClicked", () => rt.send("resetModesClicked")));
@@ -1279,6 +1293,7 @@ void views;
     patch["tokenListId"] = _getPath(views, ["ui", "tokenListId"]);
     patch["nodeName"] = _getPath(views, ["ui", "nodeName"]);
     patch["nodeTag"] = _getPath(views, ["ui", "nodeTag"]);
+    patch["nodeLockTitle"] = _getPath(views, ["ui", "nodeLockTitle"]);
     patch["identityDisabled"] = _getPath(views, ["ui", "identityDisabled"]);
     patch["externalText"] = _getPath(views, ["ui", "externalText"]);
     patch["slotTitle"] = _getPath(views, ["ui", "slotTitle"]);
@@ -1382,6 +1397,8 @@ void views;
     patch["mixinPickerOpen"] = _getPath(views, ["ui", "mixinPickerOpen"]);
     patch["hasOverviewArtboards"] = _getPath(views, ["ui", "hasOverviewArtboards"]);
     patch["hasOverviewSwatches"] = _getPath(views, ["ui", "hasOverviewSwatches"]);
+    patch["canLockNode"] = _getPath(views, ["ui", "canLockNode"]);
+    patch["nodeLocked"] = _getPath(views, ["ui", "nodeLocked"]);
     patch["addAttrNameInputDisabled"] = !rt.canAccept("addAttrNameInput");
     patch["addAttrSubmittedDisabled"] = !rt.canAccept("addAttrSubmitted");
     patch["addAttrValInputDisabled"] = !rt.canAccept("addAttrValInput");
@@ -1412,6 +1429,7 @@ void views;
     patch["mixinAddStateToggleClickedDisabled"] = !rt.canAccept("mixinAddStateToggleClicked");
     patch["mixinCloseClickedDisabled"] = !rt.canAccept("mixinCloseClicked");
     patch["mixinDefaultClickedDisabled"] = !rt.canAccept("mixinDefaultClicked");
+    patch["nodeLockToggledDisabled"] = !rt.canAccept("nodeLockToggled");
     patch["nodeNameCommittedDisabled"] = !rt.canAccept("nodeNameCommitted");
     patch["overrideSlotClickedDisabled"] = !rt.canAccept("overrideSlotClicked");
     patch["pseudoAddToggleClickedDisabled"] = !rt.canAccept("pseudoAddToggleClicked");
@@ -1423,6 +1441,7 @@ void views;
     patch["textValueChangedDisabled"] = !rt.canAccept("textValueChanged");
     patch["usedByToggleClickedDisabled"] = !rt.canAccept("usedByToggleClicked");
     handle.setSignalDisabled?.("nodeNameCommitted", Boolean(patch["nodeNameCommittedDisabled"]));
+    handle.setSignalDisabled?.("nodeLockToggled", Boolean(patch["nodeLockToggledDisabled"]));
     handle.setSignalDisabled?.("overrideSlotClicked", Boolean(patch["overrideSlotClickedDisabled"]));
     handle.setSignalDisabled?.("resetSlotClicked", Boolean(patch["resetSlotClickedDisabled"]));
     handle.setSignalDisabled?.("resetModesClicked", Boolean(patch["resetModesClickedDisabled"]));

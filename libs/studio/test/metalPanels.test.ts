@@ -865,6 +865,8 @@ test('Wave 2B stage-bar machines (previewHud, workshopBar, pipelineUi, history, 
     canSelectSceneIndex: true,
     canPreviewCanvas: true,
     canSelectPcPage: true,
+    canLockLayer: true,
+    lockedLayerIds: [],
   });
   const lsUi = ls.views.ui();
   assert.equal(lsUi.treeRows.length, 2);

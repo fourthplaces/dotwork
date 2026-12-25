@@ -303,6 +303,8 @@ export const leftSidebarPure = defineLeftSidebarPure({
         data.canSelectSceneIndex = ev.canSelectSceneIndex;
         data.canPreviewCanvas = ev.canPreviewCanvas;
         data.canSelectPcPage = ev.canSelectPcPage;
+        data.canLockLayer = ev.canLockLayer;
+        data.lockedLayerIds = ev.lockedLayerIds;
       },
       homeClicked(_st, _ev, next, data) {
         emit(data, 'backHome');
@@ -572,6 +574,15 @@ export const leftSidebarPure = defineLeftSidebarPure({
             : (data.activeCanvasId ?? data.canvases[0]?.id ?? 'main');
           emit(data, 'toggleCanvasLayer', canvasId, hit.layer.id);
         }
+        return next.stay();
+      },
+      layerLockToggled(_st, ev, next, data) {
+        const hit = findLayer(data, ev.frameId, ev.layerId);
+        if (!hit || !data.canLockLayer) {
+          emit(data, '');
+          return next.stay();
+        }
+        emit(data, 'toggleLockLayer', hit.layer.id, hit.layer.sourceId ?? '', hit.layer.name);
         return next.stay();
       },
       layerDeleteClicked(_st, ev, next, data) {
@@ -981,6 +992,16 @@ export const leftSidebarPure = defineLeftSidebarPure({
           );
 
           const kindFlags = resolveLayerKindFlags(layer.kind, layer.color);
+          const lockedSet = new Set(data.lockedLayerIds);
+          const isLayerLocked =
+            lockedSet.has(layer.id) || Boolean(layer.sourceId && lockedSet.has(layer.sourceId));
+          const isLockable = Boolean(
+            data.canLockLayer &&
+              !isFallback &&
+              !isEmptySlot &&
+              layer.kind !== 'slot' &&
+              layer.kind !== 'insert',
+          );
           treeRows.push({
             id: `layer::${layerKey}`,
             rowKind: isRenaming ? { kind: 'renaming' } : { kind: 'layer' },
@@ -990,7 +1011,9 @@ export const leftSidebarPure = defineLeftSidebarPure({
             name: layer.name,
             titleText: isFallback
               ? `${layer.name} · Default slot content (read-only preview)`
-              : layer.name,
+              : isLayerLocked
+                ? `${layer.name} · Locked against AI edits`
+                : layer.name,
             swatchColor: kindFlags.swatchColor,
             badgeText: showBadge ? (layer.badge ?? '') : '',
             renameDraft: isRenaming ? data.renameDraft : '',
@@ -1010,6 +1033,10 @@ export const leftSidebarPure = defineLeftSidebarPure({
             fillSlotInstanceAttr: layer.instanceId ?? '',
             fillSlotNameAttr: layer.slotName ?? '',
             toggleVisTestId: frame.isRealCanvas ? `toggle-layer-${frame.id}-${layer.id}` : '',
+            toggleLockTestId: `lock-layer-${layer.id}`,
+            lockTitle: isLayerLocked
+              ? `Unlock ${layer.name} (currently protected from AI edits)`
+              : `Lock ${layer.name} against AI edits`,
             deleteTestId: `delete-entity-${layer.id}`,
             canRemoveTestId: '',
             selected: Boolean(layer.selected),
@@ -1046,6 +1073,8 @@ export const leftSidebarPure = defineLeftSidebarPure({
             canFillSlot,
             toggleable: Boolean(layer.toggleable),
             hiddenLayer: Boolean(layer.hidden),
+            lockable: isLockable,
+            lockedLayer: isLayerLocked,
             deletable: Boolean(layer.deletable),
             renaming: isRenaming,
           });

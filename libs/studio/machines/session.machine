@@ -39,6 +39,7 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
     synthesisProgress: SessionSynthesisProgress?,
     readCursorsByThread: Map<string, Map<string, string>>,
     recentEdits: StudioRecentEdit[],
+    fieldLocks: FieldLockItem[],
   }
 
   in started(
@@ -88,6 +89,8 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
   in synthesisProgressCleared
   in roomThreadsReadCursorsSynced(threads: RoomThread[])
   in recentEditRecorded(entry: StudioRecentEdit)
+  in fieldLocksSynced(locks: FieldLockItem[])
+  in fieldLockUpdated(path: string, owner: string?, locked: bool)
 
   machine streams {
     data {
@@ -97,6 +100,7 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
       previewRevision: u64 = 0
       pendingArtboards: SessionPendingArtboard[] = []
       recentEdits: StudioRecentEdit[] = []
+      fieldLocks: FieldLockItem[] = []
     }
 
     on activePcPathChanged set { activePcPath: ev.path }
@@ -109,6 +113,8 @@ context session (layer: domain, kernels: [sessionKernel], reaches: [sessionHost]
     on pendingArtboardSettled
     on pendingArtboardRemoved
     on recentEditRecorded
+    on fieldLocksSynced
+    on fieldLockUpdated
 
     states initial inactive {
       inactive {

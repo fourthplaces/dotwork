@@ -22,6 +22,11 @@ import type {
 import { enterComponentWorkshop, toVariantIdentifier } from '../app/componentWorkshop.ts';
 import { getEngineCapabilities } from '../app/inspector.ts';
 import {
+  buildPcTokenLockPath,
+  resolveCanonicalLayerLockPath,
+  resolveFieldLockStatus,
+} from '../domains/session/fieldLocks.ts';
+import {
   selectActiveProject,
   selectActiveScope,
   selectActiveVariantCombo,
@@ -883,10 +888,38 @@ export function buildRightPanelSnapshot(env: StudioMountEnv): RightPanelSnapshot
     getEngineCapabilities(project.targetId ?? pcInterface?.target)?.supportsComputedProps ??
     true;
 
+  const selectedTreePcNode =
+    selectedEntityId && pcTree
+      ? resolvePcNodeByRuntimeId(pcTree, selectedEntityId, activeSceneIndex)
+      : null;
+  const activeNodeLockPath =
+    env.onToggleFieldLock && (selectedTreePcNode || activePcSourceId)
+      ? resolveCanonicalLayerLockPath({
+          pcNode: selectedTreePcNode,
+          fallbackSourceId: activePcSourceId,
+          fallbackKind: activePcNode?.kind ?? null,
+          fallbackName: activePcNode?.name || selectedDisplayLabel || null,
+          fallbackFilePath:
+            selectedTreePcNode?.sourceFile ??
+            pcTree?.entry ??
+            activePcNode?.sourceFile ??
+            activeEntryFile ??
+            project.pcPath ??
+            null,
+          designId: project.id || 'main',
+          entityId: selectedEntityId,
+        })
+      : null;
+  const activeNodeLocked = activeNodeLockPath
+    ? resolveFieldLockStatus(st.session.fieldLocks, activeNodeLockPath).locked
+    : false;
+
   const pcPanelDataBase = {
     nodeId: activePcSourceId,
-    nodeName: activePcNode?.name ?? '',
+    nodeName: activePcNode?.name || selectedTreePcNode?.label || selectedDisplayLabel || '',
     nodeTag: activePcNode?.tag ?? null,
+    lockPath: activeNodeLockPath,
+    locked: activeNodeLocked,
     activeVariantCombo: variantComboForEdit,
     implementsContract: activeImplementsContract,
     targetSiblings: pcTargetSiblings,
@@ -1407,6 +1440,10 @@ export function buildRightPanelSnapshot(env: StudioMountEnv): RightPanelSnapshot
     };
   });
   const pageColorTokens = extractColorTokenSwatches(pcInterface).slice(0, 18);
+  const tokenFileByName = new Map<string, string>();
+  for (const tok of pcInterface?.tokens ?? []) {
+    if (tok.name && tok.file) tokenFileByName.set(tok.name, tok.file);
+  }
   const pageOverview: PageOverviewData | null =
     !isMultiSelect &&
     !pcDesignData &&
@@ -1420,7 +1457,18 @@ export function buildRightPanelSnapshot(env: StudioMountEnv): RightPanelSnapshot
             width: a.width,
             height: a.height,
           })),
-          swatches: pageColorTokens.map((t) => ({ name: t.name, value: t.value })),
+          swatches: pageColorTokens.map((t) => {
+            const lockPath = env.onToggleFieldLock
+              ? buildPcTokenLockPath(
+                  tokenFileByName.get(t.name) ?? activeEntryFile ?? project.pcPath ?? 'tokens.pc',
+                  t.name,
+                )
+              : null;
+            const locked = lockPath
+              ? resolveFieldLockStatus(st.session.fieldLocks, lockPath).locked
+              : false;
+            return { name: t.name, value: t.value, lockPath, locked };
+          }),
         }
       : null;
 

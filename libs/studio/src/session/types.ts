@@ -409,6 +409,11 @@ export interface StudioSessionSnapshot {
   awareness?: ParticipantPresence[];
   designs: StudioDesignSummary[];
   activeDesign: StudioActiveDesign | null;
+  /** Active server reconciler FieldLocks and ephemeral leases. */
+  reconciler?: {
+    locks?: Array<{ path: string | string[]; owner?: string | null }>;
+    leases?: Array<Record<string, unknown>>;
+  };
   /** Optional `oldVirtId -> newVirtId` remap table returned after structural AST mutations. */
   idRemap?: Record<string, string>;
 }
@@ -513,7 +518,7 @@ export interface PlaybackFocus {
 }
 
 export interface StudioRecentEdit {
-  kind: 'dial' | 'variant' | 'keep' | 'dismiss';
+  kind: 'dial' | 'variant' | 'keep' | 'dismiss' | 'lock' | 'unlock';
   target: string;
   value?: unknown;
   at: number;
@@ -569,6 +574,8 @@ export interface StudioFocus {
     points: Array<[number, number]>;
   }>;
   lockedParams: string[];
+  /** Active hierarchical FieldLock paths (layers, components, tokens) protecting against AI/peer edits. */
+  lockedFields?: string[];
   layers: Array<Record<string, unknown>>;
   controls: Array<Record<string, unknown>>;
   viewport?: { x?: number; y?: number; width: number; height: number; zoom: number } | null;

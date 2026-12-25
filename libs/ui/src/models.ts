@@ -739,6 +739,8 @@ export type PcPropertiesPanelData = {
   nodeId: string | null;
   nodeName: string;
   nodeTag?: string | null;
+  lockPath?: string | null;
+  locked?: boolean;
   activeVariantCombo?: string[];
   implementsContract?: string | null;
   targetSiblings?: PcTargetSibling[];
@@ -939,6 +941,8 @@ export type PageOverviewArtboardItem = {
 export type PageOverviewSwatchItem = {
   name: string;
   value: string;
+  lockPath?: string | null;
+  locked?: boolean;
 };
 
 export type PageOverviewData = {

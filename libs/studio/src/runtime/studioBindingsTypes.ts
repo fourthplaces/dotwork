@@ -96,6 +96,7 @@ export interface StudioMountEnv {
     options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
   ) => Promise<{ id: string; githubIssueUrl?: string | null } | void> | void;
   onRecordRecentEdit: (entry: Omit<StudioRecentEdit, 'at'>) => void;
+  onToggleFieldLock?: (path: string, locked: boolean, label?: string) => void;
   onPreviewVariation: (variationId: string | null) => void;
   onKeepVariation: (variationId: string, label: string) => void;
   onDismissVariations: () => void;

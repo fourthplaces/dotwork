@@ -19,6 +19,10 @@ import {
   selectFocusedEntity,
 } from '../app/selectors.ts';
 import {
+  resolveCanonicalLayerLockPath,
+  resolveFieldLockStatus,
+} from '../domains/session/fieldLocks.ts';
+import {
   createFilesNavContext,
   type FilesNavContextHandle,
 } from '../machines/contexts/filesNav.gen.ts';
@@ -62,6 +66,7 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
   let currentEffectivePcPages: ReturnType<typeof env.getPcPages> = [];
   let currentEffectiveActivePcPath: string | null | undefined = null;
   let currentEffectivePcSearchSymbols: LeftPcSearchSymbol[] = [];
+  let currentLayerLockPaths = new Map<string, string>();
   let seenFocusSearchNonce = 0;
 
   const syncFilesNav = (focusSearchNonce = 0) => {
@@ -214,6 +219,15 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
         case 'toggleVisibility':
           studio.actions.toggleEntityVisibility(a);
           break;
+        case 'toggleLockLayer': {
+          const lockPath = currentLayerLockPaths.get(a) ?? (b ? currentLayerLockPaths.get(b) : undefined);
+          if (lockPath && env.onToggleFieldLock) {
+            const stNow = studio.getState();
+            const isLocked = resolveFieldLockStatus(stNow.session.fieldLocks, lockPath).locked;
+            env.onToggleFieldLock(lockPath, !isLocked, c || a);
+          }
+          break;
+        }
         case 'toggleCanvasLayer':
           studio.actions.toggleCanvasLayer(a, b);
           break;
@@ -722,6 +736,76 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
       activeCompScope?.componentName ??
       null;
 
+    // Build canonical FieldLock path map for all visible layers (Paperclip + non-PC engines)
+    const lockPathMap = new Map<string, string>();
+    const lockedLayerIds: string[] = [];
+    const activeLocks = st.session.fieldLocks;
+    const defaultPcFile = pcTree?.entry ?? effectiveActivePcPath ?? project.pcPath ?? null;
+    const designId = project.id || 'main';
+    const registerLayerLock = (
+      layerId: string,
+      opts: {
+        pcNode?: {
+          sourceFile?: string | null;
+          sourceId?: string | null;
+          kind?: string | null;
+          label?: string | null;
+        } | null;
+        sourceId?: string | null;
+        kind?: string | null;
+        name?: string | null;
+        file?: string | null;
+      },
+    ) => {
+      const lockPath = resolveCanonicalLayerLockPath({
+        pcNode: opts.pcNode,
+        fallbackSourceId: pcTree ? opts.sourceId : null,
+        fallbackKind: opts.kind,
+        fallbackName: opts.name,
+        fallbackFilePath: opts.file ?? defaultPcFile,
+        designId,
+        entityId: layerId,
+      });
+      if (!lockPath) return;
+      lockPathMap.set(layerId, lockPath);
+      if (opts.sourceId) lockPathMap.set(opts.sourceId, lockPath);
+      if (resolveFieldLockStatus(activeLocks, lockPath).locked) {
+        lockedLayerIds.push(layerId);
+        if (opts.sourceId && opts.sourceId !== layerId) lockedLayerIds.push(opts.sourceId);
+      }
+    };
+    const walkAstForLocks = (
+      nodes: ReadonlyArray<{
+        id: string;
+        sourceId?: string;
+        kind?: string;
+        name?: string;
+        children?: ReadonlyArray<any>;
+      }> | null,
+    ) => {
+      if (!nodes) return;
+      for (const node of nodes) {
+        const pcNode =
+          resolvePcNodeByRuntimeId(pcTree, node.id, activeSceneIndex) ??
+          (node.sourceId ? resolvePcNodeByRuntimeId(pcTree, node.sourceId, activeSceneIndex) : null);
+        registerLayerLock(node.id, {
+          pcNode,
+          sourceId: node.sourceId ?? pcNode?.sourceId ?? null,
+          kind: node.kind ?? pcNode?.kind ?? null,
+          name: node.name ?? pcNode?.label ?? null,
+          file: pcNode?.sourceFile ?? defaultPcFile,
+        });
+        if (node.children?.length) walkAstForLocks(node.children);
+      }
+    };
+    walkAstForLocks(split.canvasLayers ?? null);
+    for (const ent of entities) {
+      if (!lockPathMap.has(ent.id)) {
+        registerLayerLock(ent.id, { sourceId: null, kind: 'element', name: ent.name, file: null });
+      }
+    }
+    currentLayerLockPaths = lockPathMap;
+
     leftCtx.in.synced({
       width: currentWidth,
       projectTitle: project.title,
@@ -770,6 +854,8 @@ export function createLeftPanelBinder(hostEl: HTMLElement, env: StudioMountEnv):
       canSelectSceneIndex: Boolean(layerActions.onSelectSceneIndex),
       canPreviewCanvas: Boolean(layerActions.onPreviewCanvas),
       canSelectPcPage: Boolean(env.onSelectPcPage),
+      canLockLayer: Boolean(env.onToggleFieldLock),
+      lockedLayerIds,
     });
     syncFilesNav();
   };

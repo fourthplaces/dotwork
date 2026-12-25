@@ -230,6 +230,21 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
           data.recentEdits = next.length > 24 ? next.slice(next.length - 24) : next;
         }
       },
+      fieldLocksSynced(_st, ev, data) {
+        data.fieldLocks = [...ev.locks];
+      },
+      fieldLockUpdated(_st, ev, data) {
+        const norm = ev.path
+          .split('/')
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0)
+          .join('/');
+        if (!norm) return;
+        const filtered = data.fieldLocks.filter((item) => item.path !== norm);
+        data.fieldLocks = ev.locked
+          ? [...filtered, { path: norm, owner: ev.owner }]
+          : filtered;
+      },
     },
     inactive: {
       started(_st, ev, next, data) {
@@ -598,6 +613,7 @@ export const sessionPure = defineSessionPure<{ readonly sessionKernel: SessionKe
         synthesisProgress: c.synthesisProgress,
         readCursorsByThread: c.readCursorsByThread,
         recentEdits: s.recentEdits,
+        fieldLocks: s.fieldLocks,
       };
     },
   },
