@@ -624,10 +624,9 @@ test('M23 (P1.8 + P2.5): overlapping Vite HMR updates abort stale slower compile
   const port = (sseServer.address() as { port: number }).port;
   try {
     const plugin = dotworkServe({
-      projectRoot: work,
+      project: work,
       endpoint: `http://127.0.0.1:${port}`,
-      sessionId: 's-vite-m23',
-      liveBar: false,
+      injectBar: false,
       stage: false,
     });
     const wsSent: Array<Record<string, unknown>> = [];
@@ -653,7 +652,7 @@ test('M23 (P1.8 + P2.5): overlapping Vite HMR updates abort stale slower compile
       httpServer: httpCloseEmitter,
       middlewares: { use: () => {} },
       moduleGraph: {
-        idToModuleMap: new Map([
+        idToModuleMap: new Map<string, typeof jsMod | typeof cssMod>([
           [jsMod.id, jsMod],
           [cssMod.id, cssMod],
         ]),
@@ -815,9 +814,8 @@ test('M24 P1.12 + P1.7: overlapping disjoint HMR updates coalesce both files and
   try {
     const plugin = dotworkServe({
       endpoint: `http://127.0.0.1:${ssePort}`,
-      sessionId: 's-m24',
-      projectRoot: work,
-      liveBar: false,
+      project: work,
+      injectBar: false,
       stage: false,
     });
 
@@ -833,7 +831,7 @@ test('M24 P1.12 + P1.7: overlapping disjoint HMR updates coalesce both files and
       httpServer: httpCloseEmitter,
       middlewares: { use: () => {} },
       moduleGraph: {
-        idToModuleMap: new Map([
+        idToModuleMap: new Map<string, typeof headerJs | typeof headerCss>([
           [headerJs.id, headerJs],
           [headerCss.id, headerCss],
           [footerJs.id, footerJs],
@@ -1018,9 +1016,8 @@ test('M25 P1-15 + P1-18: load() fails closed on compile failure and multi-dir pc
   try {
     const plugin = dotworkServe({
       endpoint: `http://127.0.0.1:${ssePort}`,
-      sessionId: 's-m25-vite',
-      projectRoot: work,
-      liveBar: false,
+      project: work,
+      injectBar: false,
       stage: false,
     });
     const widgetAJs = {
@@ -1053,7 +1050,7 @@ test('M25 P1-15 + P1-18: load() fails closed on compile failure and multi-dir pc
       watcher: { add: (d: string) => watchedDirs.push(d) },
       middlewares: { use: () => {} },
       moduleGraph: {
-        idToModuleMap: new Map([
+        idToModuleMap: new Map<string, typeof widgetAJs | typeof widgetCss>([
           [widgetAJs.id, widgetAJs],
           [widgetJs.id, widgetJs],
           [widgetCss.id, widgetCss],
@@ -1222,9 +1219,8 @@ test('M26 P1-14 + P1-15 + P1-17: host overlay 500 fails closed, ?take=B invalida
   try {
     const plugin = dotworkServe({
       endpoint: `http://127.0.0.1:${ssePort}`,
-      sessionId: 's-m26-vite',
-      projectRoot: work,
-      liveBar: false,
+      project: work,
+      injectBar: false,
       stage: false,
     });
     const defaultMod = {

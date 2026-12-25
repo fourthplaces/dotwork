@@ -7,6 +7,7 @@ import {
   DraftOverlayController,
   resolveProjectRoot,
   stampJsxSourceAttributes,
+  type OverlayUpdateEvent,
 } from '../src/index.ts';
 
 test('stampJsxSourceAttributes stamps hand-written JSX tags and preserves existing provenance', () => {
@@ -651,6 +652,7 @@ test('M25 P1-15 + P1-16 + P2-4: compilePc retries on post-await staleness, fails
         endpoint: 'http://127.0.0.1:1',
         sessionId: 's-m25',
         projectRoot: tmp,
+        repoRoot: tmp,
         spawned: false,
         close: async () => {},
       },
@@ -797,6 +799,7 @@ test('M26 P1-14 + P1-15 + P2-7: readOverlaidFile enforces revision headers & 5xx
         endpoint: 'http://127.0.0.1:1',
         sessionId: 's-m26',
         projectRoot: tmp,
+        repoRoot: tmp,
         spawned: false,
         close: async () => {},
       },
@@ -965,6 +968,7 @@ test('M27 P1-16 + P1-17 + P1-18 + P1-19: override compile staleness retry/fail-c
         endpoint: 'http://127.0.0.1:1',
         sessionId: 's-m27',
         projectRoot: proj,
+        repoRoot: proj,
         spawned: false,
         close: async () => {},
       },
@@ -1148,6 +1152,7 @@ test('M28 P1-09, P1-10, P1-11: foreign-Take manifest sequencing, explicit ?take=
         endpoint: 'http://127.0.0.1:1',
         sessionId: 's-m28',
         projectRoot: work,
+        repoRoot: work,
         spawned: false,
         close: async () => {},
       },
@@ -1318,6 +1323,7 @@ test('M29 P1-08 + P2-03: multi-dir dirs=["pc","ui"] preserves pc/pc/card.pc work
         endpoint: 'http://127.0.0.1:1',
         sessionId: 's-m29',
         projectRoot: work,
+        repoRoot: work,
         spawned: false,
         close: async () => {},
       },
@@ -1541,7 +1547,14 @@ test('M30 P2-04 + P2-06 + P2-07: fallback eviction keeps seq fences, SSE gap inv
 
   try {
     const ctrl = new DraftOverlayController({
-      daemon: { endpoint: 'http://127.0.0.1:19997', sessionId: 's-m30', projectRoot: work },
+      daemon: {
+        endpoint: 'http://127.0.0.1:19997',
+        sessionId: 's-m30',
+        projectRoot: work,
+        repoRoot: work,
+        spawned: false,
+        close: async () => {},
+      },
     });
     await ctrl.refreshManifest();
 
@@ -1555,7 +1568,7 @@ test('M30 P2-04 + P2-06 + P2-07: fallback eviction keeps seq fences, SSE gap inv
       await ctrl.refreshManifestForRef(`take/fill-${i}`);
     }
     // Compile triggers failed manifest lookup -> fallback eviction of oldest (`take/ref-a`)!
-    await ctrl.compilePc('pc/card.pc', { refName: 'take/fallback-fail' }).catch(() => {});
+    await ctrl.compilePc('pc/card.pc', undefined, true, 'take/fallback-fail').catch(() => {});
     slowFallbackResolve(
       new Response(
         JSON.stringify({
@@ -1816,7 +1829,10 @@ test('M33 P1-08 + P1-09: superseded gap recovery still notifies deleted paths an
         endpoint: 'http://127.0.0.1:41999',
         sessionId: 'sess-m33',
         projectRoot: work,
+        repoRoot: work,
         token: 'tok-m33',
+        spawned: false,
+        close: async () => {},
       },
     });
     const events: OverlayUpdateEvent[] = [];
@@ -1869,7 +1885,7 @@ test('M33 P1-08 + P1-09: superseded gap recovery still notifies deleted paths an
     mounted0Tree = 'mounted0-v3-superseded';
     // Concurrent direct refresh supersedes the in-flight gap fetch!
     await ctrl.refreshManifestForRef('take/mounted-0');
-    holdGapManifestResolve?.();
+    (holdGapManifestResolve as (() => void) | null)?.();
     for (
       let i = 0;
       i < 40 &&
@@ -1980,7 +1996,10 @@ test('M34 P1-06 + P2-05: unsubscribed override ref is never resurrected by in-fl
         endpoint: 'http://127.0.0.1:41998',
         sessionId: 'sess-m34',
         projectRoot: work,
+        repoRoot: work,
         token: 'tok-m34',
+        spawned: false,
+        close: async () => {},
       },
     });
     const events: OverlayUpdateEvent[] = [];
@@ -1990,7 +2009,7 @@ test('M34 P1-06 + P2-05: unsubscribed override ref is never resurrected by in-fl
     const pendingRefresh = ctrl.refreshManifestForRef('take/unmount-race');
     await raceFetchStarted;
     ctrl.unsubscribeOverrideRef('take/unmount-race');
-    releaseRaceFetch?.();
+    (releaseRaceFetch as (() => void) | null)?.();
     const res = await pendingRefresh;
     assert.equal(res.retired, true, 'M34 P1-06: in-flight fetch for unmounted ref MUST return retired=true');
 
@@ -2126,7 +2145,10 @@ test('M35 P1-07 + P2-01: deterministic barrier tests for compilePc/SSE/gap retir
         endpoint: 'http://127.0.0.1:41997',
         sessionId: 'sess-m35',
         projectRoot: work,
+        repoRoot: work,
         token: 'tok-m35',
+        spawned: false,
+        close: async () => {},
       },
     });
     const events: OverlayUpdateEvent[] = [];

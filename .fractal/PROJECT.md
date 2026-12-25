@@ -10,7 +10,7 @@
   - Not a blind chat box where users describe layout/motion coordinates in vague paragraphs.
   - Zero bleed across organs: `paperclip`, `paperclip-html`, `paperclip-mount`, and `paperclip-lsp` never depend on `dotwork-*`; `dotwork-runtime` never touches `std::fs`, `wgpu`, or `naga`; new custom engines never modify Rust or Studio core; `@dotwork/live-bar` never re-introduces React.
 - **Lifecycle stance:** **Single-user, local-first, unshipped `greenfield` product** (the sole user is the author working locally alongside local AI agents). Protect the user's own local files (`.pc`, `.dotproj`, `~/.dotwork/history/` draft CAS) from clobber or half-written crash corruption, and protect `.pc` grammar & `<1 MB` `pkg-player` WASM budget. **Do NOT apply multi-tenant cloud-SaaS ACL threat models or shipped-v1 backward-compatibility taxes** until Dotwork actually ships to external/multi-tenant users.
-- **Horizon goals (`HORIZON` — leave room in the bones, do NOT build early):** Universal multi-engine side-by-side variations, inline selection prompt pill on Studio canvas, and full hardware Android emulator GPU pixel-diff CI.
+- **Horizon goals (`HORIZON` — leave room in the bones, do NOT build early):** Full hardware Android emulator GPU pixel-diff CI and additional pluggable custom engines (`engines/<name>/`, e.g., Rive, 3D) beyond the shipped engine suite.
 
 ## 2. Key Domain Nouns
 - **Paperclip (`.pc`):** Target-agnostic declarative UI/token/layout DSL with algebraic AST mutations.
