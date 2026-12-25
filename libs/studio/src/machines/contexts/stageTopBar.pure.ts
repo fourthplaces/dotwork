@@ -33,6 +33,11 @@ export const stageTopBarPure = defineStageTopBarPure({
         data.historyItems = ev.historyItems;
         data.takesCount = ev.takesCount;
         data.takesTitle = ev.takesTitle;
+        data.canCompare = ev.canCompare;
+        data.comparing = ev.comparing;
+        data.compareLoading = ev.compareLoading;
+        data.compareLabel = ev.compareLabel;
+        data.compareTitle = ev.compareTitle;
         data.studioTheme = ev.studioTheme;
         data.studioDensity = ev.studioDensity;
         data.openPopover = ev.openPopover;
@@ -79,6 +84,8 @@ export const stageTopBarPure = defineStageTopBarPure({
         return next.stay();
       },
       takesClicked: (_st, _ev, next) => next.stay(),
+      compareToggleClicked: (_st, _ev, next) => next.stay(),
+      compareDismissClicked: (_st, _ev, next) => next.stay(),
       selfAvatarClicked: (_st, _ev, next, data) => {
         data.emitPeerId = '__self__';
         return next.stay();
@@ -139,6 +146,9 @@ export const stageTopBarPure = defineStageTopBarPure({
         historyOpen: d.openPopover === 'history',
         historyAtOriginal: d.historyCursor === 0,
         showTakes: d.takesCount > 0,
+        canCompare: d.canCompare,
+        comparing: d.comparing,
+        compareLoading: d.compareLoading,
         selfMenuOpen: openPeerId === '__self__',
         themeDark: d.studioTheme === 'dark',
         themeLight: d.studioTheme === 'light',
@@ -173,6 +183,8 @@ export const stageTopBarPure = defineStageTopBarPure({
         historyMaxStr: String(d.historyTotal),
         takesLabel: `${d.takesCount} ${d.takesCount === 1 ? 'Take' : 'Takes'}`,
         takesTitle: d.takesTitle,
+        compareLabel: d.compareLabel,
+        compareTitle: d.compareTitle,
 
         modes: d.modes.map((m) => ({
           id: m.id,

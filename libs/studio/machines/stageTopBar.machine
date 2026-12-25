@@ -105,6 +105,9 @@ context stageTopBar (layer: ui) {
     historyOpen: bool,
     historyAtOriginal: bool,
     showTakes: bool,
+    canCompare: bool,
+    comparing: bool,
+    compareLoading: bool,
     selfMenuOpen: bool,
     themeDark: bool,
     themeLight: bool,
@@ -139,6 +142,8 @@ context stageTopBar (layer: ui) {
     historyMaxStr: string,
     takesLabel: string,
     takesTitle: string,
+    compareLabel: string,
+    compareTitle: string,
 
     modes: StbModeRowView[],
     playtestPills: StbPlaytestRowView[],
@@ -176,6 +181,11 @@ context stageTopBar (layer: ui) {
     historyItems: StbHistoryItemInput[],
     takesCount: u64,
     takesTitle: string,
+    canCompare: bool,
+    comparing: bool,
+    compareLoading: bool,
+    compareLabel: string,
+    compareTitle: string,
     studioTheme: "dark" | "light" | "atelier",
     studioDensity: "default" | "compact",
     openPopover: "none" | "state" | "history" | "peer",
@@ -200,6 +210,8 @@ context stageTopBar (layer: ui) {
   in historyOriginalClicked
   in historyRowClicked(id: string)
   in takesClicked
+  in compareToggleClicked
+  in compareDismissClicked
   in selfAvatarClicked
   in themeDarkClicked
   in themeLightClicked
@@ -223,6 +235,8 @@ context stageTopBar (layer: ui) {
   pub fact stbHistoryToggled
   pub fact stbHistoryScrubbed(emitStep: u64)
   pub fact stbTakesOpened
+  pub fact stbCompareToggled
+  pub fact stbCompareDismissed
   pub fact stbPeerMenuToggled(emitPeerId: string)
   pub fact stbPeerFollowToggled(emitPeerId: string)
   pub fact stbThemeSelected(emitTheme: "dark" | "light" | "atelier")
@@ -259,6 +273,11 @@ context stageTopBar (layer: ui) {
       historyItems: StbHistoryItemInput[] = []
       takesCount: u64 = 0
       takesTitle: string = ""
+      canCompare: bool = false
+      comparing: bool = false
+      compareLoading: bool = false
+      compareLabel: string = "Previous edit"
+      compareTitle: string = "Compare Before / After (Hold \\ or Click)"
       studioTheme: "dark" | "light" | "atelier" = "dark"
       studioDensity: "default" | "compact" = "default"
       openPopover: "none" | "state" | "history" | "peer" = "none"
@@ -293,6 +312,8 @@ context stageTopBar (layer: ui) {
         on historyOriginalClicked -> stay emit pub stbHistoryScrubbed(emitStep)
         on historyRowClicked -> stay emit pub stbHistoryScrubbed(emitStep)
         on takesClicked -> stay emit pub stbTakesOpened
+        on compareToggleClicked -> stay emit pub stbCompareToggled
+        on compareDismissClicked -> stay emit pub stbCompareDismissed
         on selfAvatarClicked -> stay emit pub stbPeerMenuToggled(emitPeerId)
         on themeDarkClicked -> stay emit pub stbThemeSelected(emitTheme)
         on themeLightClicked -> stay emit pub stbThemeSelected(emitTheme)

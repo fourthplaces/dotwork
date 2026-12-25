@@ -29,6 +29,11 @@ export type ApplyCompiledPayloadOptions = {
   syncHoldTransformRoute?: boolean;
 };
 
+export type CompiledComparePair = {
+  readonly before: CompiledPcPayloadResult;
+  readonly current: CompiledPcPayloadResult;
+};
+
 export type CompiledPayloadHydrator = {
   /** Advance and return a monotonic generation token shared across all Studio compile/hydrate callers. */
   nextGen: () => number;
@@ -36,6 +41,14 @@ export type CompiledPayloadHydrator = {
   isCurrent: (gen: number) => boolean;
   /** Invalidate any in-flight compile/hydrate requests (e.g. on project or host switch). */
   invalidate: () => number;
+  /** Return the cached `(before, current)` compiled payloads for `pcPath` when at least 2 versions have rendered. */
+  getComparePair: (pcPath: string | null | undefined) => CompiledComparePair | null;
+  /** Return the latest cached compiled payload for `pcPath`, if any. */
+  getCurrent: (pcPath: string | null | undefined) => CompiledPcPayloadResult | null;
+  /** Clear cached compare payloads (e.g. on project reset). */
+  clearCompare: (pcPath?: string | null) => void;
+  /** Subscribe to compare-history updates whenever a new payload is hydrated. */
+  subscribeCompare: (listener: () => void) => () => void;
   /** Apply a compiled `.pc` payload through one canonical pipeline. */
   apply: (opts: ApplyCompiledPayloadOptions) => { describedDocument: boolean };
 };
@@ -49,6 +62,17 @@ export type CompiledPayloadHydrator = {
  */
 export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
   let latestGen = 0;
+  const compareHistory = new Map<
+    string,
+    { before: CompiledPcPayloadResult | null; current: CompiledPcPayloadResult }
+  >();
+  const compareListeners = new Set<() => void>();
+  const notifyCompareListeners = () => {
+    for (const fn of [...compareListeners]) fn();
+  };
+
+  const normKey = (pcPath: string | null | undefined): string =>
+    (pcPath ?? '').trim().replace(/^\/+/, '').replace(/^pc\//, '');
 
   return {
     nextGen() {
@@ -61,6 +85,34 @@ export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
     invalidate() {
       latestGen += 1;
       return latestGen;
+    },
+    getComparePair(pcPath) {
+      const key = normKey(pcPath);
+      if (!key) return null;
+      const entry = compareHistory.get(key);
+      if (!entry || !entry.before) return null;
+      return { before: entry.before, current: entry.current };
+    },
+    getCurrent(pcPath) {
+      const key = normKey(pcPath);
+      if (!key) return null;
+      return compareHistory.get(key)?.current ?? null;
+    },
+    clearCompare(pcPath) {
+      if (!pcPath) {
+        compareHistory.clear();
+        notifyCompareListeners();
+        return;
+      }
+      if (compareHistory.delete(normKey(pcPath))) {
+        notifyCompareListeners();
+      }
+    },
+    subscribeCompare(listener) {
+      compareListeners.add(listener);
+      return () => {
+        compareListeners.delete(listener);
+      };
     },
     apply(opts: ApplyCompiledPayloadOptions) {
       const {
@@ -75,6 +127,18 @@ export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
         attachPcPathToPayload,
         syncHoldTransformRoute,
       } = opts;
+
+      const cacheKey = normKey(pcPath);
+      if (cacheKey) {
+        const prev = compareHistory.get(cacheKey);
+        if (!prev) {
+          compareHistory.set(cacheKey, { before: null, current: compiled });
+          notifyCompareListeners();
+        } else if (prev.current !== compiled) {
+          compareHistory.set(cacheKey, { before: prev.current, current: compiled });
+          notifyCompareListeners();
+        }
+      }
 
       if (compiled.portableGpu !== undefined) {
         (plugin as { configureRuntime?: (cfg: Record<string, unknown>) => void } | null | undefined)

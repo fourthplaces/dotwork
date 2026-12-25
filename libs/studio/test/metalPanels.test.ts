@@ -1200,6 +1200,11 @@ test('Wave 5A stage machines (attentionOverlay, stageChrome) enforce views and e
     historyItems: [{ id: 'h1', label: 'Edit color', step: 1 }],
     takesCount: 1,
     takesTitle: 'take-1',
+    canCompare: true,
+    comparing: false,
+    compareLoading: false,
+    compareLabel: 'Before style edit',
+    compareTitle: 'Compare Before / After (Hold \\ or Click)',
     studioTheme: 'dark',
     studioDensity: 'default',
     openPopover: 'none',
@@ -1215,6 +1220,10 @@ test('Wave 5A stage machines (attentionOverlay, stageChrome) enforce views and e
   stb.in.themeLightClicked();
   assert.equal(emitted.at(-1)?.fact, 'stageTopBar/stbThemeSelected');
   assert.equal(emitted.at(-1)?.payload.emitTheme, 'light');
+  stb.in.compareToggleClicked();
+  assert.equal(emitted.at(-1)?.fact, 'stageTopBar/stbCompareToggled');
+  stb.in.compareDismissClicked();
+  assert.equal(emitted.at(-1)?.fact, 'stageTopBar/stbCompareDismissed');
 
   group.dispose();
 });

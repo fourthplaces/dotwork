@@ -60,8 +60,8 @@ Auditing Dotwork Studio against the **Direct + Dial** standard tracks 9 universa
    - `playtest` cues and variants flow through `libs/studio/src/domains/stage/state.ts` and `libs/studio/src/mountStudioApp.ts`.
 8. **Engine-Aware `Code` & One-Click Export Drawer (Zero Dead Ends)** — **`PARTIAL`**
    - Custom engines declare `exportFormats` (`defineWebEngine.ts`, Lottie `engine.ts`); universal Studio `Code` drawer integration across all non-HTML engines should stay verified as engines are added.
-9. **Compare Before/After Diff on AI Edits** — **`SHIPPED` (Live Bar) / `HORIZON` (Studio canvas)**
-   - Disk vs. Draft live compare ships in `@dotwork/live-bar` (verified by `pnpm test:e2e:live-bar`); Studio canvas hold-to-compare hotkey remains a Horizon item.
+9. **Compare Before/After Diff on AI Edits** — **`SHIPPED` (Live Bar + Studio canvas)**
+   - Disk vs. Draft live compare ships in `@dotwork/live-bar` (verified by `pnpm test:e2e:live-bar`), and Studio canvas ships spring-loaded `Hold \` (`view.compare_before`) + Top Bar `stage-compare-toggle` + floating `canvas-compare-banner` (`canvasCompare.machine` + `createCanvasCompareController`), backed by 0ms in-memory compiled-payload swapping (`payloadHydrator.getComparePair`), cached read-only Server History DAG beat fallback, and non-destructive local branch cursor fallback.
 
 ---
 

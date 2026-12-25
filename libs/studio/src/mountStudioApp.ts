@@ -53,6 +53,7 @@ import { createHoldTransformCommitter } from './session/brushworkTransform.ts';
 import type { WorkspaceChannelClient } from './session/channelClient.ts';
 import { DotworkSessionClient } from './session/client.ts';
 import { createCompiledPayloadHydrator } from './session/compiledPayload.ts';
+import { createCanvasCompareController } from './session/canvasCompareController.ts';
 import { buildStudioFocus, captureCanvasPngAsync } from './session/focusAndPatch.ts';
 import { createHistoryReelController } from './session/historyReelController.ts';
 import { createPcActions } from './session/pcActions.ts';
@@ -523,6 +524,19 @@ export function mountDotworkStudio(
     },
   });
 
+  // Canvas Before/After Compare controller (`Hold \` or Top Bar Compare Pill)
+  const canvasCompare = createCanvasCompareController({
+    studio: machine,
+    payloadHydrator,
+    getSessionClient: () => sessionClient,
+    getHost: () => hostRef.current,
+    getActivePcPath: () => {
+      const st = machine.getState();
+      return st.session.activePcPath ?? selectActiveProject(st)?.pcPath ?? projectRef.current.pcPath ?? null;
+    },
+    isHistoryReelActive: () => historyReel.isActive(),
+  });
+
   // Flush helpers & drag coordination
   const flushBufferedHostCommands = () => {
     if (bufferedHostCommands.length === 0) return;
@@ -640,6 +654,7 @@ export function mountDotworkStudio(
 
   let prevSyncState: ReturnType<typeof machine.getState> | null = null;
   let prevHistorySnap: ReturnType<typeof historyReel.getSnapshot> | null = null;
+  let prevCompareSnap: ReturnType<typeof canvasCompare.getSnapshot> | null = null;
   let prevShellScreen: string | null = null;
   let prevCanvasInlineTextEdit: unknown = null;
   let prevCanvasMenu: unknown = null;
@@ -652,6 +667,7 @@ export function mountDotworkStudio(
     machine.group.batch(() => {
       const st = machine.getState();
       const histSnap = historyReel.getSnapshot();
+      const compareSnap = canvasCompare.getSnapshot();
       const shell = machine.contexts.studioShell.views.ui();
       const canvasUi = machine.contexts.canvas.views.ui();
       const prev = prevSyncState;
@@ -674,10 +690,12 @@ export function mountDotworkStudio(
         st.designer === prev.designer &&
         st.pipeline === prev.pipeline &&
         histSnap === prevHistorySnap &&
+        compareSnap === prevCompareSnap &&
         shell.screen === prevShellScreen;
 
       prevSyncState = st;
       prevHistorySnap = histSnap;
+      prevCompareSnap = compareSnap;
       prevShellScreen = shell.screen;
       prevCanvasInlineTextEdit = canvasUi.inlineTextEdit;
       prevCanvasMenu = canvasUi.canvasMenu;
@@ -699,6 +717,7 @@ export function mountDotworkStudio(
       (ws.root as HTMLElement).style.display = showHome ? 'none' : '';
       ws.update({ previewMode: st.workspace.previewMode });
 
+      canvasCompare.syncAvailability();
       homeLibraryBinder?.sync();
       stageBinder?.sync();
       topBarBinder?.sync();
@@ -732,6 +751,7 @@ export function mountDotworkStudio(
     resizeObs?.disconnect();
     resizeObs = null;
     if (hostRef.current) {
+      canvasCompare.dismiss();
       hostRef.current.dispose();
       hostRef.current = null;
     }
@@ -824,6 +844,7 @@ export function mountDotworkStudio(
     engineRegistry,
     previewProvider,
     historyReel,
+    compare: canvasCompare,
     attention: attentionActions,
     getSessionClient: () => sessionClient,
     getStageHost: () => hostRef.current,
@@ -1033,6 +1054,10 @@ export function mountDotworkStudio(
 
   // Keyboard shortcuts
   const handleHistoryEscape = (): boolean => {
+    if (canvasCompare.isComparing()) {
+      canvasCompare.dismiss();
+      return true;
+    }
     const hrSnap = historyReel.getSnapshot();
     const decision = decideEscapeCore(
       buildEscapeContext(machine.getState(), {
@@ -1058,6 +1083,8 @@ export function mountDotworkStudio(
     centerSelectedInCanvas: pcActions.centerSelectedInCanvas,
     deleteSelectedPcNode: pcActions.deleteSelectedPcNode,
     duplicateSelectedPcNode: pcActions.duplicateSelectedPcNode,
+    startCompareBefore: () => canvasCompare.startHold(),
+    endCompareBefore: () => canvasCompare.endHold(),
   }));
 
   // Viewport pointer presence + file drag-and-drop listeners
@@ -1307,6 +1334,11 @@ export function mountDotworkStudio(
   });
 
   const unsubHistory = historyReel.subscribe(() => scheduleSync());
+  const unsubCompare = canvasCompare.subscribe(() => scheduleSync(true));
+  const unsubPayloadCompare = payloadHydrator.subscribeCompare(() => {
+    canvasCompare.syncAvailability();
+    scheduleSync();
+  });
   const unsubTelemetry = machine.telemetry.subscribe(() => {
     if (!disposed) bottomDockBinder?.sync();
   });
@@ -1452,6 +1484,8 @@ export function mountDotworkStudio(
         centerSelectedInCanvas: pcActions.centerSelectedInCanvas,
         deleteSelectedPcNode: pcActions.deleteSelectedPcNode,
         duplicateSelectedPcNode: pcActions.duplicateSelectedPcNode,
+        startCompareBefore: () => canvasCompare.startHold(),
+        endCompareBefore: () => canvasCompare.endHold(),
       });
     },
     listCommands(): CommandListEntry[] {
@@ -1491,6 +1525,8 @@ export function mountDotworkStudio(
       viewportEl.removeEventListener('drop', onDrop);
       unbindKeymap();
       unsubTelemetry();
+      unsubPayloadCompare();
+      unsubCompare();
       unsubHistory();
       unsubMachine();
       wsCleanup();
@@ -1509,6 +1545,7 @@ export function mountDotworkStudio(
       modalsBinder?.dispose();
       ws.destroy();
       viewportShell.destroy();
+      canvasCompare.dispose();
       historyReel.dispose();
       editCommitCtrl.dispose();
       machine.dispose();

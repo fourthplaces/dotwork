@@ -427,6 +427,8 @@ public component StageTopBarView {
   prop historyMaxStr = "0"
   prop takesLabel = ""
   prop takesTitle = ""
+  prop compareLabel = "Previous edit"
+  prop compareTitle = "Compare Before / After (Hold \\ or Click)"
 
   variant hidden
   variant hasOpenPopover
@@ -449,6 +451,9 @@ public component StageTopBarView {
   variant historyOpen
   variant historyAtOriginal
   variant showTakes
+  variant canCompare
+  variant comparing
+  variant compareLoading
   variant selfMenuOpen
   variant themeDark
   variant themeLight
@@ -470,6 +475,8 @@ public component StageTopBarView {
   signal historySliderInput(value: string)
   signal historyOriginalClicked
   signal takesClicked
+  signal compareToggleClicked
+  signal compareDismissClicked
   signal selfAvatarClicked
   signal themeDarkClicked
   signal themeLightClicked
@@ -741,7 +748,7 @@ public component StageTopBarView {
         style {
           display: inline-flex
           alignItems: center
-          gap: 2px
+          gap: theme.space01
           height: 24px
           padding: { x: theme.space03, y: 0 }
           borderRadius: theme.radiusPill
@@ -763,7 +770,7 @@ public component StageTopBarView {
         style {
           display: inline-flex
           alignItems: center
-          gap: 2px
+          gap: theme.space01
           height: 24px
           padding: { x: theme.space03, y: 0 }
           borderRadius: theme.radiusPill
@@ -1021,6 +1028,44 @@ public component StageTopBarView {
         }
         style variant showHistory {
           display: inline-block
+        }
+      }
+
+      // Compare Before / After Button (`Hold \` or click)
+      div compareWrap {
+        style {
+          display: none
+          alignItems: center
+        }
+        style variant canCompare {
+          display: inline-flex
+        }
+
+        button compareBtn(type: "button", title: compareTitle, aria-label: "Compare Before and After", data-testid: "stage-compare-toggle") {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 26px
+            height: 26px
+            borderRadius: theme.radiusPill
+            border: { width: 1px, style: solid, color: transparent }
+            background: transparent
+            color: theme.inkMuted
+            cursor: pointer
+            padding: 0
+          }
+          style variant hover {
+            background: theme.bgWellHover
+            color: theme.inkPrimary
+          }
+          style variant comparing {
+            background: theme.warnSoft
+            border: { width: 1px, style: solid, color: theme.warnBorder }
+            color: theme.warn
+          }
+          on click -> compareToggleClicked
+          icons.IconSplit(size: "sm")
         }
       }
 
@@ -1422,6 +1467,103 @@ public component StageTopBarView {
         }
 
         slot peersSlot
+      }
+    }
+
+    // Floating Compare Before/After Banner (visible while holding `\` or toggled)
+    div compareBannerRow {
+      style {
+        display: none
+        position: absolute
+        top: 46px
+        left: 0
+        right: 0
+        justifyContent: center
+        pointerEvents: none
+        zIndex: 48
+      }
+      style variant comparing {
+        display: flex
+      }
+
+      button compareBanner(type: "button", title: "Return to Live (Esc or Click)", aria-label: "Return to Live canvas", data-testid: "canvas-compare-banner") {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space03
+          height: 30px
+          padding: { x: theme.space04, y: 0 }
+          borderRadius: theme.radiusPill
+          background: theme.bgPill
+          border: { width: 1px, style: solid, color: theme.warnBorder }
+          shadow: { x: 0, y: 8px, blur: 22px, color: theme.shadowPanel }
+          color: theme.inkPrimary
+          font: { family: inherit, size: theme.textMicro, weight: 500 }
+          cursor: pointer
+          pointerEvents: auto
+          whiteSpace: nowrap
+        }
+        style variant hover {
+          background: theme.bgSidecar
+        }
+        on click -> compareDismissClicked
+
+        span compareDot(aria-hidden: "true") {
+          style {
+            width: 6px
+            height: 6px
+            borderRadius: theme.radiusPill
+            background: theme.warn
+            flexShrink: 0
+          }
+          style variant compareLoading {
+            background: theme.accent
+          }
+        }
+
+        span compareHead {
+          style {
+            color: theme.warn
+            font: { weight: 600 }
+          }
+          text "Viewing Before"
+        }
+
+        span compareSep(aria-hidden: "true") {
+          style {
+            color: theme.inkFaint
+          }
+          text "·"
+        }
+
+        span compareSub {
+          style {
+            color: theme.inkPrimary
+            maxWidth: 220px
+            overflow: hidden
+            textOverflow: ellipsis
+          }
+          text compareLabel
+        }
+
+        span compareHint {
+          style {
+            padding: { x: 5px, y: 1px }
+            borderRadius: theme.radiusXs
+            background: theme.bgWell
+            color: theme.inkMuted
+            font: { family: theme.fontMono, size: theme.textMicro }
+          }
+          text "Hold \\"
+        }
+
+        span compareReturn {
+          style {
+            color: theme.warn
+            font: { weight: 600 }
+          }
+          text "Return to Live"
+        }
       }
     }
   }

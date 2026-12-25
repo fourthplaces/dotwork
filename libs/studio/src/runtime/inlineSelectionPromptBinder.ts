@@ -133,7 +133,8 @@ export function createInlineSelectionPromptController(
 
   const sync = (st: StudioState, historyActive: boolean) => {
     const dims = readViewportDims(st);
-    const eligible = isInlineSelectionPromptEligible(st, historyActive, dims);
+    const eligible =
+      !env.compare.isComparing() && isInlineSelectionPromptEligible(st, historyActive, dims);
     const box = eligible ? resolveSelectionUnionBox(st) : null;
     latestSelectionBox = box;
 

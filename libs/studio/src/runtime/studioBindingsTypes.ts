@@ -18,6 +18,7 @@ import type {
 import type { CommandRegistry } from '../commands/registry.ts';
 import type { PcInsertSelection } from '../session/pcInsert.ts';
 import type { DotworkSessionClient } from '../session/client.ts';
+import type { CanvasCompareController } from '../session/canvasCompareController.ts';
 import type { HistoryReelController } from '../session/historyReelController.ts';
 import type {
   PcMutationOp,
@@ -47,6 +48,7 @@ export interface StudioMountEnv {
   readonly engineRegistry: RenderEngineRegistry;
   readonly previewProvider: ComponentPreviewProvider;
   readonly historyReel: HistoryReelController;
+  readonly compare: CanvasCompareController;
   readonly attention: StudioAttentionActions;
 
   getSessionClient(): DotworkSessionClient | null;

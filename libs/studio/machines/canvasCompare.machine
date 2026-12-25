@@ -1,0 +1,58 @@
+// Studio Canvas Before/After Compare (`Hold \` or Top Bar Compare Pill) `.machine`:
+// Owns idle/active compare lifecycle, hold vs toggle trigger semantics, loading state,
+// and baseline availability/label without mutating document history or undo stacks.
+
+context canvasCompare (layer: ui) {
+  struct CcUiView {
+    canCompare: bool,
+    comparing: bool,
+    loading: bool,
+    triggerKind: "hold" | "toggle",
+    beforeLabel: string,
+    bannerText: string,
+    buttonTitle: string,
+  }
+
+  in availabilitySynced(canCompare: bool, beforeLabel: string)
+  in holdStarted
+  in holdEnded
+  in toggleClicked
+  in compareLoaded(beforeLabel: string)
+  in compareFailed(error: string)
+  in dismissed
+
+  pub fact ccCompareEntered
+  pub fact ccCompareExited
+
+  machine flow {
+    data {
+      canCompare: bool = false
+      loading: bool = false
+      triggerKind: "hold" | "toggle" = "hold"
+      beforeLabel: string = "Previous edit"
+      lastError: string? = null
+    }
+
+    states initial idle {
+      idle {
+        on availabilitySynced
+        on holdStarted -> active emit pub ccCompareEntered | stay
+        on toggleClicked -> active emit pub ccCompareEntered | stay
+      }
+
+      active {
+        on availabilitySynced -> idle emit pub ccCompareExited | stay
+        on compareLoaded
+        on compareFailed -> idle emit pub ccCompareExited
+        on holdEnded -> idle emit pub ccCompareExited | stay
+        on toggleClicked -> idle emit pub ccCompareExited
+        on dismissed -> idle emit pub ccCompareExited
+      }
+    }
+
+    property "idle state always clears loading"
+    property "active state always requires canCompare"
+  }
+
+  pub view ui: CcUiView reads flow
+}

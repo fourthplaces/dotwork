@@ -39,6 +39,8 @@ export type StudioCommandContext = {
   centerSelectedInCanvas?: () => boolean | void;
   deleteSelectedPcNode?: () => boolean | void;
   duplicateSelectedPcNode?: () => boolean | void;
+  startCompareBefore?: () => boolean | void;
+  endCompareBefore?: () => void;
 };
 
 export type StudioCommandDescriptor = {
@@ -255,6 +257,19 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
         if (state.workspace.previewMode) return false;
         studio.contexts.studioShell.in.panelsAllToggled();
         return true;
+      },
+    },
+    {
+      id: 'view.compare_before',
+      label: 'Hold to Compare Before / After',
+      category: 'View',
+      shortcut: '\\',
+      when: 'canvas',
+      whenLabel: 'After an edit',
+      hold: true,
+      run: ({ startCompareBefore }) => startCompareBefore?.() === true,
+      release: ({ endCompareBefore }) => {
+        endCompareBefore?.();
       },
     },
     {

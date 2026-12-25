@@ -20,6 +20,9 @@ mount StageTopBarView to stageTopBar.flow {
   historyOpen <- ui.historyOpen
   historyAtOriginal <- ui.historyAtOriginal
   showTakes <- ui.showTakes
+  canCompare <- ui.canCompare
+  comparing <- ui.comparing
+  compareLoading <- ui.compareLoading
   selfMenuOpen <- ui.selfMenuOpen
   themeDark <- ui.themeDark
   themeLight <- ui.themeLight
@@ -54,6 +57,8 @@ mount StageTopBarView to stageTopBar.flow {
   historyMaxStr <- ui.historyMaxStr
   takesLabel <- ui.takesLabel
   takesTitle <- ui.takesTitle
+  compareLabel <- ui.compareLabel
+  compareTitle <- ui.compareTitle
 
   on scrimClicked -> scrimClicked
   on followResumeClicked -> followResumeClicked
@@ -69,6 +74,8 @@ mount StageTopBarView to stageTopBar.flow {
   on historySliderInput -> historySliderInput
   on historyOriginalClicked -> historyOriginalClicked
   on takesClicked -> takesClicked
+  on compareToggleClicked -> compareToggleClicked
+  on compareDismissClicked -> compareDismissClicked
   on selfAvatarClicked -> selfAvatarClicked
   on themeDarkClicked -> themeDarkClicked
   on themeLightClicked -> themeLightClicked

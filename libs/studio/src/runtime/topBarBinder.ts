@@ -170,6 +170,12 @@ export function createTopBarBinder(hostEl: HTMLElement, env: StudioMountEnv): St
           }
           break;
         }
+        case 'stageTopBar/stbCompareToggled':
+          env.compare.toggle();
+          break;
+        case 'stageTopBar/stbCompareDismissed':
+          env.compare.dismiss();
+          break;
         case 'stageTopBar/stbPeerMenuToggled': {
           const peerId = String(payload.emitPeerId ?? '__self__');
           studio.contexts.studioShell.in.topBarPopoverToggled({ kind: 'peer', peerId });
@@ -477,6 +483,7 @@ export function createTopBarBinder(hostEl: HTMLElement, env: StudioMountEnv): St
       : null;
     const shellUi = studio.contexts.studioShell.views.ui();
     const openPopover = shellUi.topBarPopover ?? 'none';
+    const compareUi = env.compare.getSnapshot();
 
     topCtx.in.synced({
       previewMode,
@@ -529,6 +536,11 @@ export function createTopBarBinder(hostEl: HTMLElement, env: StudioMountEnv): St
       takesTitle: hrSnap.activeTakes
         .map((t) => `${t.refName}${t.label ? `: ${t.label}` : ''}`)
         .join('\n'),
+      canCompare: compareUi.canCompare,
+      comparing: compareUi.comparing,
+      compareLoading: compareUi.loading,
+      compareLabel: compareUi.bannerText,
+      compareTitle: compareUi.buttonTitle,
       studioTheme: shellUi.studioTheme,
       studioDensity: shellUi.studioDensity,
       openPopover,
