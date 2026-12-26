@@ -36,9 +36,11 @@ use crate::workspace_store::{
 mod disk;
 mod hydrate;
 mod keep;
+mod publish_main;
 mod read;
 
 pub(crate) use disk::*;
+pub(crate) use publish_main::*;
 pub use read::DraftCompileError;
 use read::{build_source_map_for_view, compile_pc_from_view};
 use super::SessionStore;

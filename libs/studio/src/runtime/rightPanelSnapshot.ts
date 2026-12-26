@@ -1466,7 +1466,7 @@ export function buildRightPanelSnapshot(env: StudioMountEnv): RightPanelSnapshot
             const origin = tokenOriginByName.get(t.name);
             const lockPath =
               env.onToggleFieldLock && hasSessionClient && origin
-                ? buildPcTokenLockPath(origin.file, origin.declaredName)
+                ? buildPcTokenLockPath(origin.file, origin.declaredName, { isPcRelative: true })
                 : null;
             const locked = lockPath
               ? resolveFieldLockStatus(st.session.fieldLocks, lockPath).locked

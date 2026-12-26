@@ -2385,9 +2385,39 @@ impl SessionStore {
             let view = h
                 .project_beat(resolved_beat_id)
                 .ok_or_else(|| format!("Unknown beat `{beat_id}`."))?;
-            let requested = pc_path
-                .map(|p| p.trim_start_matches('/').trim_start_matches("pc/"))
-                .filter(|p| !p.is_empty());
+            let requested = pc_path.and_then(|raw| {
+                let mut s = raw.trim();
+                loop {
+                    if let Some(rest) = s.strip_prefix('/') {
+                        s = rest;
+                    } else if let Some(rest) = s.strip_prefix("./") {
+                        s = rest;
+                    } else {
+                        break;
+                    }
+                }
+                if s.is_empty() {
+                    return None;
+                }
+                // Preserve canonical PC-relative nested `pc/...` paths (`pc/card.pc` -> `pc/pc/card.pc`)
+                // whenever present in the beat or live tree; only strip one leading `pc/` if a caller
+                // passed a workspace-prefixed path and the exact nested path does not exist (`R4-P1-03`).
+                let exact_ws = format!("pc/{s}");
+                if view.effective_doc_ref(&exact_ws).is_some()
+                    || h.live_view().effective_doc_ref(&exact_ws).is_some()
+                {
+                    return Some(s);
+                }
+                if let Some(stripped) = s.strip_prefix("pc/") {
+                    let stripped_ws = format!("pc/{stripped}");
+                    if view.effective_doc_ref(&stripped_ws).is_some()
+                        || h.live_view().effective_doc_ref(&stripped_ws).is_some()
+                    {
+                        return Some(stripped);
+                    }
+                }
+                Some(s)
+            });
             let resolved_rel = if let Some(rel) = requested {
                 let ws_live = format!("pc/{rel}");
                 let traced = h.trace_path_lineage(h.live_beat_id(), resolved_beat_id, &ws_live);

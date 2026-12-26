@@ -241,7 +241,7 @@ export function createCanvasPreviewLease(
     // onto an earlier pre-mutation compile response (`R3-P1-01`).
     const promise: Promise<CanvasPreviewRestoreResult> = client
       .compilePcFile(pcPath, { bypassInFlight: true })
-      .then((compiled): CanvasPreviewRestoreResult => {
+      .then(async (compiled): Promise<CanvasPreviewRestoreResult> => {
         if (owner !== null) {
           return { ok: false, error: 'Canvas preview became active during live restore.' };
         }
@@ -253,6 +253,25 @@ export function createCanvasPreviewLease(
         const curKey = currentContextKey();
         if (curKey !== null && curKey !== saved.contextKey) return { ok: true };
 
+        if (!hydrator.isCurrent(hydratorGen)) {
+          // A newer live compile superseded this restore — await its completion before reporting
+          // `{ ok: true }` so Export can NEVER capture a stale preview frame (`R4-P1-05`)!
+          const latestOk = await hydrator.awaitLatest();
+          if (owner !== null) {
+            return { ok: false, error: 'Canvas preview became active during live restore.' };
+          }
+          if (!latestOk) {
+            lastFailedRestoreCtx = saved;
+            liveDirty = true;
+            hydrator.markLivePatched(pcPath);
+            const msg = 'Failed to restore live canvas: superseding live compile did not complete.';
+            deps.onRestoreError?.(msg);
+            return { ok: false, error: msg };
+          }
+          lastFailedRestoreCtx = null;
+          return { ok: true };
+        }
+
         if (!compiled) {
           lastFailedRestoreCtx = saved;
           liveDirty = true;
@@ -260,11 +279,6 @@ export function createCanvasPreviewLease(
           const msg = 'Failed to restore live canvas: live compile returned no payload.';
           deps.onRestoreError?.(msg);
           return { ok: false, error: msg };
-        }
-        if (!hydrator.isCurrent(hydratorGen)) {
-          // A newer live compile superseded this restore (e.g. wsSessionSync hydrated newer rev).
-          lastFailedRestoreCtx = null;
-          return { ok: true };
         }
 
         const st = deps.studio!.getState();
@@ -297,6 +311,10 @@ export function createCanvasPreviewLease(
         return { ok: false, error: msg };
       });
 
+    hydrator.trackPending(
+      hydratorGen,
+      promise.then((r) => r.ok),
+    );
     pendingRestore = promise;
     return promise;
   };
@@ -401,6 +419,12 @@ export function createCanvasPreviewLease(
         ? runCustomRestore(async () => {
             const cRes = normalizeRestoreResult(await customRestore());
             if (!cRes.ok) return cRes;
+            const isStale = deps?.payloadHydrator
+              ? deps.payloadHydrator.isCurrentStale(saved.pcPath)
+              : false;
+            if (!opts?.forceRecompile && !wasLiveDirty && !isStale) {
+              return { ok: true };
+            }
             return runLiveRestore(saved, wasLiveDirty, Boolean(opts?.forceRecompile), opts?.fallback);
           })
         : runLiveRestore(
@@ -444,8 +468,14 @@ export function createCanvasPreviewLease(
         if (customRestore) {
           const cRes = await runCustomRestore(customRestore);
           if (!cRes.ok) return cRes;
-        }
-        if (saved) {
+          const isStale = saved && deps?.payloadHydrator
+            ? deps.payloadHydrator.isCurrentStale(saved.pcPath)
+            : false;
+          if (saved && (wasLiveDirty || isStale)) {
+            const rRes = await runLiveRestore(saved, wasLiveDirty, false);
+            if (!rRes.ok) return rRes;
+          }
+        } else if (saved) {
           const rRes = await runLiveRestore(saved, wasLiveDirty, false);
           if (!rRes.ok) return rRes;
         }

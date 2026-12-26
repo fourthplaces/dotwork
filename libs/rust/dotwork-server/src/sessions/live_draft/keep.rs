@@ -825,213 +825,72 @@ impl SessionStore {
                     s.apply_meta(&candidate_meta);
                     s.rev = s.workspace.rev();
                 }
-                let report = match s.run_candidate_reactors_and_authorize(
-                    &self.reactors,
-                    &res.changed_paths,
-                    WorkspaceChangeReason::Restore,
-                    &pre_keep_main_meta,
-                    Some(author),
-                    None,
-                    true,
-                ) {
-                    Ok(r) => r,
-                    Err(err) => {
-                        rollback_in_memory(
-                            s,
-                            rollback_snap,
-                            prev_take_abort,
-                            prev_side_state,
-                        );
-                        return Err(err);
-                    }
-                };
-
-                // P0.2 + P1-1: Compute unique durable `tx_id` + target CAS generation for 2PC so
-                // `disk-tx/pending.json` proves THIS exact transaction committed in CAS!
-                static KEEP_TX_SEQ: std::sync::atomic::AtomicU64 =
-                    std::sync::atomic::AtomicU64::new(1);
-                let tx_id = format!(
-                    "keep-{}-{}-{}",
-                    std::process::id(),
-                    now_epoch_ms(),
-                    KEEP_TX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                );
-                let cas_commit_marker = match held_persist_lock {
-                    Some((ref dir, ref lock)) => {
-                        match crate::history_engine::persist::next_head_generation_strict(dir) {
-                            Ok(target_gen) => Some(crate::sessions::DiskTxCasCommitMarker {
-                                cas_dir: lock.dir().to_string_lossy().to_string(),
-                                target_generation: target_gen,
-                                tx_id: tx_id.clone(),
-                            }),
-                            Err(err) => {
-                                rollback_in_memory(
-                                    s,
-                                    rollback_snap,
-                                    prev_take_abort,
-                                    prev_side_state,
-                                );
-                                return Err(err);
-                            }
-                        }
-                    }
-                    None => None,
-                };
-
-                let (prepared_disk_commit, disk_guard) = match flush_main_commit_to_disk_two_phase(
-                    s,
-                    &res.changed_paths,
-                    &validated_non_pc_dsts,
-                    &allowed_roots,
-                    regenerate_compiled,
-                    Some(&pre_existing_companions),
-                    &explicit_deletes,
-                    if allow_disk_overwrite {
-                        None
-                    } else {
-                        Some(&expected_prior_fps)
-                    },
-                    cas_commit_marker,
-                    &pre_mutation_tree_sha,
-                    &pre_keep_main_meta,
-                    held_persist_lock.as_ref().map(|(_, lock)| lock),
-                ) {
-                    Ok(pair) => pair,
-                    Err(err) => {
-                        rollback_in_memory(
-                            s,
-                            rollback_snap,
-                            prev_take_abort,
-                            prev_side_state,
-                        );
-                        return Err(err);
-                    }
-                };
-
-                // M26 (`P0-2`) + C6 (`P1-01`): Derive pre-publish non-`.pc` disk images directly
-                // from `disk_guard.verified_priors()` and record host provenance + flushed
-                // fingerprints BEFORE persisting CAS `head.json` so restart recovery preserves
-                // exact Undo/Redo host-file provenance (rolled back via `prev_side_state` on CAS error!).
-                let verified_priors = disk_guard.verified_priors();
-                let mut prev_disk_images: BTreeMap<String, (PathBuf, Option<Vec<u8>>)> =
-                    BTreeMap::new();
-                for (ws_path, dst, _) in &prepared_disk_commit.non_pc_writes {
-                    let canon = SessionStore::canonical_or_absolute(dst);
-                    let prior = verified_priors.get(&canon).cloned().unwrap_or(None);
-                    prev_disk_images.insert(ws_path.clone(), (dst.clone(), prior));
-                }
-                let new_main_beat_id = s.workspace.history().live_beat_id().to_string();
-                commit_post_publish_disk_images(
-                    s,
-                    &prev_main_beat_id,
-                    &new_main_beat_id,
-                    prev_disk_images,
-                    &prepared_disk_commit.non_pc_writes,
-                );
-                for (ws_path, _dst, maybe_bytes) in &prepared_disk_commit.non_pc_writes {
-                    let fp = match maybe_bytes {
-                        Some(b) => sha256_hex(b),
-                        None => MISSING_BASELINE_SENTINEL.to_string(),
-                    };
-                    s.last_disk_flushed_non_pc.insert(ws_path.clone(), fp);
-                }
-
-                // Two-store atomic commit point: install CAS `head.json` carrying `tx_id` BEFORE
-                // unlinking `disk-tx/pending.json`! If CAS persistence fails BEFORE head rename,
-                // conflict-aware roll back BOTH disk AND in-memory state cleanly!
-                let cas_warn = if let Some((ref dir, ref lock)) = held_persist_lock {
-                    match self.persist_live_draft_store_full_with_held_lock_and_tx(
-                        s,
-                        dir,
-                        lock,
-                        Some(&tx_id),
+                let (report, derived_doc_paths) =
+                    match s.run_candidate_reactors_and_authorize_with_derived(
+                        &self.reactors,
+                        &res.changed_paths,
+                        WorkspaceChangeReason::Restore,
+                        &pre_keep_main_meta,
+                        Some(author),
+                        None,
+                        true,
                     ) {
-                        Ok(warn) => warn,
+                        Ok(r) => r,
                         Err(err) => {
-                            let rb_err = match disk_guard.rollback(format!(
-                                "Failed to persist CAS draft head after disk staging: {err}"
-                            )) {
-                                Err(e) => e,
-                                Ok(_) => err,
-                            };
                             rollback_in_memory(
                                 s,
                                 rollback_snap,
                                 prev_take_abort,
                                 prev_side_state,
                             );
-                            return Err(rb_err);
+                            return Err(err);
                         }
+                    };
+
+                let published = match self.publish_committed_main_two_phase(
+                    s,
+                    super::PublishCommittedMainParams {
+                        tx_prefix: "keep",
+                        author,
+                        pub_label: format!("Keep {ref_key}"),
+                        changed_paths: &res.changed_paths,
+                        derived_doc_paths: &derived_doc_paths,
+                        validated_non_pc_dsts: &validated_non_pc_dsts,
+                        allowed_roots: &allowed_roots,
+                        regenerate_compiled,
+                        pre_existing_companions: Some(&pre_existing_companions),
+                        explicit_deletes: &explicit_deletes,
+                        expected_prior_fps: if allow_disk_overwrite {
+                            None
+                        } else {
+                            Some(&expected_prior_fps)
+                        },
+                        pre_mutation_tree_sha: &pre_mutation_tree_sha,
+                        prev_main_beat_id: &prev_main_beat_id,
+                        pre_meta: &pre_keep_main_meta,
+                        held_persist_lock: held_persist_lock.as_ref(),
+                        flush_to_disk: true,
+                    },
+                ) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        rollback_in_memory(
+                            s,
+                            rollback_snap,
+                            prev_take_abort,
+                            prev_side_state,
+                        );
+                        return Err(err);
                     }
-                } else {
-                    None
                 };
 
-                // P0.1 + P1.1: CAS head is now installed (single irreversible commit point crossed!).
-                // NEVER roll back disk after CAS success! If CAS dir fsync failed (`cas_warn.is_some()`),
-                // retain `pending.json` + `pending-priors/`; otherwise unlink `pending.json` without
-                // ever rolling back disk on cleanup error!
-                let disk_finalize_warn = if held_persist_lock.is_some() {
-                    disk_guard.finalize_after_cas_commit(cas_warn.is_none())
-                } else {
-                    match disk_guard.finalize_disk_only() {
-                        Ok(warn) => warn,
-                        Err(err) => Some(err),
-                    }
-                };
-
-                let (written_pc, _removed_pc, disk_written_paths, _written_non_pc) =
-                    prepared_disk_commit.commit_session_trackers(s);
-                let mut durability_warnings: Vec<String> = Vec::new();
-                if let Some(w) = cas_warn {
-                    durability_warnings.push(w);
-                }
-                if let Some(w) = disk_finalize_warn {
-                    durability_warnings.push(w);
-                }
-                let persistence_warning = if durability_warnings.is_empty() {
-                    None
-                } else {
-                    Some(durability_warnings.join("; "))
-                };
-                let regeneration_warnings: Vec<String> = durability_warnings.clone();
-
-                // Explicit Save (`Keep`) establishes a new clean disk baseline: clear the S1
-                // burst ancestor so subsequent editor saves on the same property within 15s are
-                // never mistaken for stale-base writes and clobbered back to the saved value.
-                for (rel, _) in &written_pc {
-                    if let Some(snap) = s.last_flushed_disk_pc.get_mut(rel) {
-                        snap.prev_source = None;
-                        snap.flushed_at_ms = 0;
-                    }
-                }
-
-                // Run deferred compaction ONLY AFTER both disk flush AND CAS head persistence finish!
-                s.maybe_auto_compact_and_prune();
-
-                let next_meta = s.workspace.meta().clone();
-                s.apply_meta(&next_meta);
-                // M32 (`P1-04`) + C6 (`P1-02`): Report the actual finalized post-reactor,
-                // post-disk-sync `main` beat/tree/rev!
-                let final_rev = s.workspace.rev();
-                let final_beat_id = Some(s.workspace.history().live_beat_id().to_string());
-                let final_tree_sha = s.workspace.history().live_tree_sha256().to_string();
-                s.rev = final_rev;
-                // M35 (`P0-02`): Route Keep through the single session publication finalizer so
-                // reconciler concurrency history + `pc_incarnations` snapshots/tombstones ALWAYS
-                // record kept files and metadata at `final_rev`!
-                let post_keep_meta = s.workspace.meta().clone();
-                let keep_meta_paths = crate::history_engine::compose::collect_meta_changed_field_paths(
-                    &pre_keep_main_meta,
-                    &post_keep_meta,
-                );
-                s.record_workspace_publication(
-                    final_rev,
-                    author,
-                    format!("Keep {ref_key}"),
-                    &res.changed_paths,
-                    &keep_meta_paths,
-                );
+                let final_rev = published.final_rev;
+                let final_beat_id = Some(published.final_beat_id);
+                let final_tree_sha = published.final_tree_sha;
+                let disk_written_paths = published.disk_written_paths;
+                let durability_warnings = published.durability_warnings;
+                let persistence_warning = published.persistence_warning;
+                let regeneration_warnings = durability_warnings.clone();
                 let events = report.events;
                 let restored_payload = Some(json!({
                     "rev": s.rev,

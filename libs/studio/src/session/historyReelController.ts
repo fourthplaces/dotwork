@@ -189,57 +189,79 @@ export function createHistoryReelController(deps: {
     }
     const hydrator = deps.payloadHydrator;
     const hydratorGen = hydrator ? hydrator.nextGen() : null;
-    try {
-      // Bypass stale in-flight HTTP compile dedupe so exiting History ALWAYS reads fresh live state
-      const compiled = await client.compilePcFile(canvasPath, { bypassInFlight: true });
-      if (signal?.aborted) {
-        return { ok: false, error: 'History live restoration was aborted.' };
-      }
-      if (!compiled) {
-        return {
-          ok: false,
-          error: 'Failed to restore live canvas from History: server returned no payload.',
-        };
-      }
-      if (deps.getHost() !== host) {
-        return { ok: true };
-      }
-      if (hydrator && deps.studio && hydratorGen !== null) {
-        if (!hydrator.isCurrent(hydratorGen)) {
+    const run = (async (): Promise<CanvasPreviewRestoreResult> => {
+      try {
+        // Bypass stale in-flight HTTP compile dedupe so exiting History ALWAYS reads fresh live state
+        const compiled = await client.compilePcFile(canvasPath, { bypassInFlight: true });
+        if (signal?.aborted) {
+          return { ok: false, error: 'History live restoration was aborted.' };
+        }
+        if (deps.getHost() !== host) {
           return { ok: true };
         }
-        const st = deps.studio.getState();
-        const project = selectActiveProject(st);
-        const targetId = project?.targetId ?? st.session.pcTree?.target ?? null;
-        const plugin =
-          targetId && deps.engineRegistry ? (deps.engineRegistry.get(targetId) ?? null) : null;
-        hydrator.apply({
-          compiled,
-          pcPath: canvasPath,
-          projectId: st.workspace.openProjectId ?? '',
-          plugin,
-          host,
-          state: st,
-          studio: deps.studio,
-          attachPcPathToPayload: true,
-        });
-      } else {
-        if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
-          host.send({ kind: 'updateMountedArtifacts', artifacts: compiled.mountedArtifacts });
+        if (hydrator && deps.studio && hydratorGen !== null) {
+          if (!hydrator.isCurrent(hydratorGen)) {
+            const latestOk = await hydrator.awaitLatest();
+            if (!latestOk) {
+              return {
+                ok: false,
+                error: 'Failed to restore live canvas from History: superseding live compile failed.',
+              };
+            }
+            return { ok: true };
+          }
+          if (!compiled) {
+            return {
+              ok: false,
+              error: 'Failed to restore live canvas from History: server returned no payload.',
+            };
+          }
+          const st = deps.studio.getState();
+          const project = selectActiveProject(st);
+          const targetId = project?.targetId ?? st.session.pcTree?.target ?? null;
+          const plugin =
+            targetId && deps.engineRegistry ? (deps.engineRegistry.get(targetId) ?? null) : null;
+          hydrator.apply({
+            compiled,
+            pcPath: canvasPath,
+            projectId: st.workspace.openProjectId ?? '',
+            plugin,
+            host,
+            state: st,
+            studio: deps.studio,
+            attachPcPathToPayload: true,
+          });
+        } else {
+          if (!compiled) {
+            return {
+              ok: false,
+              error: 'Failed to restore live canvas from History: server returned no payload.',
+            };
+          }
+          if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
+            host.send({ kind: 'updateMountedArtifacts', artifacts: compiled.mountedArtifacts });
+          }
+          const payload =
+            compiled.payload &&
+            typeof compiled.payload === 'object' &&
+            !Array.isArray(compiled.payload)
+              ? { ...(compiled.payload as Record<string, unknown>), pcPath: canvasPath }
+              : compiled.payload;
+          host.send({ kind: 'applyPayload', payload });
         }
-        const payload =
-          compiled.payload &&
-          typeof compiled.payload === 'object' &&
-          !Array.isArray(compiled.payload)
-            ? { ...(compiled.payload as Record<string, unknown>), pcPath: canvasPath }
-            : compiled.payload;
-        host.send({ kind: 'applyPayload', payload });
+        return { ok: true };
+      } catch (err) {
+        const msg = `Failed to restore live canvas from History: ${err instanceof Error ? err.message : String(err)}`;
+        return { ok: false, error: msg };
       }
-      return { ok: true };
-    } catch (err) {
-      const msg = `Failed to restore live canvas from History: ${err instanceof Error ? err.message : String(err)}`;
-      return { ok: false, error: msg };
+    })();
+    if (hydrator && hydratorGen !== null) {
+      hydrator.trackPending(
+        hydratorGen,
+        run.then((r) => r.ok),
+      );
     }
+    return run;
   };
 
   const ownedGroup = deps.group ? null : createMachineGroup();

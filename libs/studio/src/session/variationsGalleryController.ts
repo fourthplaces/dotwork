@@ -47,6 +47,12 @@ export interface VariationsGalleryController {
   open(opts?: { autoRoll?: boolean }): boolean;
   close(): void;
   toggle(): boolean;
+  /** Single coordinated entry point for staging variation preview (used by both Gallery and Dock Trays). */
+  previewStagingVariation(variationId: string | null): Promise<void>;
+  /** Single coordinated entry point for keeping a staged variation (releases lease + repaints if dirty). */
+  keepStagingVariation(variationId: string, label: string): Promise<StudioSessionSnapshot | void>;
+  /** Single coordinated entry point for dismissing all staged variations. */
+  dismissStagingVariations(): Promise<void>;
   syncFromStaging(): void;
   resetForProjectSwitch(): void;
   subscribe(listener: () => void): () => void;
@@ -61,6 +67,7 @@ export interface VariationsGalleryControllerDeps {
   readonly getSessionClient: () => DotworkSessionClient | null;
   readonly getHost: () => StageHost | null;
   readonly getActivePcPath: () => string | null;
+  readonly isHistoryReelActive?: () => boolean;
   readonly onSnapshotApplied?: (snap: StudioSessionSnapshot) => void;
   readonly onRecordRecentEdit: (entry: Omit<StudioRecentEdit, 'at'>) => void;
   readonly onPreviewVariation: (variationId: string | null) => Promise<void> | void;
@@ -185,6 +192,7 @@ export function createVariationsGalleryController(
   let lastSyncedStaging: StagingSet | null = null;
   let previewingTileId: string | null = null;
   let activeLeaseToken: number | null = null;
+  let suppressStagingClearForToken: number | null = null;
   const resolvedPreviewUrls = new Map<string, string>();
   const compiledPayloads = new Map<
     string,
@@ -422,32 +430,73 @@ export function createVariationsGalleryController(
         return owner ? { label: owner.label, sourceFile: owner.sourceFile } : null;
       };
       const owningComp = pcNode ? findOwningComponent(pcNode.virtId) : null;
-      const bareRef = pcNode ? bareComponentName(pcNode.componentRef) : null;
+      const rawRef = pcNode?.componentRef?.trim() ?? null;
+      const bareRef = pcNode ? bareComponentName(rawRef) : null;
+      const refAlias =
+        rawRef && rawRef.includes('.') ? rawRef.slice(0, rawRef.indexOf('.')) : null;
       const authoredCompName = pcNode
         ? pcNode.kind === 'component'
           ? pcNode.label
           : (bareRef ?? owningComp?.label ?? null)
         : null;
-      const compDeclFromIface =
-        authoredCompName && st.stage.pcInterface
-          ? [
-              ...(st.stage.pcInterface.components ?? []),
-              ...(st.stage.pcInterface.mountableComponents ?? []),
-            ].find((c) => c.name === authoredCompName)
-          : null;
-      const authoredCompFile =
-        pcNode?.kind === 'component'
-          ? (pcNode.sourceFile ?? pcTree?.entry ?? null)
-          : bareRef
-            ? (compDeclFromIface?.file ?? pcNode?.sourceFile ?? pcTree?.entry ?? null)
-            : (owningComp?.sourceFile ?? pcNode?.sourceFile ?? pcTree?.entry ?? null);
+      const allIfaceComps = st.stage.pcInterface
+        ? [
+            ...(st.stage.pcInterface.components ?? []),
+            ...(st.stage.pcInterface.mountableComponents ?? []),
+          ]
+        : [];
+      // Resolve exact declaration file using `componentSourceId` or qualified `(importAlias, name)`.
+      // Refuse ambiguous matches when two imported files declare the same component name (`R4-P1-02`).
+      let resolvedDeclFile: string | null = null;
+      let ambiguousSelection = false;
+      if (pcNode?.kind === 'component') {
+        resolvedDeclFile = pcNode.sourceFile ?? pcTree?.entry ?? null;
+      } else if (bareRef) {
+        const byTreeSourceId =
+          pcNode?.componentSourceId && pcTree
+            ? pcTree.nodes.find(
+                (n) =>
+                  n.kind === 'component' &&
+                  n.sourceId &&
+                  n.sourceId === pcNode.componentSourceId,
+              )
+            : undefined;
+        if (byTreeSourceId?.sourceFile) {
+          resolvedDeclFile = byTreeSourceId.sourceFile;
+        } else if (refAlias) {
+          const byAlias = allIfaceComps.filter(
+            (c) => c.name === bareRef && c.importAlias === refAlias,
+          );
+          if (byAlias.length === 1 && byAlias[0]?.file) {
+            resolvedDeclFile = byAlias[0].file;
+          } else if (byAlias.length > 1) {
+            ambiguousSelection = true;
+          }
+        } else {
+          const localMatch = allIfaceComps.find(
+            (c) => c.name === bareRef && !c.importAlias && c.file === pcTree?.entry,
+          );
+          if (localMatch?.file) {
+            resolvedDeclFile = localMatch.file;
+          } else {
+            const byName = allIfaceComps.filter((c) => c.name === bareRef);
+            if (byName.length === 1 && byName[0]?.file) {
+              resolvedDeclFile = byName[0].file;
+            } else if (byName.length > 1) {
+              ambiguousSelection = true;
+            }
+          }
+        }
+      } else if (owningComp) {
+        resolvedDeclFile = owningComp.sourceFile ?? pcNode?.sourceFile ?? pcTree?.entry ?? null;
+      }
       const selLabel = selId ? (selectNodeDisplayLabel(st, selId) ?? selId) : undefined;
       const selectionSteering = pcTree
-        ? authoredCompName
+        ? authoredCompName && !ambiguousSelection
           ? {
               nodeId: authoredCompName,
               label: authoredCompName,
-              ...(authoredCompFile ? { sourceFile: authoredCompFile } : {}),
+              ...(resolvedDeclFile ? { sourceFile: resolvedDeclFile } : {}),
             }
           : undefined
         : selId
@@ -483,71 +532,136 @@ export function createVariationsGalleryController(
     }
   };
 
+  const previewStagingVariation = async (variationId: string | null): Promise<void> => {
+    if (variationId === null) {
+      if (activeLeaseToken !== null && previewLease.isCurrent('variations', activeLeaseToken)) {
+        await restoreLivePreview();
+      } else {
+        try {
+          await deps.onPreviewVariation(null);
+        } catch (err) {
+          studio.contexts.studioShell.in.noticeShown({
+            kind: 'error',
+            text: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      return;
+    }
+
+    if (deps.isHistoryReelActive?.()) {
+      return;
+    }
+
+    // Single coordinated staging preview owner shared by Gallery AND Dock Trays (`R4-P1-06`).
+    const host = deps.getHost();
+    const st = studio.getState();
+    const projectId = st.workspace.openProjectId ?? '';
+    const activePcPath = deps.getActivePcPath() ?? st.session.activePcPath ?? null;
+    const contextKey = `${projectId}::${activePcPath ?? ''}`;
+    const restoreCtx = host
+      ? {
+          host,
+          projectId,
+          pcPath: activePcPath,
+          contextKey,
+          compiledFallback: payloadHydrator.getCurrent(activePcPath, projectId),
+        }
+      : null;
+
+    previewGen += 1;
+    const myPreviewGen = previewGen;
+    let clearPromise: Promise<void> | null = null;
+    let myLeaseToken = 0;
+    const clearStagingOnce = (): Promise<void> => {
+      if (suppressStagingClearForToken === myLeaseToken) {
+        return Promise.resolve();
+      }
+      if (!clearPromise) {
+        clearPromise = Promise.resolve(deps.onPreviewVariation(null));
+      }
+      return clearPromise;
+    };
+    const leaseToken = previewLease.acquire('variations', {
+      restoreCtx,
+      onPreempt: () => {
+        onPreempted();
+        void clearStagingOnce().catch(() => {});
+      },
+      onRestore: async () => {
+        await clearStagingOnce();
+        return { ok: true };
+      },
+    });
+    myLeaseToken = leaseToken;
+    activeLeaseToken = leaseToken;
+    previewingTileId = variationId;
+    try {
+      await deps.onPreviewVariation(variationId);
+      // Only clear if closed/preempted by ANOTHER owner (Compare/Export/History); NEVER clear
+      // when a newer staging variation B (`myPreviewGen !== previewGen`) superseded A (`R4-P2`)!
+      if (
+        disposed ||
+        (!previewLease.isCurrent('variations', leaseToken) &&
+          previewLease.getOwner() !== 'variations')
+      ) {
+        void clearStagingOnce().catch(() => {});
+      }
+    } catch (err) {
+      if (myPreviewGen === previewGen && previewLease.isCurrent('variations', leaseToken)) {
+        activeLeaseToken = null;
+        previewingTileId = null;
+        previewLease.release('variations', leaseToken, { skipRestore: true });
+      }
+      studio.contexts.studioShell.in.noticeShown({
+        kind: 'error',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const keepStagingVariation = async (
+    variationId: string,
+    label: string,
+  ): Promise<StudioSessionSnapshot | void> => {
+    const token = activeLeaseToken;
+    const st = studio.getState();
+    const activePcPath = deps.getActivePcPath() ?? st.session.activePcPath ?? null;
+    const snap = await deps.onKeepVariation(variationId, label);
+    if (disposed) return snap;
+    // Release staging lease WITHOUT reverting the newly applied variation; if live updates
+    // arrived while the lease was held (`pc_updated`), force an authoritative recompile (`R4-P1-06`).
+    const needRecompile =
+      previewLease.isLiveDirty() ||
+      Boolean(activePcPath && payloadHydrator.isCurrentStale(activePcPath));
+    if (token !== null && previewLease.isCurrent('variations', token)) {
+      suppressStagingClearForToken = token;
+      try {
+        await restoreLivePreview(needRecompile ? { forceRecompile: true } : { skipRestore: true });
+      } finally {
+        if (suppressStagingClearForToken === token) suppressStagingClearForToken = null;
+      }
+    } else {
+      await restoreLivePreview({ skipRestore: true });
+    }
+    if (snap) deps.onSnapshotApplied?.(snap);
+    deps.onRecordRecentEdit({ kind: 'keep', target: label });
+    return snap;
+  };
+
+  const dismissStagingVariations = async (): Promise<void> => {
+    await restoreLivePreview();
+    lastSyncedStaging = null;
+    await Promise.resolve(deps.onDismissVariations());
+  };
+
   const toggleTilePreview = async (tileId: string) => {
     const tile = currentTiles.find((t) => t.id === tileId);
     if (!tile) return;
 
     if (tile.origin === 'staging') {
       const isActive = studio.getState().session.staging.previewingId === tile.id;
-      if (isActive) {
-        if (activeLeaseToken !== null && previewLease.isCurrent('variations', activeLeaseToken)) {
-          await restoreLivePreview();
-        } else {
-          try {
-            await deps.onPreviewVariation(null);
-          } catch (err) {
-            studio.contexts.studioShell.in.noticeShown({
-              kind: 'error',
-              text: err instanceof Error ? err.message : String(err),
-            });
-          }
-        }
-        return;
-      }
-
-      // Register staging preview with `CanvasPreviewCoordinator` so Escape, preemption, and Export
-      // ALWAYS restore the baseline cleanly (`R3-P1-04`), idempotently (at most once per lease).
-      previewGen += 1;
-      const myPreviewGen = previewGen;
-      let clearPromise: Promise<void> | null = null;
-      const clearStagingOnce = (): Promise<void> => {
-        if (!clearPromise) {
-          clearPromise = Promise.resolve(deps.onPreviewVariation(null));
-        }
-        return clearPromise;
-      };
-      const leaseToken = previewLease.acquire('variations', {
-        onPreempt: () => {
-          onPreempted();
-          void clearStagingOnce().catch(() => {});
-        },
-        onRestore: async () => {
-          await clearStagingOnce();
-          return { ok: true };
-        },
-      });
-      activeLeaseToken = leaseToken;
-      previewingTileId = tile.id;
-      try {
-        await deps.onPreviewVariation(tile.id);
-        if (
-          disposed ||
-          myPreviewGen !== previewGen ||
-          !previewLease.isCurrent('variations', leaseToken)
-        ) {
-          void clearStagingOnce().catch(() => {});
-        }
-      } catch (err) {
-        if (previewLease.isCurrent('variations', leaseToken)) {
-          activeLeaseToken = null;
-          previewingTileId = null;
-          previewLease.release('variations', leaseToken, { skipRestore: true });
-        }
-        studio.contexts.studioShell.in.noticeShown({
-          kind: 'error',
-          text: err instanceof Error ? err.message : String(err),
-        });
-      }
+      await previewStagingVariation(isActive ? null : tile.id);
       return;
     }
 
@@ -674,12 +788,8 @@ export function createVariationsGalleryController(
 
     if (tile.origin === 'staging') {
       try {
-        const snap = await deps.onKeepVariation(tile.id, tile.label);
+        await keepStagingVariation(tile.id, tile.label);
         if (disposed) return;
-        // Release staging preview lease WITHOUT reverting the newly applied variation
-        await restoreLivePreview({ skipRestore: true });
-        if (snap) deps.onSnapshotApplied?.(snap);
-        deps.onRecordRecentEdit({ kind: 'keep', target: tile.label });
         ctx.in.promotionSettled({ ok: true, error: '' });
       } catch (err) {
         if (disposed) return;
@@ -793,9 +903,10 @@ export function createVariationsGalleryController(
         deps.onRecordRecentEdit({ kind: 'dismiss', target: prop.label });
         const remaining = curStaging.proposals.filter((p) => p.id !== id);
         const nextPreview = curStaging.previewingId === id ? null : curStaging.previewingId;
-        if (remaining.length === 0) void Promise.resolve(deps.onDismissVariations()).catch(() => {});
-        else if (curStaging.previewingId === id) {
-          void Promise.resolve(deps.onPreviewVariation(null)).catch(() => {});
+        if (remaining.length === 0) {
+          void dismissStagingVariations().catch(() => {});
+        } else if (curStaging.previewingId === id || previewingTileId === id) {
+          void previewStagingVariation(null).catch(() => {});
         }
         studio.contexts.session.in.stagingUpdated({
           staging: { proposals: remaining, previewingId: nextPreview },
@@ -841,6 +952,11 @@ export function createVariationsGalleryController(
   };
 
   const open = (opts?: { autoRoll?: boolean }): boolean => {
+    // Mutual exclusion with History Reel (`R4-P1-07`, matching Compare): never open Variations
+    // over an active historical playhead so the canvas and History Reel playhead never disagree.
+    if (deps.isHistoryReelActive?.()) {
+      return false;
+    }
     const st = studio.getState();
     const openProjId = st.workspace.openProjectId ?? null;
     if (openProjId !== activeProjectId) {
@@ -908,6 +1024,9 @@ export function createVariationsGalleryController(
       }
       return open();
     },
+    previewStagingVariation,
+    keepStagingVariation,
+    dismissStagingVariations,
     syncFromStaging,
     resetForProjectSwitch() {
       if (ctx.views.ui().open) {

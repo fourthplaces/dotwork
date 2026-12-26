@@ -3027,6 +3027,188 @@ async fn r3_promotion_two_phase_rollback_nested_pc_paths_asset_locks_ast_selecti
     );
 }
 
+#[tokio::test]
+async fn r4_consolidated_publish_blocks_stale_pc_remove_persists_brushwork_assets_on_restart_and_compiles_nested_history() {
+    use dotwork_server::reconciler::{Actor, ConflictPolicy, StateOp};
+    use dotwork_server::ReconcileStatus;
+
+    let tmp = std::env::temp_dir().join(format!(
+        "dw-r4-consolidate-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let pc_dir = tmp.join("pc");
+    std::fs::create_dir_all(pc_dir.join("pc")).unwrap();
+    let root_src = "target html\npublic component RootCard {\n  render div root { span t { text \"ROOT_ONLY_TOKEN\" } }\n}\n";
+    let nested_src = "target html\npublic component NestedCard {\n  render div nested { span t { text \"NESTED_ONLY_TOKEN\" } }\n}\n";
+    std::fs::write(pc_dir.join("card.pc"), root_src).unwrap();
+    std::fs::write(pc_dir.join("pc/card.pc"), nested_src).unwrap();
+
+    let store = new_test_store();
+    let (ws, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(tmp.clone()),
+            ..Default::default()
+        })
+        .expect("open disk session");
+    let (_, pre_promote_rev) = store.workspace_epoch_rev(&ws).expect("epoch rev");
+
+    // 1. Roll & promote nested pc/card.pc candidate
+    let ack = store
+        .exploration_start(
+            &ws,
+            "human:designer",
+            StartExplorationRequest {
+                target_id: "html".to_string(),
+                instruction: Some("Refine NestedCard".to_string()),
+                count: Some(1),
+                nonce: Some("r4-nested".to_string()),
+                intent: ExploreIntent::Generate,
+                fidelity: ExploreFidelity::Preview,
+                steering: ExploreSteering {
+                    selection: Some(dotwork_server::exploration::SelectionRef {
+                        node_id: Some("NestedCard".to_string()),
+                        source_file: Some("pc/card.pc".to_string()),
+                        label: Some("NestedCard".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                output_profiles: vec!["dotwork.html.pc.v1".to_string()],
+                ..Default::default()
+            },
+        )
+        .expect("start nested exploration");
+    let snap = wait_for_run_complete(&store, &ws, "human:designer", &ack.exploration_id, &ack.run_id).await;
+    let cid = snap.runs[0].slots[0].candidate_id.clone().unwrap();
+    let cand = &snap.candidates[&cid][0];
+    let take_ref = cand.draft_take_ref.as_deref().expect("staged exploration take");
+
+    // R4-P1-03: compile_history_beat for canonical PC-relative `pc/card.pc` MUST compile nested
+    // `pc/pc/card.pc`, NOT root `pc/card.pc`!
+    let compiled_nested = store
+        .history_compile_beat(&ws, take_ref, Some("pc/card.pc"))
+        .expect("compile nested history beat");
+    let compiled_str = serde_json::to_string(&compiled_nested).unwrap();
+    assert!(
+        !compiled_str.contains("ROOT_ONLY_TOKEN"),
+        "R4-P1-03: compile_history_beat(\"pc/card.pc\") MUST NOT collapse onto root card.pc!"
+    );
+
+    store
+        .exploration_promote(
+            &ws,
+            "human:designer",
+            "human:designer",
+            PromoteCandidateRequest {
+                exploration_id: ack.exploration_id,
+                candidate_id: cand.id.clone(),
+                candidate_revision: cand.revision,
+                label: Some("Promote NestedCard".to_string()),
+                expected_base_rev: None,
+                expected_tree_sha256: None,
+                force_reconcile: false,
+                idempotency_key: None,
+            },
+        )
+        .expect("promote nested card");
+
+    // 2. R4-P0-01: Delayed stale StateOp::PcRemove authored at `pre_promote_rev` MUST be Blocked!
+    let stale_rm = store
+        .reconcile_batch(
+            &ws,
+            Actor::from_origin("agent:delayed"),
+            "Delayed stale remove of promoted file",
+            Some(pre_promote_rev),
+            vec![StateOp::PcRemove {
+                path: "pc/card.pc".to_string(),
+            }],
+            ConflictPolicy::RejectOnConflict,
+        )
+        .expect("reconcile_batch executes");
+    assert!(
+        matches!(stale_rm.status, ReconcileStatus::Blocked { .. }),
+        "R4-P0-01: stale PcRemove authored before promotion MUST be Blocked, got {:?}",
+        stale_rm.status
+    );
+    assert!(
+        pc_dir.join("pc/card.pc").is_file(),
+        "R4-P0-01: promoted file MUST remain intact on disk"
+    );
+
+    // 3. R4-P1-01: Disk-backed Brushwork promotion flushes assets/* to disk & survives restart!
+    let bw_ack = store
+        .exploration_start(
+            &ws,
+            "human:designer",
+            StartExplorationRequest {
+                target_id: "dotwork/brushwork".to_string(),
+                instruction: Some("Golden coastal light".to_string()),
+                count: Some(1),
+                nonce: Some("r4-bw-disk".to_string()),
+                intent: ExploreIntent::Generate,
+                fidelity: ExploreFidelity::Preview,
+                ..Default::default()
+            },
+        )
+        .expect("start brushwork exploration");
+    let bw_snap = wait_for_run_complete(&store, &ws, "human:designer", &bw_ack.exploration_id, &bw_ack.run_id).await;
+    let bw_cid = bw_snap.runs[0].slots[0].candidate_id.clone().unwrap();
+    let bw_cand = &bw_snap.candidates[&bw_cid][0];
+
+    store
+        .exploration_promote(
+            &ws,
+            "human:designer",
+            "human:designer",
+            PromoteCandidateRequest {
+                exploration_id: bw_ack.exploration_id,
+                candidate_id: bw_cand.id.clone(),
+                candidate_revision: bw_cand.revision,
+                label: Some("Promote Brushwork".to_string()),
+                expected_base_rev: None,
+                expected_tree_sha256: None,
+                force_reconcile: false,
+                idempotency_key: None,
+            },
+        )
+        .expect("promote brushwork candidate");
+
+    assert!(
+        pc_dir.join("brushwork.pc").is_file(),
+        "R4-P1-01: promoted brushwork.pc MUST exist on disk"
+    );
+    assert!(
+        tmp.join("assets/brushwork.dotwork").is_file(),
+        "R4-P1-01: promoted assets/brushwork.dotwork MUST be flushed to host disk!"
+    );
+
+    // Reopen project in a brand-new SessionStore -> promoted brushwork.pc & assets MUST survive!
+    let reopened_store = new_test_store();
+    let (ws_reopened, _, _) = reopened_store
+        .open_session(OpenSessionInput {
+            source_path: Some(tmp.clone()),
+            ..Default::default()
+        })
+        .expect("reopen session after restart");
+    assert!(
+        reopened_store
+            .read_pc_file(&ws_reopened, "brushwork.pc")
+            .expect("read brushwork.pc")
+            .is_some(),
+        "R4-P1-01: promoted brushwork.pc MUST survive restart"
+    );
+    assert!(
+        tmp.join("assets/brushwork.dotwork").is_file(),
+        "R4-P1-01: promoted assets/brushwork.dotwork MUST survive restart"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// Interactive end-to-end live demo runner: draws an expressive coastal lighthouse & sailboat
 /// doodle PNG, runs it through the REAL `BrushworkCreativeEngine` pipeline (doodle -> N=3
 /// independent illustrations -> lazy deep layer slicing -> locked craft -> atomic promote),

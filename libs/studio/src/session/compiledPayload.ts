@@ -37,6 +37,10 @@ export type CompiledComparePair = {
 export type CompiledPayloadHydrator = {
   /** Advance and return a monotonic generation token shared across all Studio compile/hydrate callers. */
   nextGen: () => number;
+  /** Register an in-flight live hydration promise for `gen` (resolves true iff live content applied). */
+  trackPending: (gen: number, promise: Promise<boolean>) => void;
+  /** Await the latest tracked live hydration promise (loops if superseded by an even newer gen). */
+  awaitLatest: () => Promise<boolean>;
   /** Check whether `gen` is still the latest active compile/hydrate generation. */
   isCurrent: (gen: number) => boolean;
   /** Invalidate any in-flight compile/hydrate requests (e.g. on project or host switch). */
@@ -66,6 +70,7 @@ export type CompiledPayloadHydrator = {
  */
 export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
   let latestGen = 0;
+  let pendingEntry: { gen: number; promise: Promise<boolean> } | null = null;
   const compareHistory = new Map<
     string,
     {
@@ -80,19 +85,40 @@ export function createCompiledPayloadHydrator(): CompiledPayloadHydrator {
     for (const fn of [...compareListeners]) fn();
   };
 
+  // Preserve canonical PC-relative nested `pc/...` directories (never strip leading `pc/`, `R4-P1-03`).
   const normKey = (pcPath: string | null | undefined): string =>
-    (pcPath ?? '').trim().replace(/^\/+/, '').replace(/^pc\//, '');
+    (pcPath ?? '').trim().replace(/^\/+/, '').replace(/^(?:\.\/)+/, '');
 
   return {
     nextGen() {
       latestGen += 1;
       return latestGen;
     },
+    trackPending(gen, promise) {
+      if (gen === latestGen) {
+        const entry = { gen, promise };
+        pendingEntry = entry;
+        void promise.finally(() => {
+          if (pendingEntry === entry) pendingEntry = null;
+        });
+      }
+    },
+    async awaitLatest() {
+      let lastOk = true;
+      for (let hops = 0; hops < 8; hops += 1) {
+        const cur = pendingEntry;
+        if (!cur || cur.gen !== latestGen) return lastOk;
+        lastOk = await cur.promise.catch(() => false);
+        if (!pendingEntry || pendingEntry === cur) return lastOk;
+      }
+      return lastOk;
+    },
     isCurrent(gen: number) {
       return gen === latestGen;
     },
     invalidate() {
       latestGen += 1;
+      pendingEntry = null;
       return latestGen;
     },
     getComparePair(pcPath, projectId) {

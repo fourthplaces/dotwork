@@ -136,23 +136,25 @@ test('payloadHydrator tracks (before, current) compare pairs and notifies subscr
   const v2 = { payload: { version: 2, css: '.a{color:blue}' } };
   const v3 = { payload: { version: 3, css: '.a{color:green}' } };
 
-  // After 1st hydrate: current exists, no before pair yet
+  // After 1st hydrate: current exists, no before pair yet (canonical PC-relative path preserved)
   hydrator.apply({
     compiled: v1,
-    pcPath: 'pc/main.pc',
+    pcPath: 'main.pc',
     projectId: 'proj-cmp',
     host,
     state: studio.getState(),
     studio,
   });
-  assert.equal(hydrator.getComparePair('pc/main.pc'), null);
+  assert.equal(hydrator.getComparePair('main.pc'), null);
   assert.equal(hydrator.getCurrent('main.pc'), v1);
+  // Nested `pc/main.pc` MUST NOT alias onto root `main.pc` (`R4-P1-03`)
+  assert.equal(hydrator.getCurrent('pc/main.pc'), null);
   assert.equal(notifications, 1);
 
   // After 2nd hydrate: pair is (v1, v2)
   hydrator.apply({
     compiled: v2,
-    pcPath: 'pc/main.pc',
+    pcPath: 'main.pc',
     projectId: 'proj-cmp',
     host,
     state: studio.getState(),
@@ -164,17 +166,17 @@ test('payloadHydrator tracks (before, current) compare pairs and notifies subscr
   // After 3rd hydrate: pair advances to (v2, v3)
   hydrator.apply({
     compiled: v3,
-    pcPath: 'pc/main.pc',
+    pcPath: 'main.pc',
     projectId: 'proj-cmp',
     host,
     state: studio.getState(),
     studio,
   });
-  assert.deepEqual(hydrator.getComparePair('pc/main.pc'), { before: v2, current: v3 });
+  assert.deepEqual(hydrator.getComparePair('main.pc'), { before: v2, current: v3 });
 
   // clearCompare clears cleanly
-  hydrator.clearCompare('pc/main.pc');
-  assert.equal(hydrator.getComparePair('pc/main.pc'), null);
+  hydrator.clearCompare('main.pc');
+  assert.equal(hydrator.getComparePair('main.pc'), null);
 
   unsub();
   studio.dispose();

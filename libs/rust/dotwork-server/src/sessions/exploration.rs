@@ -9,7 +9,6 @@
 //! - Spawns exploration runs asynchronously so WebSocket / HTTP handlers never block.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -699,8 +698,10 @@ impl SessionStore {
                 }
             }
 
-            let mut tx = WorkspaceTransaction::new(author, "user", label);
+            let mut tx = WorkspaceTransaction::new(author, "user", label.clone());
             let mut touched_pc_paths: Vec<String> = Vec::new();
+            let mut planned_ws_paths: Vec<String> = Vec::new();
+            let mut planned_non_pc_paths: Vec<String> = Vec::new();
             let mut seen_pc_paths: BTreeSet<String> = BTreeSet::new();
             let mut seen_asset_paths: BTreeSet<String> = BTreeSet::new();
             let mut candidate_field_paths: Vec<crate::reconciler::FieldPath> = Vec::new();
@@ -715,6 +716,7 @@ impl SessionStore {
                 let ws_path = format!("pc/{clean}");
                 candidate_field_paths.push(crate::reconciler::FieldPath::from_workspace_path(&ws_path));
                 touched_pc_paths.push(clean);
+                planned_ws_paths.push(ws_path.clone());
                 tx.ops.push(DocOp::PutText {
                     path: ws_path,
                     content: content.clone(),
@@ -729,6 +731,8 @@ impl SessionStore {
                     ));
                 };
                 candidate_field_paths.push(crate::reconciler::FieldPath::from_workspace_path(&norm));
+                planned_ws_paths.push(norm.clone());
+                planned_non_pc_paths.push(norm.clone());
                 tx.ops.push(DocOp::PutText {
                     path: norm,
                     content: content.clone(),
@@ -745,6 +749,8 @@ impl SessionStore {
                 }
                 let ws_path = format!("assets/{clean}");
                 candidate_field_paths.push(crate::reconciler::FieldPath::from_workspace_path(&ws_path));
+                planned_ws_paths.push(ws_path.clone());
+                planned_non_pc_paths.push(ws_path.clone());
                 tx.ops.push(DocOp::PutBlob {
                     path: ws_path,
                     bytes,
@@ -794,10 +800,12 @@ impl SessionStore {
             s.reconciler
                 .check_paths_authorized(author, None, &candidate_field_paths, now_ms)?;
 
-            // Acquire persist lock, verify CAS generation & prior disk fps BEFORE mutating (`R3-P0-01`)
-            let will_flush_pc =
-                s.source_path.is_some() && !s.is_archive_session() && !touched_pc_paths.is_empty();
-            let persist_dir = if will_flush_pc {
+            // Acquire persist lock, verify CAS generation, pre-validate ALL disk destinations
+            // (`.pc` + `assets/*` + `code/*` + `shaders/*` + `engines/*`), and verify prior disk fps
+            // BEFORE mutating `s` (`R3-P0-01`, `R4-P1-01`).
+            let will_flush_disk =
+                s.source_path.is_some() && !s.is_archive_session() && !planned_ws_paths.is_empty();
+            let persist_dir = if will_flush_disk {
                 s.draft_persist_anchor()
                     .map(|root| super::live_draft::live_draft_persist_dir(root))
             } else {
@@ -811,7 +819,18 @@ impl SessionStore {
                 None
             };
             let pre_mutation_tree_sha = s.workspace.history().live_tree_sha256().to_string();
-            let verified_prior_fps = if will_flush_pc {
+            let prev_main_beat_id = s.workspace.history().live_beat_id().to_string();
+            let (validated_non_pc_dsts, pre_existing_companions) = if will_flush_disk {
+                super::live_draft::prevalidate_main_disk_destinations(
+                    s,
+                    &planned_ws_paths,
+                    &allowed_roots,
+                    true,
+                )?
+            } else {
+                (BTreeMap::new(), BTreeSet::new())
+            };
+            let verified_prior_fps = if will_flush_disk {
                 let pc_ws_paths: Vec<String> = touched_pc_paths
                     .iter()
                     .map(|clean| format!("pc/{clean}"))
@@ -820,16 +839,23 @@ impl SessionStore {
                     .iter()
                     .filter_map(|p| s.observed_pc_disk_fp(p).map(|fp| (p.clone(), fp)))
                     .collect();
-                Some(super::live_draft::verify_disk_matches_snapshot_fps(
+                let mut merged = super::live_draft::verify_disk_matches_snapshot_fps(
                     s,
                     &pc_ws_paths,
                     &pre_fps,
-                )?)
+                )?;
+                super::live_draft::verify_and_collect_non_pc_prior_fps(
+                    s,
+                    &planned_non_pc_paths,
+                    &mut merged,
+                )?;
+                Some(merged)
             } else {
                 None
             };
 
             let rollback_snap = s.capture_rollback_snapshot();
+            let prev_side_state = s.snapshot_take_side_state();
             s.pc_entries = staged_pc_entries;
             if let Some(ref engine_name) = patch.engine {
                 s.engine = Some(engine_name.clone());
@@ -840,12 +866,13 @@ impl SessionStore {
                 Ok(c) => c,
                 Err(err) => {
                     s.restore_rollback_snapshot(rollback_snap);
+                    s.restore_take_side_state(prev_side_state);
                     return Err(err);
                 }
             };
             s.rev = commit.rev;
             // Authorize ALL reactor-induced metadata & derived doc writes against active locks/leases (`R3-P1-06`)
-            let (report, _derived_doc_paths) = match s.run_candidate_reactors_and_authorize_with_derived(
+            let (report, derived_doc_paths) = match s.run_candidate_reactors_and_authorize_with_derived(
                 &self.reactors,
                 &commit.changed_paths,
                 WorkspaceChangeReason::Commit,
@@ -857,96 +884,48 @@ impl SessionStore {
                 Ok(pair) => pair,
                 Err(err) => {
                     s.restore_rollback_snapshot(rollback_snap);
+                    s.restore_take_side_state(prev_side_state);
                     return Err(err);
                 }
             };
-            if will_flush_pc {
-                // Two-store atomic commit (`R3-P0-01`, `.fractal/FLOOR.md` settled ruling):
-                // Hold `disk_guard` open through CAS head rename (`tx_id` commit marker).
-                // On any CAS error before head rename, roll back BOTH disk AND memory cleanly!
-                static PROMOTE_TX_SEQ: std::sync::atomic::AtomicU64 =
-                    std::sync::atomic::AtomicU64::new(1);
-                let tx_id = format!(
-                    "promote-{}-{}-{}",
-                    std::process::id(),
-                    crate::observe::now_epoch_ms(),
-                    PROMOTE_TX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                );
-                let cas_commit_marker = match held_persist_lock {
-                    Some((ref dir, ref lock)) => {
-                        match crate::history_engine::persist::next_head_generation_strict(dir) {
-                            Ok(target_gen) => Some(crate::sessions::DiskTxCasCommitMarker {
-                                cas_dir: lock.dir().to_string_lossy().to_string(),
-                                target_generation: target_gen,
-                                tx_id: tx_id.clone(),
-                            }),
-                            Err(err) => {
-                                s.restore_rollback_snapshot(rollback_snap);
-                                return Err(err);
-                            }
-                        }
-                    }
-                    None => None,
-                };
-                let empty_non_pc: BTreeMap<String, PathBuf> = BTreeMap::new();
-                let empty_deletes: BTreeSet<String> = BTreeSet::new();
-                let (prepared_disk_commit, disk_guard) =
-                    match super::live_draft::flush_main_commit_to_disk_two_phase(
-                        s,
-                        &commit.changed_paths,
-                        &empty_non_pc,
-                        &allowed_roots,
-                        true,
-                        None,
-                        &empty_deletes,
-                        verified_prior_fps.as_ref(),
-                        cas_commit_marker,
-                        &pre_mutation_tree_sha,
-                        &pre_commit_meta,
-                        held_persist_lock.as_ref().map(|(_, lock)| lock),
-                    ) {
-                        Ok(pair) => pair,
-                        Err(err) => {
-                            s.restore_rollback_snapshot(rollback_snap);
-                            return Err(format!("Failed to persist promoted .pc files to disk: {err}"));
-                        }
-                    };
 
-                let cas_warn = if let Some((ref dir, ref lock)) = held_persist_lock {
-                    match self.persist_live_draft_store_full_with_held_lock_and_tx(
-                        s,
-                        dir,
-                        lock,
-                        Some(&tx_id),
-                    ) {
-                        Ok(warn) => warn,
-                        Err(err) => {
-                            let rb_err = match disk_guard.rollback(format!(
-                                "Failed to persist promoted history CAS after disk staging: {err}"
-                            )) {
-                                Err(e) => e,
-                                Ok(_) => err,
-                            };
-                            s.restore_rollback_snapshot(rollback_snap);
-                            return Err(format!("Failed to persist promoted history CAS: {rb_err}"));
-                        }
-                    }
-                } else {
-                    None
-                };
-
-                if held_persist_lock.is_some() {
-                    let _ = disk_guard.finalize_after_cas_commit(cas_warn.is_none());
-                } else {
-                    let _ = disk_guard.finalize_disk_only();
+            // Route promotion through the SINGLE authoritative two-phase main publication finalizer
+            // shared with `live_draft_save` (2PC disk+CAS, non-`.pc` provenance, compaction, AND
+            // `record_workspace_publication` across changed + derived + metadata paths!).
+            let empty_deletes: BTreeSet<String> = BTreeSet::new();
+            let published = match self.publish_committed_main_two_phase(
+                s,
+                super::live_draft::PublishCommittedMainParams {
+                    tx_prefix: "promote",
+                    author,
+                    pub_label: label,
+                    changed_paths: &commit.changed_paths,
+                    derived_doc_paths: &derived_doc_paths,
+                    validated_non_pc_dsts: &validated_non_pc_dsts,
+                    allowed_roots: &allowed_roots,
+                    regenerate_compiled: true,
+                    pre_existing_companions: if will_flush_disk {
+                        Some(&pre_existing_companions)
+                    } else {
+                        None
+                    },
+                    explicit_deletes: &empty_deletes,
+                    expected_prior_fps: verified_prior_fps.as_ref(),
+                    pre_mutation_tree_sha: &pre_mutation_tree_sha,
+                    prev_main_beat_id: &prev_main_beat_id,
+                    pre_meta: &pre_commit_meta,
+                    held_persist_lock: held_persist_lock.as_ref(),
+                    flush_to_disk: will_flush_disk,
+                },
+            ) {
+                Ok(p) => p,
+                Err(err) => {
+                    s.restore_rollback_snapshot(rollback_snap);
+                    s.restore_take_side_state(prev_side_state);
+                    return Err(err);
                 }
-                let _ = prepared_disk_commit.commit_session_trackers(s);
-            }
-            if !touched_pc_paths.is_empty() {
-                s.snapshot_pc_files_at_current_rev(&touched_pc_paths);
-            }
-            let tree = s.workspace.history().live_tree_sha256().to_string();
-            (s.rev, tree, report.events)
+            };
+            (published.final_rev, published.final_tree_sha, report.events)
         };
 
         for ev in reactor_events {
@@ -1018,8 +997,7 @@ fn normalize_extra_workspace_path(raw: &str) -> Option<String> {
     if clean.is_empty() || clean.contains("..") || clean.contains('\\') {
         return None;
     }
-    if clean.starts_with("pc/")
-        || clean.starts_with("code/")
+    if clean.starts_with("code/")
         || clean.starts_with("shaders/")
         || clean.starts_with("engines/")
         || clean.starts_with("assets/")

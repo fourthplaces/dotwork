@@ -476,17 +476,16 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
       unsubTraysBus = studio.bus.subscribe((fact, payload) => {
         const curSt = studio.getState();
         const curStaging = curSt.session.staging;
-        const client = env.getSessionClient();
         if (fact === 'stageDockTrays/sdtProgressDismissed') {
           studio.actions.setSynthesisProgress(null);
         } else if (fact === 'stageDockTrays/sdtProposalHovered') {
           const id = String(payload.emitId ?? '');
-          if (id) void client?.previewVariation(id).catch(() => {});
+          if (id) void env.variations.previewStagingVariation(id).catch(() => {});
         } else if (fact === 'stageDockTrays/sdtProposalClicked') {
           const id = String(payload.emitId ?? '');
           if (id) {
             const isActive = curStaging.previewingId === id;
-            void client?.previewVariation(isActive ? null : id).catch(() => {});
+            void env.variations.previewStagingVariation(isActive ? null : id).catch(() => {});
           }
         } else if (fact === 'stageDockTrays/sdtProposalDismissed') {
           const id = String(payload.emitId ?? '');
@@ -494,18 +493,23 @@ export function createBottomDockBinder(hostEl: HTMLElement, env: StudioMountEnv)
           if (prop) env.onRecordRecentEdit({ kind: 'dismiss', target: prop.label });
           const remaining = curStaging.proposals.filter((p) => p.id !== id);
           const nextPreview = curStaging.previewingId === id ? null : curStaging.previewingId;
-          if (remaining.length === 0) void client?.discardVariations().catch(() => {});
-          else if (curStaging.previewingId === id) void client?.previewVariation(null).catch(() => {});
+          if (remaining.length === 0) void env.variations.dismissStagingVariations().catch(() => {});
+          else if (curStaging.previewingId === id) {
+            void env.variations.previewStagingVariation(null).catch(() => {});
+          }
           studio.contexts.session.in.stagingUpdated({
             staging: { proposals: remaining, previewingId: nextPreview },
           });
         } else if (fact === 'stageDockTrays/sdtKeepClicked') {
           const id = curStaging.previewingId;
           const keptProp = curStaging.proposals.find((p) => p.id === id);
-          if (keptProp) env.onRecordRecentEdit({ kind: 'keep', target: keptProp.label });
-          if (id) void client?.applyVariation(id).catch(() => {});
+          if (id) {
+            void env.variations
+              .keepStagingVariation(id, keptProp?.label ?? 'Variation')
+              .catch(() => {});
+          }
         } else if (fact === 'stageDockTrays/sdtDismissAllClicked') {
-          void client?.discardVariations().catch(() => {});
+          void env.variations.dismissStagingVariations().catch(() => {});
         }
       });
       traysMount = mountStageDockTraysView(trayHost, c, { scheduler });

@@ -1261,7 +1261,7 @@ export class DotworkSessionClient {
     mountedArtifacts?: Record<string, import('@dotwork/stage-protocol').CompiledMountArtifact>;
     diagnostics: unknown[];
   } | null> {
-    const clean = pcPath.replace(/^\/+/, '').replace(/^pc\//, '');
+    const clean = pcPath.replace(/^\/+/, '').replace(/^(?:\.\/)+/, '');
     if (!opts?.bypassInFlight) {
       const existing = this.inFlightCompiles.get(clean);
       if (existing) return existing;
@@ -1520,7 +1520,7 @@ export class DotworkSessionClient {
 
   /** Read raw `.pc` source text for an entry file under `pc/`. */
   async readPcFile(path: string): Promise<string | null> {
-    const clean = path.replace(/^\/+/, '').replace(/^pc\//, '');
+    const clean = path.replace(/^\/+/, '').replace(/^(?:\.\/)+/, '');
     if (!clean) return null;
     try {
       const res = await this.http(`${this.endpoint}/pc/${encodeURI(clean)}`, {
@@ -1551,7 +1551,7 @@ export class DotworkSessionClient {
   } | null> {
     const qs = new URLSearchParams();
     qs.set('target', target);
-    if (entry) qs.set('entry', entry.replace(/^\/+/, '').replace(/^pc\//, ''));
+    if (entry) qs.set('entry', entry.replace(/^\/+/, '').replace(/^(?:\.\/)+/, ''));
     if (packageName) qs.set('package', packageName);
     const res = await this.http(`${this.endpoint}/pc/compile?${qs.toString()}`, {
       method: 'GET',
@@ -1579,7 +1579,7 @@ export class DotworkSessionClient {
 
   /** Create or overwrite a `.pc` source file under `pc/` (supports nested folders). */
   async writePcFile(path: string, content: string): Promise<boolean> {
-    const clean = path.replace(/^\/+/, '').replace(/^pc\//, '');
+    const clean = path.replace(/^\/+/, '').replace(/^(?:\.\/)+/, '');
     const res = await this.http(`${this.endpoint}/pc/${encodeURI(clean)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

@@ -87,6 +87,8 @@ export interface StudioSessionWsDeps {
   isHistoryModeActive?: () => boolean;
   /** When true, StageHost is displaying a read-only preview (Compare or Variations); shield it from live WS patches. */
   isCanvasPreviewActive?: () => boolean;
+  /** Active canvas preview owner (`historyReel` | `compare` | `variations` | null). */
+  getCanvasPreviewOwner?: () => 'historyReel' | 'compare' | 'variations' | null;
   /** Invoked whenever live workspace updates arrive while a non-history canvas preview is active. */
   onLiveUpdateDuringPreview?: () => void;
   /** Shared monotonic compile/hydrate coordinator (falls back to a local instance in unit tests). */
@@ -956,16 +958,16 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             const activePlugin = activeProj.targetId
               ? deps.engineRegistry.get(activeProj.targetId)
               : undefined;
-            void sessionClient
+            const compilePromise = sessionClient
               .compilePcFile(activeEntryPath, { bypassInFlight: true })
-              .then((compiled) => {
-                if (disposed || !compiled || deps.getHost() !== host) return;
+              .then((compiled): boolean => {
+                if (disposed || !compiled || deps.getHost() !== host) return false;
                 // Post-await preview fence (`R2-P1-02`): if Compare/Variations/History started while
                 // this compile was in flight, do NOT paint over the active preview!
                 if (deps.isHistoryModeActive?.() || deps.isCanvasPreviewActive?.()) {
                   hydrator.markLivePatched(activeEntryPath);
                   deps.onLiveUpdateDuringPreview?.();
-                  return;
+                  return false;
                 }
                 if (hydrator.isCurrent(reqGen)) {
                   hydrator.apply({
@@ -977,9 +979,12 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
                     state: deps.getState(),
                     studio: deps.studio,
                   });
+                  return true;
                 }
+                return true;
               })
-              .catch(() => {});
+              .catch(() => false);
+            hydrator.trackPending(reqGen, compilePromise);
           }
         } else if (
           activeEntryPath &&
@@ -994,16 +999,16 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           const activePlugin = activeProj.targetId
             ? deps.engineRegistry.get(activeProj.targetId)
             : undefined;
-          void sessionClient
+          const compilePromise = sessionClient
             .compilePcFile(activeEntryPath, { bypassInFlight: true })
-            .then((compiled) => {
-              if (!compiled || disposed) return;
+            .then((compiled): boolean => {
+              if (!compiled || disposed) return false;
               if (deps.isHistoryModeActive?.() || deps.isCanvasPreviewActive?.()) {
                 hydrator.markLivePatched(activeEntryPath);
                 deps.onLiveUpdateDuringPreview?.();
-                return;
+                return false;
               }
-              if (!hydrator.isCurrent(reqGen)) return;
+              if (!hydrator.isCurrent(reqGen)) return true;
               const st = deps.getState();
               hydrator.apply({
                 compiled,
@@ -1014,8 +1019,10 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
                 state: st,
                 studio: deps.studio,
               });
+              return true;
             })
-            .catch(() => {});
+            .catch(() => false);
+          hydrator.trackPending(reqGen, compilePromise);
         }
         const liveOverlay = deps.getLiveCssOverlay();
         if (liveOverlay && Array.isArray(payload.liveEnvelopes)) {
@@ -1259,6 +1266,34 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         return;
       }
 
+      // Route staging `variations.*` commands BEFORE the background-live shield so a Variations
+      // preview lease NEVER drops its own `variations.preview` projection (`R4-P1-06`).
+      if (
+        cmd === 'variations.propose' ||
+        cmd === 'variations.preview' ||
+        cmd === 'variations.apply' ||
+        cmd === 'variations.discard'
+      ) {
+        const previewOwner = deps.getCanvasPreviewOwner?.() ?? null;
+        if (
+          cmd === 'variations.preview' &&
+          (deps.isHistoryModeActive?.() || previewOwner === 'compare')
+        ) {
+          return;
+        }
+        const action = stagingProjector.project(
+          {
+            seq: ev.seq,
+            rev: ev.rev,
+            eventType: ev.eventType,
+            payload,
+          },
+          deps.getState().session.staging,
+        );
+        applyStagingProjection(action);
+        return;
+      }
+
       const host = deps.getHost();
       if (deps.isHistoryModeActive?.() || deps.isCanvasPreviewActive?.()) {
         if (deps.isHistoryModeActive?.()) {
@@ -1319,22 +1354,6 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         host?.authoring?.undo?.();
       } else if (cmd === 'redo') {
         host?.authoring?.redo?.();
-      } else if (
-        cmd === 'variations.propose' ||
-        cmd === 'variations.preview' ||
-        cmd === 'variations.apply' ||
-        cmd === 'variations.discard'
-      ) {
-        const action = stagingProjector.project(
-          {
-            seq: ev.seq,
-            rev: ev.rev,
-            eventType: ev.eventType,
-            payload,
-          },
-          deps.getState().session.staging,
-        );
-        applyStagingProjection(action);
       }
     },
   });

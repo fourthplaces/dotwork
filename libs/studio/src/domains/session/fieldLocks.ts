@@ -186,8 +186,9 @@ export function resolveToggleLockTarget(
 export function buildPcTokenLockPath(
   tokenFile: string | null | undefined,
   tokenName: string,
+  opts?: { readonly isPcRelative?: boolean },
 ): string | null {
-  const rel = tokenFile ? normalizeRelPcPath(tokenFile) : '';
+  const rel = tokenFile ? normalizeRelPcPath(tokenFile, !opts?.isPcRelative) : '';
   const cleanName = tokenName.trim();
   if (!rel || !cleanName) return null;
   const nameSegs = cleanName

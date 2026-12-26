@@ -235,25 +235,25 @@ export function mountDotworkStudio(
               }
               payloadHydrator.markLivePatched(targetPcPath);
               const gen = payloadHydrator.nextGen();
-              void sessionClient
+              const hydratePromise = sessionClient
                 .compilePcFile(targetPcPath, { bypassInFlight: true })
-                .then((compiled) => {
+                .then((compiled): boolean => {
                   if (
                     !compiled ||
                     !payloadHydrator.isCurrent(gen) ||
                     hostRef.current !== expectedHost ||
                     machineRef.current !== m
                   ) {
-                    return;
+                    return false;
                   }
                   if (previewLeaseRef.current?.isActive()) {
                     payloadHydrator.markLivePatched(targetPcPath);
                     previewLeaseRef.current.markLiveDirty();
-                    return;
+                    return false;
                   }
                   const cur = m.getState();
                   const curProj = selectActiveProject(cur) ?? projectRef.current;
-                  if (curProj.id !== activeProj.id) return;
+                  if (curProj.id !== activeProj.id) return false;
                   const plugin = curProj.targetId ? engineRegistry.get(curProj.targetId) : undefined;
                   payloadHydrator.apply({
                     compiled,
@@ -264,8 +264,10 @@ export function mountDotworkStudio(
                     state: cur,
                     studio: m,
                   });
+                  return true;
                 })
-                .catch(() => {});
+                .catch(() => false);
+              payloadHydrator.trackPending(gen, hydratePromise);
             }
           : undefined,
       }),
@@ -348,36 +350,41 @@ export function mountDotworkStudio(
     }
     payloadHydrator.markLivePatched(route.path);
     const gen = payloadHydrator.nextGen();
-    const compiled = await sessionClient
-      .compilePcFile(route.path, { bypassInFlight: true })
-      .catch(() => null);
-    const st = m.getState();
-    const current = st.stage.holdTransformRoute;
-    if (
-      !compiled ||
-      !payloadHydrator.isCurrent(gen) ||
-      machineRef.current !== m ||
-      current?.projectId !== route.projectId ||
-      current.path !== route.path
-    ) {
-      return;
-    }
-    if (previewLeaseRef.current?.isActive()) {
-      payloadHydrator.markLivePatched(route.path);
-      previewLeaseRef.current.markLiveDirty();
-      return;
-    }
-    const activeProj = selectActiveProject(st) ?? projectRef.current;
-    const plugin = activeProj.targetId ? engineRegistry.get(activeProj.targetId) : undefined;
-    payloadHydrator.apply({
-      compiled,
-      pcPath: route.path,
-      projectId: route.projectId,
-      plugin,
-      host: hostRef.current,
-      state: st,
-      studio: m,
-    });
+    const reloadPromise = (async (): Promise<boolean> => {
+      const compiled = await sessionClient
+        .compilePcFile(route.path, { bypassInFlight: true })
+        .catch(() => null);
+      const st = m.getState();
+      const current = st.stage.holdTransformRoute;
+      if (
+        !compiled ||
+        !payloadHydrator.isCurrent(gen) ||
+        machineRef.current !== m ||
+        current?.projectId !== route.projectId ||
+        current.path !== route.path
+      ) {
+        return false;
+      }
+      if (previewLeaseRef.current?.isActive()) {
+        payloadHydrator.markLivePatched(route.path);
+        previewLeaseRef.current.markLiveDirty();
+        return false;
+      }
+      const activeProj = selectActiveProject(st) ?? projectRef.current;
+      const plugin = activeProj.targetId ? engineRegistry.get(activeProj.targetId) : undefined;
+      payloadHydrator.apply({
+        compiled,
+        pcPath: route.path,
+        projectId: route.projectId,
+        plugin,
+        host: hostRef.current,
+        state: st,
+        studio: m,
+      });
+      return true;
+    })();
+    payloadHydrator.trackPending(gen, reloadPromise);
+    await reloadPromise;
   };
   reloadRoutedBookRef.current = reloadRoutedBook;
 
@@ -622,6 +629,7 @@ export function mountDotworkStudio(
     getSessionClient: () => sessionClient,
     getHost: () => hostRef.current,
     getActivePcPath: resolveActivePcPath,
+    isHistoryReelActive: () => historyReel.isActive(),
     onSnapshotApplied: (snap) => syncSnapshotRef.current?.(snap),
     onRecordRecentEdit: recordRecentEdit,
     onPreviewVariation: async (id) => {
@@ -1208,6 +1216,7 @@ export function mountDotworkStudio(
         },
         isHistoryModeActive: () => historyReel.isActive(),
         isCanvasPreviewActive: () => previewLease.isActive(),
+        getCanvasPreviewOwner: () => previewLease.getOwner(),
         onLiveUpdateDuringPreview: () => previewLease.markLiveDirty(),
         payloadHydrator,
         onLiveUpdateDuringHistoryMode: () => historyReel.actions.notifyLiveUpdated(),

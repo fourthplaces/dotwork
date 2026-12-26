@@ -49,8 +49,12 @@ test('FieldLock path builders match dotwork-server reconciler FieldPath & Paperc
     'pc/screens/recipes.pc/component/Workout',
   );
 
-  // Paperclip token paths (including dotted namespaces)
+  // Paperclip token paths (including dotted namespaces & nested PC-relative `pc/...` files, R4-P1-04)
   assert.equal(buildPcTokenLockPath('pc/tokens.pc', 'accent'), 'pc/tokens.pc/token/accent');
+  assert.equal(
+    buildPcTokenLockPath('pc/theme.pc', 'accent', { isPcRelative: true }),
+    'pc/pc/theme.pc/token/accent',
+  );
   assert.equal(
     buildPcTokenLockPath('tokens.pc', 'palette.gold'),
     'pc/tokens.pc/token/palette/gold',

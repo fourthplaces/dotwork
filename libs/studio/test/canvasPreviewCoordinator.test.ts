@@ -20,6 +20,7 @@ import { createCodeExportDrawerController } from '../src/session/codeExportDrawe
 import { createCompiledPayloadHydrator } from '../src/session/compiledPayload.ts';
 import { createHistoryReelController } from '../src/session/historyReelController.ts';
 import { createVariationsGalleryController } from '../src/session/variationsGalleryController.ts';
+import { attachStudioSessionWs } from '../src/session/wsSessionSync.ts';
 import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 
 function makeProject(id = 'p-shared') {
@@ -701,5 +702,298 @@ test('R3-P1-02 & R3-P1-04: Export awaits History Reel live hydration, and stagin
   variations.dispose();
   exportDrawer.dispose();
   historyReel.dispose();
+  studio.dispose();
+});
+
+test('R4-P1-02, R4-P1-05, R4-P1-06, R4-P1-07: qualified component identity, superseded restore waits for winning WS compile, real WS staging preview, and History exclusion', async () => {
+  const project = makeProject();
+  const studio = createStudioRuntime();
+  studio.actions.appOpened({ projectId: project.id, projects: [project] });
+  const testPcTree = {
+    entry: 'screen.pc',
+    target: 'html',
+    nodes: [
+      {
+        virtId: 'inst-b-card',
+        kind: 'instance' as const,
+        label: 'Card',
+        componentRef: 'b.Card',
+        sourceFile: 'screen.pc',
+        children: [],
+      },
+    ],
+  };
+  const testPcInterface = {
+    entry: 'screen.pc',
+    target: 'html',
+    components: [
+      { name: 'Card', file: 'a.pc', importAlias: 'a', props: [], variants: [], slots: [] },
+      { name: 'Card', file: 'b.pc', importAlias: 'b', props: [], variants: [], slots: [] },
+    ],
+  };
+  let injectQualifiedTree = false;
+  const studioWithTree = new Proxy(studio, {
+    get(target, prop, receiver) {
+      if (prop === 'getState') {
+        return () => {
+          const st = target.getState();
+          if (!injectQualifiedTree) return st;
+          return {
+            ...st,
+            session: { ...st.session, pcTree: testPcTree },
+            stage: { ...st.stage, pcInterface: testPcInterface as never },
+          };
+        };
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const { host, currentVersion } = createRecordingHost();
+  const payloadHydrator = createCompiledPayloadHydrator();
+
+  // 1. R4-P1-06: Real `attachStudioSessionWs` delivers `command_applied { variations.preview }`
+  //    even while `'variations'` holds the preview lease!
+  const wsHandler: {
+    current:
+      | ((ev: { seq: number; rev: number; eventType: string; payload: Record<string, unknown> }) => void)
+      | null;
+  } = { current: null };
+  let resolveWsCompileB!: (val: unknown) => void;
+  let resolveRestoreA!: (val: unknown) => void;
+  let compileCount = 0;
+
+  const mockWsClient = {
+    connectLiveSocket(handlers: { onEvent?: typeof wsHandler.current }) {
+      wsHandler.current = handlers.onEvent ?? null;
+      return () => {};
+    },
+    async compilePcFile() {
+      compileCount += 1;
+      if (compileCount === 1) {
+        return await new Promise((r) => {
+          resolveRestoreA = r;
+        });
+      }
+      return await new Promise((r) => {
+        resolveWsCompileB = r;
+      });
+    },
+    async describeExplorations() {
+      return {
+        engines: [
+          {
+            targetId: 'html',
+            availability: 'available',
+            controls: [],
+            steering: { supportsSelectionScope: true },
+          },
+        ],
+      };
+    },
+    async startExploration(req: { steering?: { selection?: { nodeId?: string; sourceFile?: string } } }) {
+      capturedSteering = req.steering?.selection ?? null;
+      return { explorationId: 'exp-q', runId: 'run-q' };
+    },
+    async getExploration() {
+      return { explorationId: 'exp-q', runs: [], candidates: {}, favorites: [] };
+    },
+  } as unknown as DotworkSessionClient;
+
+  let capturedSteering: { nodeId?: string; sourceFile?: string } | null = null;
+  let historyActive = false;
+
+  const previewLease = createCanvasPreviewLease({
+    studio,
+    payloadHydrator,
+    getSessionClient: () => mockWsClient,
+    getHost: () => host,
+    getActivePcPath: () => 'screen.pc',
+    isHistoryReelActive: () => historyActive,
+  });
+
+  const testRegistry = new RenderEngineRegistry();
+  testRegistry.register({
+    targetId: 'html',
+    displayName: 'HTML',
+    capabilities: { supportsNodeRects: true },
+    describeCompiledPayload: () => null,
+  } as never);
+  const disconnectWs = attachStudioSessionWs({
+    sessionClient: mockWsClient,
+    getState: () => studio.getState(),
+    studio,
+    getProject: () => project,
+    getHost: () => host,
+    setHost: () => {},
+    getSurfaceElement: () => null,
+    findActiveCanvas: () => null,
+    engineRegistry: testRegistry,
+    signalBus: { emit() {}, subscribe() { return () => {}; } } as never,
+    compiledOutputCache: new Map(),
+    isDragLocked: () => false,
+    pushBufferedCommand: () => {},
+    getLiveCssOverlay: () => null,
+    getDraggingControls: () => new Set(),
+    getPendingEngineSnapshotMap: () => new Map(),
+    syncSnapshotIntoMachine: () => {},
+    notifySessionMutated: () => {},
+    isHistoryModeActive: () => historyActive,
+    isCanvasPreviewActive: () => previewLease.isActive(),
+    getCanvasPreviewOwner: () => previewLease.getOwner(),
+    onLiveUpdateDuringPreview: () => previewLease.markLiveDirty(),
+    payloadHydrator,
+  });
+
+  studio.contexts.session.in.stagingUpdated({
+    staging: {
+      baseRev: 1,
+      previewingId: null,
+      proposals: [
+        {
+          id: 'stg-1',
+          label: 'Warm Pass',
+          rationale: 'Warmer palette',
+          patch: { setParams: { warmth: 0.9 } },
+        },
+      ],
+    } as never,
+  });
+
+  const variations = createVariationsGalleryController({
+    studio: studioWithTree,
+    payloadHydrator,
+    previewLease,
+    getSessionClient: () => mockWsClient,
+    getHost: () => host,
+    getActivePcPath: () => 'screen.pc',
+    isHistoryReelActive: () => historyActive,
+    onPreviewVariation: async (id) => {
+      // Simulate real server emitting `command_applied { variations.preview }` over WS!
+      wsHandler.current?.({
+        seq: id ? 10 : 11,
+        rev: 1,
+        eventType: 'command_applied',
+        payload: {
+          command: 'variations.preview',
+          origin: 'designer',
+          params: { variationId: id },
+        },
+      });
+    },
+    onKeepVariation: async () => undefined,
+    onDismissVariations: async () => {},
+    onRecordRecentEdit: () => {},
+  });
+
+  // Preview via shared tray/gallery method -> WS `variations.preview` MUST NOT be dropped!
+  await variations.previewStagingVariation('stg-1');
+  assert.equal(previewLease.getOwner(), 'variations');
+  assert.equal(
+    studio.getState().session.staging.previewingId,
+    'stg-1',
+    'R4-P1-06: real attachStudioSessionWs MUST apply variations.preview while variations lease is active',
+  );
+  await previewLease.ensureLive();
+  assert.equal(
+    studio.getState().session.staging.previewingId,
+    null,
+    'R4-P1-06: ensureLive() clears tray/gallery staging preview back to null',
+  );
+
+  // 2. R4-P1-07: Variations MUST refuse to open while History Reel is active
+  historyActive = true;
+  assert.equal(
+    variations.open(),
+    false,
+    'R4-P1-07: Variations MUST NOT open over an active History Reel playhead',
+  );
+  historyActive = false;
+
+  // 3. R4-P1-02: Duplicate imported component names (`a.Card` and `b.Card`) resolve `b.pc`!
+  injectQualifiedTree = true;
+  studio.contexts.session.in.stagingUpdated({ staging: { proposals: [], previewingId: null } as never });
+  studio.actions.selectEntity('inst-b-card', { mode: 'replace' });
+  variations.open({ autoRoll: true });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.deepEqual(
+    capturedSteering,
+    { nodeId: 'Card', label: 'Card', sourceFile: 'b.pc' },
+    'R4-P1-02: selecting `b.Card` MUST steer to `b.pc`, never `a.pc`',
+  );
+  variations.close();
+  injectQualifiedTree = false;
+
+  // 4. R4-P1-05: Superseded live restore MUST await winning WS compile B before `ensureLive()` returns `{ ok: true }`!
+  payloadHydrator.apply({
+    compiled: { payload: { version: 'V1' } },
+    pcPath: 'screen.pc',
+    projectId: project.id,
+    host,
+    state: studio.getState(),
+    studio,
+  });
+  payloadHydrator.apply({
+    compiled: { payload: { version: 'V2' } },
+    pcPath: 'screen.pc',
+    projectId: project.id,
+    host,
+    state: studio.getState(),
+    studio,
+  });
+  const compare = createCanvasCompareController({
+    studio,
+    payloadHydrator,
+    previewLease,
+    getSessionClient: () => mockWsClient,
+    getHost: () => host,
+    getActivePcPath: () => 'screen.pc',
+    isHistoryReelActive: () => false,
+  });
+  assert.equal(compare.startHold(), true);
+  assert.equal(currentVersion(), 'V1');
+  previewLease.markLiveDirty();
+
+  // Start Export ensureLive() -> launches Restore A (compileCount === 1)
+  let ensureSettled = false;
+  const ensurePromise = previewLease.ensureLive().then((r) => {
+    ensureSettled = true;
+    return r;
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(compileCount, 1);
+
+  // While Restore A is pending, WS delivers `pc_updated` -> launches WS compile B (compileCount === 2, advances hydrator gen!)
+  wsHandler.current?.({
+    seq: 20,
+    rev: 3,
+    eventType: 'pc_updated',
+    payload: { path: 'screen.pc', streaming: false },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(compileCount, 2);
+
+  // Restore A resolves FIRST while WS compile B is STILL pending -> ensureLive() MUST NOT resolve yet!
+  resolveRestoreA({ targetId: 'html', payload: { version: 'Live1' }, nodes: [], diagnostics: [] });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(
+    ensureSettled,
+    false,
+    'R4-P1-05: ensureLive() MUST wait for superseding WS compile B instead of capturing Before!',
+  );
+  assert.equal(currentVersion(), 'V1');
+
+  // Now WS compile B resolves -> paints Live2, THEN ensureLive() resolves `{ ok: true }`!
+  resolveWsCompileB({ targetId: 'html', payload: { version: 'Live2' }, nodes: [], diagnostics: [] });
+  const ensureOutcome = await ensurePromise;
+  assert.equal(ensureOutcome.ok, true);
+  assert.equal(
+    currentVersion(),
+    'Live2',
+    'R4-P1-05: host MUST have Live2 painted before ensureLive() returns ok',
+  );
+
+  compare.dispose();
+  variations.dispose();
+  disconnectWs();
   studio.dispose();
 });
