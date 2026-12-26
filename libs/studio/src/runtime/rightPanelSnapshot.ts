@@ -1441,9 +1441,13 @@ export function buildRightPanelSnapshot(env: StudioMountEnv): RightPanelSnapshot
     };
   });
   const pageColorTokens = extractColorTokenSwatches(pcInterface).slice(0, 18);
-  const tokenFileByName = new Map<string, string>();
+  // Resolve canonical declaring file + authored token name from the server's semantic graph (`R3-P1-05`).
+  // Never guess `activeEntryFile` + CSS alias-prefixed display name (`t-accent`) — hide lock when unresolved.
+  const tokenOriginByName = new Map<string, { file: string; declaredName: string }>();
   for (const tok of pcInterface?.tokens ?? []) {
-    if (tok.name && tok.file) tokenFileByName.set(tok.name, tok.file);
+    if (tok.name && tok.file && tok.declaredName) {
+      tokenOriginByName.set(tok.name, { file: tok.file, declaredName: tok.declaredName });
+    }
   }
   const pageOverview: PageOverviewData | null =
     !isMultiSelect &&
@@ -1459,12 +1463,10 @@ export function buildRightPanelSnapshot(env: StudioMountEnv): RightPanelSnapshot
             height: a.height,
           })),
           swatches: pageColorTokens.map((t) => {
+            const origin = tokenOriginByName.get(t.name);
             const lockPath =
-              env.onToggleFieldLock && hasSessionClient
-                ? buildPcTokenLockPath(
-                    tokenFileByName.get(t.name) ?? activeEntryFile ?? project.pcPath ?? 'tokens.pc',
-                    t.name,
-                  )
+              env.onToggleFieldLock && hasSessionClient && origin
+                ? buildPcTokenLockPath(origin.file, origin.declaredName)
                 : null;
             const locked = lockPath
               ? resolveFieldLockStatus(st.session.fieldLocks, lockPath).locked

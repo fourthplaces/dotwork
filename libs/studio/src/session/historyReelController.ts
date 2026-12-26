@@ -1,7 +1,16 @@
 // Pure zero-React History Reel controller wrapping Tinkertank `historyReel.machine`.
 
 import { renderHtmlComponentPreviewSvg, type HtmlCssOutput } from '@dotwork/html-host';
-import type { CompiledMountArtifact, RendererCommand, StageHost } from '@dotwork/stage-protocol';
+import type {
+  CompiledMountArtifact,
+  RenderEngineRegistry,
+  RendererCommand,
+  StageHost,
+} from '@dotwork/stage-protocol';
+import { selectActiveProject } from '../app/selectors.ts';
+import type { StudioRuntime } from '../studio/studioRuntime.ts';
+import type { CanvasPreviewRestoreResult } from './canvasPreviewLease.ts';
+import type { CompiledPayloadHydrator } from './compiledPayload.ts';
 import {
   buildDraftPickForState,
   deriveBeatMagnitudes,
@@ -88,6 +97,10 @@ export interface HistoryReelController {
   readonly actions: HistoryReelActions;
   getSnapshot(): HistoryReelSnapshot;
   isActive(): boolean;
+  /** Exit History Mode (if active) and await authoritative live canvas restoration. */
+  dismissAndWaitForLive(): Promise<CanvasPreviewRestoreResult>;
+  /** Await any in-flight live hydration from a recent History Mode exit. */
+  waitForLiveHydration(): Promise<CanvasPreviewRestoreResult>;
   subscribe(listener: () => void): () => void;
   setSessionClient(client: DotworkSessionClient | null): void;
   dispose(): void;
@@ -124,6 +137,9 @@ function renderCardPreview(output: HtmlCssOutput | null, componentName: string):
 
 export function createHistoryReelController(deps: {
   group?: MachineGroup;
+  studio?: StudioRuntime;
+  payloadHydrator?: CompiledPayloadHydrator;
+  engineRegistry?: RenderEngineRegistry;
   sessionClient: DotworkSessionClient | null;
   getHost: () => StageHost | null;
   getActiveCanvasPath: () => string | null;
@@ -138,10 +154,20 @@ export function createHistoryReelController(deps: {
 }): HistoryReelController {
   let sessionClient = deps.sessionClient;
   let renderedTapeIndex: number | null = null;
+  let inFlightExitHydrate: Promise<CanvasPreviewRestoreResult> | null = null;
+  let lastHydrateError: string | null = null;
+  let exitResolvers: Array<(res: CanvasPreviewRestoreResult) => void> = [];
   const beatPayloadCache = new Map<
     string,
     { payload: unknown; mountedArtifacts?: Record<string, CompiledMountArtifact> }
   >();
+
+  const flushExitResolvers = (res: CanvasPreviewRestoreResult) => {
+    if (exitResolvers.length === 0) return;
+    const pending = exitResolvers;
+    exitResolvers = [];
+    for (const resolve of pending) resolve(res);
+  };
 
   const sendToHost = (commands: readonly RendererCommand[]) => {
     const host = deps.getHost();
@@ -149,18 +175,70 @@ export function createHistoryReelController(deps: {
     for (const cmd of commands) host.send(cmd);
   };
 
-  const hydrateLiveCommitted = async (canvasPath: string | null, signal?: AbortSignal) => {
+  const hydrateLiveCommitted = async (
+    canvasPath: string | null,
+    signal?: AbortSignal,
+  ): Promise<CanvasPreviewRestoreResult> => {
     const client = sessionClient;
     const host = deps.getHost();
-    if (!client || !host || !canvasPath || signal?.aborted) return;
+    if (signal?.aborted) {
+      return { ok: false, error: 'History live restoration was aborted.' };
+    }
+    if (!client || !host || !canvasPath) {
+      return { ok: true };
+    }
+    const hydrator = deps.payloadHydrator;
+    const hydratorGen = hydrator ? hydrator.nextGen() : null;
     try {
-      const compiled = await client.compilePcFile(canvasPath);
-      if (signal?.aborted) return;
-      if (compiled && deps.getHost() === host) {
-        host.send({ kind: 'applyPayload', payload: compiled.payload });
+      // Bypass stale in-flight HTTP compile dedupe so exiting History ALWAYS reads fresh live state
+      const compiled = await client.compilePcFile(canvasPath, { bypassInFlight: true });
+      if (signal?.aborted) {
+        return { ok: false, error: 'History live restoration was aborted.' };
       }
-    } catch {
-      /* non-fatal */
+      if (!compiled) {
+        return {
+          ok: false,
+          error: 'Failed to restore live canvas from History: server returned no payload.',
+        };
+      }
+      if (deps.getHost() !== host) {
+        return { ok: true };
+      }
+      if (hydrator && deps.studio && hydratorGen !== null) {
+        if (!hydrator.isCurrent(hydratorGen)) {
+          return { ok: true };
+        }
+        const st = deps.studio.getState();
+        const project = selectActiveProject(st);
+        const targetId = project?.targetId ?? st.session.pcTree?.target ?? null;
+        const plugin =
+          targetId && deps.engineRegistry ? (deps.engineRegistry.get(targetId) ?? null) : null;
+        hydrator.apply({
+          compiled,
+          pcPath: canvasPath,
+          projectId: st.workspace.openProjectId ?? '',
+          plugin,
+          host,
+          state: st,
+          studio: deps.studio,
+          attachPcPathToPayload: true,
+        });
+      } else {
+        if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
+          host.send({ kind: 'updateMountedArtifacts', artifacts: compiled.mountedArtifacts });
+        }
+        const payload =
+          compiled.payload &&
+          typeof compiled.payload === 'object' &&
+          !Array.isArray(compiled.payload)
+            ? { ...(compiled.payload as Record<string, unknown>), pcPath: canvasPath }
+            : compiled.payload;
+        host.send({ kind: 'applyPayload', payload });
+      }
+      return { ok: true };
+    } catch (err) {
+      const msg = `Failed to restore live canvas from History: ${err instanceof Error ? err.message : String(err)}`;
+      return { ok: false, error: msg };
     }
   };
 
@@ -363,7 +441,17 @@ export function createHistoryReelController(deps: {
 
     async hydrateLive(canvasPath, signal) {
       renderedTapeIndex = null;
-      await hydrateLiveCommitted(canvasPath ?? deps.getActiveCanvasPath(), signal);
+      const promise = hydrateLiveCommitted(canvasPath ?? deps.getActiveCanvasPath(), signal);
+      inFlightExitHydrate = promise;
+      const res = await promise;
+      if (inFlightExitHydrate === promise) {
+        inFlightExitHydrate = null;
+      }
+      lastHydrateError = res.ok ? null : res.error;
+      flushExitResolvers(res);
+      if (!res.ok) {
+        throw new Error(res.error);
+      }
     },
 
     async prepareCommit(opts, signal) {
@@ -532,12 +620,49 @@ export function createHistoryReelController(deps: {
     ctx.in.activeTakesSynced({ takes: [], refs: {} });
   }
 
+  const waitForLiveHydration = async (): Promise<CanvasPreviewRestoreResult> => {
+    if (inFlightExitHydrate) {
+      return inFlightExitHydrate;
+    }
+    if (lastHydrateError !== null) {
+      const retry = hydrateLiveCommitted(deps.getActiveCanvasPath());
+      inFlightExitHydrate = retry;
+      const res = await retry;
+      if (inFlightExitHydrate === retry) inFlightExitHydrate = null;
+      lastHydrateError = res.ok ? null : res.error;
+      return res;
+    }
+    return { ok: true };
+  };
+
+  const dismissAndWaitForLive = async (): Promise<CanvasPreviewRestoreResult> => {
+    if (!ctx.views.state().active) {
+      return waitForLiveHydration();
+    }
+    const done = new Promise<CanvasPreviewRestoreResult>((resolve) => {
+      exitResolvers.push(resolve);
+    });
+    ctx.in.exitRequested();
+    // If the state transition did not launch `hydrateLive` synchronously (already inactive), settle now
+    if (!ctx.views.state().active && !inFlightExitHydrate && exitResolvers.length > 0) {
+      const res = await waitForLiveHydration();
+      flushExitResolvers(res);
+      return res;
+    }
+    return done;
+  };
+
   const actions: HistoryReelActions = {
     async enterHistoryMode(opts) {
       if (!sessionClient) {
         deps.onNotice?.('error', 'History Mode requires an active Studio session.');
         return;
       }
+      lastHydrateError = null;
+      flushExitResolvers({
+        ok: false,
+        error: 'History Mode was re-entered before live restore completed.',
+      });
       const canvasPath = opts?.canvasPath ?? deps.getActiveCanvasPath();
       const elementScope = opts?.elementTarget ? { ...opts.elementTarget, beatIds: [] } : null;
       ctx.in.enterRequested({
@@ -547,7 +672,7 @@ export function createHistoryReelController(deps: {
       });
     },
     async exitHistoryMode() {
-      ctx.in.exitRequested();
+      await dismissAndWaitForLive();
     },
     seekToIndex(rawIndex) {
       ctx.in.seeked({ index: Math.max(0, Math.floor(rawIndex)) });
@@ -626,6 +751,8 @@ export function createHistoryReelController(deps: {
     actions,
     getSnapshot,
     isActive: () => ctx.views.state().active,
+    dismissAndWaitForLive,
+    waitForLiveHydration,
     subscribe(listener) {
       const u1 = ctx.subscribeView('state', listener);
       const u2 = ctx.subscribeView('activeTakes', listener);
@@ -645,6 +772,7 @@ export function createHistoryReelController(deps: {
       }
     },
     dispose() {
+      flushExitResolvers({ ok: false, error: 'History controller disposed before live restore finished.' });
       ctx.dispose();
       ownedGroup?.dispose();
     },

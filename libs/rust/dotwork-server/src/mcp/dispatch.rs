@@ -712,8 +712,8 @@ pub async fn dispatch_session_tool(
         "session_pc_interface" => {
             let sid = str_arg("sessionId")?;
             let entry = args.get("entry").and_then(Value::as_str);
-            let iface = store.pc_interface(&sid, entry)?;
-            Ok(ToolReply::json(&json!(iface)))
+            let iface = store.pc_interface_json(&sid, entry)?;
+            Ok(ToolReply::json(&iface))
         }
         "session_pc_eval" => {
             let sid = str_arg("sessionId")?;

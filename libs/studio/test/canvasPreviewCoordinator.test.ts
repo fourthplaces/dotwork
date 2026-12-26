@@ -15,9 +15,10 @@ import {
 import { buildStageSessionSyncEvent } from '../src/domains/stage/sessionSyncHelper.ts';
 import { createCanvasCompareController } from '../src/session/canvasCompareController.ts';
 import { createCanvasPreviewLease } from '../src/session/canvasPreviewLease.ts';
-import type { DotworkSessionClient } from '../src/session/client.ts';
+import { DotworkSessionClient } from '../src/session/client.ts';
 import { createCodeExportDrawerController } from '../src/session/codeExportDrawerController.ts';
 import { createCompiledPayloadHydrator } from '../src/session/compiledPayload.ts';
+import { createHistoryReelController } from '../src/session/historyReelController.ts';
 import { createVariationsGalleryController } from '../src/session/variationsGalleryController.ts';
 import { createStudioRuntime } from '../src/studio/studioRuntime.ts';
 
@@ -399,5 +400,306 @@ test('R2-P1-03 + R2-P1-09: early Compare release during pending getHistoryBeats 
 
   unbind();
   compare.dispose();
+  studio.dispose();
+});
+
+test('R3-P1-01 & R3-P1-03: fast Compare release bypasses stale in-flight compile, and HTTP 500 blocks fake live PNG export', async () => {
+  const project = makeProject();
+  const studio = createStudioRuntime();
+  studio.actions.appOpened({ projectId: project.id, projects: [project] });
+  const { host, currentVersion } = createRecordingHost();
+  const payloadHydrator = createCompiledPayloadHydrator();
+
+  // Seed clean V1 -> V2 compare pair + server sessionHistory so Compare is available even while V3 compiles
+  studio.contexts.stage.in.sessionSynced(
+    buildStageSessionSyncEvent(
+      {
+        rev: 2,
+        history: [
+          { id: 'b1', rev: 1, atMs: 100, label: 'Init', by: 'user', author: 'user' },
+          { id: 'b2', rev: 2, atMs: 200, label: 'Edit', by: 'user', author: 'user' },
+        ],
+      } as never,
+      'http://127.0.0.1:0/sessions/test',
+    ),
+  );
+  payloadHydrator.apply({
+    compiled: { payload: { version: 'V1' } },
+    pcPath: 'screen.pc',
+    projectId: project.id,
+    host,
+    state: studio.getState(),
+    studio,
+  });
+  payloadHydrator.apply({
+    compiled: { payload: { version: 'V2' } },
+    pcPath: 'screen.pc',
+    projectId: project.id,
+    host,
+    state: studio.getState(),
+    studio,
+  });
+  assert.equal(currentVersion(), 'V2');
+
+  let resolveV3!: (res: Response) => void;
+  let resolveV4!: (res: Response) => void;
+  let compileHttpCalls = 0;
+  let force500 = false;
+  const fetchImpl = (async (url: string) => {
+    if (String(url).includes('/history/beats')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          liveBeatId: 'b2',
+          refs: { main: 'b2' },
+          beats: [
+            { id: 'b1', rev: 1, atMs: 100, label: 'Beat 1', author: 'user', kind: 'commit' },
+            { id: 'b2', rev: 2, atMs: 200, label: 'Beat 2', author: 'user', kind: 'commit', parentId: 'b1' },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    compileHttpCalls += 1;
+    if (force500) {
+      return new Response('boom', { status: 500 });
+    }
+    if (compileHttpCalls === 1) {
+      return await new Promise<Response>((r) => {
+        resolveV3 = r;
+      });
+    }
+    return await new Promise<Response>((r) => {
+      resolveV4 = r;
+    });
+  }) as unknown as typeof fetch;
+
+  const client = new DotworkSessionClient({
+    endpoint: 'http://127.0.0.1:0/sessions/test',
+    fetchImpl,
+  });
+
+  const previewLease = createCanvasPreviewLease({
+    studio,
+    payloadHydrator,
+    getSessionClient: () => client,
+    getHost: () => host,
+    getActivePcPath: () => 'screen.pc',
+  });
+  const compare = createCanvasCompareController({
+    studio,
+    payloadHydrator,
+    previewLease,
+    getSessionClient: () => client,
+    getHost: () => host,
+    getActivePcPath: () => 'screen.pc',
+    isHistoryReelActive: () => false,
+  });
+
+  // 1. Live V3 compile starts (marks cache stale as wsSessionSync does) while HTTP #1 is pending
+  payloadHydrator.markLivePatched('screen.pc');
+  const v3Gen = payloadHydrator.nextGen();
+  const v3Promise = client.compilePcFile('screen.pc', { bypassInFlight: true });
+
+  // 2. Fast Compare tap & release BEFORE HTTP #1 resolves -> MUST issue fresh HTTP #2 (NOT coalesce onto #1!)
+  assert.equal(compare.startHold(), true);
+  compare.endHold();
+  assert.equal(compileHttpCalls, 2, 'R3-P1-01: authoritative restore MUST bypass older in-flight HTTP compile');
+
+  // Resolve HTTP #1 (V3) first (its hydrator gen was invalidated by acquire), then resolve HTTP #2 (V4)
+  resolveV3(
+    new Response(
+      JSON.stringify({ ok: true, compiled: { targetId: 'html', payload: { version: 'V3' }, nodes: [], diagnostics: [] } }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    ),
+  );
+  await v3Promise;
+  assert.equal(payloadHydrator.isCurrent(v3Gen), false);
+
+  resolveV4(
+    new Response(
+      JSON.stringify({ ok: true, compiled: { targetId: 'html', payload: { version: 'V4' }, nodes: [], diagnostics: [] } }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    ),
+  );
+  await previewLease.whenSettled();
+  assert.equal(currentVersion(), 'V4', 'R3-P1-01: host settles on fresh V4, never stuck on V2 or V3');
+
+  // 3. R3-P1-03: Enter Compare, mark live dirty, return HTTP 500 during Export -> MUST fail Export!
+  payloadHydrator.apply({
+    compiled: { payload: { version: 'V5' } },
+    pcPath: 'screen.pc',
+    projectId: project.id,
+    host,
+    state: studio.getState(),
+    studio,
+  });
+  assert.equal(compare.startHold(), true);
+  assert.equal(currentVersion(), 'V4');
+  payloadHydrator.markLivePatched('screen.pc');
+  previewLease.markLiveDirty();
+  force500 = true;
+
+  let captureCalls = 0;
+  const exportDrawer = createCodeExportDrawerController({
+    studio,
+    engineRegistry: new RenderEngineRegistry(),
+    getSessionClient: () => client,
+    getHost: () => host,
+    getActivePcPath: () => 'screen.pc',
+    exportDotwork: async () => null,
+    capturePreviewPngAsync: async () => {
+      captureCalls += 1;
+      return 'data:image/png;base64,iVBORw0KGgo=';
+    },
+    ensureLiveCanvas: () => previewLease.ensureLive(),
+  });
+  exportDrawer.open('frame:png');
+  await new Promise((r) => setTimeout(r, 25));
+
+  assert.equal(captureCalls, 0, 'R3-P1-03: failed live restore MUST block PNG capture');
+  const exportView = exportDrawer.getSnapshot();
+  assert.equal(exportView.loading, false, 'R3-P1-03: drawer MUST exit loading on failed restore');
+  assert.ok(exportView.errorText.includes('Failed to restore live canvas'), exportView.errorText);
+
+  exportDrawer.dispose();
+  compare.dispose();
+  studio.dispose();
+});
+
+test('R3-P1-02 & R3-P1-04: Export awaits History Reel live hydration, and staging preview enrolls in coordinator', async () => {
+  const project = makeProject();
+  const studio = createStudioRuntime();
+  studio.actions.appOpened({ projectId: project.id, projects: [project] });
+  const { host, currentVersion } = createRecordingHost();
+  const payloadHydrator = createCompiledPayloadHydrator();
+
+  let resolveHistoryLive!: (val: unknown) => void;
+  const mockClient = {
+    async getHistoryBeats() {
+      return {
+        liveBeatId: 'b2',
+        refs: { main: 'b2' },
+        beats: [
+          { id: 'b1', rev: 1, atMs: 100, label: 'Beat 1', author: 'user', kind: 'commit' },
+          { id: 'b2', rev: 2, atMs: 200, label: 'Beat 2', author: 'user', kind: 'commit', parentId: 'b1' },
+        ],
+      };
+    },
+    async getHistoryPatchTape() {
+      return { initialOutput: null, steps: [] };
+    },
+    async compileHistoryBeat(beatId: string) {
+      return { payload: { version: `History-${beatId}` }, mountedArtifacts: {} };
+    },
+    async compilePcFile() {
+      return await new Promise((resolve) => {
+        resolveHistoryLive = resolve;
+      });
+    },
+  } as unknown as DotworkSessionClient;
+
+  const historyReel = createHistoryReelController({
+    group: studio.group,
+    studio,
+    payloadHydrator,
+    sessionClient: mockClient,
+    getHost: () => host,
+    getActiveCanvasPath: () => 'screen.pc',
+  });
+
+  const previewLease = createCanvasPreviewLease({
+    studio,
+    payloadHydrator,
+    getSessionClient: () => mockClient,
+    getHost: () => host,
+    getActivePcPath: () => 'screen.pc',
+    isHistoryReelActive: () => historyReel.isActive(),
+    dismissHistoryReel: () => historyReel.dismissAndWaitForLive(),
+    waitForHistoryHydration: () => historyReel.waitForLiveHydration(),
+  });
+
+  // 1. Enter History Reel and scrub to B1
+  await historyReel.actions.enterHistoryMode({ canvasPath: 'screen.pc' });
+  await new Promise((r) => setTimeout(r, 25));
+  historyReel.actions.seekToIndex(0);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(currentVersion(), 'History-b1');
+
+  // 2. Request PNG Export while History is active and live compile is delayed
+  let capturedVersion: string | null = null;
+  const exportDrawer = createCodeExportDrawerController({
+    studio,
+    engineRegistry: new RenderEngineRegistry(),
+    getSessionClient: () => mockClient,
+    getHost: () => host,
+    getActivePcPath: () => 'screen.pc',
+    exportDotwork: async () => null,
+    capturePreviewPngAsync: async () => {
+      capturedVersion = currentVersion();
+      return 'data:image/png;base64,iVBORw0KGgo=';
+    },
+    ensureLiveCanvas: () => previewLease.ensureLive(),
+  });
+  exportDrawer.open('frame:png');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(capturedVersion, null, 'R3-P1-02: Export MUST wait for History live hydration before capturing');
+
+  resolveHistoryLive({ targetId: 'html', payload: { version: 'Live-After-History' }, nodes: [], diagnostics: [] });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(
+    capturedVersion,
+    'Live-After-History',
+    'R3-P1-02: Export MUST capture restored live canvas, never historical Beat 1',
+  );
+
+  // 3. R3-P1-04: Staging AI variation preview enrolls in coordinator and restores baseline on ensureLive()
+  studio.contexts.session.in.stagingUpdated({
+    staging: {
+      baseRev: 1,
+      previewingId: null,
+      proposals: [
+        {
+          id: 'stg-1',
+          label: 'Warm Pass',
+          rationale: 'Warmer palette',
+          patch: {},
+        },
+      ],
+    } as never,
+  });
+  const previewHistory: Array<string | null> = [];
+  const variations = createVariationsGalleryController({
+    studio,
+    payloadHydrator,
+    previewLease,
+    getSessionClient: () => null,
+    getHost: () => host,
+    getActivePcPath: () => 'screen.pc',
+    onPreviewVariation: async (id) => {
+      previewHistory.push(id);
+      studio.contexts.session.in.stagingPreviewChanged({ previewingId: id });
+    },
+    onKeepVariation: async () => undefined,
+    onDismissVariations: async () => {},
+    onRecordRecentEdit: () => {},
+  });
+  variations.open();
+  variations.ctx.in.tilePreviewClicked({ id: 'stg-1' });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(previewLease.getOwner(), 'variations', 'R3-P1-04: staging preview MUST hold coordinator lease');
+  assert.deepEqual(previewHistory, ['stg-1']);
+
+  const ensureRes = await previewLease.ensureLive();
+  assert.equal(ensureRes.ok, true);
+  assert.deepEqual(
+    previewHistory,
+    ['stg-1', null],
+    'R3-P1-04: ensureLive() MUST clear staging variation preview baseline',
+  );
+
+  variations.dispose();
+  exportDrawer.dispose();
+  historyReel.dispose();
   studio.dispose();
 });

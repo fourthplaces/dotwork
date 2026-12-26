@@ -948,13 +948,16 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             entryStillExists &&
             !isHtmlCanvasNoOpUpdate(payload, activeEntryPath)
           ) {
+            // Mark cache stale BEFORE async compile so a fast Compare/Variations tap that
+            // invalidates `reqGen` before the HTTP response returns MUST recompile on release (`R3-P1-01`).
+            hydrator.markLivePatched(activeEntryPath);
             const reqGen = hydrator.nextGen();
             const expectedProjId = activeProj.id;
             const activePlugin = activeProj.targetId
               ? deps.engineRegistry.get(activeProj.targetId)
               : undefined;
             void sessionClient
-              .compilePcFile(activeEntryPath)
+              .compilePcFile(activeEntryPath, { bypassInFlight: true })
               .then((compiled) => {
                 if (disposed || !compiled || deps.getHost() !== host) return;
                 // Post-await preview fence (`R2-P1-02`): if Compare/Variations/History started while
@@ -985,13 +988,14 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             activeProj.engine === 'custom' ||
             Boolean(activeProj.targetId && deps.engineRegistry.get(activeProj.targetId)?.describeCompiledPayload))
         ) {
+          hydrator.markLivePatched(activeEntryPath);
           const reqGen = hydrator.nextGen();
           const expectedProjId = activeProj.id;
           const activePlugin = activeProj.targetId
             ? deps.engineRegistry.get(activeProj.targetId)
             : undefined;
           void sessionClient
-            .compilePcFile(activeEntryPath)
+            .compilePcFile(activeEntryPath, { bypassInFlight: true })
             .then((compiled) => {
               if (!compiled || disposed) return;
               if (deps.isHistoryModeActive?.() || deps.isCanvasPreviewActive?.()) {
@@ -1256,8 +1260,13 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
       }
 
       const host = deps.getHost();
-      if (deps.isHistoryModeActive?.()) {
-        deps.onLiveUpdateDuringHistoryMode?.();
+      if (deps.isHistoryModeActive?.() || deps.isCanvasPreviewActive?.()) {
+        if (deps.isHistoryModeActive?.()) {
+          deps.onLiveUpdateDuringHistoryMode?.();
+        }
+        const activePcPath = deps.getState().session.activePcPath ?? deps.getProject().pcPath;
+        if (activePcPath) deps.payloadHydrator?.markLivePatched(activePcPath);
+        deps.onLiveUpdateDuringPreview?.();
         return;
       }
       const projectId = deps.getProject().id;

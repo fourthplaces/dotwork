@@ -449,6 +449,7 @@ mod tests {
                     layer_id: Some("mid_1".into()),
                     region: None,
                     label: None,
+                    ..Default::default()
                 }
             ),
             Some(1)
@@ -462,6 +463,7 @@ mod tests {
                     layer_id: None,
                     region: None,
                     label: Some("traveler".into()),
+                    ..Default::default()
                 }
             ),
             Some(2)
@@ -480,6 +482,7 @@ mod tests {
                         height: 0.6,
                     }),
                     label: None,
+                    ..Default::default()
                 }
             ),
             Some(2)
@@ -498,6 +501,7 @@ mod tests {
                         height: 0.15,
                     }),
                     label: None,
+                    ..Default::default()
                 }
             ),
             Some(0)

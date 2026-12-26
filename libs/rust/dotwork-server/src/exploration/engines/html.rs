@@ -485,70 +485,90 @@ fn collect_element_sig(el: &paperclip::ast::ElementNode, out: &mut Vec<String>) 
 }
 
 /// Enforce selection-only scope on an existing multi-component `.pc` workspace:
-/// ONLY the named component in `selection.node_id` / `selection.label` may change; all other
-/// components in that file AND `theme.pc` / other files MUST remain byte-for-byte identical.
+/// ONLY the AST-exact named component in `selection.node_id` / `selection.label` (and optional
+/// `selection.source_file`) may change; all other components AND untouched files stay byte-identical.
+///
+/// Returns `(full_preview_files, modified_patch_files, matched_file)`.
 fn build_selection_scoped_patch(
     base_pc_files: &BTreeMap<String, String>,
     target_name: &str,
+    source_file_hint: Option<&str>,
     preset: &UiStylePreset,
     instruction: Option<&str>,
     slot: usize,
-) -> Result<BTreeMap<String, String>, String> {
+) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>, String), String> {
     let mut out = base_pc_files.clone();
-    let mut matched_file: Option<String> = None;
-
-    for (path, src) in base_pc_files {
-        if path == "theme.pc" {
-            continue;
-        }
-        if src.contains(&format!("component {target_name}")) {
-            matched_file = Some(path.clone());
-            break;
-        }
-    }
-
-    let Some(file_key) = matched_file else {
-        return Err(format!(
-            "Selection target component \"{target_name}\" not found in workspace `.pc` files."
-        ));
-    };
-
-    let original = &base_pc_files[&file_key];
-    let marker = format!("component {target_name}");
-    let start_idx = original
-        .find(&marker)
-        .ok_or_else(|| format!("Could not locate `{marker}`"))?;
-
-    // Find balanced closing brace of ONLY that component block so sibling components stay untouched!
-    let open_brace = original[start_idx..]
-        .find('{')
-        .map(|i| start_idx + i)
-        .ok_or_else(|| format!("Malformed component `{target_name}`"))?;
-    let bytes = original.as_bytes();
-    let mut depth = 0i32;
-    let mut end_idx = None;
-    for (idx, &b) in bytes.iter().enumerate().skip(open_brace) {
-        if b == b'{' {
-            depth += 1;
-        } else if b == b'}' {
-            depth -= 1;
-            if depth == 0 {
-                end_idx = Some(idx + 1);
+    let normalized_hint: Option<String> = source_file_hint.and_then(|raw| {
+        let mut s = raw.trim();
+        loop {
+            if let Some(rest) = s.strip_prefix('/') {
+                s = rest;
+            } else if let Some(rest) = s.strip_prefix("./") {
+                s = rest;
+            } else {
                 break;
             }
         }
-    }
-    let end_idx = end_idx.ok_or_else(|| format!("Unclosed component `{target_name}`"))?;
+        if s.is_empty() {
+            None
+        } else {
+            Some(s.to_string())
+        }
+    });
 
+    let find_exact_component =
+        |path: &str, src: &str| -> Option<(usize, usize, bool)> {
+            let doc = paperclip::parse_document(src, path).ok()?;
+            let comp = doc.components.iter().find(|c| c.name == target_name)?;
+            let start = comp.span.start;
+            let end = comp.span.end;
+            if start <= end
+                && end <= src.len()
+                && src.is_char_boundary(start)
+                && src.is_char_boundary(end)
+            {
+                Some((start, end, comp.is_public))
+            } else {
+                None
+            }
+        };
+
+    let matched: Option<(String, usize, usize, bool)> = if let Some(ref hint) = normalized_hint {
+        base_pc_files
+            .get(hint)
+            .and_then(|src| find_exact_component(hint, src).map(|(s, e, p)| (hint.clone(), s, e, p)))
+    } else {
+        base_pc_files
+            .iter()
+            .filter(|(path, _)| path.as_str() != "theme.pc" && path.as_str() != "tokens.pc")
+            .find_map(|(path, src)| {
+                find_exact_component(path, src).map(|(s, e, p)| (path.clone(), s, e, p))
+            })
+    };
+
+    let Some((file_key, start_idx, end_idx, is_public)) = matched else {
+        return Err(match normalized_hint {
+            Some(hint) => format!(
+                "Selection target component \"{target_name}\" not found in \"{hint}\"."
+            ),
+            None => format!(
+                "Selection target component \"{target_name}\" not found in workspace `.pc` files."
+            ),
+        });
+    };
+
+    let original = &base_pc_files[&file_key];
     let prefix_before_comp = &original[..start_idx];
     let suffix_after_comp = &original[end_idx..];
+    let pub_kw = if is_public { "public " } else { "" };
     let note = escape_pc_str(
         instruction
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(preset.label),
     );
     let updated_block = format!(
-        "component {target_name} {{\n  render div scopedRoot {{\n    style {{\n      backgroundColor: {surface}\n      color: {ink}\n      borderRadius: {rad}px\n      padding: 16px\n    }}\n    span variantLabel {{ text \"{lbl} · #{num} ({note})\" }}\n  }}\n}}",
+        "{pub_kw}component {target_name} {{\n  render div scopedRoot {{\n    style {{\n      backgroundColor: {surface}\n      color: {ink}\n      borderRadius: {rad}px\n      padding: 16px\n    }}\n    span variantLabel {{ text \"{lbl} · #{num} ({note})\" }}\n  }}\n}}",
+        pub_kw = pub_kw,
         surface = preset.surface,
         ink = preset.ink,
         rad = preset.radius_px,
@@ -567,8 +587,10 @@ fn build_selection_scoped_patch(
         return Err("Selection scope violation: edit leaked outside targeted component.".to_string());
     }
 
-    out.insert(file_key, next_src);
-    Ok(out)
+    out.insert(file_key.clone(), next_src.clone());
+    let mut patch_only = BTreeMap::new();
+    patch_only.insert(file_key.clone(), next_src);
+    Ok((out, patch_only, file_key))
 }
 
 /// Attempt real LLM-authored Paperclip HTML/CSS generation with up to 1 automatic
@@ -957,12 +979,13 @@ impl CreativeEngine for HtmlCreativeEngine {
                                 match build_selection_scoped_patch(
                                     &base_pc_files,
                                     target_comp,
+                                    sel.source_file.as_deref(),
                                     preset,
                                     instruction,
                                     slot,
                                 ) {
-                                    Ok(pc_files) => {
-                                        if let Ok(errs) = host.validate_pc_draft(&pc_files) {
+                                    Ok((preview_files, patch_files, matched_file)) => {
+                                        if let Ok(errs) = host.validate_pc_draft(&patch_files) {
                                             if !errs.is_empty() {
                                                 host.emit(EngineEvent::Failed {
                                                     slot,
@@ -974,7 +997,7 @@ impl CreativeEngine for HtmlCreativeEngine {
                                             }
                                         }
                                         let payload_bytes =
-                                            serde_json::to_vec(&pc_files).unwrap_or_default();
+                                            serde_json::to_vec(&preview_files).unwrap_or_default();
                                         let Ok(art) = host.write_artifact(
                                             &payload_bytes,
                                             &format!("html-scoped-{slot}.json"),
@@ -1000,11 +1023,7 @@ impl CreativeEngine for HtmlCreativeEngine {
                                                 controls: Self::default_controls(),
                                                 continuation: format!("ckpt:html:{}", art.digest),
                                                 draft_take_ref: None,
-                                                active_pc_path: pc_files
-                                                    .keys()
-                                                    .find(|k| !k.ends_with("theme.pc") && !k.ends_with("tokens.pc"))
-                                                    .or_else(|| pc_files.keys().next())
-                                                    .cloned(),
+                                                active_pc_path: Some(matched_file.clone()),
                                                 parent_candidate_id: base_ref
                                                     .as_ref()
                                                     .map(|b| b.candidate_id.clone()),
@@ -1014,12 +1033,8 @@ impl CreativeEngine for HtmlCreativeEngine {
                                                 locked_checkpoint: None,
                                             },
                                             doc_patch: Some(CandidateDocPatch {
-                                                active_pc_path: pc_files
-                                                    .keys()
-                                                    .find(|k| !k.ends_with("theme.pc") && !k.ends_with("tokens.pc"))
-                                                    .or_else(|| pc_files.keys().next())
-                                                    .cloned(),
-                                                pc_files,
+                                                active_pc_path: Some(matched_file),
+                                                pc_files: patch_files,
                                                 extra_text_files: BTreeMap::new(),
                                                 asset_digests: BTreeMap::new(),
                                                 active_target: Some("html".to_string()),

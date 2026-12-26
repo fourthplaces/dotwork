@@ -8,7 +8,8 @@
 //! - Executes `exploration_promote` as the SOLE atomic Undoable live-workspace commit.
 //! - Spawns exploration runs asynchronously so WebSocket / HTTP handlers never block.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -372,8 +373,9 @@ impl SessionStore {
         let s = &*guard;
         let mut pc_files = BTreeMap::new();
         for (rel, content) in s.workspace.text_map_under("pc/") {
-            let clean = rel.strip_prefix("pc/").unwrap_or(&rel).to_string();
-            pc_files.insert(clean, content);
+            // `text_map_under("pc/")` ALREADY yields canonical PC-relative paths
+            // (`card.pc` for `pc/card.pc`, `pc/card.pc` for `pc/pc/card.pc`). Never re-strip `pc/`.
+            pc_files.insert(rel, content);
         }
         Ok(WorkspaceBaseSnapshot {
             epoch: s.epoch,
@@ -408,13 +410,14 @@ impl SessionStore {
                 .unwrap_or_else(|| format!("Explore {candidate_id}@r{revision}")),
         );
         for (path, content) in &patch.pc_files {
-            let clean = path.trim_start_matches('/').trim_start_matches("pc/");
-            tx.ops.push(DocOp::PutText {
-                path: format!("pc/{clean}"),
-                content: content.clone(),
-                media_type: Some("text/x-paperclip".to_string()),
-                retention: Some(RetentionPolicy::Versioned),
-            });
+            if let Ok(clean) = normalize_pc_relative_path(path) {
+                tx.ops.push(DocOp::PutText {
+                    path: format!("pc/{clean}"),
+                    content: content.clone(),
+                    media_type: Some("text/x-paperclip".to_string()),
+                    retention: Some(RetentionPolicy::Versioned),
+                });
+            }
         }
         for (path, content) in &patch.extra_text_files {
             if let Some(norm) = normalize_extra_workspace_path(path) {
@@ -428,13 +431,14 @@ impl SessionStore {
         }
         for (asset_path, digest) in &patch.asset_digests {
             if let Some(art) = self.exploration.artifacts().get(workspace_id, digest) {
-                let clean = asset_path.trim_start_matches('/').trim_start_matches("assets/");
-                tx.ops.push(DocOp::PutBlob {
-                    path: format!("assets/{clean}"),
-                    bytes: art.bytes,
-                    media_type: Some(art.media_type),
-                    retention: Some(RetentionPolicy::Versioned),
-                });
+                if let Ok(clean) = normalize_asset_relative_path(asset_path) {
+                    tx.ops.push(DocOp::PutBlob {
+                        path: format!("assets/{clean}"),
+                        bytes: art.bytes,
+                        media_type: Some(art.media_type),
+                        retention: Some(RetentionPolicy::Versioned),
+                    });
+                }
             }
         }
 
@@ -696,17 +700,23 @@ impl SessionStore {
             }
 
             let mut tx = WorkspaceTransaction::new(author, "user", label);
-            let mut written_pc_files: Vec<(String, String)> = Vec::new();
             let mut touched_pc_paths: Vec<String> = Vec::new();
+            let mut seen_pc_paths: BTreeSet<String> = BTreeSet::new();
+            let mut seen_asset_paths: BTreeSet<String> = BTreeSet::new();
             let mut candidate_field_paths: Vec<crate::reconciler::FieldPath> = Vec::new();
 
             for (path, content) in &patch.pc_files {
-                let clean = path.trim_start_matches('/').trim_start_matches("pc/");
-                candidate_field_paths.push(crate::reconciler::FieldPath::pc_file(clean));
-                written_pc_files.push((clean.to_string(), content.clone()));
-                touched_pc_paths.push(clean.to_string());
+                let clean = normalize_pc_relative_path(path)?;
+                if !seen_pc_paths.insert(clean.clone()) {
+                    return Err(format!(
+                        "Refused promotion: duplicate normalized .pc path \"{clean}\"."
+                    ));
+                }
+                let ws_path = format!("pc/{clean}");
+                candidate_field_paths.push(crate::reconciler::FieldPath::from_workspace_path(&ws_path));
+                touched_pc_paths.push(clean);
                 tx.ops.push(DocOp::PutText {
-                    path: format!("pc/{clean}"),
+                    path: ws_path,
                     content: content.clone(),
                     media_type: Some("text/x-paperclip".to_string()),
                     retention: Some(RetentionPolicy::Versioned),
@@ -718,7 +728,7 @@ impl SessionStore {
                         "Refused promotion: invalid workspace file path \"{path}\"."
                     ));
                 };
-                candidate_field_paths.push(crate::reconciler::FieldPath::workspace_file(&norm));
+                candidate_field_paths.push(crate::reconciler::FieldPath::from_workspace_path(&norm));
                 tx.ops.push(DocOp::PutText {
                     path: norm,
                     content: content.clone(),
@@ -727,9 +737,16 @@ impl SessionStore {
                 });
             }
             for (asset_path, media_type, bytes) in resolved_assets {
-                let clean = asset_path.trim_start_matches('/').trim_start_matches("assets/");
+                let clean = normalize_asset_relative_path(&asset_path)?;
+                if !seen_asset_paths.insert(clean.clone()) {
+                    return Err(format!(
+                        "Refused promotion: duplicate normalized asset path \"assets/{clean}\"."
+                    ));
+                }
+                let ws_path = format!("assets/{clean}");
+                candidate_field_paths.push(crate::reconciler::FieldPath::from_workspace_path(&ws_path));
                 tx.ops.push(DocOp::PutBlob {
-                    path: format!("assets/{clean}"),
+                    path: ws_path,
                     bytes,
                     media_type: Some(media_type),
                     retention: Some(RetentionPolicy::Versioned),
@@ -740,7 +757,7 @@ impl SessionStore {
             let pre_commit_meta = s.capture_meta();
             let mut staged_pc_entries = s.pc_entries.clone();
             if let Some(ref active_pc) = patch.active_pc_path {
-                let clean = active_pc.trim_start_matches('/').trim_start_matches("pc/");
+                let clean = normalize_pc_relative_path(active_pc)?;
                 let target = patch
                     .active_target
                     .clone()
@@ -754,7 +771,7 @@ impl SessionStore {
                 } else {
                     staged_pc_entries.push(PcEntrypoint {
                         id: clean.trim_end_matches(".pc").to_string(),
-                        path: clean.to_string(),
+                        path: clean,
                         target,
                         label: candidate.label.clone(),
                         active: true,
@@ -772,22 +789,14 @@ impl SessionStore {
                 candidate_field_paths.push(crate::reconciler::FieldPath::parse(&meta_path));
             }
 
-            // Enforce active reconciler FieldLocks & leases (`R2-P1-10`)
+            // Enforce active reconciler FieldLocks & leases across ALL tx.ops + metadata (`R2-P1-10`, `R3-P1-06`)
             let now_ms = crate::observe::now_epoch_ms();
-            let blocking_paths = s.reconciler.blocking_paths_for_actor(Some(author), now_ms);
-            for fp in &candidate_field_paths {
-                if let Some(blocker) = blocking_paths.iter().find(|b| b.conflicts_with(fp)) {
-                    return Err(format!(
-                        "Promotion blocked by active lock on `{}` (conflicts with `{}`).",
-                        blocker.0.join("/"),
-                        fp.0.join("/")
-                    ));
-                }
-            }
+            s.reconciler
+                .check_paths_authorized(author, None, &candidate_field_paths, now_ms)?;
 
-            // Acquire persist lock & verify prior disk fps for disk-backed sessions before mutating
+            // Acquire persist lock, verify CAS generation & prior disk fps BEFORE mutating (`R3-P0-01`)
             let will_flush_pc =
-                s.source_path.is_some() && !s.is_archive_session() && !written_pc_files.is_empty();
+                s.source_path.is_some() && !s.is_archive_session() && !touched_pc_paths.is_empty();
             let persist_dir = if will_flush_pc {
                 s.draft_persist_anchor()
                     .map(|root| super::live_draft::live_draft_persist_dir(root))
@@ -795,7 +804,9 @@ impl SessionStore {
                 None
             };
             let held_persist_lock = if let Some(ref dir) = persist_dir {
-                Some(crate::history_engine::persist::acquire_persist_lock(dir)?)
+                let lock = crate::history_engine::persist::acquire_persist_lock(dir)?;
+                self.verify_persisted_generation_for_write(s, dir)?;
+                Some((dir.clone(), lock))
             } else {
                 None
             };
@@ -805,7 +816,7 @@ impl SessionStore {
                     .iter()
                     .map(|clean| format!("pc/{clean}"))
                     .collect();
-                let pre_fps: std::collections::BTreeMap<String, String> = pc_ws_paths
+                let pre_fps: BTreeMap<String, String> = pc_ws_paths
                     .iter()
                     .filter_map(|p| s.observed_pc_disk_fp(p).map(|fp| (p.clone(), fp)))
                     .collect();
@@ -833,29 +844,103 @@ impl SessionStore {
                 }
             };
             s.rev = commit.rev;
-            let report = s.run_reactors(
+            // Authorize ALL reactor-induced metadata & derived doc writes against active locks/leases (`R3-P1-06`)
+            let (report, _derived_doc_paths) = match s.run_candidate_reactors_and_authorize_with_derived(
                 &self.reactors,
                 &commit.changed_paths,
                 WorkspaceChangeReason::Commit,
-            );
-            if will_flush_pc {
-                if let Err(err) = s.persist_pc_changes_to_disk_checked(
-                    &written_pc_files,
-                    &[],
-                    &allowed_roots,
-                    verified_prior_fps.as_ref(),
-                    &pre_mutation_tree_sha,
-                    held_persist_lock.as_ref(),
-                ) {
+                &pre_commit_meta,
+                Some(author),
+                None,
+                true,
+            ) {
+                Ok(pair) => pair,
+                Err(err) => {
                     s.restore_rollback_snapshot(rollback_snap);
-                    return Err(format!("Failed to persist promoted .pc files to disk: {err}"));
+                    return Err(err);
                 }
-                if let (Some(ref dir), Some(ref lock)) = (persist_dir.as_ref(), held_persist_lock.as_ref()) {
-                    if let Err(err) = self.persist_live_draft_store_full_with_held_lock(s, dir, lock) {
-                        s.restore_rollback_snapshot(rollback_snap);
-                        return Err(format!("Failed to persist promoted history CAS: {err}"));
+            };
+            if will_flush_pc {
+                // Two-store atomic commit (`R3-P0-01`, `.fractal/FLOOR.md` settled ruling):
+                // Hold `disk_guard` open through CAS head rename (`tx_id` commit marker).
+                // On any CAS error before head rename, roll back BOTH disk AND memory cleanly!
+                static PROMOTE_TX_SEQ: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(1);
+                let tx_id = format!(
+                    "promote-{}-{}-{}",
+                    std::process::id(),
+                    crate::observe::now_epoch_ms(),
+                    PROMOTE_TX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                );
+                let cas_commit_marker = match held_persist_lock {
+                    Some((ref dir, ref lock)) => {
+                        match crate::history_engine::persist::next_head_generation_strict(dir) {
+                            Ok(target_gen) => Some(crate::sessions::DiskTxCasCommitMarker {
+                                cas_dir: lock.dir().to_string_lossy().to_string(),
+                                target_generation: target_gen,
+                                tx_id: tx_id.clone(),
+                            }),
+                            Err(err) => {
+                                s.restore_rollback_snapshot(rollback_snap);
+                                return Err(err);
+                            }
+                        }
                     }
+                    None => None,
+                };
+                let empty_non_pc: BTreeMap<String, PathBuf> = BTreeMap::new();
+                let empty_deletes: BTreeSet<String> = BTreeSet::new();
+                let (prepared_disk_commit, disk_guard) =
+                    match super::live_draft::flush_main_commit_to_disk_two_phase(
+                        s,
+                        &commit.changed_paths,
+                        &empty_non_pc,
+                        &allowed_roots,
+                        true,
+                        None,
+                        &empty_deletes,
+                        verified_prior_fps.as_ref(),
+                        cas_commit_marker,
+                        &pre_mutation_tree_sha,
+                        &pre_commit_meta,
+                        held_persist_lock.as_ref().map(|(_, lock)| lock),
+                    ) {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            s.restore_rollback_snapshot(rollback_snap);
+                            return Err(format!("Failed to persist promoted .pc files to disk: {err}"));
+                        }
+                    };
+
+                let cas_warn = if let Some((ref dir, ref lock)) = held_persist_lock {
+                    match self.persist_live_draft_store_full_with_held_lock_and_tx(
+                        s,
+                        dir,
+                        lock,
+                        Some(&tx_id),
+                    ) {
+                        Ok(warn) => warn,
+                        Err(err) => {
+                            let rb_err = match disk_guard.rollback(format!(
+                                "Failed to persist promoted history CAS after disk staging: {err}"
+                            )) {
+                                Err(e) => e,
+                                Ok(_) => err,
+                            };
+                            s.restore_rollback_snapshot(rollback_snap);
+                            return Err(format!("Failed to persist promoted history CAS: {rb_err}"));
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                if held_persist_lock.is_some() {
+                    let _ = disk_guard.finalize_after_cas_commit(cas_warn.is_none());
+                } else {
+                    let _ = disk_guard.finalize_disk_only();
                 }
+                let _ = prepared_disk_commit.commit_session_trackers(s);
             }
             if !touched_pc_paths.is_empty() {
                 s.snapshot_pc_files_at_current_rev(&touched_pc_paths);
@@ -876,6 +961,53 @@ impl SessionStore {
         }
         Ok(receipt)
     }
+}
+
+/// Validates a canonical PC-relative path (`card.pc` for `pc/card.pc`, `pc/card.pc` for
+/// `pc/pc/card.pc`). NEVER strips a `pc/` directory prefix so nested `pc/pc/...` files keep
+/// distinct identities from root `pc/...` files (`R3-P0-02`).
+fn normalize_pc_relative_path(raw: &str) -> Result<String, String> {
+    let mut clean = raw.trim();
+    loop {
+        if let Some(rest) = clean.strip_prefix('/') {
+            clean = rest;
+        } else if let Some(rest) = clean.strip_prefix("./") {
+            clean = rest;
+        } else {
+            break;
+        }
+    }
+    if clean.is_empty()
+        || clean.contains("..")
+        || clean.contains('\\')
+        || clean.split('/').any(|seg| seg.is_empty() || seg == ".")
+    {
+        return Err(format!("Refused promotion: invalid .pc path \"{raw}\"."));
+    }
+    Ok(clean.to_string())
+}
+
+/// Validates an asset path relative to `assets/`, stripping a single leading `assets/` prefix at most once.
+fn normalize_asset_relative_path(raw: &str) -> Result<String, String> {
+    let mut clean = raw.trim();
+    loop {
+        if let Some(rest) = clean.strip_prefix('/') {
+            clean = rest;
+        } else if let Some(rest) = clean.strip_prefix("./") {
+            clean = rest;
+        } else {
+            break;
+        }
+    }
+    let clean = clean.strip_prefix("assets/").unwrap_or(clean);
+    if clean.is_empty()
+        || clean.contains("..")
+        || clean.contains('\\')
+        || clean.split('/').any(|seg| seg.is_empty() || seg == ".")
+    {
+        return Err(format!("Refused promotion: invalid asset path \"{raw}\"."));
+    }
+    Ok(clean.to_string())
 }
 
 /// Validates and normalizes additional workspace text paths emitted by multi-file creative engines

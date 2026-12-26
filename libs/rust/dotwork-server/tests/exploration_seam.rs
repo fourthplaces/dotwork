@@ -1191,6 +1191,7 @@ public component Footer {
                         layer_id: None,
                         region: None,
                         label: Some("Sidebar".to_string()),
+                        ..Default::default()
                     }),
                     ..Default::default()
                 },
@@ -2659,8 +2660,8 @@ async fn exploration_candidate_exposes_active_pc_path_and_promote_respects_field
         "R2-P1-10: promote MUST fail when target pc file is protected by another actor's FieldLock"
     );
     assert!(
-        blocked.unwrap_err().contains("blocked by active lock"),
-        "R2-P1-10: error must cite active lock"
+        blocked.unwrap_err().to_ascii_lowercase().contains("fieldlock"),
+        "R2-P1-10: error must cite active FieldLock"
     );
 
     // 3. Clear lock -> promote succeeds cleanly!
@@ -2688,6 +2689,342 @@ async fn exploration_candidate_exposes_active_pc_path_and_promote_respects_field
         },
     );
     assert!(ok.is_ok(), "promote MUST succeed once FieldLock is cleared: {ok:?}");
+}
+
+#[tokio::test]
+async fn r3_promotion_two_phase_rollback_nested_pc_paths_asset_locks_ast_selection_and_token_origins() {
+    // 1. R3-P0-01: Two-phase disk+CAS rollback when CAS generation advances concurrently
+    let tmp = std::env::temp_dir().join(format!(
+        "dw-r3-p0-01-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let pc_dir = tmp.join("pc");
+    std::fs::create_dir_all(pc_dir.join("pc")).unwrap();
+    let root_card_src = "target html\npublic component RootCard {\n  render div root { span t { text \"ORIGINAL ROOT CARD\" } }\n}\n";
+    let nested_card_src = "target html\npublic component NestedCard {\n  render div nested { span t { text \"ORIGINAL NESTED CARD\" } }\n}\n";
+    let theme_src = "target any\npublic token accent: color = #ff5500\npublic namespace palette {\n  public token gold: color = #ffd700\n}\n";
+    let screen_src = "target html\nimport \"./theme.pc\" as t\npublic component Screen {\n  render div screen {\n    style { color: var(t.accent) }\n    span s { text \"ORIGINAL SCREEN\" }\n  }\n}\n";
+    std::fs::write(pc_dir.join("card.pc"), root_card_src).unwrap();
+    std::fs::write(pc_dir.join("pc/card.pc"), nested_card_src).unwrap();
+    std::fs::write(pc_dir.join("theme.pc"), theme_src).unwrap();
+    std::fs::write(pc_dir.join("screen.pc"), screen_src).unwrap();
+
+    let store_a = new_test_store();
+    let (ws_a, _, _) = store_a
+        .open_session(OpenSessionInput {
+            source_path: Some(tmp.clone()),
+            ..Default::default()
+        })
+        .expect("open disk session A");
+
+    // 2. R3-P1-05: pc_interface_json attaches exact declaring `file` + `declaredName` for imported tokens!
+    let iface_json = store_a
+        .pc_interface_json(&ws_a, Some("screen.pc"))
+        .expect("pc_interface_json");
+    let tokens = iface_json["tokens"].as_array().expect("tokens array");
+    let imported_accent = tokens
+        .iter()
+        .find(|t| t["refPath"].as_str() == Some("t.accent"))
+        .expect("imported t.accent token present");
+    assert_eq!(imported_accent["file"].as_str(), Some("theme.pc"));
+    assert_eq!(imported_accent["declaredName"].as_str(), Some("accent"));
+    let imported_gold = tokens
+        .iter()
+        .find(|t| t["refPath"].as_str() == Some("t.palette.gold"))
+        .expect("imported namespaced t.palette.gold token present");
+    assert_eq!(imported_gold["file"].as_str(), Some("theme.pc"));
+    assert_eq!(imported_gold["declaredName"].as_str(), Some("palette.gold"));
+
+    // 3. R3-P0-02: Nested `pc/pc/card.pc` MUST NOT alias onto `pc/card.pc`!
+    let nested_ack = store_a
+        .exploration_start(
+            &ws_a,
+            "human:designer",
+            StartExplorationRequest {
+                target_id: "html".to_string(),
+                instruction: Some("Refine NestedCard".to_string()),
+                count: Some(1),
+                nonce: Some("r3-nested".to_string()),
+                intent: ExploreIntent::Generate,
+                fidelity: ExploreFidelity::Preview,
+                steering: ExploreSteering {
+                    selection: Some(dotwork_server::exploration::SelectionRef {
+                        node_id: Some("NestedCard".to_string()),
+                        source_file: Some("pc/card.pc".to_string()),
+                        label: Some("NestedCard".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                output_profiles: vec!["dotwork.html.pc.v1".to_string()],
+                ..Default::default()
+            },
+        )
+        .expect("start nested exploration");
+    let nested_snap = wait_for_run_complete(
+        &store_a,
+        &ws_a,
+        "human:designer",
+        &nested_ack.exploration_id,
+        &nested_ack.run_id,
+    )
+    .await;
+    let nested_cid = nested_snap.runs[0].slots[0].candidate_id.clone().unwrap();
+    let nested_cand = &nested_snap.candidates[&nested_cid][0];
+    assert_eq!(
+        nested_cand.active_pc_path.as_deref(),
+        Some("pc/card.pc"),
+        "R3-P0-02: nested candidate MUST advertise canonical PC-relative `pc/card.pc`"
+    );
+
+    // Promote nested candidate -> `pc/card.pc` (RootCard) MUST remain byte-identical on disk!
+    store_a
+        .exploration_promote(
+            &ws_a,
+            "human:designer",
+            "human:designer",
+            PromoteCandidateRequest {
+                exploration_id: nested_ack.exploration_id.clone(),
+                candidate_id: nested_cand.id.clone(),
+                candidate_revision: nested_cand.revision,
+                label: Some("Keep NestedCard".to_string()),
+                expected_base_rev: None,
+                expected_tree_sha256: None,
+                force_reconcile: false,
+                idempotency_key: None,
+            },
+        )
+        .expect("promote nested card");
+    let root_after = std::fs::read_to_string(pc_dir.join("card.pc")).unwrap();
+    let nested_after = std::fs::read_to_string(pc_dir.join("pc/card.pc")).unwrap();
+    assert_eq!(
+        root_after, root_card_src,
+        "R3-P0-02: promoting pc/pc/card.pc MUST NEVER overwrite pc/card.pc!"
+    );
+    assert!(
+        !nested_after.contains("ORIGINAL NESTED CARD"),
+        "R3-P0-02: pc/pc/card.pc MUST be updated on disk"
+    );
+
+    // 4. R3-P0-01: Concurrent CAS generation advance in second session MUST reject & leave disk untouched!
+    let store_b = new_test_store();
+    let (ws_b, _, _) = store_b
+        .open_session(OpenSessionInput {
+            source_path: Some(tmp.clone()),
+            ..Default::default()
+        })
+        .expect("open disk session B");
+    // Roll a candidate in session A targeting screen.pc
+    let screen_ack = store_a
+        .exploration_start(
+            &ws_a,
+            "human:designer",
+            StartExplorationRequest {
+                target_id: "html".to_string(),
+                instruction: Some("Update Screen".to_string()),
+                count: Some(1),
+                nonce: Some("r3-cas-conflict".to_string()),
+                intent: ExploreIntent::Generate,
+                fidelity: ExploreFidelity::Preview,
+                steering: ExploreSteering {
+                    selection: Some(dotwork_server::exploration::SelectionRef {
+                        node_id: Some("Screen".to_string()),
+                        source_file: Some("screen.pc".to_string()),
+                        label: Some("Screen".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                output_profiles: vec!["dotwork.html.pc.v1".to_string()],
+                ..Default::default()
+            },
+        )
+        .expect("start screen exploration");
+    let screen_snap = wait_for_run_complete(
+        &store_a,
+        &ws_a,
+        "human:designer",
+        &screen_ack.exploration_id,
+        &screen_ack.run_id,
+    )
+    .await;
+    let screen_cid = screen_snap.runs[0].slots[0].candidate_id.clone().unwrap();
+    let screen_cand = &screen_snap.candidates[&screen_cid][0];
+
+    // Advance CAS head generation in session B via a live-draft take without modifying screen.pc!
+    store_b
+        .history_create_take(&ws_b, "take/live-bar/cas-bump", None)
+        .expect("create take bumps CAS head generation");
+
+    let failed = store_a.exploration_promote(
+        &ws_a,
+        "human:designer",
+        "human:designer",
+        PromoteCandidateRequest {
+            exploration_id: screen_ack.exploration_id,
+            candidate_id: screen_cand.id.clone(),
+            candidate_revision: screen_cand.revision,
+            label: Some("Should fail on CAS generation mismatch".to_string()),
+            expected_base_rev: None,
+            expected_tree_sha256: None,
+            force_reconcile: false,
+            idempotency_key: None,
+        },
+    );
+    assert!(
+        failed.is_err(),
+        "R3-P0-01: promote MUST reject when CAS head generation advanced concurrently"
+    );
+    let screen_on_disk = std::fs::read_to_string(pc_dir.join("screen.pc")).unwrap();
+    assert_eq!(
+        screen_on_disk, screen_src,
+        "R3-P0-01: failed promote MUST NEVER leave rejected candidate bytes on disk!"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    // 5. R3-P1-07: AST-exact component match (`Card` MUST NOT match `CardGrid` in `a.pc`) & explicit active_pc_path
+    let store_ast = new_test_store();
+    let (ws_ast, _, _) = store_ast
+        .open_session(OpenSessionInput::default())
+        .expect("open ast session");
+    let a_src = "target html\npublic component CardGrid {\n  render div g { span t { text \"KEEP CARD GRID\" } }\n}\n";
+    let z_src = "target html\npublic component Card {\n  render div c { span t { text \"ORIGINAL CARD\" } }\n}\n";
+    store_ast
+        .write_pc_file(&ws_ast, "a.pc", a_src, "human:designer")
+        .expect("write a.pc");
+    store_ast
+        .write_pc_file(&ws_ast, "z.pc", z_src, "human:designer")
+        .expect("write z.pc");
+
+    let ast_ack = store_ast
+        .exploration_start(
+            &ws_ast,
+            "human:designer",
+            StartExplorationRequest {
+                target_id: "html".to_string(),
+                instruction: Some("Restyle Card".to_string()),
+                count: Some(1),
+                nonce: Some("r3-ast-exact".to_string()),
+                intent: ExploreIntent::Generate,
+                fidelity: ExploreFidelity::Preview,
+                steering: ExploreSteering {
+                    selection: Some(dotwork_server::exploration::SelectionRef {
+                        node_id: Some("Card".to_string()),
+                        label: Some("Card".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                output_profiles: vec!["dotwork.html.pc.v1".to_string()],
+                ..Default::default()
+            },
+        )
+        .expect("start ast exact exploration");
+    let ast_snap = wait_for_run_complete(
+        &store_ast,
+        &ws_ast,
+        "human:designer",
+        &ast_ack.exploration_id,
+        &ast_ack.run_id,
+    )
+    .await;
+    let ast_cid = ast_snap.runs[0].slots[0].candidate_id.clone().unwrap();
+    let ast_cand = &ast_snap.candidates[&ast_cid][0];
+    assert_eq!(
+        ast_cand.active_pc_path.as_deref(),
+        Some("z.pc"),
+        "R3-P1-07: selection-scoped candidate MUST advertise exact owning file `z.pc`, never `a.pc`"
+    );
+    store_ast
+        .exploration_promote(
+            &ws_ast,
+            "human:designer",
+            "human:designer",
+            PromoteCandidateRequest {
+                exploration_id: ast_ack.exploration_id,
+                candidate_id: ast_cand.id.clone(),
+                candidate_revision: ast_cand.revision,
+                label: Some("Keep Card".to_string()),
+                expected_base_rev: None,
+                expected_tree_sha256: None,
+                force_reconcile: false,
+                idempotency_key: None,
+            },
+        )
+        .expect("promote Card");
+    let a_after = store_ast
+        .read_pc_file(&ws_ast, "a.pc")
+        .expect("read a.pc")
+        .expect("a.pc present");
+    let z_after = store_ast
+        .read_pc_file(&ws_ast, "z.pc")
+        .expect("read z.pc")
+        .expect("z.pc present");
+    assert_eq!(a_after, a_src, "R3-P1-07: CardGrid in a.pc MUST remain byte-identical");
+    assert!(!z_after.contains("ORIGINAL CARD"), "R3-P1-07: Card in z.pc MUST be updated");
+
+    // 6. R3-P1-06: Promotion MUST enforce FieldLocks on `file/assets/*` PutBlob operations!
+    let store_asset = new_test_store();
+    let (ws_asset, _, _) = store_asset
+        .open_session(OpenSessionInput::default())
+        .expect("open asset lock session");
+    let bw_ack = store_asset
+        .exploration_start(
+            &ws_asset,
+            "human:designer",
+            StartExplorationRequest {
+                target_id: "dotwork/brushwork".to_string(),
+                instruction: Some("Warm sunset".to_string()),
+                count: Some(1),
+                nonce: Some("r3-asset-lock".to_string()),
+                intent: ExploreIntent::Generate,
+                fidelity: ExploreFidelity::Preview,
+                ..Default::default()
+            },
+        )
+        .expect("start brushwork exploration");
+    let bw_snap = wait_for_run_complete(
+        &store_asset,
+        &ws_asset,
+        "human:designer",
+        &bw_ack.exploration_id,
+        &bw_ack.run_id,
+    )
+    .await;
+    let bw_cid = bw_snap.runs[0].slots[0].candidate_id.clone().unwrap();
+    let bw_cand = &bw_snap.candidates[&bw_cid][0];
+    store_asset
+        .set_field_lock(
+            &ws_asset,
+            dotwork_server::reconciler::FieldPath::workspace_file("assets/brushwork.dotwork"),
+            Some("human:other".to_string()),
+            true,
+        )
+        .expect("lock asset");
+    let asset_blocked = store_asset.exploration_promote(
+        &ws_asset,
+        "human:designer",
+        "human:designer",
+        PromoteCandidateRequest {
+            exploration_id: bw_ack.exploration_id,
+            candidate_id: bw_cand.id.clone(),
+            candidate_revision: bw_cand.revision,
+            label: Some("Should block on locked asset".to_string()),
+            expected_base_rev: None,
+            expected_tree_sha256: None,
+            force_reconcile: false,
+            idempotency_key: None,
+        },
+    );
+    assert!(
+        asset_blocked.is_err(),
+        "R3-P1-06: promote MUST fail when assets/brushwork.dotwork is locked by another actor"
+    );
 }
 
 /// Interactive end-to-end live demo runner: draws an expressive coastal lighthouse & sailboat
@@ -4551,6 +4888,7 @@ mod brushwork_peel_living_actors {
             layer_id: Some(target_layer_id.to_string()),
             region: None,
             label: Some("Oak tree".to_string()),
+            ..Default::default()
         });
         engine.explore(&scoped_req, &host).await.unwrap();
 
@@ -4609,6 +4947,7 @@ mod brushwork_peel_living_actors {
                 height: 0.5,
             }),
             label: Some("Upper-right sky".to_string()),
+            ..Default::default()
         });
         engine.explore(&region_req, &host).await.unwrap();
         let (reg_cand, _) = host.take_candidates().remove(0);

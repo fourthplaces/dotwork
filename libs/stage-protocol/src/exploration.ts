@@ -85,6 +85,7 @@ export interface ExplorationCandidateRef {
 
 export interface ExplorationSelectionRef {
   nodeId?: string;
+  sourceFile?: string;
   layerId?: string;
   region?: { x: number; y: number; width: number; height: number };
   label?: string;

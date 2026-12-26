@@ -1250,7 +1250,10 @@ export class DotworkSessionClient {
   >();
 
   /** Compile a `.pc` canvas file through the server's registered Paperclip target engine. */
-  async compilePcFile(pcPath: string): Promise<{
+  async compilePcFile(
+    pcPath: string,
+    opts?: { readonly bypassInFlight?: boolean },
+  ): Promise<{
     targetId: string;
     capabilities?: import('@dotwork/stage-protocol').EngineCapabilities;
     payload: unknown;
@@ -1259,8 +1262,10 @@ export class DotworkSessionClient {
     diagnostics: unknown[];
   } | null> {
     const clean = pcPath.replace(/^\/+/, '').replace(/^pc\//, '');
-    const existing = this.inFlightCompiles.get(clean);
-    if (existing) return existing;
+    if (!opts?.bypassInFlight) {
+      const existing = this.inFlightCompiles.get(clean);
+      if (existing) return existing;
+    }
     const req = (async () => {
       const res = await this.http(`${this.endpoint}/pc-compile/${encodeURI(clean)}`, {
         method: 'GET',

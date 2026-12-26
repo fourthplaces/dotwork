@@ -58,7 +58,10 @@ import { createHoldTransformCommitter } from './session/brushworkTransform.ts';
 import type { WorkspaceChannelClient } from './session/channelClient.ts';
 import { DotworkSessionClient } from './session/client.ts';
 import { createCompiledPayloadHydrator } from './session/compiledPayload.ts';
-import { createCanvasPreviewLease } from './session/canvasPreviewLease.ts';
+import {
+  createCanvasPreviewLease,
+  type CanvasPreviewLease,
+} from './session/canvasPreviewLease.ts';
 import { createCanvasCompareController } from './session/canvasCompareController.ts';
 import { createCodeExportDrawerController } from './session/codeExportDrawerController.ts';
 import { createVariationsGalleryController } from './session/variationsGalleryController.ts';
@@ -140,6 +143,7 @@ export function mountDotworkStudio(
     current: null as ((op: PcMutationOp | PcMutationOp[], label?: string) => void) | null,
   };
   const editCommitRef = { current: editCommitCtrl as EditCommitController | null };
+  const previewLeaseRef = { current: null as CanvasPreviewLease | null };
   const holdTransformCommitterRef = {
     current: null as ReturnType<typeof createHoldTransformCommitter> | null,
   };
@@ -224,9 +228,15 @@ export function mountDotworkStudio(
               const targetPcPath = state.session.activePcPath ?? activeProj.pcPath;
               const expectedHost = hostRef.current;
               if (!targetPcPath || !expectedHost) return;
+              if (previewLeaseRef.current?.isActive()) {
+                payloadHydrator.markLivePatched(targetPcPath);
+                previewLeaseRef.current.markLiveDirty();
+                return;
+              }
+              payloadHydrator.markLivePatched(targetPcPath);
               const gen = payloadHydrator.nextGen();
               void sessionClient
-                .compilePcFile(targetPcPath)
+                .compilePcFile(targetPcPath, { bypassInFlight: true })
                 .then((compiled) => {
                   if (
                     !compiled ||
@@ -234,6 +244,11 @@ export function mountDotworkStudio(
                     hostRef.current !== expectedHost ||
                     machineRef.current !== m
                   ) {
+                    return;
+                  }
+                  if (previewLeaseRef.current?.isActive()) {
+                    payloadHydrator.markLivePatched(targetPcPath);
+                    previewLeaseRef.current.markLiveDirty();
                     return;
                   }
                   const cur = m.getState();
@@ -326,8 +341,16 @@ export function mountDotworkStudio(
     const m = machineRef.current;
     const route = m?.getState().stage.holdTransformRoute;
     if (!sessionClient || !m || !route) return;
+    if (previewLeaseRef.current?.isActive()) {
+      payloadHydrator.markLivePatched(route.path);
+      previewLeaseRef.current.markLiveDirty();
+      return;
+    }
+    payloadHydrator.markLivePatched(route.path);
     const gen = payloadHydrator.nextGen();
-    const compiled = await sessionClient.compilePcFile(route.path).catch(() => null);
+    const compiled = await sessionClient
+      .compilePcFile(route.path, { bypassInFlight: true })
+      .catch(() => null);
     const st = m.getState();
     const current = st.stage.holdTransformRoute;
     if (
@@ -337,6 +360,11 @@ export function mountDotworkStudio(
       current?.projectId !== route.projectId ||
       current.path !== route.path
     ) {
+      return;
+    }
+    if (previewLeaseRef.current?.isActive()) {
+      payloadHydrator.markLivePatched(route.path);
+      previewLeaseRef.current.markLiveDirty();
       return;
     }
     const activeProj = selectActiveProject(st) ?? projectRef.current;
@@ -512,6 +540,9 @@ export function mountDotworkStudio(
   // History Reel pure controller
   const historyReel = createHistoryReelController({
     group: machine.group,
+    studio: machine,
+    payloadHydrator,
+    engineRegistry,
     sessionClient,
     getHost: () => hostRef.current,
     getActiveCanvasPath: () => {
@@ -547,9 +578,11 @@ export function mountDotworkStudio(
     getHost: () => hostRef.current,
     getActivePcPath: resolveActivePcPath,
     isHistoryReelActive: () => historyReel.isActive(),
-    dismissHistoryReel: () => historyReel.actions.exitHistoryMode(),
+    dismissHistoryReel: () => historyReel.dismissAndWaitForLive(),
+    waitForHistoryHydration: () => historyReel.waitForLiveHydration(),
     onRestoreError: (text) => machine.contexts.studioShell.in.noticeShown({ kind: 'error', text }),
   });
+  previewLeaseRef.current = previewLease;
 
   // Canvas Before/After Compare controller (`Hold \` or Top Bar Compare Pill)
   const canvasCompare = createCanvasCompareController({

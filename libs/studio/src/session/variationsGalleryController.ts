@@ -231,7 +231,7 @@ export function createVariationsGalleryController(
     }
   };
 
-  const restoreLivePreview = (opts?: { forceRecompile?: boolean }): Promise<void> => {
+  const restoreLivePreview = (opts?: { forceRecompile?: boolean; skipRestore?: boolean }): Promise<void> => {
     const token = activeLeaseToken;
     const wasPreviewing = previewingTileId !== null || token !== null;
     previewGen += 1;
@@ -243,8 +243,9 @@ export function createVariationsGalleryController(
     }
     const res = previewLease.release('variations', token, {
       forceRecompile: opts?.forceRecompile,
+      skipRestore: opts?.skipRestore,
     });
-    return res.restorePromise;
+    return res.restorePromise.then(() => undefined);
   };
 
   const resetExplorationState = () => {
@@ -405,7 +406,9 @@ export function createVariationsGalleryController(
         selId && pcTree
           ? resolvePcNodeByRuntimeId(pcTree, selId, st.stage.sceneIndex)
           : null;
-      const findOwningComponentName = (virtId: string): string | null => {
+      const findOwningComponent = (
+        virtId: string,
+      ): { label: string; sourceFile?: string | null } | null => {
         if (!pcTree) return null;
         const containsVirt = (
           node: (typeof pcTree.nodes)[number],
@@ -416,17 +419,36 @@ export function createVariationsGalleryController(
         const owner = pcTree.nodes.find(
           (n) => n.kind === 'component' && containsVirt(n, virtId),
         );
-        return owner?.label ?? null;
+        return owner ? { label: owner.label, sourceFile: owner.sourceFile } : null;
       };
+      const owningComp = pcNode ? findOwningComponent(pcNode.virtId) : null;
+      const bareRef = pcNode ? bareComponentName(pcNode.componentRef) : null;
       const authoredCompName = pcNode
         ? pcNode.kind === 'component'
           ? pcNode.label
-          : (bareComponentName(pcNode.componentRef) ?? findOwningComponentName(pcNode.virtId))
+          : (bareRef ?? owningComp?.label ?? null)
         : null;
+      const compDeclFromIface =
+        authoredCompName && st.stage.pcInterface
+          ? [
+              ...(st.stage.pcInterface.components ?? []),
+              ...(st.stage.pcInterface.mountableComponents ?? []),
+            ].find((c) => c.name === authoredCompName)
+          : null;
+      const authoredCompFile =
+        pcNode?.kind === 'component'
+          ? (pcNode.sourceFile ?? pcTree?.entry ?? null)
+          : bareRef
+            ? (compDeclFromIface?.file ?? pcNode?.sourceFile ?? pcTree?.entry ?? null)
+            : (owningComp?.sourceFile ?? pcNode?.sourceFile ?? pcTree?.entry ?? null);
       const selLabel = selId ? (selectNodeDisplayLabel(st, selId) ?? selId) : undefined;
       const selectionSteering = pcTree
         ? authoredCompName
-          ? { nodeId: authoredCompName, label: authoredCompName }
+          ? {
+              nodeId: authoredCompName,
+              label: authoredCompName,
+              ...(authoredCompFile ? { sourceFile: authoredCompFile } : {}),
+            }
           : undefined
         : selId
           ? { nodeId: selId, label: selLabel }
@@ -467,9 +489,60 @@ export function createVariationsGalleryController(
 
     if (tile.origin === 'staging') {
       const isActive = studio.getState().session.staging.previewingId === tile.id;
+      if (isActive) {
+        if (activeLeaseToken !== null && previewLease.isCurrent('variations', activeLeaseToken)) {
+          await restoreLivePreview();
+        } else {
+          try {
+            await deps.onPreviewVariation(null);
+          } catch (err) {
+            studio.contexts.studioShell.in.noticeShown({
+              kind: 'error',
+              text: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+        return;
+      }
+
+      // Register staging preview with `CanvasPreviewCoordinator` so Escape, preemption, and Export
+      // ALWAYS restore the baseline cleanly (`R3-P1-04`), idempotently (at most once per lease).
+      previewGen += 1;
+      const myPreviewGen = previewGen;
+      let clearPromise: Promise<void> | null = null;
+      const clearStagingOnce = (): Promise<void> => {
+        if (!clearPromise) {
+          clearPromise = Promise.resolve(deps.onPreviewVariation(null));
+        }
+        return clearPromise;
+      };
+      const leaseToken = previewLease.acquire('variations', {
+        onPreempt: () => {
+          onPreempted();
+          void clearStagingOnce().catch(() => {});
+        },
+        onRestore: async () => {
+          await clearStagingOnce();
+          return { ok: true };
+        },
+      });
+      activeLeaseToken = leaseToken;
+      previewingTileId = tile.id;
       try {
-        await deps.onPreviewVariation(isActive ? null : tile.id);
+        await deps.onPreviewVariation(tile.id);
+        if (
+          disposed ||
+          myPreviewGen !== previewGen ||
+          !previewLease.isCurrent('variations', leaseToken)
+        ) {
+          void clearStagingOnce().catch(() => {});
+        }
       } catch (err) {
+        if (previewLease.isCurrent('variations', leaseToken)) {
+          activeLeaseToken = null;
+          previewingTileId = null;
+          previewLease.release('variations', leaseToken, { skipRestore: true });
+        }
         studio.contexts.studioShell.in.noticeShown({
           kind: 'error',
           text: err instanceof Error ? err.message : String(err),
@@ -603,6 +676,8 @@ export function createVariationsGalleryController(
       try {
         const snap = await deps.onKeepVariation(tile.id, tile.label);
         if (disposed) return;
+        // Release staging preview lease WITHOUT reverting the newly applied variation
+        await restoreLivePreview({ skipRestore: true });
         if (snap) deps.onSnapshotApplied?.(snap);
         deps.onRecordRecentEdit({ kind: 'keep', target: tile.label });
         ctx.in.promotionSettled({ ok: true, error: '' });

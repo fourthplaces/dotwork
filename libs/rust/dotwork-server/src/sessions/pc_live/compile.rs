@@ -430,81 +430,92 @@ impl SessionStore {
     /// ENTIRE workspace AST filtered by target compatibility, usage-inferred prop types &
     /// constraints, variants, slots, named nodes, drivers, visible tokens, suggested auto-import
     /// paths/aliases, and cross-workspace where-used references) for the active `.pc` entrypoint.
+    fn load_pc_interface_graph(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+    ) -> Result<
+        (
+            paperclip::PcGraph,
+            BTreeMap<String, paperclip::ast::Document>,
+            Vec<String>,
+        ),
+        String,
+    > {
+        let guard = self.read_session(session_id)?;
+        let s = &*guard;
+        let files = s.effective_pc_files();
+        let engine_files = s.workspace.text_map_under("engines/");
+        let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
+        let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
+        let mut ast_cache = s.pc_ast_cache.lock();
+        let mut graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut ast_cache)?;
+        let entry_target = graph
+            .entry_doc()
+            .map(|d| d.effective_target().to_string())
+            .unwrap_or_else(|_| "any".to_string());
+        let reg = session_engine_registry(&engine_files);
+        let all_caps = reg.capabilities_list();
+        let entry_caps = all_caps.iter().find(|c| c.target_id == entry_target);
+        let mountable_targets: Vec<String> = match entry_caps {
+            Some(cap) if cap.supports_child_mounts => {
+                let explicit = cap
+                    .composition
+                    .as_ref()
+                    .map(|c| c.accepts_child_targets.clone())
+                    .unwrap_or_default();
+                if explicit.is_empty() {
+                    all_caps
+                        .iter()
+                        .filter(|other| {
+                            other.target_id != entry_target
+                                && other.composition.as_ref().is_some_and(|c| c.mountable)
+                        })
+                        .map(|other| other.target_id.clone())
+                        .collect()
+                } else {
+                    explicit
+                }
+            }
+            _ => Vec::new(),
+        };
+        let mut workspace_docs = BTreeMap::new();
+        for (rel_path, src) in &files {
+            if !rel_path.ends_with(".pc") {
+                continue;
+            }
+            if let Ok(doc) = ast_cache.parse_cached(rel_path, src, &loader) {
+                workspace_docs.insert(rel_path.clone(), doc.clone());
+            } else if let Ok((doc, _)) = paperclip::parse_document_streaming(src, rel_path) {
+                workspace_docs.insert(rel_path.clone(), doc);
+            }
+        }
+        if let Some(ref pkgs) = loader.packages {
+            for pkg in pkgs.discover_direct_packages() {
+                for (abs_pc, _) in paperclip::PackageFileLoader::list_package_pc_files(&pkg) {
+                    let key = paperclip::semantic::normalize_path(&abs_pc.to_string_lossy());
+                    graph.file_packages.insert(key.clone(), pkg.clone());
+                    if workspace_docs.contains_key(&key) {
+                        continue;
+                    }
+                    if let Ok(src) = std::fs::read_to_string(&abs_pc) {
+                        if let Ok(doc) = ast_cache.parse_cached(&key, &src, &loader) {
+                            workspace_docs.insert(key, doc.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Ok((graph, workspace_docs, mountable_targets))
+    }
+
     pub fn pc_interface(
         &self,
         session_id: &str,
         entry_path: Option<&str>,
     ) -> Result<paperclip::GraphInterface, String> {
-        let (graph, workspace_docs, mountable_targets) = {
-            let guard = self.read_session(session_id)?;
-            let s = &*guard;
-            let files = s.effective_pc_files();
-            let engine_files = s.workspace.text_map_under("engines/");
-            let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
-            let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
-            let mut ast_cache = s.pc_ast_cache.lock();
-            let mut graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut ast_cache)?;
-            let entry_target = graph
-                .entry_doc()
-                .map(|d| d.effective_target().to_string())
-                .unwrap_or_else(|_| "any".to_string());
-            let reg = session_engine_registry(&engine_files);
-            let all_caps = reg.capabilities_list();
-            let entry_caps = all_caps.iter().find(|c| c.target_id == entry_target);
-            let mountable_targets: Vec<String> = match entry_caps {
-                Some(cap) if cap.supports_child_mounts => {
-                    let explicit = cap
-                        .composition
-                        .as_ref()
-                        .map(|c| c.accepts_child_targets.clone())
-                        .unwrap_or_default();
-                    if explicit.is_empty() {
-                        // Engine accepts ANY registered mountable target dynamically!
-                        all_caps
-                            .iter()
-                            .filter(|other| {
-                                other.target_id != entry_target
-                                    && other.composition.as_ref().is_some_and(|c| c.mountable)
-                            })
-                            .map(|other| other.target_id.clone())
-                            .collect()
-                    } else {
-                        explicit
-                    }
-                }
-                _ => Vec::new(),
-            };
-            let mut workspace_docs = BTreeMap::new();
-            for (rel_path, src) in &files {
-                if !rel_path.ends_with(".pc") {
-                    continue;
-                }
-                if let Ok(doc) = ast_cache.parse_cached(rel_path, src, &loader) {
-                    workspace_docs.insert(rel_path.clone(), doc.clone());
-                } else if let Ok((doc, _)) = paperclip::parse_document_streaming(src, rel_path) {
-                    workspace_docs.insert(rel_path.clone(), doc);
-                }
-            }
-            // Also index direct Paperclip package components (O(direct deps)) so Studio's Component
-            // Library lists target-compatible kit components with bare package auto-imports!
-            if let Some(ref pkgs) = loader.packages {
-                for pkg in pkgs.discover_direct_packages() {
-                    for (abs_pc, _) in paperclip::PackageFileLoader::list_package_pc_files(&pkg) {
-                        let key = paperclip::semantic::normalize_path(&abs_pc.to_string_lossy());
-                        graph.file_packages.insert(key.clone(), pkg.clone());
-                        if workspace_docs.contains_key(&key) {
-                            continue;
-                        }
-                        if let Ok(src) = std::fs::read_to_string(&abs_pc) {
-                            if let Ok(doc) = ast_cache.parse_cached(&key, &src, &loader) {
-                                workspace_docs.insert(key, doc.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            (graph, workspace_docs, mountable_targets)
-        };
+        let (graph, workspace_docs, mountable_targets) =
+            self.load_pc_interface_graph(session_id, entry_path)?;
         let target_refs: Vec<&str> = mountable_targets.iter().map(String::as_str).collect();
         let schemas = dotwork_paperclip::dotwork_schema_registry();
         paperclip::infer_workspace_graph_interface_with_schemas(
@@ -513,6 +524,27 @@ impl SessionStore {
             &target_refs,
             &schemas,
         )
+    }
+
+    /// Infer [`paperclip::GraphInterface`] serialized as JSON with canonical per-token declaration
+    /// identity (`file` + `declaredName`) attached directly from the parsed [`paperclip::PcGraph`]
+    /// so Studio FieldLock paths address the exact declaring file & authored token segments (`R3-P1-05`).
+    pub fn pc_interface_json(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let (graph, workspace_docs, mountable_targets) =
+            self.load_pc_interface_graph(session_id, entry_path)?;
+        let target_refs: Vec<&str> = mountable_targets.iter().map(String::as_str).collect();
+        let schemas = dotwork_paperclip::dotwork_schema_registry();
+        let iface = paperclip::infer_workspace_graph_interface_with_schemas(
+            &graph,
+            &workspace_docs,
+            &target_refs,
+            &schemas,
+        )?;
+        super::token_origins::enrich_interface_json_with_token_origins(&graph, &iface)
     }
 
     /// Build the multi-file semantic index (`PcSemanticIndex`) across ALL `.pc` files in the

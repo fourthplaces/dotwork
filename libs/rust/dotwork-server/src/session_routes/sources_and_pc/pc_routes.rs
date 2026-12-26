@@ -298,8 +298,9 @@ pub(in crate::session_routes) async fn get_pc_interface(
     let store_bg = store.clone();
     let id_bg = id.clone();
     let entry_bg = q.entry.clone();
-    let res = tokio::task::spawn_blocking(move || store_bg.pc_interface(&id_bg, entry_bg.as_deref()))
-        .await;
+    let res =
+        tokio::task::spawn_blocking(move || store_bg.pc_interface_json(&id_bg, entry_bg.as_deref()))
+            .await;
     match res {
         Ok(Ok(interface)) => ok_json(json!({
             "ok": true,

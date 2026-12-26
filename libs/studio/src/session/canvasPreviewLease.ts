@@ -24,6 +24,10 @@ import type {
 
 export type CanvasPreviewOwner = 'historyReel' | 'compare' | 'variations';
 
+export type CanvasPreviewRestoreResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly error: string };
+
 export interface CanvasPreviewRestoreContext {
   readonly host: StageHost;
   readonly projectId: string;
@@ -36,6 +40,8 @@ export interface CanvasPreviewRestoreContext {
 export interface CanvasPreviewAcquireOptions {
   /** Called synchronously when another owner preempts this lease (token is already stale). */
   readonly onPreempt?: () => void;
+  /** Custom async restoration callback (e.g. clearing staged AI variation baseline). */
+  readonly onRestore?: () => Promise<CanvasPreviewRestoreResult | void> | CanvasPreviewRestoreResult | void;
   /** Live restoration context captured upfront (before any async preview fetch). */
   readonly restoreCtx?: CanvasPreviewRestoreContext | null;
 }
@@ -43,7 +49,7 @@ export interface CanvasPreviewAcquireOptions {
 export interface CanvasPreviewReleaseResult {
   readonly released: boolean;
   readonly wasLiveDirty: boolean;
-  readonly restorePromise: Promise<void>;
+  readonly restorePromise: Promise<CanvasPreviewRestoreResult>;
 }
 
 export interface CanvasPreviewCoordinatorDeps {
@@ -54,7 +60,9 @@ export interface CanvasPreviewCoordinatorDeps {
   readonly getHost?: () => StageHost | null;
   readonly getActivePcPath?: () => string | null;
   readonly isHistoryReelActive?: () => boolean;
-  readonly dismissHistoryReel?: () => Promise<void> | void;
+  readonly dismissHistoryReel?: () => Promise<CanvasPreviewRestoreResult | void> | CanvasPreviewRestoreResult | void;
+  /** Awaits any in-flight live hydration triggered by a recent History Reel exit. */
+  readonly waitForHistoryHydration?: () => Promise<CanvasPreviewRestoreResult | void>;
   readonly onRestoreError?: (message: string) => void;
 }
 
@@ -84,9 +92,9 @@ export interface CanvasPreviewLease {
    * Dismiss any active preview owner (Compare, Variations, or History Reel) and await
    * authoritative live canvas restoration so host-derived exports read live state.
    */
-  ensureLive(): Promise<void>;
+  ensureLive(): Promise<CanvasPreviewRestoreResult>;
   /** Await any in-flight live restoration initiated by a recent release. */
-  whenSettled(): Promise<void>;
+  whenSettled(): Promise<CanvasPreviewRestoreResult>;
   reset(): void;
 }
 
@@ -118,9 +126,17 @@ export function createCanvasPreviewLease(
   let token = 0;
   let liveDirty = false;
   let activeOnPreempt: (() => void) | null = null;
+  let activeOnRestore:
+    | (() => Promise<CanvasPreviewRestoreResult | void> | CanvasPreviewRestoreResult | void)
+    | null = null;
   let activeRestoreCtx: CanvasPreviewRestoreContext | null = null;
-  let pendingRestore: Promise<void> = Promise.resolve();
+  let lastFailedRestoreCtx: CanvasPreviewRestoreContext | null = null;
+  let pendingRestore: Promise<CanvasPreviewRestoreResult> = Promise.resolve({ ok: true });
   let restoreGen = 0;
+
+  const normalizeRestoreResult = (
+    res: CanvasPreviewRestoreResult | void,
+  ): CanvasPreviewRestoreResult => (res && typeof res === 'object' && 'ok' in res ? res : { ok: true });
 
   const currentContextKey = (): string | null => {
     if (!deps?.studio) return null;
@@ -130,17 +146,42 @@ export function createCanvasPreviewLease(
     return `${projectId}::${pcPath ?? ''}`;
   };
 
+  const runCustomRestore = (
+    restoreFn: () => Promise<CanvasPreviewRestoreResult | void> | CanvasPreviewRestoreResult | void,
+  ): Promise<CanvasPreviewRestoreResult> => {
+    restoreGen += 1;
+    const myRestoreGen = restoreGen;
+    const promise: Promise<CanvasPreviewRestoreResult> = Promise.resolve()
+      .then(() => restoreFn())
+      .then((res) => {
+        const normalized = normalizeRestoreResult(res);
+        if (!normalized.ok && myRestoreGen === restoreGen) {
+          deps?.onRestoreError?.(normalized.error);
+        }
+        return normalized;
+      })
+      .catch((err): CanvasPreviewRestoreResult => {
+        const msg = `Failed to restore live canvas: ${err instanceof Error ? err.message : String(err)}`;
+        if (myRestoreGen === restoreGen) {
+          deps?.onRestoreError?.(msg);
+        }
+        return { ok: false, error: msg };
+      });
+    pendingRestore = promise;
+    return promise;
+  };
+
   const runLiveRestore = (
     saved: CanvasPreviewRestoreContext,
     wasLiveDirty: boolean,
     forceRecompile: boolean,
     explicitFallback?: CompiledPcPayloadResult | null,
-  ): Promise<void> => {
-    if (!deps?.studio) return Promise.resolve();
+  ): Promise<CanvasPreviewRestoreResult> => {
+    if (!deps?.studio) return Promise.resolve({ ok: true });
     const liveHost = deps.getHost?.() ?? null;
-    if (liveHost && liveHost !== saved.host) return Promise.resolve();
+    if (liveHost && liveHost !== saved.host) return Promise.resolve({ ok: true });
     const liveKey = currentContextKey();
-    if (liveKey !== null && liveKey !== saved.contextKey) return Promise.resolve();
+    if (liveKey !== null && liveKey !== saved.contextKey) return Promise.resolve({ ok: true });
 
     // 1. Offline local book projection restore (0ms synchronous)
     if (saved.offlineBook) {
@@ -154,7 +195,8 @@ export function createCanvasPreviewLease(
           style: selectRenderStyle(st),
         });
       }
-      return Promise.resolve();
+      lastFailedRestoreCtx = null;
+      return Promise.resolve({ ok: true });
     }
 
     const hydrator = deps.payloadHydrator;
@@ -168,17 +210,26 @@ export function createCanvasPreviewLease(
         : fallback;
       if (latestClean) {
         applyCompiledDirect(saved.host, latestClean, saved.pcPath);
-        return Promise.resolve();
+        lastFailedRestoreCtx = null;
+        return Promise.resolve({ ok: true });
       }
     }
 
     // 3. Authoritative live recompile through `payloadHydrator` WITH active `RenderEnginePlugin`
     const client = deps.getSessionClient?.() ?? null;
     if (!client || !saved.pcPath || !hydrator) {
-      if (fallback && !wasLiveDirty) {
+      if (fallback && !wasLiveDirty && !isStale) {
         applyCompiledDirect(saved.host, fallback, saved.pcPath);
+        lastFailedRestoreCtx = null;
+        return Promise.resolve({ ok: true });
       }
-      return Promise.resolve();
+      if (wasLiveDirty || isStale || forceRecompile) {
+        lastFailedRestoreCtx = saved;
+        const msg = 'Failed to restore live canvas: active session client is unavailable.';
+        deps.onRestoreError?.(msg);
+        return Promise.resolve({ ok: false, error: msg });
+      }
+      return Promise.resolve({ ok: true });
     }
 
     restoreGen += 1;
@@ -186,21 +237,35 @@ export function createCanvasPreviewLease(
     const hydratorGen = hydrator.nextGen();
     const pcPath = saved.pcPath;
 
-    const promise = client
-      .compilePcFile(pcPath)
-      .then((compiled) => {
-        if (
-          myRestoreGen !== restoreGen ||
-          owner !== null ||
-          !compiled ||
-          !hydrator.isCurrent(hydratorGen)
-        ) {
-          return;
+    // Bypass stale in-flight HTTP compile deduplication so authoritative restore NEVER coalesces
+    // onto an earlier pre-mutation compile response (`R3-P1-01`).
+    const promise: Promise<CanvasPreviewRestoreResult> = client
+      .compilePcFile(pcPath, { bypassInFlight: true })
+      .then((compiled): CanvasPreviewRestoreResult => {
+        if (owner !== null) {
+          return { ok: false, error: 'Canvas preview became active during live restore.' };
+        }
+        if (myRestoreGen !== restoreGen) {
+          return { ok: false, error: 'Live canvas restore was superseded.' };
         }
         const curHost = deps.getHost?.() ?? saved.host;
-        if (curHost !== saved.host) return;
+        if (curHost !== saved.host) return { ok: true };
         const curKey = currentContextKey();
-        if (curKey !== null && curKey !== saved.contextKey) return;
+        if (curKey !== null && curKey !== saved.contextKey) return { ok: true };
+
+        if (!compiled) {
+          lastFailedRestoreCtx = saved;
+          liveDirty = true;
+          hydrator.markLivePatched(pcPath);
+          const msg = 'Failed to restore live canvas: live compile returned no payload.';
+          deps.onRestoreError?.(msg);
+          return { ok: false, error: msg };
+        }
+        if (!hydrator.isCurrent(hydratorGen)) {
+          // A newer live compile superseded this restore (e.g. wsSessionSync hydrated newer rev).
+          lastFailedRestoreCtx = null;
+          return { ok: true };
+        }
 
         const st = deps.studio!.getState();
         const project = selectActiveProject(st);
@@ -218,11 +283,18 @@ export function createCanvasPreviewLease(
           studio: deps.studio!,
           attachPcPathToPayload: true,
         });
+        lastFailedRestoreCtx = null;
+        return { ok: true };
       })
-      .catch((err) => {
-        if (myRestoreGen !== restoreGen) return;
-        const msg = err instanceof Error ? err.message : String(err);
-        deps.onRestoreError?.(`Failed to restore live canvas: ${msg}`);
+      .catch((err): CanvasPreviewRestoreResult => {
+        const msg = `Failed to restore live canvas: ${err instanceof Error ? err.message : String(err)}`;
+        if (myRestoreGen === restoreGen) {
+          lastFailedRestoreCtx = saved;
+          liveDirty = true;
+          hydrator.markLivePatched(pcPath);
+          deps.onRestoreError?.(msg);
+        }
+        return { ok: false, error: msg };
       });
 
     pendingRestore = promise;
@@ -233,7 +305,7 @@ export function createCanvasPreviewLease(
     acquire(nextOwner, opts) {
       const prevOwner = owner;
       const prevPreempt = activeOnPreempt;
-      const carriedDirty = prevOwner !== null ? liveDirty : false;
+      const carriedDirty = prevOwner !== null ? liveDirty : Boolean(lastFailedRestoreCtx);
 
       // Fence any in-flight live compile started BEFORE this preview began (`R2-P1-02`)
       deps?.payloadHydrator?.invalidate();
@@ -245,6 +317,7 @@ export function createCanvasPreviewLease(
       const myToken = token;
       liveDirty = carriedDirty;
       activeOnPreempt = opts?.onPreempt ?? null;
+      activeOnRestore = opts?.onRestore ?? null;
       activeRestoreCtx = opts?.restoreCtx ?? activeRestoreCtx;
 
       if (prevOwner !== null && prevOwner !== nextOwner && prevPreempt) {
@@ -288,47 +361,77 @@ export function createCanvasPreviewLease(
 
     release(releaseOwner, releaseToken, opts) {
       if (owner !== releaseOwner) {
-        return { released: false, wasLiveDirty: false, restorePromise: Promise.resolve() };
+        return {
+          released: false,
+          wasLiveDirty: false,
+          restorePromise: Promise.resolve({ ok: true }),
+        };
       }
       if (releaseToken !== undefined && releaseToken !== token) {
-        return { released: false, wasLiveDirty: false, restorePromise: Promise.resolve() };
+        return {
+          released: false,
+          wasLiveDirty: false,
+          restorePromise: Promise.resolve({ ok: true }),
+        };
       }
       const wasLiveDirty = liveDirty;
       const saved = activeRestoreCtx;
+      const customRestore = activeOnRestore;
       owner = null;
       liveDirty = false;
       activeOnPreempt = null;
+      activeOnRestore = null;
       activeRestoreCtx = null;
       token += 1;
 
-      if (opts?.skipRestore || !saved) {
-        return { released: true, wasLiveDirty, restorePromise: Promise.resolve() };
+      if (opts?.skipRestore) {
+        return { released: true, wasLiveDirty, restorePromise: Promise.resolve({ ok: true }) };
       }
 
-      const restorePromise = runLiveRestore(
-        saved,
-        wasLiveDirty,
-        Boolean(opts?.forceRecompile),
-        opts?.fallback,
-      );
+      if (customRestore && !saved) {
+        const restorePromise = runCustomRestore(customRestore);
+        return { released: true, wasLiveDirty, restorePromise };
+      }
+
+      if (!saved) {
+        return { released: true, wasLiveDirty, restorePromise: Promise.resolve({ ok: true }) };
+      }
+
+      const restorePromise = customRestore
+        ? runCustomRestore(async () => {
+            const cRes = normalizeRestoreResult(await customRestore());
+            if (!cRes.ok) return cRes;
+            return runLiveRestore(saved, wasLiveDirty, Boolean(opts?.forceRecompile), opts?.fallback);
+          })
+        : runLiveRestore(
+            saved,
+            wasLiveDirty,
+            Boolean(opts?.forceRecompile),
+            opts?.fallback,
+          );
       return { released: true, wasLiveDirty, restorePromise };
     },
 
     async ensureLive() {
-      // 1. Dismiss History Reel if active
+      // 1. Dismiss History Reel if active AND await its live hydration completion (`R3-P1-02`)
       if (deps?.isHistoryReelActive?.()) {
-        await Promise.resolve(deps.dismissHistoryReel?.());
+        const hRes = normalizeRestoreResult(await Promise.resolve(deps.dismissHistoryReel?.()));
+        if (!hRes.ok) return hRes;
       }
-      // 2. Dismiss active Compare / Variations lease and run authoritative live restore
+      if (deps?.waitForHistoryHydration) {
+        const hwRes = normalizeRestoreResult(await deps.waitForHistoryHydration());
+        if (!hwRes.ok) return hwRes;
+      }
+      // 2. Dismiss active Compare / Variations (exploration or staging) lease and await live restore
       if (owner !== null) {
-        const curOwner = owner;
-        const curToken = token;
         const prevPreempt = activeOnPreempt;
+        const customRestore = activeOnRestore;
         const saved = activeRestoreCtx;
         const wasLiveDirty = liveDirty;
         owner = null;
         liveDirty = false;
         activeOnPreempt = null;
+        activeOnRestore = null;
         activeRestoreCtx = null;
         token += 1;
         if (prevPreempt) {
@@ -338,13 +441,27 @@ export function createCanvasPreviewLease(
             /* isolate preempted owner errors */
           }
         }
-        if (saved) {
-          await runLiveRestore(saved, wasLiveDirty, false);
+        if (customRestore) {
+          const cRes = await runCustomRestore(customRestore);
+          if (!cRes.ok) return cRes;
         }
-        void curOwner;
-        void curToken;
+        if (saved) {
+          const rRes = await runLiveRestore(saved, wasLiveDirty, false);
+          if (!rRes.ok) return rRes;
+        }
       }
-      await pendingRestore;
+      // 3. Await any in-flight restore; if a prior restore failed, retry authoritatively (`R3-P1-03`)
+      const settled = await pendingRestore;
+      if (!settled.ok) {
+        if (lastFailedRestoreCtx) {
+          return runLiveRestore(lastFailedRestoreCtx, true, true);
+        }
+        return settled;
+      }
+      if (lastFailedRestoreCtx) {
+        return runLiveRestore(lastFailedRestoreCtx, true, true);
+      }
+      return { ok: true };
     },
 
     whenSettled() {
@@ -356,9 +473,11 @@ export function createCanvasPreviewLease(
       owner = null;
       liveDirty = false;
       activeOnPreempt = null;
+      activeOnRestore = null;
       activeRestoreCtx = null;
+      lastFailedRestoreCtx = null;
       token += 1;
-      pendingRestore = Promise.resolve();
+      pendingRestore = Promise.resolve({ ok: true });
     },
   };
 

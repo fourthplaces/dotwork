@@ -49,7 +49,9 @@ export interface CodeExportDrawerControllerDeps {
   readonly exportDotwork: () => Promise<ExportDotworkResult | null>;
   readonly capturePreviewPngAsync: () => Promise<string | null>;
   /** Dismisses any active canvas preview (Compare / Variations / History) and awaits live restore. */
-  readonly ensureLiveCanvas?: () => Promise<void>;
+  readonly ensureLiveCanvas?: () => Promise<
+    { readonly ok: true } | { readonly ok: false; readonly error: string } | void
+  >;
   /** Synchronous pre-open hook (kept for lightweight callers/tests). */
   readonly onBeforeOpen?: () => void;
   readonly onDownload?: (payload: CodeExportDownloadPayload) => void;
@@ -141,8 +143,12 @@ export function createCodeExportDrawerController(
       // 1. Engine-declared production format (`RenderEnginePlugin.exportFormats` + `host.authoring.exportArtifact`)
       if (fmt.source === 'engine') {
         if (deps.ensureLiveCanvas) {
-          await deps.ensureLiveCanvas();
+          const liveRes = await deps.ensureLiveCanvas();
           if (disposed || myGen !== reqGen) return;
+          if (liveRes && !liveRes.ok) {
+            ctx.in.artifactFailed({ formatId, error: liveRes.error });
+            return;
+          }
         }
         const liveHost = deps.getHost();
         const engineId = fmt.engineFormatId ?? fmt.id;
@@ -333,8 +339,12 @@ export function createCodeExportDrawerController(
       // 6. Universal PNG Snapshot (works across all engines, online or offline; awaits settled live canvas)
       if (fmt.source === 'pngFrame') {
         if (deps.ensureLiveCanvas) {
-          await deps.ensureLiveCanvas();
+          const liveRes = await deps.ensureLiveCanvas();
           if (disposed || myGen !== reqGen) return;
+          if (liveRes && !liveRes.ok) {
+            ctx.in.artifactFailed({ formatId, error: liveRes.error });
+            return;
+          }
         }
         const dataUrl = await deps.capturePreviewPngAsync();
         if (disposed || myGen !== reqGen) return;

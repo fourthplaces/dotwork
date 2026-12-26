@@ -136,7 +136,10 @@ export interface PcInferredToken {
   name: string;
   /** Dot-separated Paperclip reference path (e.g. `theme.body`) for emitting valid `var(...)` expressions. */
   refPath?: string;
+  /** Canonical PC-relative declaring file (e.g. `theme.pc`), populated by the server semantic graph. */
   file?: string;
+  /** Canonical authored dot-separated token name in `file` (e.g. `accent` or `palette.gold`), without import alias prefix. */
+  declaredName?: string;
   isPublic?: boolean;
   typeName?: string;
   /** Canonical semantic token category derived by `paperclip::infer`. */
