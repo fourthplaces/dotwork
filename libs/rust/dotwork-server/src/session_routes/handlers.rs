@@ -58,6 +58,20 @@ pub(super) fn studio_asset_content_type(path: &std::path::Path) -> &'static str 
     }
 }
 
+pub(super) async fn root_redirect(
+    State(store): State<Arc<SessionStore>>,
+    uri: axum::http::Uri,
+) -> Response {
+    if store.studio_ui_dir().is_some() {
+        studio_redirect(uri).await
+    } else {
+        err_json(
+            StatusCode::NOT_FOUND,
+            "No route /. GET /api/dotwork/health lists them.",
+        )
+    }
+}
+
 pub(super) async fn studio_redirect(uri: axum::http::Uri) -> Response {
     let target = match uri.query() {
         Some(q) if !q.is_empty() => format!("/studio/?{q}"),

@@ -400,3 +400,56 @@ test('P1-09 + P2-06: offline Scene JSON exports projected authored book (includi
   drawer.dispose();
   studio.dispose();
 });
+
+test('codeExportDrawerController decodes URI-encoded SVG fallback frames without throwing and preserves SVG mime/extension', async () => {
+  const studio = createStudioRuntime();
+  studio.actions.appOpened({
+    projectId: 'p-svg-fallback',
+    projects: [
+      {
+        id: 'p-svg-fallback',
+        title: 'Card Page',
+        collectionTitle: 'Test',
+        bookId: null,
+        sceneIndex: 0,
+        engine: 'html',
+        targetId: 'html',
+        surfaceKind: 'dom',
+        pcPath: 'card.pc',
+        defaultLook: 'brushed',
+        pipeline: {},
+      },
+    ],
+  });
+
+  const downloads: CodeExportDownloadPayload[] = [];
+  const rawSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64"/></svg>';
+  const drawer = createCodeExportDrawerController({
+    studio,
+    engineRegistry: new RenderEngineRegistry(),
+    getSessionClient: () => null,
+    getHost: () => null,
+    getActivePcPath: () => 'card.pc',
+    exportDotwork: async () => null,
+    capturePreviewPngAsync: async () => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(rawSvg)}`,
+    onDownload: (payload) => downloads.push(payload),
+  });
+
+  assert.equal(drawer.open('frame:png'), true);
+  await new Promise((r) => setTimeout(r, 15));
+  const snap = drawer.getSnapshot();
+  assert.equal(snap.isBinary, true);
+  assert.ok(snap.activeFilename.endsWith('.svg'), `expected .svg fallback filename, got ${snap.activeFilename}`);
+  assert.ok(snap.binarySummary.includes('SVG fallback'), `expected SVG fallback summary, got ${snap.binarySummary}`);
+
+  drawer.ctx.in.downloadClicked();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(downloads.length, 1);
+  assert.equal(downloads[0]!.mimeType, 'image/svg+xml');
+  assert.ok(downloads[0]!.filename.endsWith('.svg'));
+  const decoded = new TextDecoder().decode(downloads[0]!.bytes);
+  assert.equal(decoded, rawSvg);
+
+  drawer.dispose();
+  studio.dispose();
+});

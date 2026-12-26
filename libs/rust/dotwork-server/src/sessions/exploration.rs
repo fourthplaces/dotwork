@@ -683,7 +683,13 @@ impl SessionStore {
             .unwrap_or_else(|| format!("Promote {} ({})", candidate.label, candidate.target_id));
 
         let allowed_roots = self.allowed_roots();
-        let (committed_rev, committed_tree, reactor_events) = {
+        let (
+            committed_rev,
+            committed_tree,
+            durability_warnings,
+            persistence_warning,
+            reactor_events,
+        ) = {
             let mut guard = self.write_session(workspace_id)?;
             let s = &mut *guard;
 
@@ -925,16 +931,27 @@ impl SessionStore {
                     return Err(err);
                 }
             };
-            (published.final_rev, published.final_tree_sha, report.events)
+            (
+                published.final_rev,
+                published.final_tree_sha,
+                published.durability_warnings,
+                published.persistence_warning,
+                report.events,
+            )
         };
 
         for ev in reactor_events {
             self.emit(workspace_id, &ev.event_type, committed_rev, ev.payload);
         }
 
-        let receipt = self
-            .exploration
-            .record_promote(&req, req_digest, committed_rev, committed_tree);
+        let receipt = self.exploration.record_promote_with_warnings(
+            &req,
+            req_digest,
+            committed_rev,
+            committed_tree,
+            durability_warnings,
+            persistence_warning,
+        );
         if let Ok(payload) = serde_json::to_value(&receipt) {
             self.emit(workspace_id, "exploration_promoted", committed_rev, payload);
         }

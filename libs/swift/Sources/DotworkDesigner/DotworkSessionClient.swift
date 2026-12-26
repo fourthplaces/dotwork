@@ -467,7 +467,7 @@ public final class DotworkSessionClient: @unchecked Sendable {
         return try await dispatchCommand(sessionId: sessionId, command: "pc.mutate", paramsJSON: paramsData)
     }
 
-    /// Subscribes to live server invalidation events over `/api/dotwork/sessions/<id>/ws`.
+    /// Subscribes to live server invalidation events over `/api/dotwork/workspaces/<id>/channel`.
     public func connectWebSocket(
         sessionId: String,
         onEventType: @escaping @Sendable (String) -> Void
@@ -476,7 +476,7 @@ public final class DotworkSessionClient: @unchecked Sendable {
         var comps = URLComponents(url: serverBaseURL, resolvingAgainstBaseURL: false)
         comps?.scheme = (serverBaseURL.scheme?.lowercased() == "https") ? "wss" : "ws"
         let encodedId = sessionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionId
-        comps?.path = "/api/dotwork/sessions/\(encodedId)/ws"
+        comps?.path = "/api/dotwork/workspaces/\(encodedId)/channel"
         guard let wsURL = comps?.url else { return }
 
         let task = urlSession.webSocketTask(with: wsURL)
@@ -486,6 +486,16 @@ public final class DotworkSessionClient: @unchecked Sendable {
         task.resume()
 
         let reader = Task { [weak self] in
+            let hello: [String: Any] = [
+                "type": "hello",
+                "workspaceId": sessionId,
+                "profile": ["name": "Native Studio", "kind": "human"],
+                "topics": ["docs", "threads"],
+            ]
+            if let helloData = try? JSONSerialization.data(withJSONObject: hello),
+               let helloText = String(data: helloData, encoding: .utf8) {
+                try? await task.send(.string(helloText))
+            }
             while !Task.isCancelled {
                 do {
                     let message = try await task.receive()
@@ -497,7 +507,9 @@ public final class DotworkSessionClient: @unchecked Sendable {
                     }
                     if let text,
                        let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-                       let evType = (obj["type"] as? String) ?? (obj["event"] as? String) {
+                       let evType = (obj["eventType"] as? String)
+                           ?? (obj["type"] as? String)
+                           ?? (obj["event"] as? String) {
                         onEventType(evType)
                     }
                 } catch {

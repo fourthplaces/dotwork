@@ -91,7 +91,6 @@ pub fn session_router_with_config(store: Arc<SessionStore>, config: SessionRoute
 pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
     Router::new()
         .route("/ws", get(bridge_ws))
-        .route("/api/dotwork/sessions/ws", get(bridge_ws))
         .route("/api/dotwork/projects", get(list_gallery_projects))
         .route("/api/dotwork/sessions", get(list_sessions).post(open_session))
         .route("/api/dotwork/sessions/capabilities", get(capabilities))
@@ -218,7 +217,6 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/sessions/{id}/tx", post(apply_workspace_tx))
         .route("/api/dotwork/sessions/{id}/vision", post(run_vision))
         .route("/api/dotwork/sessions/{id}/events", get(session_events))
-        .route("/api/dotwork/sessions/{id}/ws", get(session_ws))
         .route("/api/dotwork/sessions/{id}/assets/{*key}", get(get_session_asset))
         .route(
             "/api/dotwork/sessions/{id}/sources",
@@ -451,6 +449,7 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/live/feedback", get(live_feedback_queue))
         .route("/api/dotwork/mcp", post(mcp_rpc).get(mcp_sse))
         .route("/mcp", post(mcp_rpc).get(mcp_sse))
+        .route("/", get(root_redirect))
         .route("/studio", get(studio_redirect))
         .route("/studio/", get(studio_index))
         .route("/studio/{*path}", get(studio_asset))

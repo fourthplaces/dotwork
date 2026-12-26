@@ -88,7 +88,8 @@ pub fn is_public_unauthenticated_route(method: &Method, path: &str) -> bool {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return false;
     }
-    path == "/api/dotwork/health"
+    path == "/"
+        || path == "/api/dotwork/health"
         || path == "/api/dotwork/surface-runtime.js"
         || path == "/api/dotwork/live-bar.js"
         || path.starts_with("/api/dotwork/avatars/")

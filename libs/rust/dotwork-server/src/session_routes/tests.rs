@@ -133,5 +133,65 @@ contrast_policy = "wcag-aaa"
         assert_eq!(updated.matches("[paperclip.lint.rules]").count(), 1);
         assert!(updated.ends_with('\n'));
     }
+
+    #[tokio::test]
+    async fn root_redirects_to_studio_and_legacy_session_ws_routes_are_retired() {
+        let store = SessionStore::new(
+            crate::designer::LlmDesignerProvider::from_env(),
+            crate::vision::AutoVisionProvider::from_env(),
+            false,
+        );
+        let tmp = std::env::temp_dir().join(format!(
+            "dotwork-root-redirect-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp);
+        let _ = std::fs::write(tmp.join("index.html"), "<!doctype html><title>Studio</title>");
+        store.set_studio_ui_dir(Some(tmp.clone()));
+
+        let app = standalone_session_router(store);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        let root_resp = client
+            .get(format!("http://{addr}/?session=demo"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(root_resp.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            root_resp
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok()),
+            Some("/studio/?session=demo")
+        );
+
+        // CRK-4: Retired legacy session WS routes must return 404.
+        let legacy_bridge = client
+            .get(format!("http://{addr}/api/dotwork/sessions/ws"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(legacy_bridge.status(), reqwest::StatusCode::NOT_FOUND);
+
+        let legacy_session_ws = client
+            .get(format!("http://{addr}/api/dotwork/sessions/s1/ws"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(legacy_session_ws.status(), reqwest::StatusCode::NOT_FOUND);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 

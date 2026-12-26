@@ -399,6 +399,19 @@ test('R2-P1-03 + R2-P1-09: early Compare release during pending getHistoryBeats 
   }
   assert.equal(deleted, 0, 'R2-P1-09: Backspace MUST be blocked while modal overlay is open');
 
+  // Programmatic / native Tauri menu `registry.execute()` MUST also respect `isModalOverlayOpen`.
+  const execResult = registry.execute('edit.delete', {
+    state: studio.getState(),
+    studio,
+    deleteSelectedPcNode: () => {
+      deleted += 1;
+      return true;
+    },
+    isModalOverlayOpen: () => true,
+  });
+  assert.equal(execResult, false, 'Programmatic execute MUST be blocked while modal overlay is open');
+  assert.equal(deleted, 0, 'Programmatic execute MUST NOT delete while modal overlay is open');
+
   unbind();
   compare.dispose();
   studio.dispose();

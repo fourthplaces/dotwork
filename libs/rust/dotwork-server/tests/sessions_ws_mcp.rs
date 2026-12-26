@@ -96,30 +96,44 @@ async fn ws_session_lifecycle_export_import_dotwork_dotproj_and_projects_gallery
         .expect("open");
     assert!(!sid.is_empty());
 
-    // 3. Connect to per-session WebSocket & mutate a dial via WS command
-    let (mut ws, _) = connect_async(format!("ws://{addr}/api/dotwork/sessions/{sid}/ws"))
+    // 3. Connect to canonical Two-Lane WorkspaceChannel & observe live `command_applied` event
+    let (mut ws, _) = connect_async(format!("ws://{addr}/api/dotwork/workspaces/{sid}/channel"))
         .await
-        .expect("ws connect");
-    let ready_msg = ws.next().await.expect("ready").expect("ws text");
-    let ready_json: Value = serde_json::from_str(ready_msg.to_text().unwrap()).unwrap();
-    assert_eq!(ready_json["type"], "ready");
-
+        .expect("channel ws connect");
     ws.send(Message::Text(
         json!({
-            "id": 1,
-            "command": "params.set",
-            "params": { "values": { "wake": 0.21 } },
-            "origin": "designer",
-            "expectedRev": initial_rev,
+            "type": "hello",
+            "workspaceId": sid,
+            "profile": { "name": "Test Designer", "kind": "human" },
+            "topics": ["docs", "threads"],
         })
         .to_string()
         .into(),
     ))
     .await
-    .expect("ws send");
+    .expect("channel hello send");
+    let welcome_msg = ws.next().await.expect("welcome").expect("ws text");
+    let welcome_json: Value = serde_json::from_str(welcome_msg.to_text().unwrap()).unwrap();
+    assert_eq!(welcome_json["type"], "welcome");
+
+    let cmd_resp: Value = http
+        .post(format!("{base}/api/dotwork/sessions/{sid}/command"))
+        .json(&json!({
+            "command": "params.set",
+            "params": { "values": { "wake": 0.21 } },
+            "origin": "designer",
+            "expectedRev": initial_rev,
+        }))
+        .send()
+        .await
+        .expect("params.set http")
+        .json()
+        .await
+        .expect("params.set json");
+    assert_eq!(cmd_resp["ok"], true);
+    assert_eq!(cmd_resp["rev"], initial_rev + 1);
 
     let mut saw_event = false;
-    let mut saw_reply = false;
     for _ in 0..4 {
         let frame = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next())
             .await
@@ -127,18 +141,13 @@ async fn ws_session_lifecycle_export_import_dotwork_dotproj_and_projects_gallery
             .expect("ws item")
             .expect("ws ok");
         let v: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
-        if v["type"] == "reply" && v["id"] == 1 {
-            assert_eq!(v["ok"], true);
+        if v["type"] == "feed" && v["eventType"] == "command_applied" {
             assert_eq!(v["rev"], initial_rev + 1);
-            saw_reply = true;
-        } else if v["eventType"] == "command_applied" {
             saw_event = true;
-        }
-        if saw_event && saw_reply {
             break;
         }
     }
-    assert!(saw_reply && saw_event, "expected WS reply and command_applied event");
+    assert!(saw_event, "expected WorkspaceChannel feed command_applied event");
 
     // 4. Export portable .dotwork bundle with tuned param baked in
     let exported = store

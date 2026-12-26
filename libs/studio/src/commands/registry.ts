@@ -86,7 +86,11 @@ export interface CommandRegistry {
   ): StudioCommand | null;
 }
 
-export function isWhenContextActive(when: CommandWhen, state: DotworkState): boolean {
+export function isWhenContextActive(
+  when: CommandWhen,
+  state: DotworkState,
+  extraModalOpen = false,
+): boolean {
   const inWorkspace = state.workspace.screen === 'workspace';
   const inPreview = state.workspace.previewMode;
   switch (when) {
@@ -98,6 +102,7 @@ export function isWhenContextActive(when: CommandWhen, state: DotworkState): boo
       return (
         inWorkspace &&
         !inPreview &&
+        !extraModalOpen &&
         !state.modals.doodle &&
         !state.modals.newProject &&
         !state.modals.quickFind &&
@@ -107,6 +112,7 @@ export function isWhenContextActive(when: CommandWhen, state: DotworkState): boo
       return (
         inWorkspace &&
         !inPreview &&
+        !extraModalOpen &&
         Boolean(state.selection.entityId) &&
         !state.modals.doodle &&
         !state.modals.newProject &&
@@ -674,7 +680,9 @@ export function createStudioCommandRegistry(
     execute(id, ctx) {
       const cmd = byId.get(id);
       if (!cmd) return false;
-      if (!isWhenContextActive(cmd.when, ctx.state)) return false;
+      if (!isWhenContextActive(cmd.when, ctx.state, Boolean(ctx.isModalOverlayOpen?.()))) {
+        return false;
+      }
       return cmd.run(ctx) !== false;
     },
     matchKeyEvent(e, state, isTyping) {

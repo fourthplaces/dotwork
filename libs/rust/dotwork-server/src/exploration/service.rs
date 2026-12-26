@@ -127,6 +127,10 @@ pub struct PromoteReceipt {
     pub committed_rev: u64,
     pub committed_tree_sha256: String,
     pub promoted_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub durability_warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistence_warning: Option<String>,
 }
 
 /// Request accepted by [`ExplorationService::prepare_start`].
@@ -1415,6 +1419,27 @@ impl ExplorationService {
         committed_rev: u64,
         committed_tree_sha256: String,
     ) -> PromoteReceipt {
+        self.record_promote_with_warnings(
+            req,
+            req_digest,
+            committed_rev,
+            committed_tree_sha256,
+            Vec::new(),
+            None,
+        )
+    }
+
+    /// Record a completed atomic Workspace promotion receipt along with any post-commit
+    /// durability warnings surfaced by `publish_committed_main_two_phase`.
+    pub fn record_promote_with_warnings(
+        &self,
+        req: &PromoteCandidateRequest,
+        req_digest: String,
+        committed_rev: u64,
+        committed_tree_sha256: String,
+        durability_warnings: Vec<String>,
+        persistence_warning: Option<String>,
+    ) -> PromoteReceipt {
         let receipt = PromoteReceipt {
             exploration_id: req.exploration_id.clone(),
             candidate_id: req.candidate_id.clone(),
@@ -1422,6 +1447,8 @@ impl ExplorationService {
             committed_rev,
             committed_tree_sha256,
             promoted_at_ms: now_epoch_ms(),
+            durability_warnings,
+            persistence_warning,
         };
         let mut guard = self.explorations.write();
         if let Some(rec) = guard.get_mut(&req.exploration_id) {

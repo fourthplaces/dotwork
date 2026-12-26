@@ -65,18 +65,40 @@ type CachedArtifact = {
   readonly isBinary: boolean;
 };
 
-function dataUrlToBytes(dataUrl: string): Uint8Array | null {
+function parseDataUrl(dataUrl: string): { mimeType: string; bytes: Uint8Array } | null {
   const idx = dataUrl.indexOf(',');
   if (idx < 0) return null;
-  const b64 = dataUrl.slice(idx + 1);
-  if (typeof atob === 'function') {
-    const bin = atob(b64);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
-    return out;
+  const header = dataUrl.slice(0, idx);
+  const payload = dataUrl.slice(idx + 1);
+  const mimeMatch = header.match(/^data:([^;,]+)/i);
+  const mimeType = mimeMatch?.[1]?.toLowerCase() ?? 'application/octet-stream';
+  const isBase64 = /;base64(?:$|;)/i.test(header);
+  if (isBase64) {
+    try {
+      if (typeof atob === 'function') {
+        const bin = atob(payload);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+        return { mimeType, bytes: out };
+      }
+      if (typeof Buffer !== 'undefined') {
+        return { mimeType, bytes: new Uint8Array(Buffer.from(payload, 'base64')) };
+      }
+    } catch {
+      return null;
+    }
+    return null;
   }
-  if (typeof Buffer !== 'undefined') {
-    return new Uint8Array(Buffer.from(b64, 'base64'));
+  try {
+    const decoded = decodeURIComponent(payload);
+    if (typeof TextEncoder !== 'undefined') {
+      return { mimeType, bytes: new TextEncoder().encode(decoded) };
+    }
+    if (typeof Buffer !== 'undefined') {
+      return { mimeType, bytes: new Uint8Array(Buffer.from(decoded, 'utf8')) };
+    }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -348,30 +370,37 @@ export function createCodeExportDrawerController(
         }
         const dataUrl = await deps.capturePreviewPngAsync();
         if (disposed || myGen !== reqGen) return;
-        const bytes = dataUrl ? dataUrlToBytes(dataUrl) : null;
-        if (!bytes || bytes.byteLength === 0) {
+        const parsed = dataUrl ? parseDataUrl(dataUrl) : null;
+        if (!parsed || parsed.bytes.byteLength === 0) {
           ctx.in.artifactFailed({
             formatId,
             error: 'Canvas frame capture is not available on this surface yet.',
           });
           return;
         }
+        const isSvgFallback = parsed.mimeType === 'image/svg+xml';
+        const effectiveMime = isSvgFallback ? 'image/svg+xml' : 'image/png';
+        const effectiveFilename = isSvgFallback
+          ? fmt.filename.replace(/\.png$/i, '.svg')
+          : fmt.filename;
         artifactCache.set(formatId, {
-          filename: fmt.filename,
-          mimeType: 'image/png',
+          filename: effectiveFilename,
+          mimeType: effectiveMime,
           files: [],
-          bytes,
+          bytes: parsed.bytes,
           isBinary: true,
         });
         ctx.in.artifactLoaded({
           formatId,
           files: [],
-          activeFilename: fmt.filename,
+          activeFilename: effectiveFilename,
           isBinary: true,
-          binarySummary: `Captured live PNG snapshot (${formatByteCount(bytes.byteLength)}). Click Download to save "${fmt.filename}".`,
+          binarySummary: isSvgFallback
+            ? `Captured live SVG fallback snapshot (${formatByteCount(parsed.bytes.byteLength)}). Click Download to save "${effectiveFilename}".`
+            : `Captured live PNG snapshot (${formatByteCount(parsed.bytes.byteLength)}). Click Download to save "${effectiveFilename}".`,
           metaText: formatExportArtifactMeta({
-            filename: fmt.filename,
-            byteSize: bytes.byteLength,
+            filename: effectiveFilename,
+            byteSize: parsed.bytes.byteLength,
             binary: true,
           }),
         });
