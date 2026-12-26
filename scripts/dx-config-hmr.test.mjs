@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 
 import {
@@ -179,13 +179,12 @@ public component HeroCard {
 `,
     );
 
-    // Use the real prebuilt `pc-react` binary from this repo via DOTWORK_BIN_DIR!
-    const realDebugDir = join(REPO_ROOT, 'libs/rust/target/debug');
-    const realReleaseDir = join(REPO_ROOT, 'libs/rust/target/release');
+    // Use the real prebuilt `pc-react` binary from this repo or sibling `../paperclip-next` via DOTWORK_BIN_DIR!
+    const prebuiltPcReact = resolvePrebuiltBin(REPO_ROOT, 'pc-react');
     const prevBinDir = process.env.DOTWORK_BIN_DIR;
-    process.env.DOTWORK_BIN_DIR = existsSync(join(realReleaseDir, 'pc-react'))
-      ? realReleaseDir
-      : realDebugDir;
+    if (prebuiltPcReact) {
+      process.env.DOTWORK_BIN_DIR = dirname(prebuiltPcReact);
+    }
 
     try {
       const plugin = paperclipHmrPlugin({ repoRoot: work });
