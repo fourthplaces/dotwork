@@ -25,6 +25,28 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout sibling repos (paperclip-next & paraglide)
+        env:
+          SIBLING_TOKEN: ${{ secrets.TINKERTANK_READ_TOKEN || secrets.SHARED_READ_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          PAPERCLIP_REV="$(tr -d '[:space:]' < .paperclip-next-rev)"
+          PAPERCLIP_DIR="${GITHUB_WORKSPACE}/../paperclip-next"
+          rm -rf "${PAPERCLIP_DIR}"
+          mkdir -p "${PAPERCLIP_DIR}"
+          git -C "${PAPERCLIP_DIR}" init -q
+          git -C "${PAPERCLIP_DIR}" remote add origin "https://x-access-token:${SIBLING_TOKEN}@github.com/fourthplaces/paperclip-next.git"
+          git -C "${PAPERCLIP_DIR}" fetch --depth 1 origin "${PAPERCLIP_REV}"
+          git -C "${PAPERCLIP_DIR}" checkout -q FETCH_HEAD
+
+          PARAGLIDE_REV="$(tr -d '[:space:]' < .paraglide-rev)"
+          PARAGLIDE_DIR="${GITHUB_WORKSPACE}/../paraglide"
+          rm -rf "${PARAGLIDE_DIR}"
+          mkdir -p "${PARAGLIDE_DIR}"
+          git -C "${PARAGLIDE_DIR}" init -q
+          git -C "${PARAGLIDE_DIR}" remote add origin "https://x-access-token:${SIBLING_TOKEN}@github.com/fourthplaces/paraglide.git"
+          git -C "${PARAGLIDE_DIR}" fetch --depth 1 origin "${PARAGLIDE_REV}"
+          git -C "${PARAGLIDE_DIR}" checkout -q FETCH_HEAD
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -107,6 +129,28 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout sibling repos (paperclip-next & paraglide)
+        env:
+          SIBLING_TOKEN: ${{ secrets.TINKERTANK_READ_TOKEN || secrets.SHARED_READ_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          PAPERCLIP_REV="$(tr -d '[:space:]' < .paperclip-next-rev)"
+          PAPERCLIP_DIR="${GITHUB_WORKSPACE}/../paperclip-next"
+          rm -rf "${PAPERCLIP_DIR}"
+          mkdir -p "${PAPERCLIP_DIR}"
+          git -C "${PAPERCLIP_DIR}" init -q
+          git -C "${PAPERCLIP_DIR}" remote add origin "https://x-access-token:${SIBLING_TOKEN}@github.com/fourthplaces/paperclip-next.git"
+          git -C "${PAPERCLIP_DIR}" fetch --depth 1 origin "${PAPERCLIP_REV}"
+          git -C "${PAPERCLIP_DIR}" checkout -q FETCH_HEAD
+
+          PARAGLIDE_REV="$(tr -d '[:space:]' < .paraglide-rev)"
+          PARAGLIDE_DIR="${GITHUB_WORKSPACE}/../paraglide"
+          rm -rf "${PARAGLIDE_DIR}"
+          mkdir -p "${PARAGLIDE_DIR}"
+          git -C "${PARAGLIDE_DIR}" init -q
+          git -C "${PARAGLIDE_DIR}" remote add origin "https://x-access-token:${SIBLING_TOKEN}@github.com/fourthplaces/paraglide.git"
+          git -C "${PARAGLIDE_DIR}" fetch --depth 1 origin "${PARAGLIDE_REV}"
+          git -C "${PARAGLIDE_DIR}" checkout -q FETCH_HEAD
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -169,6 +213,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout sibling repo (paperclip-next)
+        env:
+          SIBLING_TOKEN: ${{ secrets.TINKERTANK_READ_TOKEN || secrets.SHARED_READ_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          PAPERCLIP_REV="$(tr -d '[:space:]' < .paperclip-next-rev)"
+          PAPERCLIP_DIR="${GITHUB_WORKSPACE}/../paperclip-next"
+          rm -rf "${PAPERCLIP_DIR}"
+          mkdir -p "${PAPERCLIP_DIR}"
+          git -C "${PAPERCLIP_DIR}" init -q
+          git -C "${PAPERCLIP_DIR}" remote add origin "https://x-access-token:${SIBLING_TOKEN}@github.com/fourthplaces/paperclip-next.git"
+          git -C "${PAPERCLIP_DIR}" fetch --depth 1 origin "${PAPERCLIP_REV}"
+          git -C "${PAPERCLIP_DIR}" checkout -q FETCH_HEAD
       - uses: actions/setup-java@v5
         with:
           distribution: "temurin"
