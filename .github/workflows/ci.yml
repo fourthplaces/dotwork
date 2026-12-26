@@ -65,7 +65,7 @@ jobs:
           TINKERTANK_TOKEN: ${{ secrets.TINKERTANK_READ_TOKEN || secrets.SHARED_READ_TOKEN || github.token }}
         run: |
           TINKER_REV="$(tr -d '[:space:]' < .tinkertank-rev)"
-          TINKER_DIR="${RUNNER_TEMP}/tinkertank"
+          TINKER_DIR="${GITHUB_WORKSPACE}/../tinkertank"
           rm -rf "${TINKER_DIR}"
           mkdir -p "${TINKER_DIR}"
           git -C "${TINKER_DIR}" init -q
@@ -104,7 +104,8 @@ jobs:
         run: |
           bash scripts/build-rust-wasm.sh
           node scripts/check-player-wasm.mjs
-          cargo build --manifest-path libs/rust/Cargo.toml --bin pc-react --bin pc-dom --bin dotwork --bin dotwork-serve
+          cargo build --manifest-path ../paperclip-next/Cargo.toml -p paperclip-html --bin pc-react --bin pc-dom
+          cargo build --manifest-path libs/rust/Cargo.toml --bin dotwork --bin dotwork-serve
           pnpm pc:build
           pnpm pc:dom
           pnpm rail:check
@@ -170,7 +171,7 @@ jobs:
           TINKERTANK_TOKEN: ${{ secrets.TINKERTANK_READ_TOKEN || secrets.SHARED_READ_TOKEN || github.token }}
         run: |
           TINKER_REV="$(tr -d '[:space:]' < .tinkertank-rev)"
-          TINKER_DIR="${RUNNER_TEMP}/tinkertank"
+          TINKER_DIR="${GITHUB_WORKSPACE}/../tinkertank"
           rm -rf "${TINKER_DIR}"
           mkdir -p "${TINKER_DIR}"
           git -C "${TINKER_DIR}" init -q
@@ -196,7 +197,7 @@ jobs:
           pnpm install --frozen-lockfile
           node scripts/build-surface-runtime.mjs
           bash scripts/build-rust-wasm.sh
-          cargo build --manifest-path libs/rust/Cargo.toml -p paperclip-html --bin pc-react --bin pc-dom
+          cargo build --manifest-path ../paperclip-next/Cargo.toml -p paperclip-html --bin pc-react --bin pc-dom
           pnpm pc:build
           pnpm pc:dom
           pnpm --filter @dotwork/desktop build:embed
@@ -262,7 +263,7 @@ jobs:
       - name: Emit Compose M3 Kotlin from Paperclip fixture (`pc-compose`)
         run: |
           mkdir -p libs/android/src/test/kotlin/com/dotwork/player/generated
-          cargo run --manifest-path libs/rust/Cargo.toml -p paperclip-native --bin pc-compose -- \
+          cargo run --manifest-path ../paperclip-next/Cargo.toml -p paperclip-native --bin pc-compose -- \
             --package com.dotwork.player.generated \
             --out libs/android/src/test/kotlin/com/dotwork/player/generated/ExploreScreen.kt \
             libs/android/src/test/fixtures/explore_screen.pc
